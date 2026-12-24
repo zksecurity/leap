@@ -5569,7 +5569,7 @@ fn requests_in(
         bytes: Vec<u8>,
         name: String,
         imports: Vec<(u32, crate::artifact::Hash)>,
-        partial_axioms: Vec<(u32, u32)>,
+        partial_axioms: Vec<u32>,
         expose_all: bool,
         expose_private_of: Vec<u32>,
         unexposed_defs: HiddenNames,
@@ -11797,10 +11797,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leap-root-unexposed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let bin = leap_elab_bin();
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
 
-        let mut st = Store::new();
-        let zero = st.lv.zero();
+        let mut st = Store::empty();
+        let zero = crate::level::LevelStore::ZERO;
         let one = st.lv.succ(zero);
         let prop = st.sort(zero);
         let ty0 = st.sort(one);
@@ -11856,7 +11858,8 @@ mod tests {
         prod.check(&st, &env, &[&base_ok]).unwrap();
         let (h0, _) = prod.commit_module(Provenance::Source).unwrap();
         let img = dir.join("base.img");
-        let snap = prod.write_image(&img).unwrap();
+        prod.write_image(&img).unwrap();
+        let snap = vec![(0u32, h0)];
         drop(prod);
 
         let a_decls: std::sync::Arc<[u8]> = std::sync::Arc::from(crate::build::write::Writer::transport(&st, &[&hidden_val]));

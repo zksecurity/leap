@@ -748,19 +748,73 @@ fn adopt_or_push_imported(
                         changed.insert(m.index);
                     }
                 }
+                let mut need_recheck: Vec<(u32, String, std::path::PathBuf)> = Vec::new();
                 while !changed.is_empty() {
                     let prev = std::mem::take(&mut changed);
-                    for idx in &prev {
-                        meta.root_kernels.sources.on_demand_recheck.insert(*idx);
+                    for (m, at, _) in &meta.root_kernels.sources.imported {
+                        if prev.contains(&m.index)
+                            && !meta.root_kernels.sources.on_demand_recheck.contains_key(&m.index)
+                        {
+                            need_recheck.push((m.index, m.name.clone(), at.path.clone()));
+                        }
                     }
                     for (m, _, _) in &meta.root_kernels.sources.imported {
                         if meta.on_demand_unadopted.contains_key(&m.index)
-                            && !meta.root_kernels.sources.on_demand_recheck.contains(&m.index)
+                            && !meta.root_kernels.sources.on_demand_recheck.contains_key(&m.index)
+                            && !need_recheck.iter().any(|(idx, _, _)| *idx == m.index)
                             && m.imports.iter().any(|(imp, _)| prev.contains(imp))
                         {
                             changed.insert(m.index);
                         }
                     }
+                }
+                for (idx, mod_name, art_path) in need_recheck {
+                    let art_hash = meta.installed_workspace.get(&idx).copied()
+                        .unwrap_or_else(|| panic!("{mod_name}: missing installed artifact hash for recheck"));
+                    let artifact = Artifact::map(&art_path, &art_hash)
+                        .unwrap_or_else(|e| panic!("{mod_name}: open cached artifact for recheck: {e}"));
+                    let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
+                    let const_bytes = artifact
+                        .section_lazy(Section::Constants)
+                        .unwrap_or_else(|e| panic!("{mod_name}: read constants for recheck: {e}"));
+                    let sec = super::const_section::ConstSection::parse(const_bytes)
+                        .unwrap_or_else(|e| panic!("{mod_name}: parse constants for recheck: {e}"));
+                    let mut name_memo = super::const_section::DecodeMemo::default();
+                    let empty = FxHashMap::default();
+                    let mut skip = rustc_hash::FxHashSet::default();
+                    for i in 0..sec.const_count() {
+                        let (name_id, _) = sec.const_name_and_lparams(i);
+                        let name = {
+                            let mut sink = super::const_section::MutStoreSink {
+                                st: &mut meta.st,
+                                persist: false,
+                                renamed: &empty,
+                            };
+                            sec.decode_name(name_id, &mut sink, &mut name_memo)
+                        };
+                        let owned_by_idx = meta.modules.as_ref().is_some_and(|modules| {
+                            if let Some(copies) = meta.env.copies(name) {
+                                copies.iter().any(|&raw| modules.of_const(raw as usize) == idx)
+                            } else {
+                                meta.env.index_of(name).is_some_and(|ci| modules.of_const(ci) == idx)
+                            }
+                        });
+                        if !owned_by_idx {
+                            skip.insert(i as u32);
+                        }
+                    }
+                    let declarations: std::sync::Arc<[u8]> = encode_repack_packet(const_bytes, &skip)
+                        .map(std::sync::Arc::from)
+                        .unwrap_or_else(|| std::sync::Arc::from([]));
+                    let provenance = if is_stand_in {
+                        crate::kernel::worker::Provenance::StandIn
+                    } else {
+                        crate::kernel::worker::Provenance::Source
+                    };
+                    meta.root_kernels.sources.on_demand_recheck.insert(
+                        idx,
+                        crate::kernel::worker::RecheckModule { provenance, declarations },
+                    );
                 }
             }
             return;

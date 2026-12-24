@@ -1766,12 +1766,22 @@ fn import_modules_interface_hit_after_private_edit() {
         String::from_utf8_lossy(&out.stderr),
     );
 
-    // 4b. Single-process (`build-worker`) build of StaticUser after another private-body edit: ExtraBase is rebuilt
-    //     from source, AReader loads Extra on demand via `iface_key` with a root recheck (recording Extra in
-    //     `on_demand_unadopted`), then the same process adopts and repacks Extra statically without double-installing
-    //     it (`adoptedOnDemand: ["Extra"]`), and finally builds StaticUser.
+    // 4b. Single-process (`build-worker`) build of StaticUser after another private-body edit: first ensure
+    //     `.lake/leap/plan.json` includes `ClientB` alongside `StaticUser` (as a full workspace plan does),
+    //     then edit `ExtraBase`: ExtraBase is rebuilt from source, AReader loads ClientB (installing Extra then
+    //     ClientB on demand with root recheck), then the same process adopts and repacks Extra statically in
+    //     place (preserving topological order before ClientB and refreshing ClientB's direct import hash), and
+    //     finally StaticUser builds and calls `importModules #[ClientB]` against the adopted Extra.
+    let out = run_leap(&["build", "StaticUser", "ClientB"]);
+    assert!(
+        out.status.success(),
+        "pre-4b full-plan build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
     std::fs::write(ws.join("ExtraBase.lean"), base_v4).unwrap();
     std::fs::write(ws.join("AReader.lean"), format!("{reader_src}-- bump4\n")).unwrap();
+    std::fs::write(ws.join("StaticUser.lean"), format!("{static_user_src}-- bump4\n")).unwrap();
     let worker_out = root.join("worker-adopt-out");
     std::fs::create_dir_all(&worker_out).unwrap();
     let mut worker_cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
