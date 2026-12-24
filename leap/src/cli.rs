@@ -2464,6 +2464,7 @@ fn build_standalone_file(
         cli_defines: Vec::new(),
         raw_lean: false,
         by_src_owner: false,
+        lean_lib_dir: None,
     };
     apply_lean_invocation(&mut module, mode, defines);
     let plan = Plan {
@@ -2881,6 +2882,7 @@ fn run_leap_lean(
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+        lean_lib_dir: None,
         };
         apply_lean_invocation(&mut synth_mod, mode, defines);
         plan.modules.push(synth_mod);
@@ -4921,6 +4923,7 @@ impl Workspace {
         };
         let prior_set = (!is_deps).then(|| self.set());
         let hits = cached_prefix(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir, prior_set.as_deref(), cfg.no_olean, true, !is_deps, &preferred_stand_ins);
+        materialize_cached_ileans(&cache, plan, &self.dir, hits.iter().map(|(m, _, e, _)| (m.as_str(), e.artifact)));
         let any_required_iface_hit = match exact_set {
             ExactSet::None => false,
             ExactSet::All => hits.iter().any(|(_, _, _, is_iface)| *is_iface),
@@ -6319,8 +6322,10 @@ impl Workspace {
             missing: Vec<PathBuf>,
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             messages: Vec<(String, String)>,
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            ileans: Vec<(PathBuf, crate::artifact::Hash, crate::artifact::Hash)>,
         }
-        const DEP_MEMO_BIN_MAGIC: &[u8; 8] = b"LDSB0002";
+        const DEP_MEMO_BIN_MAGIC: &[u8; 8] = b"LDSB0004";
         #[derive(serde::Serialize, serde::Deserialize)]
         struct MemoBin {
             json_stamp: crate::build::plan_cache::Stamp,
@@ -6332,6 +6337,7 @@ impl Workspace {
             lstats: Vec<crate::build::plan_cache::Stamp>,
             missing: Vec<PathBuf>,
             messages: Vec<(String, String)>,
+            ileans: Vec<(PathBuf, crate::artifact::Hash, crate::artifact::Hash)>,
         }
         let verify_fast_key_env = std::env::var_os("LEAP_VERIFY_DEP_MEMO_KEY");
         let verify_fast_key = cfg!(any(debug_assertions, test)) || verify_fast_key_env.is_some();
@@ -6352,6 +6358,7 @@ impl Workspace {
                 lstats: memo.lstats.clone(),
                 missing: memo.missing.clone(),
                 messages: memo.messages.clone(),
+                ileans: memo.ileans.clone(),
             };
             if let Ok(body) = bincode::serialize(&bin) {
                 let mut out = Vec::with_capacity(DEP_MEMO_BIN_MAGIC.len() + body.len());
@@ -6417,6 +6424,7 @@ impl Workspace {
             }
             if validate_memo_stamps(&b.set, b.taken, &b.files, &b.lstats, &b.missing) {
                 let b = prefetched_bin.take().expect("checked above");
+                materialize_missing_ileans(&self.dir, &b.set, &b.ileans);
                 return DependencySetMatch::Complete(PackedDeps { dir: b.set, messages: b.messages });
             }
             // Same memo file already failed stamp validation; skip re-validating it below.
@@ -6436,6 +6444,7 @@ impl Workspace {
                         lstats: b.lstats,
                         missing: b.missing,
                         messages: b.messages,
+                        ileans: b.ileans,
                     },
                     true,
                     bfk,
@@ -6450,6 +6459,9 @@ impl Workspace {
             let ok = validate_memo_stamps(&m.set, m.taken, &m.files, &m.lstats, &m.missing);
             if ok && (!from_bin || (fast_key.is_some() && bin_fast_key != fast_key)) {
                 write_memo_bin(path, &m, fast_key);
+            }
+            if ok {
+                materialize_missing_ileans(&self.dir, &m.set, &m.ileans);
             }
             ok.then_some(PackedDeps { dir: m.set, messages: m.messages })
         };
@@ -6474,6 +6486,7 @@ impl Workspace {
             self.prior_dep_stand_ins()
         };
         let hits = cached_prefix(&cache, crate::build::deps::SetView::Full(&base), &dependencies, &settings, native_keys, &self.dir, None, leap_only, check_stock_oleans, false, &preferred_stand_ins);
+        let ileans = materialize_cached_ileans(&cache, plan, &self.dir, hits.iter().map(|(m, _, e, _)| (m.as_str(), e.artifact)));
         if hits.len() < dependencies.len() {
             if !allow_partial || hits.len() < PARTIAL_DEP_MIN_MODULES {
                 return DependencySetMatch::None;
@@ -6546,6 +6559,7 @@ impl Workspace {
                 lstats,
                 missing,
                 messages: messages.clone(),
+                ileans,
             };
             let bytes = serde_json::to_vec(&m).expect("the memo as JSON");
             // Preserve default `.lake/leap/dependency-set.json` byte-for-byte under CLI `-D` overrides;
@@ -7183,6 +7197,8 @@ impl Workspace {
         let base = load_set(&self.base);
         let toolchain: std::collections::HashSet<&str> = base.modules.iter().map(|m| m.header.module.as_str()).collect();
         let store = cache.join("artifacts");
+        let user_cache = crate::build::user_cache::UserCache::open();
+        let canon_ws = self.dir.canonicalize().unwrap_or_else(|_| self.dir.clone());
         // Each module's import closure outside the toolchain, as the set's positions of its modules.
         let index: std::collections::HashMap<&str, usize> = dependencies.iter().enumerate().map(|(k, m)| (m.name.as_str(), k)).collect();
         let mut closures: Vec<Vec<u64>> = Vec::with_capacity(dependencies.len());
@@ -7210,6 +7226,9 @@ impl Workspace {
             let imports = a.manifest().unwrap_or_else(|e| refuse(&m.name, e));
             if !manifest_is_closure(&imports, &closure, &index, &hashes) {
                 refuse(&m.name, "an artifact of another import closure than the set's".into());
+            }
+            if let Some(dst) = m.lake_ilean() {
+                crate::build::ilean::materialize_from_artifact(&a, &dst, Some(&user_cache), Some(&canon_ws));
             }
             closures.push(closure);
             hashes.push(hash);
@@ -8800,12 +8819,12 @@ fn prune_dep_memos(dir: &Path, keep: &Path) {
 }
 
 fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
-    crate::build::plan::lake_olean(&m.name, &m.file)
+    m.lake_olean()
         .is_none_or(|olean| olean.is_file() && crate::build::plan::source_traced(&m.name, &m.file, &olean))
 }
 
 /// Those of `targets` (a subset of `modules`) whose stock build Lake can take as it is as far as the sources tell,
-/// as Lake's check would find: each with its `.olean` in its package's build ([`crate::build::plan::lake_olean`])
+/// as Lake's check would find: each with its `.olean` in its package's build ([`crate::build::plan::Module::lake_olean`])
 /// beside a trace that records its source as it is now ([`crate::build::plan::source_traced`]), and so each of its
 /// imports among `modules`. Evaluates `targets`' own freshness in parallel first so an edited target whose own trace
 /// is stale never scans its cached imports, and parallelizes closure checks when fresh targets exist.
@@ -9511,6 +9530,94 @@ fn base_on_stand_ins(
         }
     }
     on_stand_ins
+}
+
+/// Materialize cached `.ilean` v6 indices from each module artifact's `Section::Ilean` into its package's
+/// Lake `leanLibDir` when missing or stale on disk. Unchanged on-disk `.ilean` files are skipped via
+/// `FileStampStore` without decompressing or rewriting. Returns `(target_path, raw_ilean_hash, artifact_hash)`
+/// tuples so dependency-set memos can restore deleted `.ilean`s without opening unaffected artifacts.
+fn materialize_cached_ileans<'a>(
+    cache: &crate::build::user_cache::UserCache,
+    plan: &crate::build::plan::Plan,
+    workspace: &Path,
+    entries: impl IntoIterator<Item = (&'a str, crate::artifact::Hash)>,
+) -> Vec<(PathBuf, crate::artifact::Hash, crate::artifact::Hash)> {
+    let targets: rustc_hash::FxHashMap<&str, PathBuf> = plan
+        .modules
+        .iter()
+        .filter_map(|m| Some((m.name.as_str(), m.lake_ilean()?)))
+        .collect();
+    let work: Vec<(PathBuf, crate::artifact::Hash)> = entries
+        .into_iter()
+        .filter_map(|(module, artifact_hash)| Some((targets.get(module)?.clone(), artifact_hash)))
+        .collect();
+    if work.is_empty() {
+        return Vec::new();
+    }
+    let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let store = cache.store();
+    let one = |(target, art_hash): &(PathBuf, crate::artifact::Hash)| {
+        let raw_hash = crate::build::ilean::materialize_from_store(
+            store,
+            art_hash,
+            None,
+            target,
+            Some(cache),
+            Some(&canon_ws),
+        )?;
+        Some((target.clone(), raw_hash, *art_hash))
+    };
+    if work.len() <= 16 {
+        work.iter().filter_map(one).collect()
+    } else {
+        crate::build::par::map(&work, one).into_iter().flatten().collect()
+    }
+}
+
+/// Restore any memoized dependency `.ilean` files that are missing on disk (e.g. after `rm -rf .lake/build`)
+/// without opening the user cache or any `.oleap` artifact when all `.ilean`s are already present.
+fn materialize_missing_ileans(
+    workspace: &Path,
+    set_dir: &Path,
+    ileans: &[(PathBuf, crate::artifact::Hash, crate::artifact::Hash)],
+) {
+    if ileans.is_empty() {
+        return;
+    }
+    let missing: Vec<&(PathBuf, crate::artifact::Hash, crate::artifact::Hash)> = if ileans.len() <= 16 {
+        ileans.iter().filter(|(p, _, _)| !p.is_file()).collect()
+    } else {
+        let flags = crate::build::par::map(ileans, |(p, _, _)| !p.is_file());
+        ileans.iter().zip(flags).filter_map(|(item, miss)| miss.then_some(item)).collect()
+    };
+    if missing.is_empty() {
+        return;
+    }
+    let cache = crate::build::user_cache::UserCache::open();
+    let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let set_store = set_dir.join("artifacts");
+    let restore_one = |&&(ref target, raw_hash, art_hash): &&(PathBuf, crate::artifact::Hash, crate::artifact::Hash)| {
+        let store = if crate::artifact::path(&set_store, &art_hash).is_file() {
+            set_store.as_path()
+        } else {
+            cache.store()
+        };
+        let _ = crate::build::ilean::materialize_from_store(
+            store,
+            &art_hash,
+            Some(&raw_hash),
+            target,
+            Some(&cache),
+            Some(&canon_ws),
+        );
+    };
+    if missing.len() <= 16 {
+        for item in &missing {
+            restore_one(item);
+        }
+    } else {
+        let _ = crate::build::par::map(&missing, restore_one);
+    }
 }
 
 /// The build in `out` of modules the user's cache has (`cached_artifacts`): each one's messages and status row, as the
@@ -13626,6 +13733,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mut plan = super::Plan {
             root: Some("foo".into()),
@@ -13720,6 +13828,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         super::write_kept_dependencies(&path, &[&dep]);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Dep.Basic\n");
@@ -13801,6 +13910,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mk_entry = |name: &str, id: u8, path_dependent: bool| (
             name.to_string(),
@@ -13927,6 +14037,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let lake_settings = r#"[{"name":"weak.maxHeartbeats","value":20000,"frontend":true}]"#;
         let dep_base = mk_mod("Dep.Base", "dep", &[], lake_settings);
@@ -14039,6 +14150,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: Some(ws.join(".lake/build/lib/lean")),
         };
         let target_mod = crate::build::plan::Module {
             name: "Pkg.Target".into(),
@@ -14062,6 +14174,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: Some(ws.join(".lake/build/lib/lean")),
         };
         let all = [&dep_mod, &target_mod];
 
@@ -14107,6 +14220,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let plan = crate::build::plan::Plan {
             root: Some("pkg".into()),
@@ -14180,6 +14294,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let strict_settings = r#"[{"name":"maxHeartbeats","value":20000,"frontend":true},{"name":"warningAsError","value":true,"frontend":true}]"#;
 
@@ -14322,6 +14437,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let plan = super::Plan {
             root: Some("app".into()),
@@ -14583,6 +14699,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: true,
+            lean_lib_dir: None,
         };
         let mut plan = super::Plan {
             root: Some("app".into()),
@@ -14693,6 +14810,7 @@ package dep
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner,
+                lean_lib_dir: None,
             }],
             env: Vec::new(),
             natives: Vec::new(),
@@ -14886,6 +15004,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let m_a = mk_mod("Ws.A", &[]);
         let m_b = mk_mod("Ws.B", &["Ws.A"]);
@@ -14984,6 +15103,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
 
         let h_a = make_art("Mathlib.A", b"a");
@@ -15398,6 +15518,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mk_entry = |artifact: crate::artifact::Hash, stand_in: Option<bool>| crate::build::user_cache::Entry {
             artifact,
@@ -15583,6 +15704,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mk_entry = |artifact: crate::artifact::Hash| crate::build::user_cache::Entry {
             artifact,
@@ -15829,6 +15951,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mut plan = super::Plan {
             root: Some("ws".into()),
@@ -15907,6 +16030,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mk_entry = |artifact: crate::artifact::Hash, stand_in: Option<bool>, messages: &str| {
             crate::build::user_cache::Entry {
@@ -16034,6 +16158,7 @@ package dep
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner: false,
+            lean_lib_dir: None,
             }],
             env: Vec::new(),
             natives: Vec::new(),
@@ -16052,7 +16177,7 @@ package dep
         let native_keys = std::collections::HashMap::new();
         let evictions = crate::build::partial::evictions(&crate::elab::lean_meta::cache_dir());
         let inputs = super::dep_memo_inputs(&plan, &ws.base, &native_keys, false, true, evictions);
-        // Write a valid `dependency-set.json` with 64 entries so `load_memo` upgrades it to `LDSB0002` `dependency-set.bin`.
+        // Write a valid `dependency-set.json` with 64 entries so `load_memo` upgrades it to `LDSB0004` `dependency-set.bin`.
         let files: Vec<_> = (0..64).map(|_| (dep_file.clone(), st)).collect();
         let lstats: Vec<_> = (0..64).map(|_| ls).collect();
         let memo_json = serde_json::json!({
@@ -16066,13 +16191,13 @@ package dep
         });
         std::fs::write(state.join("dependency-set.json"), serde_json::to_vec(&memo_json).unwrap()).unwrap();
 
-        // 1. First lookup hits JSON and writes `LDSB0002` `dependency-set.bin` with `fast_key` for `[11; 32]`.
+        // 1. First lookup hits JSON and writes `LDSB0004` `dependency-set.bin` with `fast_key` for `[11; 32]`.
         assert!(matches!(
             ws.dependency_set_match(&plan, &native_keys, false, true, false),
             super::DependencySetMatch::Complete(ref p) if p.dir == set_dir
         ));
         let bin_bytes = std::fs::read(state.join("dependency-set.bin")).expect("dependency-set.bin created");
-        assert!(bin_bytes.starts_with(b"LDSB0002"));
+        assert!(bin_bytes.starts_with(b"LDSB0004"));
 
         // 2. Second lookup takes the `fast_key` hit path and passes the `#[cfg(any(debug_assertions, test))]` cross-check.
         assert!(matches!(

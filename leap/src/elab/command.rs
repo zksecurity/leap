@@ -1536,11 +1536,14 @@ impl<C: Core> Elab<C> {
                         self.add_doc_comment(*name, doc.clone(), binders.clone())?;
                     }
                     self.apply_decl_attrs_at(*name, attrs, true)?;
-                    if let Some(j) = source_index(*name)
-                        && !(async_theorem && *name == names[0])
-                    {
-                        let selection = self.declaration_selection_ref(&sources[j].arg(1));
-                        self.add_decl_binder_info(&selection, *name, true)?;
+                    if let Some(j) = source_index(*name) {
+                        if !(async_theorem && *name == names[0]) {
+                            let selection = self.declaration_selection_ref(&sources[j].arg(1));
+                            self.add_decl_binder_info(&selection, *name, true)?;
+                        }
+                    } else if let Some((_, ref_)) = group.refs.iter().find(|(n, _)| n == name) {
+                        // `addPreDefInfo` (`Lean/Elab/PreDefinition/Basic.lean`) for lifted `let rec` / `where` defs.
+                        self.add_decl_binder_info(ref_, *name, true)?;
                     }
                 }
             }

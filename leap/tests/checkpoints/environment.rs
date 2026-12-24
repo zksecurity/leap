@@ -3600,6 +3600,177 @@ end IleanTest
     );
 }
 
+/// `leap build` emits `.ilean` v6 indices into `<leanLibDir>/<Mod>.ilean` matching stock `lake build`,
+/// across fresh builds, edits, cache-hit restores, path dependencies, and failed builds.
+#[test]
+fn leap_build_emits_ilean_matching_stock() {
+    use std::fs;
+    let fixture = Project::temporary("leap_build_ilean_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+
+    let dep_pkg_toml = concat!(
+        "name = \"DepPkg\"\n",
+        "buildDir = \"custom_build\"\n",
+        "defaultTargets = [\"DepPkg\"]\n",
+        "[[lean_lib]]\n",
+        "name = \"DepPkg\"\n",
+    );
+    let app_pkg_toml = concat!(
+        "name = \"App\"\n",
+        "defaultTargets = [\"App\"]\n\n",
+        "[[require]]\n",
+        "name = \"DepPkg\"\n",
+        "path = \"../deppkg\"\n\n",
+        "[[lean_lib]]\n",
+        "name = \"App\"\n",
+    );
+    let lib_src = concat!(
+        "namespace DepPkg\n",
+        "def pkgHelper (n : Nat) : Nat := n * 2\n",
+        "structure Box where\n",
+        "  val : Nat\n",
+        "class Weigh (α : Type) where\n",
+        "  weight : α → Nat\n",
+        "instance : Weigh Box where\n",
+        "  weight b := b.val\n",
+        "end DepPkg\n",
+    );
+    let dep_src = concat!(
+        "import DepPkg.Lib\n\n",
+        "namespace IleanTest\n",
+        "def unopenedHelperVal (n : Nat) : Nat := DepPkg.pkgHelper n + 10\n",
+        "def unopenedCaller (n : Nat) : Nat := unopenedHelperVal n + 1\n",
+        "def useFieldAndClass (b : DepPkg.Box) : Nat := b.val + DepPkg.Weigh.weight b\n",
+        "set_option pp.explicit false in\n",
+        "def useOption (n : Nat) : Nat := unopenedHelperVal n\n",
+        "set_option doc.verso true in\n",
+        "/-- Calls {name}`unopenedHelperVal` on its input. -/\n",
+        "def useDocLink (n : Nat) : Nat := unopenedHelperVal n\n",
+        "def useWhereAndTactic (n : Nat) : Nat := by\n",
+        "  exact helper n\n",
+        "where\n",
+        "  helper (k : Nat) : Nat := unopenedHelperVal k\n",
+        "def useLetRec (n : Nat) : Nat :=\n",
+        "  let rec go : Nat → Nat\n",
+        "    | 0 => 0\n",
+        "    | k + 1 => go k + 1\n",
+        "  go n\n",
+        "def useMatchAlias (n : Nat) : Nat :=\n",
+        "  match h : n with\n",
+        "  | 0 => 0\n",
+        "  | k + 1 => have _ : n = k + 1 := h; unopenedHelperVal k\n",
+        "theorem lazyProofThm (n : Nat) : unopenedHelperVal n = DepPkg.pkgHelper n + 10 := by\n",
+        "  rfl\n",
+        "def useMacroExpansion (n : Nat) : Nat :=\n",
+        "  if n == 0 then unopenedHelperVal 0 else unopenedHelperVal (n + 1)\n",
+        "-- Non-ASCII & 4-byte UTF-8 (2 UTF-16 code units) before reference: 😀\n",
+        "def αβγ (δ : Nat) : Nat := let _ := \"😀\"; unopenedHelperVal δ\n",
+        "end IleanTest\n",
+    );
+    let mod_base_src = concat!(
+        "module\n\n",
+        "public def modBaseHelper (n : Nat) : Nat := n + 3\n",
+        "def modBasePriv (n : Nat) : Nat := n + 4\n",
+    );
+    let mod_src = concat!(
+        "module\n",
+        "public import App.ModBase\n",
+        "meta import Init.Meta\n",
+        "import all App.ModBase\n\n",
+        "public def pubModFn (n : Nat) : Nat := modBaseHelper n\n",
+        "private def privModFn (n : Nat) : Nat := modBasePriv n\n",
+    );
+    let main_src = concat!(
+        "import App.Dep\n",
+        "import App.Mod\n\n",
+        "def mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n + DepPkg.pkgHelper n + pubModFn n\n",
+    );
+
+    let write_pair = |base: &std::path::Path| {
+        let deppkg = base.join("deppkg");
+        let app = base.join("app");
+        fs::create_dir_all(deppkg.join("DepPkg")).unwrap();
+        fs::create_dir_all(app.join("App")).unwrap();
+        for dir in [&deppkg, &app] {
+            fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        }
+        fs::write(deppkg.join("lakefile.toml"), dep_pkg_toml).unwrap();
+        fs::write(deppkg.join("DepPkg.lean"), "import DepPkg.Lib\n").unwrap();
+        fs::write(deppkg.join("DepPkg/Lib.lean"), lib_src).unwrap();
+        fs::write(app.join("lakefile.toml"), app_pkg_toml).unwrap();
+        fs::write(app.join("App.lean"), "import App.Main\n").unwrap();
+        fs::write(app.join("App/Dep.lean"), dep_src).unwrap();
+        fs::write(app.join("App/ModBase.lean"), mod_base_src).unwrap();
+        fs::write(app.join("App/Mod.lean"), mod_src).unwrap();
+        fs::write(app.join("App/Main.lean"), main_src).unwrap();
+    };
+    write_pair(&root.join("stock"));
+    write_pair(&root.join("leap"));
+
+    // Build stock workspace with stock `lake build` (creates stock `.olean` + `.ilean`).
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(root.join("stock/app"))
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut stock_build);
+    assert!(
+        out.status.success(),
+        "stock lake build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Build leap workspace with `leap build --offline --no-olean` alone using default lanes (never runs `lake build`).
+    let mut leap_build = Command::new(&leap);
+    leap_build
+        .current_dir(root.join("leap/app"))
+        .args(["build", "--offline", "--no-olean"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_LANES")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut leap_build);
+    assert!(
+        out.status.success(),
+        "leap build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/leap_build_ilean_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(root)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_LANES")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "leap_build_ilean_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Linter `Try this:` / hint code actions (unused variable rename), tactic `Try this:` (`simp?`),
 /// `#guard_msgs` update actions, and `snap.msgLog` code-action providers match stock Lean 4.37.
 #[test]

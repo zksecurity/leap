@@ -417,6 +417,7 @@ fn build_session_layout(
         dep_end: deps,
         unbuildable: FxHashMap::default(),
         oleans: vec![None; sourceless.len()],
+        ileans: vec![None; sourceless.len()],
         sourceless,
     })
 }
@@ -928,6 +929,7 @@ fn base_layout(base: &DependencySet) -> Layout {
         unbuildable: FxHashMap::default(),
         sourceless: vec![false; deps],
         oleans: vec![None; deps],
+        ileans: vec![None; deps],
         names,
     }
 }

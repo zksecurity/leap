@@ -815,7 +815,7 @@ impl UserCache {
         file_digest(path)
     }
 
-    fn verify_blake3_hash(&self, path: &Path, expected: &Hash, canon_ws: Option<&Path>) -> bool {
+    pub(crate) fn verify_blake3_hash(&self, path: &Path, expected: &Hash, canon_ws: Option<&Path>) -> bool {
         self.digest_for_file(path, canon_ws).is_some_and(|actual| actual == *expected)
     }
 
@@ -1826,6 +1826,30 @@ impl<'a> Site<'a> {
             && opposite(self.workspace, other.workspace)
             && opposite(root, other_root)
     }
+}
+
+static ILEAN_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Atomically write an `.ilean` file (`target`) as a normal writable file via a hidden sibling temp file
+/// (so `**/*.ilean` watchers never observe partial JSON and `lake build` can freely overwrite it later).
+/// Returns `false` if the target directory is not writable (e.g. an immutable external package tree).
+pub(crate) fn write_ilean_atomic(target: &Path, bytes: &[u8]) -> bool {
+    let Some(parent) = target.parent() else { return false };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("module");
+    let seq = ILEAN_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.tmp.{}.{seq}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::fs::rename(&tmp, target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 /// Whether two index entries of a module have the same artifact, messages and reads (in any order).

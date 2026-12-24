@@ -763,7 +763,7 @@ fn install_prefetched_artifact_timed(
             (Section::Module, artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}"))),
             (Section::Kernel, &new_kernel_bytes),
         ];
-        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir] {
+        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean] {
             if let Ok(bytes) = artifact.section(sec_kind) {
                 sections.push((sec_kind, bytes));
             }
@@ -3172,7 +3172,7 @@ impl<'a> Zygote<'a> {
         let mut sections: Vec<(Section, &[u8])> = [Section::Constants, Section::Records, Section::Module]
             .map(|kind| (kind, old.section(kind).unwrap_or_else(|e| panic!("{m}: {e}")))).to_vec();
         sections.push((Section::Kernel, kernel));
-        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
+        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
         let hash = crate::artifact::store_refs(&artifacts.dir, &artifacts.header(k, old.header.origin), &artifacts.manifest_refs(k), &sections)
             .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", artifacts.dir.display()), e));
         Artifact::open(&artifacts.dir, &hash).unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"))
@@ -7150,7 +7150,7 @@ mod tests {
             names: ["Public", "Private", "Client", "Other"].map(String::from).to_vec(),
             imports: vec![vec![], vec![], vec![(1, "a"), (0, "")], vec![]],
             stock: vec![0; 4], files: vec![PathBuf::new(); 4], module: vec![true; 4],
-            unbuildable: Default::default(), sourceless: vec![false; 4], oleans: vec![None; 4],
+            unbuildable: Default::default(), sourceless: vec![false; 4], oleans: vec![None; 4], ileans: vec![None; 4],
         };
         let set = super::super::deps::DependencySet { dir: PathBuf::new(), modules: vec![], layers: None, lossy_modules: vec![], reader_lease: None };
         let mut modules = crate::modules::Modules::empty();
@@ -7190,7 +7190,7 @@ mod tests {
             module: vec![false; 5],
             unbuildable: Default::default(),
             sourceless: vec![false; 5],
-            oleans: vec![None; 5],
+            oleans: vec![None; 5], ileans: vec![None; 5],
         };
         let selected = vec![true; 5];
         let held = vec![true, false, false, false, false];
@@ -7477,7 +7477,7 @@ mod tests {
         let stripe = Stripe::lane(dir.clone(), 0, 1);
         let n = 3;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(); n], stock: vec![usize::MAX; n],
-            files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+            files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], ileans: vec![None; n] };
         let mut lane = Lane::new(&stripe, &layout, &[true; 3], &[false; 3]);
         lane.publish(&stripe, 1, &serde_json::json!({"module": "M1"}));
         assert!(lane.is_published(1));
@@ -7502,7 +7502,7 @@ mod tests {
         let n = 4;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![vec![], vec![(0, "")], vec![(1, "")], vec![(2, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
-            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], ileans: vec![None; n], dep_end: 0 };
         let row = |m: &str| serde_json::json!({"module": m});
         let writer = Stripe::lane(dir.clone(), 0, 1);
         let reader = Stripe::lane(dir.clone(), 0, 1);
@@ -7596,7 +7596,7 @@ mod tests {
         let n = 2;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(), vec![(0, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
-            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], ileans: vec![None; n], dep_end: 0 };
         let builder = Stripe::lane(dir.clone(), 0, 2);
         assert!(builder.claim(0));
         builder.publish(0, &serde_json::json!({"module": "M0"}));
@@ -7640,7 +7640,7 @@ mod tests {
             dep_end: 0,
             unbuildable: Default::default(),
             sourceless: vec![false; n],
-            oleans: vec![None; n],
+            oleans: vec![None; n], ileans: vec![None; n],
         };
         let empty_set = super::super::deps::DependencySet { dir: dir.clone(), modules: Vec::new(), layers: None, lossy_modules: Vec::new(), reader_lease: None };
         let artifacts = super::super::artifacts::Artifacts::new(store_dir.clone(), &empty_set, &layout, Vec::new(), Default::default());
@@ -7823,7 +7823,7 @@ mod tests {
             dep_end: 1,
             unbuildable: Default::default(),
             sourceless: vec![false; n],
-            oleans: vec![None; n],
+            oleans: vec![None; n], ileans: vec![None; n],
         };
         let selected = vec![true; n];
 
@@ -7868,7 +7868,7 @@ mod tests {
             let n = module.len();
             Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
                 files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(),
-                sourceless: vec![false; n], oleans: vec![None; n] }
+                sourceless: vec![false; n], oleans: vec![None; n], ileans: vec![None; n] }
         };
         let check = |module: &[bool], imports: &[&[(usize, &'static str)]], unpublished: &[usize], expected: &[usize]| {
             let layout = layout(module, imports);
@@ -7933,7 +7933,7 @@ mod tests {
         let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
             let n = names.len();
             let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
-                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], ileans: vec![None; n] };
             resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
         };
         for private in [false, true] {
@@ -8013,7 +8013,7 @@ mod tests {
             dep_end: 0,
             unbuildable: Default::default(),
             sourceless: vec![false; n],
-            oleans: vec![None; n],
+            oleans: vec![None; n], ileans: vec![None; n],
         };
         let empty_set = super::super::deps::DependencySet {
             dir: dir.clone(),
@@ -8273,7 +8273,7 @@ mod tests {
             module: vec![false; n],
             unbuildable: Default::default(),
             sourceless: vec![false; n],
-            oleans: vec![None; n],
+            oleans: vec![None; n], ileans: vec![None; n],
         };
         let selected = layout.closure(&["SiblingTarget".into()]);
         let mk_entry = |h: crate::artifact::Hash| super::super::user_cache::Entry {
@@ -8387,7 +8387,7 @@ mod tests {
             dep_end: 0,
             unbuildable: Default::default(),
             sourceless: vec![false; n],
-            oleans: vec![None; n],
+            oleans: vec![None; n], ileans: vec![None; n],
         };
         let stripe = Stripe::lane(dir.clone(), 0, 1);
         let mut lane = Lane::new(&stripe, &layout, &[true; 2], &[false; 2]);
@@ -9043,7 +9043,7 @@ mod stand_in_validation_tests {
             module: vec![true; 3],
             unbuildable: Default::default(),
             sourceless: vec![false; 3],
-            oleans: vec![None; 3],
+            oleans: vec![None; 3], ileans: vec![None; 3],
         };
         let base = [7u8; 32];
         let settings = std::collections::HashMap::new();
@@ -9169,7 +9169,7 @@ mod stand_in_validation_tests {
             module: vec![false; 2],
             unbuildable: Default::default(),
             sourceless: vec![false; 2],
-            oleans: vec![None; 2],
+            oleans: vec![None; 2], ileans: vec![None; 2],
         };
         let base = [7u8; 32];
         let settings = std::collections::HashMap::new();
@@ -9269,7 +9269,7 @@ mod stand_in_validation_tests {
             module: vec![true; 8],
             unbuildable: Default::default(),
             sourceless: vec![false; 8],
-            oleans: vec![None; 8],
+            oleans: vec![None; 8], ileans: vec![None; 8],
         };
         let set = super::super::deps::DependencySet {
             dir: PathBuf::new(),
@@ -9593,7 +9593,7 @@ mod stand_in_validation_tests {
             dep_end: 0,
             unbuildable: Default::default(),
             sourceless: vec![false; 4],
-            oleans: vec![None; 4],
+            oleans: vec![None; 4], ileans: vec![None; 4],
         };
         let empty_set = super::super::deps::DependencySet { dir: dir.clone(), modules: Vec::new(), layers: None, lossy_modules: Vec::new(), reader_lease: None };
         let mut artifacts = super::super::artifacts::Artifacts::new(dir.clone(), &empty_set, &layout, Vec::new(), Default::default());
