@@ -464,6 +464,7 @@ impl<C: Core> Elab<C> {
         let tasks = self.task_logs.len();
         self.commands_running += 1;
         let nested = self.commands_running > 1;
+        if !nested && self.beside.is_some() && !self.compiles_beside(stx) { self.settle_compilation("command")?; }
         let (schedule, compiler) = match schedule {
             Schedule::Compiler(c) => (Schedule::Ordered, Some(c)),
             schedule => (schedule, None),
@@ -614,9 +615,12 @@ impl<C: Core> Elab<C> {
                 finish(self, job)?;
             }
             submitted?;
-        } else {
+        } else if self.after_compile.iter().any(|w| !matches!(w, AfterCompilation::DeclarationRange(..)))
+            || !self.leave_compilation(self.compile_queue.len())?
+        {
             self.compile_queued(self.compile_queue.len())?;
         }
+        self.advance_compilation()?;
         self.publish_pending_entries();
         // Each in the context it was applied in, a declaration's continuing its name generator.
         let mut last: Option<(Name, Vec<usize>, usize)> = None;
@@ -1122,6 +1126,20 @@ impl<C: Core> Elab<C> {
             || kind == k.module_doc
     }
 
+    /// Whether `stx` elaborates without running or inspecting the compiled code of the definitions before it, except where
+    /// it compiles itself.
+    fn compiles_beside(&self, stx: &crate::parse::stx::Stx) -> bool {
+        let Some(kind) = stx.node_kind() else { return false };
+        if kind == self.k.in_cmd {
+            return stx.args().len() >= 3 && self.compiles_beside(&stx.args()[0]) && self.compiles_beside(&stx.args()[2]);
+        }
+        if kind == self.k.attribute { return false; }
+        if self.is_overlap_safe_command(stx) { return true; }
+        let name = self.m.st_ref().names.display(kind).to_string();
+        name.strip_prefix("Lean.Parser.Command.").is_some_and(|n| matches!(n,
+            "syntax" | "syntaxAbbrev" | "syntaxCat" | "macro" | "macro_rules" | "elab" | "elab_rules" | "notation" | "mixfix"))
+    }
+
     /// Restore registrations shadowed by local simp attributes in the scopes being left.
     pub(crate) fn leave_local_simp_scope(&mut self, depth: usize) {
         self.m.leave_local_simp_scope(depth);
@@ -1519,7 +1537,9 @@ impl<C: Core> Elab<C> {
                 let verso_doc = group.docs.iter().any(|(_, doc, _)| doc.arg(1).kind() == verso);
                 if i + 1 < cliques || verso_doc {
                     let saved_aux = (self.aux_name_base, self.aux_name_idx, self.aux_name_parents.clone(), self.command_aux_name_idx);
-                    let r = self.compile_queued(group.compile_end - compiled);
+                    let n = group.compile_end - compiled;
+                    let r = if verso_doc { Ok(false) } else { self.leave_compilation(n) }
+                        .and_then(|left| if left { Ok(()) } else { self.compile_queued(n) });
                     (self.aux_name_base, self.aux_name_idx, self.aux_name_parents, self.command_aux_name_idx) = saved_aux;
                     r?;
                     compiled = group.compile_end;

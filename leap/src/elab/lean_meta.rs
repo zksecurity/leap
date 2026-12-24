@@ -8084,7 +8084,9 @@ impl<C: Core> Elab<C> {
         }
         // A non-speculative group has passed addDecl. Its metadata is in force
         // inside compileDecls, even when compilation precedes the end of the command.
+        self.settle_compilation(if matches!(at, CompileAt::Recovery) { "recovery" } else { "compilation" })?;
         if !matches!(at, CompileAt::Recovery) { self.publish_command_entries(); }
+        let clock = std::time::Instant::now();
         let start = crate::instr::raw();
         let before = run_instructions::<C>();
         // Under `Elab.async`, `compileDecls` compiles in a snapshot task: its messages come after the command's own, and
@@ -8101,7 +8103,17 @@ impl<C: Core> Elab<C> {
         compile.total += elapsed;
         for i in 0..2 { compile.runs[i] += crate::instr::delta(after[i], before[i]); }
         COMPILE_INSTRUCTIONS.set(compile);
+        self.note_compiled(clock.elapsed());
         r
+    }
+
+    pub(super) fn compile_here(&mut self, groups: &[super::CompileGroup], inlines: &[(Name, u8, bool)], impls: &[(Name, Name)]) -> R<()> {
+        self.compile_batch(groups, inlines, impls, CompileAt::Use)
+    }
+
+    pub(super) fn submit_compilation(&mut self, groups: &[super::CompileGroup], inlines: &[(Name, u8, bool)], impls: &[(Name, Name)],
+        reader: &Lane, pending: &mut Option<compilation::Pending>) -> R<()> {
+        self.compile_batch(groups, inlines, impls, CompileAt::CommandEnd { reader, pending })
     }
 
     fn lean_meta_compile_go(&mut self, groups: &[super::CompileGroup], inlines: &[(Name, u8, bool)], impls: &[(Name, Name)], at: CompileAt<'_>) -> R<()> {

@@ -89,6 +89,7 @@ pub mod split_match;
 pub mod structinst;
 pub mod sym;
 pub mod syntax_cmds;
+pub(crate) mod beside;
 pub mod tactic;
 pub mod tactic_basic;
 pub mod unsafe_partial;
@@ -568,6 +569,8 @@ pub struct Elab<C: Core> {
     commands_running: usize,
     /// Available only while the driver elaborates a top-level theorem.
     pub(crate) proof_readers: Option<std::rc::Rc<lean_meta::Lane>>,
+    /// The definitions compiled beside the module's elaboration.
+    pub(crate) beside: Option<Box<beside::Beside<C>>>,
     pub(crate) scheduled_proof: Option<lean_meta::proof_worker::Pending>,
     /// Monotonic counter numbering top-level asynchronous theorem proof bodies in source order so each proof gets a
     /// schedule-independent Lean run-ID slice.
@@ -1076,6 +1079,7 @@ impl<C: Core> Elab<C> {
             live_add_decl: None,
             commands_running: 0,
             proof_readers: None,
+            beside: None,
             scheduled_proof: None,
             proof_run_epochs: 0,
             proof_nodes: None,

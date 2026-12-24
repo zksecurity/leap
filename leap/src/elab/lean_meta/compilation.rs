@@ -253,6 +253,8 @@ fn compile(
 }
 
 impl Pending {
+    pub(crate) fn ready(&mut self) -> bool { self.result.ready() }
+
     pub(crate) fn finish(self, e: &mut Elab<Native>) -> crate::meta::R<()> {
         use crate::meta::Ex;
         let release = self.result.release();

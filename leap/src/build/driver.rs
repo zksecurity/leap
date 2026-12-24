@@ -4130,6 +4130,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         proofs: Proofs::new(), pending_lints: Default::default(), lints: LintResults::default(),
     };
     pipeline.lints.trace = reader_available;
+    if let Ok(after) = std::env::var("LEAP_TEST_COMPILE_BESIDE") {
+        let after = std::time::Duration::from_millis(after.parse().expect("LEAP_TEST_COMPILE_BESIDE is a time in milliseconds"));
+        e.beside = Some(Box::new(crate::elab::beside::Beside::new(open_compile_reader, |e, job| job.finish(e), after,
+            std::env::var_os("LEAP_TEST_COMPILE_TRACE").is_some())));
+    }
     let mut last_prepared = None;
     let mut line_pos: usize = 0;
     let mut line_num: usize = 1;
@@ -4188,7 +4193,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
-            let elaborated = e.elab_eoi(&eoi).and_then(|()| e.lean_meta_frontend_linters(&eoi));
+            let elaborated = e.settle_compilation("the end of the file").and_then(|()| {
+                e.beside = None;
+                e.elab_eoi(&eoi)
+            }).and_then(|()| e.lean_meta_frontend_linters(&eoi));
             let errors = if elaborated.is_ok() { e.command_logged_errors() } else { Vec::new() };
             stages.elaborated(i0, meta0, workers0);
             if let Err(x) = elaborated {
@@ -5037,6 +5045,16 @@ impl Drop for Proofs {
 enum LintTarget {
     Owner,
     Reader(lint_worker::Input),
+}
+
+/// A reader for compiling, in a slot of its own when modules build side by side.
+fn open_compile_reader(e: &mut crate::elab::Elab<crate::meta::Meta>) -> Option<(std::rc::Rc<crate::elab::lean_meta::Lane>, Box<dyn std::any::Any>)> {
+    let width = recovery::module_width();
+    if width < 2 { return None; }
+    let slots = if recovery::in_lane() { recovery::proof_slots(width, 1) } else { Vec::new() };
+    if recovery::in_lane() && slots.is_empty() { return None; }
+    let lane = crate::elab::lean_meta::Lane::pool(e, 1, false).ok()?;
+    Some((std::rc::Rc::new(lane), Box::new(slots)))
 }
 
 struct DriverPendingLint {
