@@ -1,4 +1,4 @@
-import Lean
+import Lean.Elab.Deriving.Basic
 
 class FailDerive (α : Type) where
   tag : Nat

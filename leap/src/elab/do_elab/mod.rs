@@ -907,7 +907,9 @@ impl<C: Core> Elab<C> {
         let mut cur_ctx = ctx.clone();
         let mut batch_ids = Vec::new();
         let outer_lctx = self.m.lctx();
-        let res = (|| -> R<Expr> {
+        let mut outer_ref: Option<Syntax> = None;
+        let mut batched_depth: usize = 0;
+        let mut res = (|| -> R<Expr> {
             let mut body = None;
             if cur_ctx.liveness == CodeLiveness::Alive {
                 while i + 1 < elems.len() {
@@ -950,6 +952,16 @@ impl<C: Core> Elab<C> {
                     })?;
                     match step {
                         BatchStep::Batched(next_ctx) => {
+                            // Keep each batched element's `withRef` and `withIncRecDepth` active across its
+                            // continuation, matching stock `elabDoElem`.
+                            if el.head_pos().is_some() {
+                                let prev = self.replace_ref(el);
+                                if outer_ref.is_none() {
+                                    outer_ref = Some(prev);
+                                }
+                            }
+                            self.m.inc_rec_depth()?;
+                            batched_depth += 1;
                             cur_ctx = next_ctx;
                             i += 1;
                         }
@@ -978,6 +990,21 @@ impl<C: Core> Elab<C> {
                 self.m.mk_let_fvars(&batch_ids, body, false)
             }
         })();
+        for _ in 0..batched_depth {
+            self.m.dec_rec_depth();
+        }
+        if let Some(prev) = outer_ref {
+            if let Err(error) = self.retain_meta_traces().and_then(|()| self.log_refused_exponents()) {
+                res = Err(error);
+            }
+            if let Err(ex) = &mut res && let Some(msg) = ex.message_mut() {
+                msg.set_ref(&self.reference);
+                if let Err(error) = self.bind_meta_message(msg) {
+                    res = Err(error);
+                }
+            }
+            self.replace_ref(prev);
+        }
         self.m.set_lctx(outer_lctx);
         res
     }
