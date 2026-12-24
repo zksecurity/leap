@@ -1092,9 +1092,10 @@ pub fn parse_raw_header_or_builtin(
     res
 }
 
-/// Byte offset of the first header token (`HeaderSyntax.startPos`), or `0` when the file has no
-/// header tokens, computed with the standalone `Parser.parseHeader` grammar.
-pub fn raw_header_start_pos(source: &str) -> usize {
+/// Parse a Lean file header with the standalone `Parser.parseHeader` grammar (`HEADER_BUILTIN_TOKENS`,
+/// `identWithPartialTrailingDot`) and pass the resulting `Lean.Parser.Module.header` syntax tree
+/// (including partial/erroneous headers, as stock `Parser.parseHeader` returns) to `f`.
+pub fn with_parsed_raw_header<R>(source: &str, f: impl FnOnce(&Names, &Stx) -> R) -> R {
     RAW_HEADER_GRAMMAR.with(|cell| {
         let RawHeaderGrammar { g, k, scope, header, antiquot_expr, names } = &mut *cell.borrow_mut();
         let src_rc: Arc<str> = source.into();
@@ -1108,8 +1109,14 @@ pub fn raw_header_start_pos(source: &str) -> usize {
             e.run(*header, &c, &mut s);
         }
         let stx = if s.size() == 0 { Stx::Missing } else { s.back() };
-        stx.head_info().and_then(Info::pos).unwrap_or(0) as usize
+        f(rt.names, &stx)
     })
+}
+
+/// Byte offset of the first header token (`HeaderSyntax.startPos`), or `0` when the file has no
+/// header tokens, computed with the standalone `Parser.parseHeader` grammar.
+pub fn raw_header_start_pos(source: &str) -> usize {
+    with_parsed_raw_header(source, |_, stx| stx.head_info().and_then(Info::pos).unwrap_or(0) as usize)
 }
 
 /// Parse a Lean file header with Lean's full `Parser.parseHeader` grammar and error reporting
