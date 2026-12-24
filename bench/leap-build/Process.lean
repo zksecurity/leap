@@ -1,6 +1,11 @@
 /- Exercise the parent side of IO.Process, including cases where there is no child. -/
 import Std.Internal.UV.Loop
 import Std.Internal.UV.Signal
+import Lean.Elab.Command
+
+-- Elaborating a command can leave a process running when the build forks again.
+run_cmd do
+  discard <| IO.Process.spawn { cmd := "/bin/sleep", args := #["2"], stdin := .null, stdout := .null, stderr := .null }
 
 private def report (args : IO.Process.SpawnArgs) : IO Unit := do
   try

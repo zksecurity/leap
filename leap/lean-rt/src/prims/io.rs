@@ -2412,14 +2412,21 @@ crate::prim! {
             let c = p.child.clone();
             crate::tasks::blocking(rt, move || c.wait())?
         };
-        ok(reaped(rt, p, exit))
+        match exit {
+            Ok(exit) => ok(reaped(rt, p, exit)),
+            Err(e) => fail(io_error(e, None)),
+        }
     }
 }
 crate::prim! {
     /// `Child.tryWait (cfg : @&) (child : @&)`.
     pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        ok(p.child.try_wait().map_or_else(|| Obj::scalar(0), |exit| some(reaped(rt, p, exit))))
+        match p.child.try_wait() {
+            None => ok(Obj::scalar(0)),
+            Some(Ok(exit)) => ok(some(reaped(rt, p, exit))),
+            Some(Err(e)) => fail(io_error(e, None)),
+        }
     }
 }
 crate::prim! {
@@ -2531,13 +2538,49 @@ mod tests {
         std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
-                    assert_eq!(other.wait().code, 42);
-                    assert_eq!(child.wait().code, 37);
+                    assert_eq!(other.wait().unwrap().code, 42);
+                    assert_eq!(child.wait().unwrap().code, 37);
                     child.kill(true).unwrap();
-                    assert_eq!(run("exit 8").wait().code, 8);
+                    assert_eq!(run("exit 8").wait().unwrap().code, 8);
                 });
             }
         });
+    }
+
+    #[test]
+    fn build_forks_preserve_parent_children_and_start_with_no_observer() {
+        use leap_sys::process::{self, Stdio};
+        // Run outside a concurrent test harness, as in the build worker.
+        let exe = std::env::current_exe().unwrap();
+        let name = "prims::io::tests::build_forks_preserve_parent_children_and_start_with_no_observer";
+        if std::env::var_os("LEAP_TEST_PROCESS_FORK").is_none() {
+            let status = std::process::Command::new(exe).env("LEAP_TEST_PROCESS_FORK", "1")
+                .args(["--exact", name, "--test-threads=1"]).status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let run = |arg: &str| process::spawn(vec![c"/bin/sh".into(), c"-c".into(), CString::new(arg).unwrap()],
+            vec![], None, false, [Stdio::Null; 3]).unwrap().child;
+        let pending = run("exec /bin/sleep 30");
+        for _ in 0..3 {
+            assert_eq!(run("exit 7").wait().unwrap().code, 7);
+            match process::fork_child_pidfd("test lane").unwrap() {
+                None => {
+                    let clean = !process::children_active() && matches!(pending.try_wait(), Some(Err(libc::ECHILD)));
+                    let ok = clean && run("exit 9").wait().unwrap().code == 9;
+                    process::exit_now(if ok { 0 } else { 1 });
+                }
+                Some((pid, _)) => assert!(process::wait_status(process::wait(pid).unwrap()).success()),
+            }
+            assert!(pending.try_wait().is_none());
+        }
+        pending.kill(true).unwrap();
+        assert_eq!(pending.wait().unwrap().code, 137);
+        // The last child has just notified its waiters. The observer may still be retiring.
+        match process::fork_process().unwrap() {
+            None => process::exit_now(if run("exit 11").wait().unwrap().code == 11 { 0 } else { 1 }),
+            Some(pid) => assert!(process::wait_status(process::wait(pid).unwrap()).success()),
+        }
     }
 
     #[test]
@@ -2547,7 +2590,7 @@ mod tests {
             vec![], None, true, [Stdio::Null, Stdio::Piped, Stdio::Null]).unwrap();
         let stdout = group.ours[1].as_ref().unwrap();
         assert_eq!(stdout.get_line().0, b"ready\n");
-        assert_eq!(group.child.wait().code, 0);
+        assert_eq!(group.child.wait().unwrap().code, 0);
         group.child.kill(true).unwrap();
         assert!(leap_sys::process::poll_read(stdout.fileno(), 5000).unwrap());
         assert_eq!(stdout.get_line(), (Vec::new(), None));

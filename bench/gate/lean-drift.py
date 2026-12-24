@@ -803,7 +803,8 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
             da, db = decl_digest(changed_a), decl_digest(changed_b)
             chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
             if snippets:
-                chash = snippet_digest(snippets)
+                runtime = [f'{rp}:{port_blobs[rp]}' for rp in rpaths if rp in extra and rp in port_blobs]
+                chash = snippet_digest(snippets + runtime)
             elif manual_only:
                 # Manual-only rows have no cited function block; hash their declared Rust files.
                 m_snips = []

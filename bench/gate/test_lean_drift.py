@@ -240,6 +240,8 @@ end Lean
             return next(row for row in r.stdout.splitlines() if "\tport\tLean/Environment.lean\t" in row)
 
         self.assertNotEqual(port_row(1), port_row(2))
+        self.write("leap/src/environment.rs", "// Port of Lean/Environment.lean\npub fn lookup() {}\n")
+        self.assertNotEqual(port_row(3), port_row(4))
 
     def test_unresolved_items_are_reported_and_require_review(self):
         self.write(

@@ -38,7 +38,8 @@ pub fn open_event(scope: EventScope, event: EventKind) -> Option<OwnedFd> {
     attr[40..48].copy_from_slice(&(exclude | inherit).to_ne_bytes());
     // SAFETY: `perf_event_open` reads `attr`, which outlives the call, and returns a fresh owned fd when >= 0.
     unsafe {
-        let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 8) as i32; // PERF_FLAG_FD_CLOEXEC
+        const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
+        let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC) as i32; // PERF_FLAG_FD_CLOEXEC
         (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
     }
 }
@@ -86,10 +87,10 @@ pub fn rusage_nanos(children: bool) -> [u64; 2] {
 }
 
 /// A user-mode instruction counter of this thread and the processes it spawns after opening it, with this
-/// thread's own count at the start, to tell the children's apart.
+/// thread's own counter to tell the children's instructions apart.
 pub struct Counter {
     file: Option<File>,
-    own_start: u64,
+    own: Option<File>,
 }
 
 fn perf_open(inherit: bool) -> Option<File> {
@@ -104,7 +105,8 @@ fn perf_open(inherit: bool) -> Option<File> {
     attr[40..48].copy_from_slice(&flags.to_ne_bytes());
     // SAFETY: a `perf_event_attr` of its declared size, for this thread on any CPU, with no group; returns a fresh owned fd when >= 0.
     unsafe {
-        let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 0) as i32;
+        const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
+        let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC) as i32;
         (fd >= 0).then(|| File::from_raw_fd(fd))
     }
 }
@@ -113,20 +115,15 @@ fn perf_read(file: Option<&File>) -> u64 {
     let mut buf = [0u8; 8];
     if f.read(&mut buf).ok() == Some(8) { u64::from_ne_bytes(buf) } else { 0 }
 }
-thread_local! {
-    static OWN: Option<File> = perf_open(false);
-}
-fn own_count() -> u64 {
-    OWN.with(|f| perf_read(f.as_ref()))
-}
 impl Counter {
     pub fn start() -> Counter {
-        Counter { file: perf_open(true), own_start: own_count() }
+        // Both counters belong to the spawning thread, even when read by the observer.
+        Counter { file: perf_open(true), own: perf_open(false) }
     }
     /// The children's instructions so far.
     pub fn children(&self) -> u64 {
         let all = perf_read(self.file.as_ref());
-        let own = own_count() - self.own_start;
+        let own = perf_read(self.own.as_ref());
         all.saturating_sub(own)
     }
     pub fn close(self) -> u64 {
