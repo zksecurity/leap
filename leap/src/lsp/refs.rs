@@ -219,14 +219,67 @@ struct DocumentRefInfo {
     parent_info: Option<ParentDecl>,
 }
 
-/// Unopened-module references loaded from an `.ilean` v6 file on disk.
+/// Deduplicated string pool (`u32` IDs; `0` = none, `id >= 1` indexes `strings[id - 1]`).
+#[derive(Default)]
+struct StrPool {
+    strings: Vec<std::sync::Arc<str>>,
+    index: FxHashMap<std::sync::Arc<str>, u32>,
+}
+
+impl StrPool {
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.index.get(s) {
+            return id;
+        }
+        let id = (self.strings.len() + 1) as u32;
+        let arc: std::sync::Arc<str> = std::sync::Arc::from(s);
+        self.strings.push(arc.clone());
+        self.index.insert(arc, id);
+        id
+    }
+
+    fn get_id(&self, s: &str) -> Option<u32> {
+        self.index.get(s).copied()
+    }
+
+    fn get(&self, id: u32) -> Option<&str> {
+        id.checked_sub(1).and_then(|i| self.strings.get(i as usize)).map(AsRef::as_ref)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CompactRefLoc {
+    range: Range,
+    /// `0` = no parent declaration, else 1-based ID in `ReferenceIndex::pool`.
+    parent_decl: u32,
+}
+
+#[derive(Clone, Debug)]
+struct CompactRefEntry {
+    module: u32,
+    name: u32,
+    definition: Option<CompactRefLoc>,
+    usages: Box<[CompactRefLoc]>,
+}
+
+struct CompactIleanModule {
+    path: PathBuf,
+    direct_imports: Box<[RawImportInfo]>,
+    /// Sorted by `(module, name)` for O(log n) lookup without per-entry tree-node overhead.
+    refs: Box<[CompactRefEntry]>,
+    /// Sorted by `name` ID for O(log n) lookup.
+    decls: Box<[(u32, DeclInfo)]>,
+}
+
+/// Unopened-module references parsed from an `.ilean` v6 file on disk before interning into
+/// [`ReferenceIndex`].
 #[derive(Clone, Debug)]
 pub struct IleanModule {
     pub module: String,
     pub path: PathBuf,
     direct_imports: Vec<RawImportInfo>,
-    refs: BTreeMap<RefIdent, RefInfo>,
-    decls: BTreeMap<String, DeclInfo>,
+    refs: Vec<(String, String, RefInfo)>,
+    decls: Vec<(String, DeclInfo)>,
 }
 
 /// Watchdog-side reference & module-hierarchy index.
@@ -236,8 +289,10 @@ pub struct ReferenceIndex {
     uri_to_module: FxHashMap<String, String>,
     /// Open file workers' live references, keyed by module name.
     workers: BTreeMap<String, WorkerModuleRefs>,
+    /// Interned strings shared across all loaded `.ilean` modules.
+    pool: StrPool,
     /// Unopened modules' references loaded from `.ilean` files, keyed by module name.
-    ileans: BTreeMap<String, IleanModule>,
+    ileans: BTreeMap<String, CompactIleanModule>,
     /// Whether the initial background `.ilean` scan has completed.
     ileans_loaded: bool,
     /// Workspace modules learned from Lake `Plan`s, keyed by module name.
@@ -316,7 +371,41 @@ impl ReferenceIndex {
 
     pub fn add_ileans(&mut self, modules: Vec<IleanModule>) {
         for m in modules {
-            self.ileans.insert(m.module.clone(), m);
+            let mut refs: Vec<CompactRefEntry> = Vec::with_capacity(m.refs.len());
+            for (ref_mod, ref_name, info) in m.refs {
+                let module = self.pool.intern(&ref_mod);
+                let name = self.pool.intern(&ref_name);
+                let definition = info.definition.map(|loc| CompactRefLoc {
+                    range: loc.range,
+                    parent_decl: loc.parent_decl.as_deref().map_or(0, |p| self.pool.intern(p)),
+                });
+                let usages: Box<[CompactRefLoc]> = info
+                    .usages
+                    .into_iter()
+                    .map(|loc| CompactRefLoc {
+                        range: loc.range,
+                        parent_decl: loc.parent_decl.as_deref().map_or(0, |p| self.pool.intern(p)),
+                    })
+                    .collect();
+                refs.push(CompactRefEntry { module, name, definition, usages });
+            }
+            refs.sort_unstable_by_key(|e| (e.module, e.name));
+            refs.dedup_by_key(|e| (e.module, e.name));
+            let mut decls: Vec<(u32, DeclInfo)> = m
+                .decls
+                .into_iter()
+                .map(|(k, v)| (self.pool.intern(&k), v))
+                .collect();
+            decls.sort_unstable_by_key(|&(id, _)| id);
+            self.ileans.insert(
+                m.module,
+                CompactIleanModule {
+                    path: m.path,
+                    direct_imports: m.direct_imports.into_boxed_slice(),
+                    refs: refs.into_boxed_slice(),
+                    decls: decls.into_boxed_slice(),
+                },
+            );
         }
     }
 
@@ -447,7 +536,7 @@ impl ReferenceIndex {
             return w.direct_imports.clone();
         }
         if let Some(il) = self.ileans.get(mod_name) {
-            return il.direct_imports.clone();
+            return il.direct_imports.to_vec();
         }
         if let Some(wm) = self.workspace_modules.get(mod_name) {
             return wm.direct_imports.clone();
@@ -494,41 +583,6 @@ impl ReferenceIndex {
         self.workers.get(mod_name).is_some_and(|w| !w.is_setup_failure)
     }
 
-    fn all_refs_for<'a>(&'a self, ident: &RefIdent) -> Vec<(&'a str, String, &'a BTreeMap<String, DeclInfo>, &'a RefInfo)> {
-        let mut out = Vec::new();
-        match ident {
-            RefIdent::Const { .. } => {
-                for (mod_name, w) in &self.workers {
-                    if w.is_setup_failure {
-                        continue;
-                    }
-                    if let Some(info) = w.refs.get(ident) {
-                        out.push((mod_name.as_str(), w.uri.clone(), &w.decls, info));
-                    }
-                }
-                for (mod_name, il) in &self.ileans {
-                    if self.has_live_worker(mod_name) {
-                        continue;
-                    }
-                    if let Some(info) = il.refs.get(ident)
-                        && let Some(uri) = self.document_uri_from_module(mod_name)
-                    {
-                        out.push((mod_name.as_str(), uri, &il.decls, info));
-                    }
-                }
-            }
-            RefIdent::FVar { module, .. } => {
-                if let Some((mod_name, w)) = self.workers.get_key_value(module)
-                    && !w.is_setup_failure
-                    && let Some(info) = w.refs.get(ident)
-                {
-                    out.push((mod_name.as_str(), w.uri.clone(), &w.decls, info));
-                }
-            }
-        }
-        out
-    }
-
     fn parent_decl_of(decls: &BTreeMap<String, DeclInfo>, parent_name: Option<&str>) -> Option<ParentDecl> {
         let name = parent_name?;
         let d = decls.get(name)?;
@@ -539,43 +593,171 @@ impl ReferenceIndex {
         })
     }
 
+    fn compact_parent_decl_of(&self, decls: &[(u32, DeclInfo)], parent_id: u32) -> Option<ParentDecl> {
+        if parent_id == 0 {
+            return None;
+        }
+        let idx = decls.binary_search_by_key(&parent_id, |&(id, _)| id).ok()?;
+        let d = decls[idx].1;
+        let name = self.pool.get(parent_id)?;
+        Some(ParentDecl {
+            name: name.to_owned(),
+            range: d.range,
+            selection_range: d.selection_range,
+        })
+    }
+
     fn referring_to(&self, ident: &RefIdent, include_definition: bool) -> Vec<DocumentRefInfo> {
         let mut out = Vec::new();
-        for (module, uri, decls, info) in self.all_refs_for(ident) {
-            if include_definition
-                && let Some(loc) = &info.definition
-            {
-                out.push(DocumentRefInfo {
-                    uri: uri.clone(),
-                    range: loc.range,
-                    module: module.to_owned(),
-                    parent_info: Self::parent_decl_of(decls, loc.parent_decl.as_deref()),
-                });
+        match ident {
+            RefIdent::Const { module: target_mod, name: target_name } => {
+                for (mod_name, w) in &self.workers {
+                    if w.is_setup_failure {
+                        continue;
+                    }
+                    if let Some(info) = w.refs.get(ident) {
+                        if include_definition
+                            && let Some(loc) = &info.definition
+                        {
+                            out.push(DocumentRefInfo {
+                                uri: w.uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                            });
+                        }
+                        for loc in &info.usages {
+                            out.push(DocumentRefInfo {
+                                uri: w.uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                            });
+                        }
+                    }
+                }
+                if let (Some(mod_id), Some(name_id)) =
+                    (self.pool.get_id(target_mod), self.pool.get_id(target_name))
+                {
+                    let key = (mod_id, name_id);
+                    for (mod_name, il) in &self.ileans {
+                        if self.has_live_worker(mod_name) {
+                            continue;
+                        }
+                        let Ok(idx) = il.refs.binary_search_by_key(&key, |e| (e.module, e.name)) else {
+                            continue;
+                        };
+                        let Some(uri) = self.document_uri_from_module(mod_name) else {
+                            continue;
+                        };
+                        let entry = &il.refs[idx];
+                        if include_definition
+                            && let Some(loc) = entry.definition
+                        {
+                            out.push(DocumentRefInfo {
+                                uri: uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: self.compact_parent_decl_of(&il.decls, loc.parent_decl),
+                            });
+                        }
+                        for loc in &entry.usages {
+                            out.push(DocumentRefInfo {
+                                uri: uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: self.compact_parent_decl_of(&il.decls, loc.parent_decl),
+                            });
+                        }
+                    }
+                }
             }
-            for loc in &info.usages {
-                out.push(DocumentRefInfo {
-                    uri: uri.clone(),
-                    range: loc.range,
-                    module: module.to_owned(),
-                    parent_info: Self::parent_decl_of(decls, loc.parent_decl.as_deref()),
-                });
+            RefIdent::FVar { module, .. } => {
+                if let Some((mod_name, w)) = self.workers.get_key_value(module)
+                    && !w.is_setup_failure
+                    && let Some(info) = w.refs.get(ident)
+                {
+                    if include_definition
+                        && let Some(loc) = &info.definition
+                    {
+                        out.push(DocumentRefInfo {
+                            uri: w.uri.clone(),
+                            range: loc.range,
+                            module: mod_name.clone(),
+                            parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                        });
+                    }
+                    for loc in &info.usages {
+                        out.push(DocumentRefInfo {
+                            uri: w.uri.clone(),
+                            range: loc.range,
+                            module: mod_name.clone(),
+                            parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                        });
+                    }
+                }
             }
         }
         out
     }
 
     fn definition_of(&self, ident: &RefIdent) -> Option<DocumentRefInfo> {
-        for (module, uri, decls, info) in self.all_refs_for(ident) {
-            if let Some(loc) = &info.definition {
-                return Some(DocumentRefInfo {
-                    uri,
+        match ident {
+            RefIdent::Const { module: target_mod, name: target_name } => {
+                for (mod_name, w) in &self.workers {
+                    if w.is_setup_failure {
+                        continue;
+                    }
+                    if let Some(info) = w.refs.get(ident)
+                        && let Some(loc) = &info.definition
+                    {
+                        return Some(DocumentRefInfo {
+                            uri: w.uri.clone(),
+                            range: loc.range,
+                            module: mod_name.clone(),
+                            parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                        });
+                    }
+                }
+                let mod_id = self.pool.get_id(target_mod)?;
+                let name_id = self.pool.get_id(target_name)?;
+                let key = (mod_id, name_id);
+                for (mod_name, il) in &self.ileans {
+                    if self.has_live_worker(mod_name) {
+                        continue;
+                    }
+                    let Ok(idx) = il.refs.binary_search_by_key(&key, |e| (e.module, e.name)) else {
+                        continue;
+                    };
+                    let Some(loc) = il.refs[idx].definition else {
+                        continue;
+                    };
+                    let Some(uri) = self.document_uri_from_module(mod_name) else {
+                        continue;
+                    };
+                    return Some(DocumentRefInfo {
+                        uri,
+                        range: loc.range,
+                        module: mod_name.clone(),
+                        parent_info: self.compact_parent_decl_of(&il.decls, loc.parent_decl),
+                    });
+                }
+                None
+            }
+            RefIdent::FVar { module, .. } => {
+                let (mod_name, w) = self.workers.get_key_value(module)?;
+                if w.is_setup_failure {
+                    return None;
+                }
+                let loc = w.refs.get(ident)?.definition.as_ref()?;
+                Some(DocumentRefInfo {
+                    uri: w.uri.clone(),
                     range: loc.range,
-                    module: module.to_owned(),
-                    parent_info: Self::parent_decl_of(decls, loc.parent_decl.as_deref()),
-                });
+                    module: mod_name.clone(),
+                    parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                })
             }
         }
-        None
     }
 
     fn call_hierarchy_item_of(&self, ident: &RefIdent) -> Option<CallHierarchyItem> {
@@ -729,37 +911,63 @@ impl ReferenceIndex {
         else {
             return json!([]);
         };
-        let refs_map = if let Some(w) = self.workers.get(&item_data.module)
+        let mut grouped: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
+        if let Some(w) = self.workers.get(&item_data.module)
             && !w.is_setup_failure
         {
-            &w.refs
-        } else if let Some(il) = self.ileans.get(&item_data.module) {
-            &il.refs
+            for (ident, info) in &w.refs {
+                let outgoing_ranges: Vec<Range> = info
+                    .usages
+                    .iter()
+                    .filter(|u| u.parent_decl.as_deref() == Some(item_data.name.as_str()))
+                    .map(|u| u.range)
+                    .collect();
+                if outgoing_ranges.is_empty() {
+                    continue;
+                }
+                let Some(target) = self.call_hierarchy_item_of(ident) else {
+                    continue;
+                };
+                if target.name == params.item.name {
+                    continue;
+                }
+                if let Some((_, ranges)) = grouped.iter_mut().find(|(k, _)| *k == target) {
+                    ranges.extend(outgoing_ranges);
+                } else {
+                    grouped.push((target, outgoing_ranges));
+                }
+            }
+        } else if let Some(il) = self.ileans.get(&item_data.module)
+            && let Some(parent_id) = self.pool.get_id(&item_data.name)
+        {
+            for entry in &il.refs {
+                let outgoing_ranges: Vec<Range> = entry
+                    .usages
+                    .iter()
+                    .filter(|u| u.parent_decl == parent_id)
+                    .map(|u| u.range)
+                    .collect();
+                if outgoing_ranges.is_empty() {
+                    continue;
+                }
+                let (Some(m), Some(n)) = (self.pool.get(entry.module), self.pool.get(entry.name)) else {
+                    continue;
+                };
+                let ident = RefIdent::Const { module: m.to_owned(), name: n.to_owned() };
+                let Some(target) = self.call_hierarchy_item_of(&ident) else {
+                    continue;
+                };
+                if target.name == params.item.name {
+                    continue;
+                }
+                if let Some((_, ranges)) = grouped.iter_mut().find(|(k, _)| *k == target) {
+                    ranges.extend(outgoing_ranges);
+                } else {
+                    grouped.push((target, outgoing_ranges));
+                }
+            }
         } else {
             return json!([]);
-        };
-        let mut grouped: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
-        for (ident, info) in refs_map {
-            let outgoing_ranges: Vec<Range> = info
-                .usages
-                .iter()
-                .filter(|u| u.parent_decl.as_deref() == Some(item_data.name.as_str()))
-                .map(|u| u.range)
-                .collect();
-            if outgoing_ranges.is_empty() {
-                continue;
-            }
-            let Some(target) = self.call_hierarchy_item_of(ident) else {
-                continue;
-            };
-            if target.name == params.item.name {
-                continue;
-            }
-            if let Some((_, ranges)) = grouped.iter_mut().find(|(k, _)| *k == target) {
-                ranges.extend(outgoing_ranges);
-            } else {
-                grouped.push((target, outgoing_ranges));
-            }
         }
         grouped.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
         let calls: Vec<CallHierarchyOutgoingCall> = grouped
@@ -902,8 +1110,11 @@ impl ReferenceIndex {
                 continue;
             }
             let mut cached_uri: Option<Option<String>> = None;
-            for (ident, info) in &il.refs {
-                let (RefIdent::Const { name, .. }, Some(loc)) = (ident, &info.definition) else {
+            for entry in &il.refs {
+                let Some(loc) = entry.definition else {
+                    continue;
+                };
+                let Some(name) = self.pool.get(entry.name) else {
                     continue;
                 };
                 let user = private_to_user_name(name);
@@ -1352,7 +1563,7 @@ struct RawIleanFile {
     #[serde(default, rename = "directImports")]
     direct_imports: Vec<(String, bool, bool, bool)>,
     #[serde(default, deserialize_with = "deserialize_ilean_refs")]
-    references: BTreeMap<RefIdent, RefInfo>,
+    references: Vec<(String, String, RefInfo)>,
     #[serde(default)]
     decls: BTreeMap<String, [u32; 8]>,
 }
@@ -1415,10 +1626,10 @@ struct RawIleanRefInfo {
 /// and skipping `fvar` (`kind == 1`) entries without allocating their `RefInfo`.
 fn deserialize_ilean_refs<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<BTreeMap<RefIdent, RefInfo>, D::Error> {
+) -> Result<Vec<(String, String, RefInfo)>, D::Error> {
     struct RefsVisitor;
     impl<'de> serde::de::Visitor<'de> for RefsVisitor {
-        type Value = BTreeMap<RefIdent, RefInfo>;
+        type Value = Vec<(String, String, RefInfo)>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("an even-length array alternating [kind, module, name] and RefInfo")
         }
@@ -1426,7 +1637,7 @@ fn deserialize_ilean_refs<'de, D: serde::Deserializer<'de>>(
             self,
             mut seq: A,
         ) -> Result<Self::Value, A::Error> {
-            let mut refs = BTreeMap::new();
+            let mut refs = Vec::new();
             while let Some((kind, module, name)) = seq.next_element::<(u8, String, String)>()? {
                 if kind == 0 {
                     let info: RawIleanRefInfo = seq
@@ -1435,7 +1646,7 @@ fn deserialize_ilean_refs<'de, D: serde::Deserializer<'de>>(
                     let definition = info.definition.map(|l| l.0);
                     let usages: Vec<RefLocation> = info.usages.into_iter().map(|l| l.0).collect();
                     if definition.is_some() || !usages.is_empty() {
-                        refs.insert(RefIdent::Const { module, name }, RefInfo { definition, usages });
+                        refs.push((module, name, RefInfo { definition, usages }));
                     }
                 } else if kind == 1 {
                     let _: serde::de::IgnoredAny = seq
@@ -1801,13 +2012,14 @@ mod tests {
         assert_eq!(parsed.refs.len(), 2);
         let helper = parsed
             .refs
-            .get(&RefIdent::Const { module: "Demo.Defs".into(), name: "helper".into() })
+            .iter()
+            .find_map(|(m, n, info)| (m == "Demo.Defs" && n == "helper").then_some(info))
             .expect("helper ref");
         assert!(helper.definition.is_none());
         assert_eq!(helper.usages.len(), 2);
         assert_eq!(helper.usages[0].parent_decl.as_deref(), Some("caller"));
         assert_eq!(helper.usages[1].parent_decl, None);
-        assert!(parsed.decls.contains_key("caller"));
+        assert!(parsed.decls.iter().any(|(k, _)| k == "caller"));
     }
 
     #[test]

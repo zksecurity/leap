@@ -1158,6 +1158,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
             Event::IleansLoaded(modules) => {
                 wd.refs.add_ileans(modules);
                 wd.refs.mark_ileans_loaded();
+                crate::elab::return_freed_memory();
                 if wd.flush_wait_for_ileans().is_err() {
                     wd.close_all_workers();
                     return 1;
@@ -1165,6 +1166,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
             }
             Event::IleansAdded(modules) => {
                 wd.refs.add_ileans(modules);
+                crate::elab::return_freed_memory();
             }
             Event::WorkerStream { uri, generation, reader_id, mut stream } => {
                 if let Some(w) = wd.workers.get_mut(&uri).filter(|w| w.generation == generation && w.reader_id == reader_id) {
