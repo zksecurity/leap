@@ -9802,7 +9802,8 @@ mod tests {
     }
 
     /// A module checked again has the section it had, on both of the ways to check it: with a block of three unsafe
-    /// definitions between safe ones, that a program put in one declaration though none names another.
+    /// definitions between safe ones, that a program put in one declaration though none names another, and an unsafe
+    /// definition alone, which names itself.
     #[test]
     fn a_module_checked_again_keeps_its_blocks() {
         let exe = std::env::current_exe().unwrap();
@@ -9812,9 +9813,11 @@ mod tests {
         let prop = st.prop();
         let one = st.lv.succ(crate::level::LevelStore::ZERO);
         let ty = st.sort(one);
-        let [first, u, v, w, last] = ["first", "u", "v", "w", "last"].map(|n| st.names.of(n));
-        let constants: Vec<Const> = [first, u, v, w, last].into_iter().map(|name| Const { name, lparams: vec![], ty,
-            kind: Kind::Def { value: prop, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: ![first, last].contains(&name) }).collect();
+        let [first, u, v, w, alone, last] = ["first", "u", "v", "w", "alone", "last"].map(|n| st.names.of(n));
+        let itself = st.cnst(alone, &[]);
+        let constants: Vec<Const> = [first, u, v, w, alone, last].into_iter().map(|name| Const { name, lparams: vec![], ty,
+            kind: Kind::Def { value: if name == alone { itself } else { prop }, hints: Hints::Opaque, all: Block::Alone, partial: false },
+            unsafe_: ![first, last].contains(&name) }).collect();
         let env = crate::env::Env::new(Vec::new());
         let module = || NativeModule { index: 0, name: "M0".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true,
             expose_private_of: Vec::new(), unexposed_defs: Default::default() };
@@ -9830,11 +9833,11 @@ mod tests {
             kernel.commit_module(Provenance::Source).unwrap()
         };
         let had = checked(&constants.iter().collect::<Vec<_>>(), &[1..4]);
-        let listed: Vec<&Const> = [4, 2, 0, 3, 1].map(|i| &constants[i]).to_vec();
+        let listed: Vec<&Const> = [5, 2, 0, 4, 3, 1].map(|i| &constants[i]).to_vec();
         let ordered = super::super::section_order::in_section_order(&had.1, listed, |c| wire_name(&st.names, c.name));
         assert_eq!(ordered.blocks, [1..4]);
         assert!(checked(&ordered.constants, &ordered.blocks) == had);
-        // Their bodies alone would make them three declarations.
+        // Their bodies would make them three declarations.
         assert!(checked(&ordered.constants, &[]) != had);
 
         let mut kernel = start();

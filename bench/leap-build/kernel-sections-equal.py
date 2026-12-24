@@ -1,7 +1,8 @@
 """kernel-sections-equal.py A B: whether the module artifacts of two builds of the same sources (directories of files named
 by module) have kernel sections of the same meaning.
 
-Positions are resolved to names, so the order of declarations, terms and imports does not count. Exits 1 when a
+Positions are resolved to names, so the order of declarations, terms and imports does not count, nor which unsafe or
+partial definitions share a block; both are named where they differ. Exits 1 when a
 declaration, its type, body, hint, flags, safety, inductive data or proof differs. A theorem's proof is not in the kernel
 section, only a fingerprint over the positions of the constants it names, which equal fingerprints of reordered modules
 don't show to be the same proof: wherever two sections with theorems aren't identical, the artifacts' constants sections,
@@ -154,6 +155,7 @@ for m in sorted(xs&ys):
         if ('fingerprint' in x[3])!=('fingerprint' in y[3]): why.append(f'{S(n)}: a theorem on one side only')
     theorems=any('fingerprint' in d[2][3] for o in (da,db) for d in o.values())
     if theorems and section(X/m,1)[0]!=section(Y/m,1)[0]: why.append('it has theorems, and the constants sections, which hold their proofs, differ')
-    c['differs' if why else 'same meaning'+('' if a['order']==b['order'] else ', own declarations in another order')]+=1
+    blocks=lambda o: {frozenset(d[0] for d in x[2]) for x in o['blocks']}
+    c['differs' if why else 'same meaning'+('' if a['order']==b['order'] else ', own declarations in another order')+('' if blocks(a)==blocks(b) else ', in other blocks')]+=1
     if why: bad+=1; print(m,'DIFFERS:',why[:3])
 print(dict(c)); sys.exit(bool(bad))

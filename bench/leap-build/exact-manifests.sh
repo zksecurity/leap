@@ -49,7 +49,7 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
 (proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\npublic theorem after_loop : 1 + 1 = 2 := rfl\n")
-# Mutual unsafe definitions among safe ones and theorems about them, and an importer whose proofs name what follows them.
+# Unsafe definitions, two mutual ones and one alone, among safe ones and theorems about them, and an importer whose proofs name what follows them.
 (proj / "Proj/Unsafe.lean").write_text("""module
 public import Proj.Base
 @[expose] public def before (n : Nat) : Nat := n + exposed
@@ -57,6 +57,7 @@ mutual
 public unsafe def ping (n : Nat) : Nat := if n = 0 then before 0 else pong (n - 1)
 public unsafe def pong (n : Nat) : Nat := if n = 0 then before 1 else ping (n - 1)
 end
+public unsafe def alone (n : Nat) : Nat := if n = 0 then ping 0 else alone (n - 1)
 @[implemented_by ping] public opaque pinged (n : Nat) : Nat
 public inductive Kind where | one | two (k : Kind)
 public theorem after : before 1 = 43 := rfl

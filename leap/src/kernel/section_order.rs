@@ -36,7 +36,7 @@ impl<'a> Reader<'a> {
 /// The names of the declarations that the kernel took together, in the section's order.
 struct Declared {
     names: Vec<WireName>,
-    /// They are unsafe or partial definitions, whose bodies name each other.
+    /// They are definitions submitted as a mutual block: unsafe ones, or partial ones, which are a block also alone.
     mutual: bool,
 }
 
@@ -83,9 +83,9 @@ fn declared(bytes: &[u8]) -> Option<Vec<Declared>> {
     }
     let mut declared = Vec::new();
     for _ in 0..r.u32()? {
-        let mutual = matches!(r.byte()?, 2 | 3);
-        let mut block = Declared { names: Vec::new(), mutual };
+        let group = r.byte()?;
         let members = r.u32()?;
+        let mut block = Declared { names: Vec::new(), mutual: group == 3 || group == 2 && members > 1 };
         r.bytes(32)?;
         for _ in 0..members {
             block.names.push(names.get(r.local()?)?.clone());
@@ -182,12 +182,12 @@ mod tests {
         assert_eq!(written(&bytes), Some(all.clone()));
         for len in 0..bytes.len() / 2 { assert_ne!(written(&bytes[..len]), Some(all.clone())); }
 
-        assert_eq!(order(&bytes, &["a", "second"]), (names(&["second", "a"]), vec![0..1]));
-        assert_eq!(order(&bytes, &["new", "a", "second", "last"]), (names(&["new", "second", "a", "last"]), vec![1..2]));
+        assert_eq!(order(&bytes, &["a", "second"]), (names(&["second", "a"]), vec![]));
+        assert_eq!(order(&bytes, &["new", "a", "second", "last"]), (names(&["new", "second", "a", "last"]), vec![]));
     }
 
     /// The blocks are the kernel's, whatever a definition's body or its `all` would give: two blocks side by side, of
-    /// definitions that don't name each other, stay two.
+    /// definitions that don't name each other, stay two. An unsafe definition alone is no block, as in a build.
     #[test]
     fn keeps_the_blocks_the_kernel_took() {
         let bytes = section(|k| {
@@ -203,7 +203,7 @@ mod tests {
             }
         });
         assert_eq!(order(&bytes, &["r", "q", "p", "x", "w", "v", "u"]),
-            (names(&["u", "v", "w", "x", "p", "q", "r"]), vec![0..3, 3..4, 4..6, 6..7]));
+            (names(&["u", "v", "w", "x", "p", "q", "r"]), vec![0..3, 4..6, 6..7]));
         // A constant the section lacks goes before a whole block, and a block may have lost a member to an import.
         assert_eq!(order(&bytes, &["u", "new", "w", "p", "q"]), (names(&["new", "u", "w", "p", "q"]), vec![1..3, 3..5]));
     }

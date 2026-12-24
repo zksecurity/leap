@@ -12,10 +12,11 @@ u32 = lambda *n: struct.pack(f'<{len(n)}I', *n)
 blob = lambda b: u32(len(b)) + b
 
 
-def section(module, decls, imports=(), order=None):
+def section(module, decls, imports=(), order=None, blocks=None):
     """MODULE's kernel section: `decls` are (name, unsafe, what it names, fingerprint or None), installed in the order
     `order`. A definition's body is the constant it names, 'x' or 'Module.x' with that module's `imports` entry
-    (hash, its names in order); with a fingerprint it is a theorem, which has no body."""
+    (hash, its names in order); with a fingerprint it is a theorem, which has no body. `blocks` are the sizes of the blocks,
+    each of one declaration by default."""
     decls = [decls[i] for i in order or range(len(decls))]
     own = [d[0] for d in decls]
     names = b'\0' + b''.join(b'\1' + u32(SELF, 0) + blob(n.encode()) for n in own)
@@ -32,8 +33,12 @@ def section(module, decls, imports=(), order=None):
         terms.append(b'\2' + u32(slot, row) + u32(0))
         payload += b'\1' + u32(SELF, len(terms) - 1) + b'\0\0'
     refs = u32(len(imports)) + b''.join(blob(m.encode()) + h * 32 for m, h, _ in imports)
-    directory = u32(len(decls)) + b''.join(
-        bytes([2 if d[1] else 0]) + u32(1) + bytes([i]) * 32 + u32(SELF, i + 1) + b'\0' + u32(0) for i, d in enumerate(decls))
+    blocks = blocks or [1] * len(decls)
+    directory, at = u32(len(blocks)), 0
+    for size in blocks:
+        directory += bytes([2 if decls[at][1] else 0]) + u32(size) + bytes([at]) * 32
+        directory += b''.join(u32(SELF, i + 1) + b'\0' + u32(0) for i in range(at, at + size))
+        at += size
     return (b'leap-kernel-section' + u32(2) + b't' * 32 + b'\0' + blob(module.encode()) + refs + refs
             + u32(len(own) + 1) + names + u32(1) + b'\0' + directory + u32(len(terms)) + b''.join(terms) + payload)
 
@@ -106,6 +111,13 @@ class KernelSectionsEqual(unittest.TestCase):
         code, out = self.compare(a, b | {'Use': a['Use']})
         self.assertEqual(code, 1, out)
         self.assertIn('names another version of its imports', out)
+
+    def test_another_block(self):
+        decls = [('u', 1, 'u', None), ('v', 1, 'v', None)]
+        one, two = ({'M': artifact(section('M', decls, blocks=blocks))} for blocks in ([2], [1, 1]))
+        code, out = self.compare(one, two)
+        self.assertEqual(code, 0, out)
+        self.assertIn('same meaning, in other blocks', out)
 
     def test_a_row_of_an_import_where_only_own_rows_are(self):
         """Each table a section writes whole: the kernel would read such a row in the import's table, which may have another
