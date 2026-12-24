@@ -332,13 +332,7 @@ impl Directory {
                 return Err("invalid kernel artifact display name with reserved prefix '_nested'".into());
             }
             let generated = reader.flag()?;
-            if input.env.recursor_slot(display).is_some() {
-                if !children.insert(display) || input.declared(display) || input.visible_reservation(display) {
-                    return Err("duplicate kernel artifact declaration".into());
-                }
-            } else if generated {
-                return Err("invalid kernel artifact recursor suffix".into());
-            }
+            check_child_display(input, children, display, generated)?;
             let name = if generated {
                 let parent = reader.u32()? as usize;
                 if parent >= index {
@@ -373,6 +367,19 @@ impl Directory {
         }
         Ok(())
     }
+}
+
+/// All rows in the directory are pending. A marked ordinary key and a generated
+/// key can have the same display even when their physical names are distinct.
+fn check_child_display(input: &Input, children: &mut FxHashSet<Name>, display: Name, generated: bool) -> Result<()> {
+    if input.env.recursor_slot(display).is_some() {
+        if !children.insert(display) || input.declared(display) || input.visible_reservation(display) {
+            return Err("duplicate kernel artifact declaration".into());
+        }
+    } else if generated {
+        return Err("invalid kernel artifact recursor suffix".into());
+    }
+    Ok(())
 }
 
 fn check_relocation(input: &Input, display: Name, name: Name) -> Result<()> {

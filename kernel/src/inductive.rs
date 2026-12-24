@@ -1028,14 +1028,20 @@ fn reserved_recursor_names(input: &mut Input, names: &[Name]) -> Vec<Name> {
     }
     recnames
 }
+/// Only the submitted former can be a copy. The recursor keeps its suffix under
+/// the former's display, even if a separate request for that display is pending.
+fn recursor_display(input: &mut Input, parent: Name, suffix: &str, physical: Name) -> Name {
+    let display = input.declaration_display(parent);
+    if display == parent { physical } else { input.env.str_name(display, suffix) }
+}
 fn check_recursor_names(
     input: &mut Input,
     recnames: &[Name],
     names: &[Name],
     ctors: &[Ctor],
 ) -> Result<()> {
-    for &rn in recnames {
-        let display = input.display_name(rn);
+    for (idx, &rn) in recnames.iter().enumerate() {
+        let display = recursor_display(input, names[idx], "rec", rn);
         if input.env.taken(rn)
             || input.declared(display)
             || input.visible_reservation(display)
@@ -2818,7 +2824,7 @@ impl Nested {
             let new = input.env.str_name(inds[0].d.name, &suffix);
             // Fresh in the environment and among the block's own declarations, as the
             // primary recursor names are (`check_recursor_names`).
-            let display = input.display_name(new);
+            let display = recursor_display(input, inds[0].d.name, &suffix, new);
             if input.env.taken(new)
                 || input.declared(display)
                 || input.visible_reservation(display)
