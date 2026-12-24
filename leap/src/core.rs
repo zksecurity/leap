@@ -821,6 +821,8 @@ pub trait Core: 'static {
     /// any custom predicate. Returns the previous setting.
     fn set_at_matcher(&mut self, on: bool) -> bool;
     fn is_proof(&mut self, e: Expr) -> R<bool>;
+    /// Whether `instantiate_rev(e, bvars)` is a proof, avoiding eager full-body instantiation.
+    fn is_proof_under(&mut self, e: Expr, bvars: &[Expr]) -> R<bool>;
     /// Field `i` of a constructor application.
     fn project_core(&mut self, e: Expr, i: u32) -> R<Option<Expr>>;
     /// Reduce a projection by bringing its major premise to weak head normal form.
@@ -2547,6 +2549,9 @@ impl Core for Meta {
     }
     fn is_proof(&mut self, e: Expr) -> R<bool> {
         Meta::is_proof(self, e)
+    }
+    fn is_proof_under(&mut self, e: Expr, bvars: &[Expr]) -> R<bool> {
+        Meta::is_proof_under(self, e, bvars)
     }
     fn project_core(&mut self, e: Expr, i: u32) -> R<Option<Expr>> {
         Meta::project_core(self, e, i)
