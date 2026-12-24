@@ -3148,6 +3148,8 @@ fn lsp_interactive_requests_answer_promptly() {
         "lsp_prompt_requests failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+    );
+}
 
 /// Linter `Try this:` / hint code actions (e.g. unused variable rename) and `UnknownIdentifier`
 /// quick-fixes match stock Lean 4.37.
