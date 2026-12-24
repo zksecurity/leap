@@ -133,23 +133,47 @@ for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_z
 # A module whose listing differs from what the kernel recorded, found when its artifact is to be stored
 # (`LEAP_TEST_RECORDED_FAULT`), on each route there. A module converted from stock's `.olean` has its case in
 # `bench/gate/stock-olean.sh`.
+def references():
+    """Where the cache's index, whose entries name no module, and the project name an artifact: pairs of the file and the hash."""
+    return {(str(f), artifact.decode()) for d in (cache / "index", proj / ".lake/leap") for f in (d.rglob("*") if d.exists() else ())
+            if f.is_file() and f.suffix != ".oleap" for artifact in re.findall(rb'"artifact": ?"([0-9a-f]{64})"', f.read_bytes())}
+
+def module_of(artifact):
+    """The module in the header of an artifact, which must be there (`directory_refs_prehashed`, leap/src/artifact.rs)."""
+    file = next((f for f in (cache / f"artifacts/{artifact}.oleap", proj / f".lake/leap/build/artifacts/{artifact}.oleap") if f.exists()), None)
+    assert file, f"a reference to an artifact that is not there: {artifact}"
+    head = file.read_bytes()[:4096]
+    return head[92:92 + int.from_bytes(head[88:92], "little")].decode()
+
+def new_references(before, module):
+    return {(f, a) for f, a in references() - before if module_of(a) == module}
+
 def faulty(module, change):
     """The saved state with the edit `change`, built with a difference in `module`: the exit code, the output and the log, this
-    build's own rows, and the records of the cache and the project that name another artifact with that module than before."""
+    build's own rows, and what names an artifact of that module that didn't before."""
     state(work / "saved", work)
     (proj / "Proj/Base.lean").write_text(base(**change))
     name = module.split(":")[0]
-    def published():
-        return {(str(f), artifact) for d in (cache / "modules", cache / "index", proj / ".lake/leap") for f in (d.rglob("*") if d.exists() else ())
-                if f.is_file() and f.suffix != ".oleap" for line in f.read_bytes().splitlines() if f'"{name}"'.encode() in line
-                for artifact in re.findall(rb'"artifact": ?"([0-9a-f]{64})"', line)}
     status = proj / ".lake/leap/build/status.jsonl"
-    before = published()
-    assert before, f"no record of {name} in the saved state"
+    before = references()
+    assert any(f.startswith(str(cache / "index")) and a == first[name]["artifact"] for f, a in before), f"no entry of {name} in the cache's index"
     env = dict(os.environ, LEAP_EXACT_SET="1", LEAP_TEST_RECORDED_FAULT=module)
     p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=leap, cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log = proj / ".lake/leap/build.log"
-    return p.returncode, p.stdout + (log.read_text() if log.exists() else ""), {r["module"]: r for r in map(json.loads, status.open())}, published() - before
+    return p.returncode, p.stdout + (log.read_text() if log.exists() else ""), {r["module"]: r for r in map(json.loads, status.open())}, new_references(before, name)
+
+# What the cases below rely on: an entry only in the cache's index is seen, by the module of the artifact it names, and one
+# that names no artifact is an error.
+state(work / "saved", work)
+before, planted = references(), "ab" * 32
+shutil.copy(cache / f"artifacts/{first['Proj.Left']['artifact']}.oleap", cache / f"artifacts/{planted}.oleap")
+entry = next(Path(f) for f, a in sorted(before) if f.startswith(str(cache / "index")) and a == first["Proj.Left"]["artifact"])
+entry.write_text(entry.read_text().replace(first["Proj.Left"]["artifact"], planted))
+assert new_references(before, "Proj.Left") == {(str(entry), planted)} and not new_references(before, "Proj.Base")
+(cache / f"artifacts/{planted}.oleap").unlink()
+try: new_references(before, "Proj.Left")
+except AssertionError as e: assert planted in str(e)
+else: raise AssertionError("a reference to no artifact was not seen")
 
 DIFFERS = r"the module lists \S+ as .*the kernel has it as"
 proof = dict(proof="(fun h => h) (Nat.add_zero n)")

@@ -7243,7 +7243,7 @@ mod tests {
             let bytes = result.unwrap_or_else(|e| panic!("module 3, response {i}: {e:?}"));
             // The kernel says that it had the declaration, for which its section has no row.
             if i == 2 { assert_eq!(committed(Ok(bytes)).1, [name(&st, x.name)]); continue; }
-            if i == 1 { assert!(bytes.is_empty(), "module 2's check refused its redeclaration: {:?}", bincode::deserialize::<Vec<Refusal>>(&bytes).map(|r| r.len())); }
+            if i == 1 { assert!(bytes.is_empty(), "module 3's check refused its redeclaration: {:?}", bincode::deserialize::<Vec<Refusal>>(&bytes).map(|r| r.len())); }
         }
     }
 
