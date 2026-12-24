@@ -1627,6 +1627,7 @@ impl LspSession {
                     return ElaborateOutcome::Cancelled;
                 }
                 let finish_ok: bool = $finish_ok;
+                let mut sync_msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut refusal_msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut refusal_extra: Vec<LeanDiagnostic> = Vec::new();
                 let consts_before = self.consts.len();
@@ -1646,9 +1647,18 @@ impl LspSession {
                         self.cx.e.apply_refusal_fallbacks(&own_refusals, &mut self.consts);
                     }
                     match self.cx.e.run_deferred_lint(pending_lint, own_refusals, true) {
-                        Ok((msgs, extra_errors)) => {
+                        Ok((msgs, extra_errors, linted_trees, sync_msg_count)) => {
                             let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
-                            refusal_msgs.extend(rendered);
+                            let split = sync_msg_count.min(rendered.len());
+                            sync_msgs.extend(rendered[..split].iter().cloned());
+                            refusal_msgs.extend(rendered[split..].iter().cloned());
+                            if !linted_trees.is_empty() {
+                                if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
+                                    si.replace_trees(linted_trees);
+                                }
+                                self.snapshots[snap_idx].cached_refs = None;
+                                self.cached_doc = None;
+                            }
                         }
                         Err(x) => {
                             refusal_extra.push(fatal_header_diagnostic(file_map, prev_cmd_start, format!("{x:?}")));
@@ -1702,8 +1712,10 @@ impl LspSession {
                 } else {
                     None
                 };
-                if !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
-                    let mut diags = messages_to_diagnostics(&refusal_msgs, file_map, self.silent_diagnostic_support);
+                if !sync_msgs.is_empty() || !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
+                    let mut all_msgs = sync_msgs.clone();
+                    all_msgs.extend(refusal_msgs.iter().cloned());
+                    let mut diags = messages_to_diagnostics(&all_msgs, file_map, self.silent_diagnostic_support);
                     diags.extend(refusal_extra);
                     if !diags.is_empty() {
                         emit(ElaborateEvent::Diagnostics {
@@ -1712,17 +1724,27 @@ impl LspSession {
                         });
                         self.snapshots[snap_idx].diagnostics.extend(diags);
                     }
-                    if !refusal_msgs.is_empty()
-                        && let Some(fm) = self.lean_file_map.as_ref()
-                    {
-                        let idiags = messages_to_interactive_diags(
-                            &mut self.cx.e,
-                            fm.borrow(),
-                            &refusal_msgs,
-                            file_map,
-                            self.has_widgets,
-                        );
-                        self.snapshots[snap_idx].interactive_diags.extend(idiags);
+                    if !all_msgs.is_empty() {
+                        let lean_sync = extract_lean_messages(&sync_msgs);
+                        let lean_report = extract_lean_messages(&refusal_msgs);
+                        if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
+                            if !lean_sync.is_empty() {
+                                si.push_messages(lean_sync);
+                            }
+                            if !lean_report.is_empty() {
+                                si.push_report_messages(lean_report);
+                            }
+                        }
+                        if let Some(fm) = self.lean_file_map.as_ref() {
+                            let idiags = messages_to_interactive_diags(
+                                &mut self.cx.e,
+                                fm.borrow(),
+                                &all_msgs,
+                                file_map,
+                                self.has_widgets,
+                            );
+                            self.snapshots[snap_idx].interactive_diags.extend(idiags);
+                        }
                     }
                     self.cached_doc = None;
                 }
@@ -1901,6 +1923,7 @@ impl LspSession {
                 .map_or(cmd_raw_end, |p| p as usize);
 
             let mut cmd_msgs: Vec<Rc<LogMessage>> = Vec::new();
+            let mut report_msgs: Vec<Rc<LogMessage>> = Vec::new();
             let mut extra_diags: Vec<LeanDiagnostic> = Vec::new();
 
             if let Some((d, _)) = self.fe.file.unsupported.iter().next() {
@@ -2141,6 +2164,8 @@ impl LspSession {
                         }
                     }
                     if !deferred {
+                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages();
+                        cmd_msgs.extend(pre_lint_msgs);
                         flush_import_lints!(false);
                         drain_pending_kernel!();
                         let mut kernel_ready = !self.cx.e.m.kernel.as_ref().is_some_and(|k| k.has_pending_imports());
@@ -2191,8 +2216,8 @@ impl LspSession {
                         if let Err(x) = reported {
                             let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                         }
-                        let (elab_msgs, _) = self.cx.e.take_command_messages();
-                        cmd_msgs.extend(elab_msgs);
+                        let (post_lint_msgs, _) = self.cx.e.take_command_messages();
+                        report_msgs.extend(post_lint_msgs);
                     }
                 }
                 let _ = self.cx.e.add_no_index_records();
@@ -2298,8 +2323,10 @@ impl LspSession {
             }
 
             check_internal_failure!();
+            let mut all_cmd_msgs = cmd_msgs.clone();
+            all_cmd_msgs.extend(report_msgs.iter().cloned());
             let mut cmd_diags =
-                messages_to_diagnostics(&cmd_msgs, file_map, self.silent_diagnostic_support);
+                messages_to_diagnostics(&all_cmd_msgs, file_map, self.silent_diagnostic_support);
             cmd_diags.extend(extra_diags);
             if !cmd_diags.is_empty() {
                 emit(ElaborateEvent::Diagnostics {
@@ -2312,9 +2339,11 @@ impl LspSession {
                 t_kern_ns += t0.elapsed().as_nanos();
             }
             let t_cmd_snap0 = log_startup.then(std::time::Instant::now);
+            let lean_msgs = extract_lean_messages(&cmd_msgs);
+            let lean_report_msgs = extract_lean_messages(&report_msgs);
             let snap_input = cmd_info
                 .or_else(|| self.cx.e.unlinted_info(&top_ref, &[]))
-                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end));
+                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end, lean_msgs, lean_report_msgs));
             let interactive_diags = self
                 .lean_file_map
                 .as_ref()
@@ -2322,7 +2351,7 @@ impl LspSession {
                     messages_to_interactive_diags(
                         &mut self.cx.e,
                         fm.borrow(),
-                        &cmd_msgs,
+                        &all_cmd_msgs,
                         file_map,
                         self.has_widgets,
                     )
@@ -2602,8 +2631,9 @@ fn header_info(
     let (messages, _) = e.take_command_messages();
     diagnostics.extend(messages_to_diagnostics(&messages, file_map, silent_diagnostic_support));
     let trees = build_header_info_trees(e, stx);
+    let lean_msgs = extract_lean_messages(&messages);
     let input = e.unlinted_info(stx, &trees)
-        .and_then(|info| e.editor_input(info, fe.file.pos as usize));
+        .and_then(|info| e.editor_input(info, fe.file.pos as usize, lean_msgs, Vec::new()));
     let interactive = lean_file_map.map(|fm| {
         messages_to_interactive_diags(e, fm.borrow(), &messages, file_map, has_widgets)
     }).unwrap_or_default();
@@ -2641,6 +2671,13 @@ fn build_header_info_trees(
         )),
     );
     vec![root]
+}
+
+fn extract_lean_messages(msgs: &[Rc<LogMessage>]) -> Vec<lean_rt::obj::Obj> {
+    msgs.iter()
+        .filter(|m| !m.reported)
+        .filter_map(|m| m.lean.as_ref().map(|lm| lm.message_obj()))
+        .collect()
 }
 
 fn messages_to_interactive_diags(

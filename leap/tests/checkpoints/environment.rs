@@ -3341,6 +3341,173 @@ end AppHelper
     );
 }
 
+/// Tactic binders in `obtain`, `rcases`, `rintro`, `cases h : e`, and `induction ... generalizing`
+/// emit the same `TermInfo` and `FVarAliasInfo` leaves as stock Lean 4.37, so semantic tokens,
+/// go-to-definition, document highlights, references, and rename match stock.
+#[test]
+fn lsp_tactic_binders_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_tactic_binders_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_tactic_binders_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_tactic_binders_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Unopened-module `.ilean` references match stock Lean 4.37 for `workspace/symbol`,
+/// cross-file `references`, cross-file `rename`, and `callHierarchy`.
+#[test]
+fn lsp_ilean_refs_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_ilean_refs_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(
+        project.join("App/Dep.lean"),
+        "\
+import Init
+
+namespace IleanTest
+def unopenedHelperVal (n : Nat) : Nat := n + 10
+def unopenedCaller (n : Nat) : Nat := unopenedHelperVal n + 1
+end IleanTest
+",
+    ).unwrap();
+    fs::write(
+        project.join("App/Main.lean"),
+        "import App.Dep\n\nstructure MainBox where\n  val : Nat\n\ndef mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n\n",
+    ).unwrap();
+
+    // Build `App.Dep` with stock Lake (producing `App/Dep.ilean`) and with leap (warm leap cache).
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(&project)
+        .args(["build", "App.Dep"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut stock_build);
+    assert!(out.status.success(), "stock lake build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+
+    let mut leap_build = Command::new(&leap);
+    leap_build
+        .current_dir(&project)
+        .args(["build", "--offline", "--no-olean", "+App.Dep"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_BUILD_LANES", "1")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut leap_build);
+    assert!(out.status.success(), "leap build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_ilean_refs_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_ilean_refs_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Linter `Try this:` / hint code actions (unused variable rename), tactic `Try this:` (`simp?`),
+/// `#guard_msgs` update actions, and `snap.msgLog` code-action providers match stock Lean 4.37.
+#[test]
+fn lsp_code_actions_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_code_actions_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_code_actions_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_code_actions_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Capabilities legend (Lean 4.37 markup semantic tokens + `workDoneProgress`), tactic macro
 /// go-to-definition (`rw`), and unknown-import diagnostic line/prefix match stock Lean 4.37.
 #[test]
