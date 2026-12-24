@@ -12,6 +12,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.Insts.CoreDefaultDefault.default
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.max
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.succ
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Universes.imax
