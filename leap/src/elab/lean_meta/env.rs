@@ -8753,11 +8753,16 @@ impl<C: Core> crate::elab::Elab<C> {
                 Some(cell) => cell.borrow().with_value(rt, |st| State::of(st.env())),
                 None => environment(rt, module)?,
             };
+            let v0 = exts_version(Env::of(env0.borrow())?.exts())?;
             let env1 = lean_rt::calls::register_namespace(rt, env0.into_obj(), lean_ns)?;
+            let env1_ref = Env::of(env1.borrow())?;
+            if exts_version(env1_ref.exts())? == v0 {
+                return Ok(());
+            }
             if let Some(cell) = rt.host.core_state() {
                 update_state_environment(rt, cell.borrow(), |_, _| env1.clone())?;
             }
-            carry(rt, Env::of(env1.borrow())?, &[ns_idx])?;
+            carry(rt, env1_ref, &[ns_idx])?;
             rt.host.exts.clear_envs();
             Ok(())
         })();
@@ -12126,6 +12131,7 @@ pub(in crate::elab) fn may_have_verso_module_docs<C: Core>(rt: &mut Rt<H<C>>) ->
 pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> {
     if idxs.is_empty() { return Ok(()); }
     let v = exts_version(env.exts())?;
+    if v == 0 { return Ok(()); }
     sync_version(rt, v)?;
     if let Some(exts) = &rt.host.exts.forwarded_exts {
         // The enclosing Lean command selects which environment it keeps. Publishing to the
@@ -12133,16 +12139,22 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         let from = exts_version(exts.ref_handle())?;
         sync_version(rt, from)?;
         let mut states = realize::version_states(rt, from);
+        let mut changed = false;
         for i in idxs {
-            states.insert(*i, rt.host.exts.versions[v - 1][i].clone());
+            if let Some(s) = rt.host.exts.versions[v - 1].get(i) {
+                states.insert(*i, s.clone());
+                changed = true;
+            }
         }
-        let scope = realize::extension_scope(rt, from);
-        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version(states, scope)));
-        rt.host.exts.clear_envs();
+        if changed {
+            let scope = realize::extension_scope(rt, from);
+            rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version(states, scope)));
+            rt.host.exts.clear_envs();
+        }
         return Ok(());
     }
     for &i in idxs {
-        let s = rt.host.exts.versions[v - 1][&i].clone();
+        let Some(s) = rt.host.exts.versions[v - 1].get(&i).cloned() else { continue };
         install_state(rt, i, s, "carry")?;
         // The carried state has already taken the journal through this version's mark.
         let through = rt.host.exts.version_records[v - 1].of(i);
