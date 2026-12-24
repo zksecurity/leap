@@ -1,9 +1,9 @@
-//! Files, directories and processes: Lean's `runtime/io.cpp` and `runtime/process.cpp`, their Linux paths.
+//! Files, directories and processes: Lean's `runtime/io.cpp` and `runtime/uv/process.cpp`, their Linux paths.
 //!
 //! A handle is an external object of kind [`K_HANDLE`] owning a C stream (`FILE`), closed when the handle is
 //! released; the process's standard output and error are Rust's, so that what Lean code writes to them keeps its
-//! order with what the host writes. A child process is Lean's `Child`: its three handles (`Unit` when not piped), the
-//! pid as a `UInt32` and whether it leads a session of its own as a `UInt8`. Failures are `IO.Error`s decoded from
+//! order with what the host writes. A child process is Lean's `Child`: its three handles (`Unit` when not piped), an
+//! external object with its pid and shared exit status. Failures are `IO.Error`s decoded from
 //! `errno` as Lean's runtime decodes them ([`io_error`]).
 //!
 //! The instructions of child processes (the SAT solver of `bv_decide`) are counted apart from the interpreter's (a
@@ -16,7 +16,7 @@ use crate::obj::*;
 use crate::containers::{External, ExternalKind};
 use crate::typed::{Erased, Value};
 use crate::view::IoResult;
-use leap_sys::perf::Counter;
+use leap_sys::process::{Child, Exit, SpawnError};
 use leap_sys::stdio::{Stream, errno};
 use crate::view::Opt;
 use std::ffi::CString;
@@ -143,8 +143,6 @@ pub struct Io {
     /// The current standard input, output and error streams (`IO.FS.Stream`s), once Lean code has asked for or
     /// replaced one (`IO.getStdout`, `IO.setStdout`, …).
     streams: [Option<Obj>; 3],
-    /// The children not yet waited for, by pid, with their instruction counters.
-    pub children: Vec<(u32, Counter)>,
     /// The path `IO.appPath` reports: the `lean` executable of the toolchain, next to its `cadical`.
     pub app_path: String,
     /// Instructions of child processes (the SAT solver) since the last [`Io::take_child_instructions`], and
@@ -179,7 +177,7 @@ pub struct Io {
     capture_values: bool,
     capture_bucket_id: u64,
     after_bucket_id: u64,
-    spawn_captures: Vec<(u32, Arc<std::sync::Mutex<SpawnCapture>>, usize, u64)>,
+    spawn_captures: Vec<(Arc<std::sync::Mutex<SpawnCapture>>, usize, u64)>,
     /// The large files opened for reading while capturing, with the bucket that observes each.
     read_captures: Vec<(Arc<std::sync::Mutex<ReadCapture>>, u64)>,
     /// Optional directory prefix redirect `(from_prefixes, to_prefix)`: paths under any `from` prefix (after
@@ -595,8 +593,8 @@ impl Io {
         }
         let mut i = 0;
         while i < self.spawn_captures.len() {
-            if self.spawn_captures[i].3 == bucket_id {
-                let (_, cap, idx, _) = self.spawn_captures.swap_remove(i);
+            if self.spawn_captures[i].2 == bucket_id {
+                let (cap, idx, _) = self.spawn_captures.swap_remove(i);
                 let guard = cap.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.eof
                     && !guard.read_err
@@ -861,13 +859,6 @@ impl Io {
     /// Make `streams` the current standard streams.
     pub fn set_streams(&mut self, streams: [Option<Obj>; 3]) {
         self.streams = streams;
-    }
-    /// End the processes a declaration started and did not wait for.
-    pub fn end_declaration(&mut self) {
-        for (pid, counter) in self.children.drain(..) {
-            leap_sys::process::kill_and_reap(pid as i32);
-            counter.close();
-        }
     }
     pub fn take_child_instructions(&mut self) -> (u64, u64) {
         let r = (self.child_instructions, self.child_runs);
@@ -2094,7 +2085,10 @@ crate::prim! {
         };
         let abs = lexical_abs(std::path::Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(t.as_bytes())));
         observe(rt, |o| { o.created_temps.insert(abs); });
-        let stream = Stream::of_fd(fd, c"r+");
+        let stream = match Stream::of_fd(fd, c"r+") {
+            Ok(stream) => stream,
+            Err(e) => return fail(io_error(e, None)),
+        };
         ok(Obj::ctor(0, [wrap(file_handle(stream)).erase(), crate::prims::string::string_from_bytes(t.as_bytes()).erase()], 0))
     }
 }
@@ -2200,11 +2194,45 @@ fn stdio(m: u8) -> leap_sys::process::Stdio {
         _ => Stdio::Null,
     }
 }
-/// String `s` as a C string, up to its first NUL byte.
-fn c_text(s: Ref) -> CString {
-    let b = s.str().as_bytes();
-    CString::new(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).unwrap()
+/// Stock checks every string before creating pipes, including environment entries it will ignore.
+fn spawn_nul(sa: Ref) -> Option<Ref> {
+    let nul = |s: Ref| s.str().as_bytes().contains(&0);
+    if nul(sa.field(1)) { return Some(sa.field(1)); }
+    let args = sa.field(2);
+    for i in 0..args.array_size() {
+        let arg = args.array_get(i);
+        if nul(arg) { return Some(arg); }
+    }
+    let cwd = sa.field(3);
+    if !cwd.is_scalar() && nul(cwd.field(0)) { return Some(cwd.field(0)); }
+    let env = sa.field(4);
+    for i in 0..env.array_size() {
+        let pair = env.array_get(i);
+        if nul(pair.field(0)) { return Some(pair.field(0)); }
+        let val = pair.field(1);
+        if !val.is_scalar() && nul(val.field(0)) { return Some(val.field(0)); }
+    }
+    None
 }
+
+fn spawn_error(e: SpawnError, sa: Ref) -> Obj {
+    let err = match e {
+        SpawnError::Pipe(e) => return io_error(e, None),
+        SpawnError::Launch(libc::ENOMEM) => return io_error(libc::ENOMEM, None),
+        SpawnError::Launch(e) => e,
+    };
+    let cwd = sa.field(3);
+    if !cwd.is_scalar() {
+        let dir = cwd.field(0);
+        match std::fs::metadata(dir.str()) {
+            Err(e) => return io_error(e.raw_os_error().unwrap_or(libc::EIO), Some(dir)),
+            Ok(m) if !m.is_dir() => return io_error(libc::ENOTDIR, Some(dir)),
+            _ => {}
+        }
+    }
+    uv_error(-err, err, Some(sa.field(1)))
+}
+
 const INTERNAL_CHILD_ENV_STRIP: &[&str] = &[
     "LEAP_LAKE_CONFIG_FROM",
     "LEAP_LAKE_CONFIG_TO",
@@ -2220,14 +2248,15 @@ fn merge_child_env_vars(
     explicit: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 ) -> Vec<CString> {
     let mut vars = base;
-    for (key, value) in post_freeze {
-        vars.retain(|(k, _)| k != key);
-        vars.push((key.clone(), value.clone()));
-    }
-    for (key, value) in explicit {
-        vars.retain(|(k, _)| k != &key);
-        if let Some(value) = value {
-            vars.push((key, value));
+    let overrides = post_freeze.iter().map(|(k, v)| (k.clone(), Some(v.clone())));
+    for (key, value) in overrides.chain(explicit) {
+        if key.is_empty() || key.contains(&b'=') { continue; }
+        let index = vars.iter().position(|(k, _)| k == &key);
+        match (index, value) {
+            (Some(i), Some(v)) => vars[i].1 = v,
+            (Some(i), None) => { vars.remove(i); }
+            (None, Some(v)) => vars.push((key, v)),
+            (None, None) => {}
         }
     }
     vars.into_iter().map(|(mut k, v)| {
@@ -2252,43 +2281,27 @@ fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec
     let mut explicit = Vec::with_capacity(env.array_size());
     for i in 0..env.array_size() {
         let entry = env.array_get(i);
-        let key = c_text(entry.field(0)).into_bytes();
+        let key = entry.field(0).str().as_bytes().to_vec();
         let value = entry.field(1);
-        let val = (!value.is_scalar()).then(|| c_text(value.field(0)).into_bytes());
+        let val = (!value.is_scalar()).then(|| value.field(0).str().as_bytes().to_vec());
         explicit.push((key, val));
     }
     merge_child_env_vars(base, if inherit { post_freeze } else { &[] }, explicit)
-}
-/// The paths `execvp` tries for `program` under `env`: `program` itself when it names a path, otherwise each
-/// directory of the environment's `PATH` (by default `/bin:/usr/bin`) joined with it.
-fn exec_candidates(program: &CString, env: &[CString]) -> Vec<CString> {
-    let p = program.as_bytes();
-    if p.contains(&b'/') {
-        return vec![program.clone()];
-    }
-    let path = env.iter().find_map(|e| e.as_bytes().strip_prefix(b"PATH=")).unwrap_or(b"/bin:/usr/bin");
-    path.split(|&c| c == b':').map(|d| {
-        let mut c = if d.is_empty() { Vec::new() } else { d.to_vec() };
-        if !c.is_empty() {
-            c.push(b'/');
-        }
-        c.extend_from_slice(p);
-        CString::new(c).unwrap()
-    }).collect()
 }
 crate::prim! {
     /// `IO.Process.spawn (args)`: `SpawnArgs` { stdio config; cmd, args, cwd, env; inheritEnv, setsid }.
     pub(crate) fn spawn(rt, spawn_args: Obj, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
         let sa = spawn_args.borrow();
+        if let Some(bad) = spawn_nul(sa) { return fail(embedded_nul_error(bad)); }
         let cfg = sa.field(0);
         let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
         if modes[0] == leap_sys::process::Stdio::Inherit {
             let _ = std::io::stdout().flush();
         }
-        let program = c_text(sa.field(1));
+        let c_text = |s: Ref| CString::new(s.str()).unwrap();
         let args_arr = sa.field(2);
-        let mut argv: Vec<CString> = vec![program.clone()];
+        let mut argv: Vec<CString> = vec![c_text(sa.field(1))];
         argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
         let cwd = sa.field(3);
         let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
@@ -2297,7 +2310,7 @@ crate::prim! {
         let all_null = modes == [leap_sys::process::Stdio::Null; 3];
         let capture_stdout = !all_null;
         if rt.io.is_observing() {
-            let string = |o: Ref| String::from_utf8_lossy(c_text(o).as_bytes()).into_owned();
+            let string = |o: Ref| o.str().to_owned();
             let vars = sa.field(4);
             let spawn = Spawn {
                 cmd: string(sa.field(1)),
@@ -2327,12 +2340,9 @@ crate::prim! {
             idx.map(|i| (i, bid))
         }).flatten();
         let env = child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env());
-        let candidates = exec_candidates(&program, &env);
-        let counter = Counter::start();
-        let spawned = match leap_sys::process::spawn(&argv, &env, &candidates, cwd.as_deref(), setsid, modes) {
+        let spawned = match leap_sys::process::spawn(argv, env, cwd, setsid, modes) {
             Ok(spawned) => spawned,
             Err(e) => {
-                counter.close();
                 if let Some((idx, _)) = capture_spawn {
                     observe(rt, |o| {
                         if let Some(slot) = o.captured.spawned.get_mut(idx) {
@@ -2340,112 +2350,90 @@ crate::prim! {
                         }
                     });
                 }
-                return fail(io_error(e, None));
+                return fail(spawn_error(e, sa));
             }
         };
-        let pid = spawned.pid;
-        let stdout_cap = if let Some((idx, bid)) = capture_spawn {
-            if modes[1] == leap_sys::process::Stdio::Piped && spawned.ours[1].is_some() {
-                let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
-                    hasher: blake3::Hasher::new(),
-                    capture_stdout: true,
-                    eof: false,
-                    read_err: false,
-                    exit_status: None,
-                }));
-                rt.io.spawn_captures.push((pid as u32, Arc::clone(&cap), idx, bid));
-                Some(cap)
-            } else if all_null {
-                let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
-                    hasher: blake3::Hasher::new(),
-                    capture_stdout: false,
-                    eof: true,
-                    read_err: false,
-                    exit_status: None,
-                }));
-                rt.io.spawn_captures.push((pid as u32, cap, idx, bid));
-                None
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let ours = [0, 1, 2].map(|fd| spawned.ours[fd].map_or_else(|| Obj::scalar(0), |mine| {
-            let st = Stream::of_fd(mine, if fd == 0 { c"w" } else { c"r" });
-            let h = if fd == 1 && let Some(ref cap) = stdout_cap {
+        let capture = capture_spawn.and_then(|(idx, bid)| {
+            if !all_null && spawned.ours[1].is_none() { return None; }
+            let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
+                hasher: blake3::Hasher::new(), capture_stdout, eof: all_null, read_err: false, exit_status: None,
+            }));
+            rt.io.spawn_captures.push((cap.clone(), idx, bid));
+            Some(cap)
+        });
+        let mut streams = spawned.ours.into_iter();
+        let [stdin, stdout, stderr] = [0, 1, 2].map(|fd| streams.next().unwrap().map_or_else(|| Obj::scalar(0), |st| {
+            let h = if fd == 1 && let Some(ref cap) = capture {
                 Handle::CapturedPipe { stream: Arc::new(st), cap: Arc::clone(cap) }
             } else {
                 file_handle(st)
             };
             wrap(h).erase()
         }));
-        rt.io.children.push((pid as u32, counter));
-        let mut ch = Obj::ctor(0, ours, 5);
-        ch.set_scalar_field(3, 0, pid as u32);
-        ch.set_scalar_field(3, 4, setsid as u8);
-        ok(ch)
+        let process = Process { child: spawned.child, capture, counted: false.into() };
+        ok(Obj::ctor(0, [stdin, stdout, stderr, Obj::external_owned_sync(Process::KIND, process)], 0))
     }
 }
-fn child_pid(ch: Ref) -> u32 {
-    ch.scalar_field::<u32>(3, 0)
+
+struct Process {
+    child: Arc<Child>,
+    capture: Option<Arc<std::sync::Mutex<SpawnCapture>>>,
+    counted: std::sync::atomic::AtomicBool,
 }
-/// Whether child `ch` leads a session of its own.
-fn child_setsid(ch: Ref) -> u8 {
-    ch.scalar_field::<u8>(3, 4)
+
+impl ExternalKind for Process {
+    const KIND: usize = 208;
 }
-/// Count the instructions of child `pid`, which has ended, and record its exit status for spawn capture.
-fn reaped<H: Host>(rt: &mut Rt<H>, pid: u32, status: i32) {
-    if let Some(i) = rt.io.children.iter().position(|c| c.0 == pid) {
-        let (_, counter) = rt.io.children.swap_remove(i);
-        rt.io.child_instructions += counter.close();
+
+fn process(ch: Ref<'_>) -> &Process {
+    ch.field(3).external::<Process>().expect("a child process").get()
+}
+
+fn reaped<H: Host>(rt: &mut Rt<H>, p: &Process, exit: Exit) -> Obj {
+    if !p.counted.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        rt.io.child_instructions += exit.instructions;
         rt.io.child_runs += 1;
     }
-    let code = if libc::WIFEXITED(status) { Some(libc::WEXITSTATUS(status)) } else { None };
-    for (cpid, cap, _, _) in &rt.io.spawn_captures {
-        if *cpid == pid {
-            let mut g = cap.lock().unwrap_or_else(|e| e.into_inner());
-            g.exit_status = Some(code);
-        }
+    if let Some(cap) = &p.capture {
+        cap.lock().unwrap_or_else(|e| e.into_inner()).exit_status = Some((!exit.signal).then_some(exit.code as i32));
     }
+    Obj::scalar(exit.code as usize)
 }
-/// The exit code Lean reports for wait status `s`: the status, or 128 plus the signal.
-fn exit_code(s: i32) -> u32 {
-    if libc::WIFEXITED(s) { libc::WEXITSTATUS(s) as u32 } else { 128 + libc::WTERMSIG(s) as u32 }
-}
+
 crate::prim! {
     /// `Child.wait (cfg : @&) (child : @&)`.
     pub(crate) fn child_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
-        let pid = child_pid(child);
-        let s = match crate::tasks::blocking(rt, move || leap_sys::process::wait(pid as i32))? {
-            Ok(s) => s,
-            Err(e) => return fail(io_error(e, None)),
+        let p = process(child);
+        let exit = if let Some(exit) = p.child.try_wait() {
+            exit
+        } else if crate::tasks::on_event_loop(rt) {
+            return user_fail("cannot wait for a child process on the event loop thread");
+        } else {
+            let c = p.child.clone();
+            crate::tasks::blocking(rt, move || c.wait())?
         };
-        reaped(rt, pid, s);
-        ok(Obj::scalar(exit_code(s) as usize))
-    }
-}
-crate::prim! {
-    /// `Child.tryWait (cfg : @&) (child : @&)`: `Option UInt32`.
-    pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
-        let pid = child_pid(child);
-        match leap_sys::process::try_wait(pid as i32) {
+        match exit {
+            Ok(exit) => ok(reaped(rt, p, exit)),
             Err(e) => fail(io_error(e, None)),
-            Ok(None) => ok(Obj::scalar(0)),
-            Ok(Some(s)) => {
-                reaped(rt, pid, s);
-                ok(some(Obj::scalar(exit_code(s) as usize)))
-            }
         }
     }
 }
 crate::prim! {
-    /// `Child.kill (cfg : @&) (child : @&) (force : Bool)`: `SIGKILL` (when `force`) or `SIGTERM` to the child or its session.
+    /// `Child.tryWait (cfg : @&) (child : @&)`.
+    pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
+        let p = process(child);
+        match p.child.try_wait() {
+            None => ok(Obj::scalar(0)),
+            Some(Ok(exit)) => ok(some(reaped(rt, p, exit))),
+            Some(Err(e)) => fail(io_error(e, None)),
+        }
+    }
+}
+crate::prim! {
+    /// `Child.kill (cfg : @&) (child : @&) (force : Bool)`.
     pub(crate) fn child_kill(rt, _cfg: Ref, child: Ref, force: u8, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
-        let pid = child_pid(child) as i32;
-        let setsid = child_setsid(child) != 0;
-        match leap_sys::process::kill_force(pid, setsid, force != 0) {
+        match process(child).child.kill(force != 0) {
             Ok(()) => unit(),
             Err(e) => fail(io_error(e, None)),
         }
@@ -2454,17 +2442,15 @@ crate::prim! {
 crate::prim! {
     /// `Child.pid (cfg : @&) (child : @&)`.
     pub(crate) fn child_pid_prim(rt, _cfg: Ref, child: Ref) -> u32 {
-        Ok(child_pid(child))
+        Ok(process(child).child.pid as u32)
     }
 }
 crate::prim! {
-    /// `Child.takeStdin (cfg : @&) (child)`: the child's standard input and the child without it.
+    /// `Child.takeStdin (cfg : @&) (child)`: keep the same process object in the child without stdin.
     pub(crate) fn take_stdin(rt, _cfg: Ref, child: Obj, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
         let c = child.borrow();
-        let mut rest = Obj::ctor(0, [Obj::scalar(0), c.field(1).to_owned(), c.field(2).to_owned()], 5);
-        rest.set_scalar_field(3, 0, child_pid(c));
-        rest.set_scalar_field(3, 4, child_setsid(c));
+        let rest = Obj::ctor(0, [Obj::scalar(0), c.field(1).to_owned(), c.field(2).to_owned(), c.field(3).to_owned()], 0);
         ok(Obj::ctor(0, [c.field(0).to_owned(), rest], 0))
     }
 }
@@ -2534,6 +2520,81 @@ crate::prim! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn children_are_reaped_without_wait_and_share_exit_status() {
+        use leap_sys::process::{spawn, Stdio};
+        use std::time::{Duration, Instant};
+        let run = |cmd: &str| spawn(vec![c"/bin/sh".into(), c"-c".into(), CString::new(cmd).unwrap()],
+            vec![], None, false, [Stdio::Null; 3]).unwrap().child;
+        let child = run("exit 37");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().is_none() {
+            assert!(Instant::now() < deadline, "child exit not reported");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(leap_sys::process::try_wait(child.pid), Err(libc::ECHILD));
+        let other = run("exit 42");
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    assert_eq!(other.wait().unwrap().code, 42);
+                    assert_eq!(child.wait().unwrap().code, 37);
+                    child.kill(true).unwrap();
+                    assert_eq!(run("exit 8").wait().unwrap().code, 8);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn build_forks_preserve_parent_children_and_start_with_no_observer() {
+        use leap_sys::process::{self, Stdio};
+        // Run outside a concurrent test harness, as in the build worker.
+        let exe = std::env::current_exe().unwrap();
+        let name = "prims::io::tests::build_forks_preserve_parent_children_and_start_with_no_observer";
+        if std::env::var_os("LEAP_TEST_PROCESS_FORK").is_none() {
+            let status = std::process::Command::new(exe).env("LEAP_TEST_PROCESS_FORK", "1")
+                .args(["--exact", name, "--test-threads=1"]).status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let run = |arg: &str| process::spawn(vec![c"/bin/sh".into(), c"-c".into(), CString::new(arg).unwrap()],
+            vec![], None, false, [Stdio::Null; 3]).unwrap().child;
+        let pending = run("exec /bin/sleep 30");
+        for _ in 0..3 {
+            assert_eq!(run("exit 7").wait().unwrap().code, 7);
+            match process::fork_child_pidfd("test lane").unwrap() {
+                None => {
+                    let clean = !process::children_active() && matches!(pending.try_wait(), Some(Err(libc::ECHILD)));
+                    let ok = clean && run("exit 9").wait().unwrap().code == 9;
+                    process::exit_now(if ok { 0 } else { 1 });
+                }
+                Some((pid, _)) => assert!(process::wait_status(process::wait(pid).unwrap()).success()),
+            }
+            assert!(pending.try_wait().is_none());
+        }
+        pending.kill(true).unwrap();
+        assert_eq!(pending.wait().unwrap().code, 137);
+        // The last child has just notified its waiters. The observer may still be retiring.
+        match process::fork_process().unwrap() {
+            None => process::exit_now(if run("exit 11").wait().unwrap().code == 11 { 0 } else { 1 }),
+            Some(pid) => assert!(process::wait_status(process::wait(pid).unwrap()).success()),
+        }
+    }
+
+    #[test]
+    fn session_kill_reaches_a_child_after_its_leader_exits() {
+        use leap_sys::process::{spawn, Stdio};
+        let group = spawn(vec![c"/bin/sh".into(), c"-c".into(), c"sleep 30 & echo ready".into()],
+            vec![], None, true, [Stdio::Null, Stdio::Piped, Stdio::Null]).unwrap();
+        let stdout = group.ours[1].as_ref().unwrap();
+        assert_eq!(stdout.get_line().0, b"ready\n");
+        assert_eq!(group.child.wait().unwrap().code, 0);
+        group.child.kill(true).unwrap();
+        assert!(leap_sys::process::poll_read(stdout.fileno(), 5000).unwrap());
+        assert_eq!(stdout.get_line(), (Vec::new(), None));
+    }
 
     #[test]
     fn observed_freezes_at_until_rename() {

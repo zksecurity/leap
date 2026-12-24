@@ -115,7 +115,7 @@ crate::prim! {
         if !inside_run() {
             poll_nowait(rt)?;
         }
-        Ok(ffi::loop_alive())
+        Ok(ffi::loop_alive() || leap_sys::process::children_active())
     }
 }
 
