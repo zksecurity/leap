@@ -14914,7 +14914,7 @@ lean_rt::prim! {
     /// `Lean.Meta.findSparseCasesOn?._redArg (indName) (ctors) (csref : @&) (w)`:
     /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
     fn find_sparse_cases_on_red_arg[C: Core](rt: H<C>, ind: Obj, ctors: Obj, csref: Ref, _w: Erased) -> Obj {
-        let out = rt.fallback_fn((ind.clone(), ctors.clone(), csref, Erased))?;
+        let out: Obj = rt.fallback_fn((ind.clone(), ctors.clone(), csref, Erased))?;
         if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
         {
@@ -14928,7 +14928,7 @@ lean_rt::prim! {
     /// `Lean.Meta.findSparseCasesOn? (indName) (ctors) (cctx : @&) (csref : @&) (w)`:
     /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
     fn find_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, cctx: Ref, csref: Ref, _w: Erased) -> Obj {
-        let out = rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref, Erased))?;
+        let out: Obj = rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref, Erased))?;
         if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
         {
