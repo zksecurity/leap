@@ -17668,7 +17668,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     rt.elab().m.leave_realization_heartbeats(hb);
     rt.elab().info.enabled = info_enabled;
     rt.host.realizing.pop();
-    let realized = r.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0);
     let advanced = super::boundary::set_core_decl_ngen(rt, core_state, caller_gen).and_then(|()| advance_decl_ngen(rt, core_state));
     rt.elab().note_realized(n);
     let result = (|| {
@@ -17707,6 +17706,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         }
         Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)))
     })();
+    let realized = result.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0);
     super::layers::leave_into(rt, layer, core_state)?;
     let (ext_replays, real_exts, env1_consts) = if realized {
         let env1 = core_state.get_owned().borrow().env().to_owned();
@@ -17726,8 +17726,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         }
         let fresh: Vec<Name> = if real_exts.is_some() {
             let e = rt.elab();
-            std::iter::once(n)
-                .chain(e.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name))
+            e.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name)
                 .chain(e.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
                 .collect()
         } else {
@@ -17736,8 +17735,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         rt.elab().memoize_realization(n, start, snapshot);
         if !ext_replays.is_empty()
             && let Some(env1_consts) = &env1_consts
-            && let Some(id) = rt.host.exts.binding_identity(env1_consts.borrow(), n)
         {
+            let id = rt.host.exts.binding_identity(env1_consts.borrow(), n)
+                .expect("realized constant must be bound in its resulting environment");
             rt.host.exts.realization_ext_replays.keep_if_absent(&id, ext_replays);
         }
         let e = rt.elab();
@@ -17747,8 +17747,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             e.note_realized(m);
         }
         if let (Some(real_exts), Some(env1_consts)) = (real_exts, env1_consts) {
+            let id = rt.host.exts.binding_identity(env1_consts.borrow(), n)
+                .expect("realized constant must be bound in its resulting environment");
+            rt.host.exts.realization_exts.keep_if_absent(&id, real_exts.clone());
             for m in fresh {
-                if let Some(id) = rt.host.exts.binding_identity(env1_consts.borrow(), m) {
+                if m != n && let Some(id) = rt.host.exts.binding_identity(env1_consts.borrow(), m) {
                     rt.host.exts.realization_exts.keep_if_absent(&id, real_exts.clone());
                 }
             }
