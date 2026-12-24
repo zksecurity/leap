@@ -568,11 +568,12 @@ private theorem nested_replace_ctors_outer_eq {ns ns' : inductive.Nested} {s s' 
 
 private theorem nested_recursor_names_outer_eq {ns : inductive.Nested} {s s' : parse.Input}
     {is0 : Slice inductive.Ind} {rn : Slice U32} {r0}
-    (hr : inductive.Nested.recursor_names ns s is0 rn = Result.ok (r0, s')) :
+    {ctors : Slice inductive.Ctor}
+    (hr : inductive.Nested.recursor_names ns s is0 ctors rn = Result.ok (r0, s')) :
     GenCtxFrame s' s := by
   have hLoop : ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind))
       (s : parse.Input) (v1 : alloc.vec.Vec U32) (v2 : alloc.vec.Vec (U32 × U32)) (out),
-      inductive.Nested.recursor_names_loop is0 it ns s v1 v2 = Result.ok out → GenCtxFrame out.2 s := by
+      inductive.Nested.recursor_names_loop is0 ctors it ns s v1 v2 = Result.ok out → GenCtxFrame out.2 s := by
     partial_induct inductive.Nested.recursor_names_loop
     intro loop ih it s v1 v2 out hl
     unwind hl
@@ -1315,7 +1316,8 @@ theorem nested_replace_ctors_context_eq {ns ns' : inductive.Nested} {s s' : pars
 /-- `inductive.Nested.recursor_names` leaves `context` and `generations` unchanged. -/
 theorem nested_recursor_names_context_eq {ns : inductive.Nested} {s s' : parse.Input}
     {is0 : Slice inductive.Ind} {rn : Slice U32} {r0}
-    (hr : inductive.Nested.recursor_names ns s is0 rn = Result.ok (r0, s')) :
+    {ctors : Slice inductive.Ctor}
+    (hr : inductive.Nested.recursor_names ns s is0 ctors rn = Result.ok (r0, s')) :
     s'.context = s.context ∧ s'.generations = s.generations :=
   (nested_recursor_names_outer_eq hr).2.2
 
@@ -1342,7 +1344,8 @@ theorem nested_replace_ctors_block_input_frame {ns ns' : inductive.Nested} {s s'
 /-- `inductive.Nested.recursor_names` preserves `BlockInputFrame`. -/
 theorem nested_recursor_names_block_input_frame {ns : inductive.Nested} {s s' : parse.Input}
     {is0 : Slice inductive.Ind} {rn : Slice U32} {r0}
-    (hr : inductive.Nested.recursor_names ns s is0 rn = Result.ok (r0, s')) :
+    {ctors : Slice inductive.Ctor}
+    (hr : inductive.Nested.recursor_names ns s is0 ctors rn = Result.ok (r0, s')) :
     BlockInputFrame s s' :=
   have h := nested_recursor_names_outer_eq hr
   blockInputFrame_of_outer_extra h.1.1 h.2.1

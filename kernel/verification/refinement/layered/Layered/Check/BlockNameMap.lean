@@ -313,11 +313,12 @@ private theorem reserved_recursor_names_total {inp out : parse.Input} {names : S
 
 private theorem nested_recursor_names_total {ns : inductive.Nested} {inds : Slice inductive.Ind}
     {inp out : parse.Input} {recnames : Slice U32} {r}
-    (h : inductive.Nested.recursor_names ns inp inds recnames = Result.ok (r, out))
+    {ctors : Slice inductive.Ctor}
+    (h : inductive.Nested.recursor_names ns inp inds ctors recnames = Result.ok (r, out))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
   have loopTotal : ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind))
       (entry : parse.Input) (v1 : alloc.vec.Vec U32) (v2 : alloc.vec.Vec (U32 × U32)) (returned),
-      inductive.Nested.recursor_names_loop inds it ns entry v1 v2 = Result.ok returned →
+      inductive.Nested.recursor_names_loop inds ctors it ns entry v1 v2 = Result.ok returned →
       NameMapTotal entry.env → NameMapTotal returned.2.env := by
     partial_induct inductive.Nested.recursor_names_loop
     intro loop ih it entry v1 v2 returned run prior

@@ -179,7 +179,7 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (hnew : inductive.Nested.new input cfg checks inds ctors = Result.ok (.Ok nst, inp1, checks1))
     (hrc : inductive.Nested.replace_ctors nst inp1 = Result.ok (.Ok (), nst1, inp2))
     (hset : inductive.Nested.set_nested_count nst1 nested = Result.ok nst2)
-    (hrecnames : inductive.Nested.recursor_names nst2 inp2 inds recnames = Result.ok (.Ok (auxrecnames, recmap), inputR))
+    (hrecnames : inductive.Nested.recursor_names nst2 inp2 inds ctors recnames = Result.ok (.Ok (auxrecnames, recmap), inputR))
     (hentry : inp0 = { inputR with env := inp0.env, transaction_failed := true })
     (hd0 : ∀ n, lookupDeclInMap inp0.env.decls n = lookupDeclInMap inputR.env.decls n)
     (hc0 : inp0.env.checking_cache = inputR.env.checking_cache)

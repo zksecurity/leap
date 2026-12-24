@@ -1801,7 +1801,7 @@ private theorem generate_nested_reply_of_steps {cfg : limits.Config} {reply : en
     (hgo : inductive.Nested.group_order nst1 input2 = .ok (.Ok goOrd))
     (hzero : alloc.vec.Vec.len nst1.mapping ≠ 0#usize)
     (hcnt : inductive.Nested.set_nested_count nst1 (alloc.vec.Vec.len nst1.mapping) = .ok nst2)
-    (hrn : inductive.Nested.recursor_names nst2 input2 inds recnames = .ok (.Ok (aux, recmap), input3))
+    (hrn : inductive.Nested.recursor_names nst2 input2 inds ctors recnames = .ok (.Ok (aux, recmap), input3))
     (haux : withSavedDeclsGenAuxReply (reply input3.env) input3 (cfg, checks1, nst2, inds, ctors, aux, recmap) =
       .ok (.Ok (recV, reflV, resV, idxV, restored), input4, cap'))
     (hzr : inductive.Nested.check_zero_rank nst2 input4 resV = .ok (.Ok (), input5))

@@ -933,7 +933,7 @@ theorem generate_nested_split {cfg : limits.Config} {input out : parse.Input} {c
       nested.val = nst1.mapping.val.length ∧
       (∃ order, inductive.Nested.group_order nst1 inp2 = Result.ok (.Ok order)) ∧
       inductive.Nested.set_nested_count nst1 nested = Result.ok nst2 ∧
-      inductive.Nested.recursor_names nst2 inp2 inds recnames = Result.ok (.Ok (auxrecnames, recmap), input3) ∧
+      inductive.Nested.recursor_names nst2 inp2 inds ctors recnames = Result.ok (.Ok (auxrecnames, recmap), input3) ∧
       parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1 input3
         (cfg, checks1, nst2, inds, ctors, auxrecnames, recmap) = Result.ok (.Ok (recursive, reflexive, res, ils, decls), input4, c) ∧
       inductive.Nested.check_zero_rank nst2 input4 res = Result.ok (.Ok (), input5) ∧
