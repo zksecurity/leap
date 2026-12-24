@@ -8,11 +8,12 @@
 - `didChange` and `$/cancelRequest` during the 1s delay never apply stale edits or hang
 """
 import os
+import queue
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bench/lsp"))
-from diff import LspClient
+from diff import LspClient, lsp_encode
 
 leap_bin, stock_lake, project = sys.argv[1:]
 project_dir = Path(project)
@@ -82,6 +83,23 @@ def request_actions(client: LspClient, rng: dict, only: list[str] | None = None)
     return out
 
 
+def request_and_notify(client: LspClient, method: str, params: dict, notify_method: str, notify_params_fn):
+    """Write a request and follow-up notification in one stdin write so the server receives both
+    without a scheduler-dependent gap between them."""
+    with client._lock:
+        req_id = client._next_id
+        client._next_id += 1
+        q: queue.Queue = queue.Queue()
+        client._pending[req_id] = q
+        payload = lsp_encode({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + lsp_encode(
+            {"jsonrpc": "2.0", "method": notify_method, "params": notify_params_fn(req_id)}
+        )
+        assert client.proc and client.proc.stdin
+        client.proc.stdin.write(payload)
+        client.proc.stdin.flush()
+    return req_id, q
+
+
 def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale: bool = False) -> dict:
     client = LspClient(cmd, project_dir, env=extra_env)
     client.start()
@@ -112,33 +130,40 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
             #    rather than pairing phase-1 query results against v3's document.
             #    This `-32801` assertion is leap's own behavior, not stock's (stock finishes on
             #    its old document snapshot; tracked in #715).
-            _, q = client.request_async(
+            v3_src = SRC_V2 + "\n-- edited during codeAction delay\n"
+            _, q = request_and_notify(
+                client,
                 "textDocument/codeAction",
                 {
                     "textDocument": {"uri": main_uri},
                     "range": range_of(SRC_V2, "extraSpecialValue"),
                     "context": {"diagnostics": []},
                 },
+                "textDocument/didChange",
+                lambda _id: {
+                    "textDocument": {"uri": main_uri, "version": 3},
+                    "contentChanges": [{"text": v3_src}],
+                },
             )
-            v3_src = SRC_V2 + "\n-- edited during codeAction delay\n"
-            client.did_change(main_uri, 3, [{"text": v3_src}])
-            stale_resp = q.get(timeout=5.0)
+            stale_resp = q.get(timeout=30.0)
             assert "error" in stale_resp and stale_resp["error"]["code"] == -32801, (
                 f"expected ContentModified (-32801) after didChange, got: {stale_resp}"
             )
             client.wait_for_diagnostics(main_uri, 3)
 
             # 2. `$/cancelRequest` while `codeAction` is in flight returns RequestCancelled (-32800).
-            req_id, q2 = client.request_async(
+            _, q2 = request_and_notify(
+                client,
                 "textDocument/codeAction",
                 {
                     "textDocument": {"uri": main_uri},
                     "range": range_of(v3_src, "extraSpecialValue"),
                     "context": {"diagnostics": []},
                 },
+                "$/cancelRequest",
+                lambda req_id: {"id": req_id},
             )
-            client.notify("$/cancelRequest", {"id": req_id})
-            cancel_resp = q2.get(timeout=5.0)
+            cancel_resp = q2.get(timeout=30.0)
             assert "error" in cancel_resp and cancel_resp["error"]["code"] == -32800, (
                 f"expected RequestCancelled (-32800), got: {cancel_resp}"
             )

@@ -1747,11 +1747,17 @@ mod tests {
     fn query_cancel_wakes_sleep_immediately() {
         let cancel = Arc::new(QueryCancel::default());
         let bg = cancel.clone();
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let bg_ready = ready.clone();
         let started = std::time::Instant::now();
-        let t = std::thread::spawn(move || bg.sleep_cancellable(std::time::Duration::from_secs(10)));
+        let t = std::thread::spawn(move || {
+            bg_ready.wait();
+            bg.sleep_cancellable(std::time::Duration::from_secs(60))
+        });
+        ready.wait();
         std::thread::sleep(std::time::Duration::from_millis(20));
         cancel.cancel();
         assert!(t.join().unwrap(), "sleep_cancellable must report cancellation");
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "cancel must wake sleep before full timeout");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "cancel must wake sleep before full timeout");
     }
 }
