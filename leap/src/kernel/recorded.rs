@@ -702,6 +702,40 @@ mod tests {
         assert_eq!(super::compare(&changed, &kernel).err(), Some("the module's index lists M.safe otherwise than its record".into()));
     }
 
+    /// The kernel section too has a declaration's number of universe parameters twice: in its directory and with the declaration.
+    #[test]
+    fn the_directory_and_the_declarations_of_a_kernel_section_must_agree() {
+        let (st, constants, kernel) = module();
+        let bytes = listing(&st, &constants);
+        // The section up to its directory, as `declarations` reads it.
+        let mut r = Reader(&kernel);
+        r.bytes(19 + 4 + 33).unwrap();
+        r.blob().unwrap();
+        for _ in 0..2 { for _ in 0..r.u32().unwrap() { r.blob().unwrap(); r.bytes(32).unwrap(); } }
+        let count = r.u32().unwrap() as usize;
+        for i in 0..count { r.name(i).unwrap(); }
+        for _ in 0..r.u32().unwrap() {
+            let rows = match r.byte().unwrap() { 0 => 0, 1 | 2 => 1, _ => 2 };
+            r.bytes(8 * rows).unwrap();
+        }
+        let mut seen = 0;
+        for _ in 0..r.u32().unwrap() {
+            r.byte().unwrap();
+            let members = r.u32().unwrap();
+            r.bytes(32).unwrap();
+            for _ in 0..members {
+                r.row().unwrap();
+                if r.flag().unwrap() { r.u32().unwrap(); }
+                let mut changed = kernel.clone();
+                changed[kernel.len() - r.0.len()] ^= 1;
+                assert_eq!(super::compare(&bytes, &changed).err().as_deref(), Some(LAYOUT));
+                r.u32().unwrap();
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, constants.len());
+    }
+
     /// Only this file stores a module's artifact raw, after the comparison.
     #[test]
     fn nothing_else_stores_an_artifact_raw() {

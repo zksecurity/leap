@@ -134,19 +134,22 @@ for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_z
 # (`LEAP_TEST_RECORDED_FAULT`), on each route there. A module converted from stock's `.olean` has its case in
 # `bench/gate/stock-olean.sh`.
 def faulty(module, change):
-    """The saved state with the edit `change`, built with a difference in `module`: the exit code, the output and the log, and
-    what of the cache and the project names a new artifact of that module."""
+    """The saved state with the edit `change`, built with a difference in `module`: the exit code, the output and the log, this
+    build's own rows, and the records of the cache and the project that name another artifact with that module than before."""
     state(work / "saved", work)
     (proj / "Proj/Base.lean").write_text(base(**change))
     name = module.split(":")[0]
     def published():
-        return {f for d in (cache / "modules", cache / "index", proj / ".lake/leap") for f in (d.rglob("*") if d.exists() else ())
-                if f.is_file() and f.suffix != ".oleap" and re.search(rf'"{name}"[^{{}}]*"artifact"|"artifact"[^{{}}]*"{name}"'.encode(), f.read_bytes())}
+        return {(str(f), artifact) for d in (cache / "modules", cache / "index", proj / ".lake/leap") for f in (d.rglob("*") if d.exists() else ())
+                if f.is_file() and f.suffix != ".oleap" for line in f.read_bytes().splitlines() if f'"{name}"'.encode() in line
+                for artifact in re.findall(rb'"artifact": ?"([0-9a-f]{64})"', line)}
+    status = proj / ".lake/leap/build/status.jsonl"
     before = published()
+    assert before, f"no record of {name} in the saved state"
     env = dict(os.environ, LEAP_EXACT_SET="1", LEAP_TEST_RECORDED_FAULT=module)
     p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=leap, cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log = proj / ".lake/leap/build.log"
-    return p.returncode, p.stdout + (log.read_text() if log.exists() else ""), published() - before
+    return p.returncode, p.stdout + (log.read_text() if log.exists() else ""), {r["module"]: r for r in map(json.loads, status.open())}, published() - before
 
 DIFFERS = r"the module lists \S+ as .*the kernel has it as"
 proof = dict(proof="(fun h => h) (Nat.add_zero n)")
@@ -155,7 +158,7 @@ proof = dict(proof="(fun h => h) (Nat.add_zero n)")
 for label, module, change, at in (("a module built", "Proj.Base", dict(body="12"), r"Proj\.Base"),
                                   ("a module checked again", "Proj.Left", proof, r"panicked at src/build/checkpoint\.rs\S*\nProj\.Left"),
                                   ("a manifest renewed", "Proj.Left", dict(doc="Another number."), r"panicked at src/build/checkpoint\.rs\S*\nProj\.Left")):
-    code, out, new = faulty(module, change)
+    code, out, _, new = faulty(module, change)
     assert code != 0 and re.search(at + r"[^\n]*(\n[^\n]*)?" + DIFFERS, out), f"{label}: {code}: {out}"
     assert not new, f"{label}: {new}"
     rows, _, _ = build(f"{label}, without the difference")
@@ -164,9 +167,9 @@ for label, module, change, at in (("a module built", "Proj.Base", dict(body="12"
 # With a difference on one route only, the module goes on to the next, and the build writes what it writes without one.
 for label, module, change, said in (("a session", "Proj.Left:Session", proof, "Proj.Left: kernel repack failed, rebuilding from source: "),
                                     ("a renewal", "Proj.Left:Renewed", dict(doc="Another number."), "Proj.Left: checking it again: ")):
-    code, out, _ = faulty(module, change)
+    code, out, rows, _ = faulty(module, change)
     assert code == 0 and re.search(re.escape(said) + DIFFERS, out), f"{label}: {code}: {out}"
-    rows, _, _ = build(f"{label}, the build after")
+    assert all(r["status"] == "built" for r in rows.values()), f"{label}: {rows}"
     exact(rows)
     state(work / "saved", work)
     (proj / "Proj/Base.lean").write_text(base(**change))
