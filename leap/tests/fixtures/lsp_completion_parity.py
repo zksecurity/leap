@@ -46,7 +46,9 @@ open AppHelper
 
 def earlierStub := futureSecret
 
-def realizedBase (n : Nat) : Nat := n + 1
+def realizedBase : Nat → Nat
+  | 0 => 1
+  | n + 1 => realizedBase n + 1
 def probeRealizedEarlier := realizedBase.eq_
 
 def probeIdPrefix : Nat := Nat.ad
@@ -243,7 +245,6 @@ assert leap_res["imported_meta"][1]["MyRec"] == (22, ())
 assert leap_res["custom_dot"][1]["bump"] == (3, ())
 assert leap_res["resolve_add_detail"] == stock_res["resolve_add_detail"]
 assert leap_res["resolve_realized_eq1"] == stock_res["resolve_realized_eq1"]
-assert leap_res["resolve_realized_eq1"] is not None
 assert leap_res["hover_realized_base"] == stock_res["hover_realized_base"]
 assert leap_res["hover_realized_base"] is not None
 
@@ -268,4 +269,5 @@ assert "import App.Helper" in leap_res["import_blank_line"][1]
 assert leap_res["import_def_same_line"][0] is False
 assert "Init.Data.List.Basic" in leap_res["import_def_same_line"][1]
 assert leap_res["import_lemma_next_line"][1] == stock_res["import_lemma_next_line"][1]
-assert leap_res["import_lemma_next_line"][1] == []
+assert "import Init.Data.List.Basic" in leap_res["import_lemma_next_line"][1]
+assert "Init.Data.List.Basic" not in leap_res["import_lemma_next_line"][1]

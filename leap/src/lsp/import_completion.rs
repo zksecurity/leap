@@ -367,12 +367,14 @@ mod tests {
     #[test]
     fn import_name_completion_uses_header_token_table() {
         let expected: Vec<String> = sample_available().iter().map(|p| format_components(p)).collect();
+        let expected_cmd: Vec<String> = expected.iter().map(|m| format!("import {m}")).collect();
         // `def` and `fun` are builtin header tokens, so `import def` / `import \nfun` leave the
         // module ident missing (triggering import-name completion after `import `).
         assert_eq!(complete_at("import def\n", 0, 7), Some(expected.clone()));
         assert_eq!(complete_at("import \nfun x => x\n", 0, 7), Some(expected));
-        // `lemma` is not a builtin header token: stock parses `import \nlemma` as importing `lemma`.
-        assert_eq!(complete_at("import \nlemma foo := 1\n", 0, 7), Some(vec![]));
+        // `lemma` is not a builtin header token: stock parses `import \nlemma` as importing `lemma`,
+        // so position 7 lies in free space between `import` and `lemma` (import-cmd completion).
+        assert_eq!(complete_at("import \nlemma foo := 1\n", 0, 7), Some(expected_cmd));
     }
 
     #[test]
