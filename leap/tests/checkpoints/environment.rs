@@ -3790,6 +3790,18 @@ run_cmd do
       let eStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData et)).toString
       out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
     logInfo (out ++ "\nEND_CASE")
+  let badLetLocal := Expr.letE `qLetLocal (Expr.forallE `qImp2 (mkConst ``Nat) (mkConst ``Nat) .implicit)
+    (Expr.lam `qVal2 (mkConst ``Nat) (mkApp (mkFVar fId) (mkBVar 0)) .implicit) (mkLit (.natVal 0)) false
+  match Kernel.check env lctx badLetLocal with
+  | .ok _ => throwError "q_let_local: unexpectedly accepted"
+  | .error ex =>
+    let msg ← (ex.toMessageData (← getOptions)).toString
+    let mut out := s!"CASE:q_let_local\n{msg}"
+    if let .letTypeMismatch kenv lctx2 n gt et := ex then
+      let gStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData gt)).toString
+      let eStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData et)).toString
+      out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
+    logInfo (out ++ "\nEND_CASE")
 
 /--
 error: (kernel) declaration type mismatch, 'asyncBadThm' has type
@@ -3886,6 +3898,6 @@ run_cmd do
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
     let stock_cases = extract_cases(&stock_out);
     let leap_cases = extract_cases(&leap_out);
-    assert_eq!(stock_cases.len(), 20, "expected 20 cases from stock:\n{stock_out}");
+    assert_eq!(stock_cases.len(), 21, "expected 21 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }

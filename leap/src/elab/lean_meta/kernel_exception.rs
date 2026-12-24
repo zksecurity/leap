@@ -154,7 +154,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
     let mut r = Reader { rep, source, names, levels, terms: vec![None; rep.terms.len()], locals: Vec::new() };
     // The kernel's locals, then its bound context, whose terms refer to the bound locals before them by index.
     let free = rep.locals.len() - rep.bound as usize;
-    let use_query_locals = !source.query_locals.is_empty() && source.query_locals.len() == free;
+    let use_query_locals = !source.query_terms.is_empty() && source.query_locals.len() == free;
     let mut orig_query_fvars: Vec<u32> = Vec::new();
     for (i, l) in rep.locals[..free].iter().enumerate() {
         let e = rt.elab();
