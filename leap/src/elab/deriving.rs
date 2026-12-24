@@ -869,16 +869,19 @@ impl<C: Core> Elab<C> {
             self.ds_mutual(cmds)
         };
         let mut cmds = vec![aux_block];
-        let mut inst_names = Vec::new();
         for (ind_i, &aux_i) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
             if !block.contains(&ind_i.name) {
                 continue;
             }
             let inst_i = self.derived_inst_name("BEq", ind_i)?;
-            inst_names.push(inst_i);
             cmds.push(self.instance_cmd("BEq", ind_i, inst_i, aux_i, true)?);
         }
         self.deriving_trace("Elab.Deriving.beq", Part::Syntaxes(&cmds))?;
+        // `mkBEqInstance` names the instances again for their attribute: names still free, before it adds them.
+        let inst_names = block.iter().map(|&t| {
+            let ind = self.induct(t)?;
+            self.derived_inst_name("BEq", &ind)
+        }).collect::<R<Vec<_>>>()?;
         for cmd in cmds {
             self.ds_command(cmd);
         }
@@ -1048,7 +1051,8 @@ impl<C: Core> Elab<C> {
         // `mkAuxFunctions`: a `mutual` block, also of one function.
         let block = self.ds_mutual(defs);
         let aux = ctx.aux_of(Some(t)).expect("the type in its block");
-        let cmd = self.instance_cmd("DecidableEq", &ind, ctx.inst, aux, false)?;
+        let inst = self.derived_inst_name("DecidableEq", &ind)?;
+        let cmd = self.instance_cmd("DecidableEq", &ind, inst, aux, false)?;
         self.dec_eq_trace(Part::Syntaxes(&[block.clone(), cmd.clone()]))?;
         self.ds_command(block);
         self.ds_command(cmd);
