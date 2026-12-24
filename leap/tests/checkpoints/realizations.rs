@@ -1679,3 +1679,10 @@ run_cmd do
         }
     }
 }
+
+/// Independent `Lean.Elab.process` runs over the same `importModules` environment keep their
+/// realized constant extension snapshots separate under `Elab.async := true`.
+#[test]
+fn realized_extension_snapshots_isolated_across_elab_process_runs() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/realization_exts_process_isolation.lean"))]);
+}
