@@ -205,8 +205,8 @@ impl<C: Core> Elab<C> {
         // The branch can publish during compilation. Give it its own pending log,
         // and restore namespace membership even for entries already published.
         let entries = std::mem::take(&mut self.new_entries);
-        let namespaces = std::mem::take(&mut self.new_namespaces);
         let file_namespaces = self.command.file_namespaces.clone();
+        let extern_decls = self.command.extern_decls.clone();
         let effects = std::mem::take(&mut self.effects);
         let realized = self.command.async_realized.clone();
         let mod_uses = self.command.mod_uses.clone();
@@ -253,8 +253,8 @@ impl<C: Core> Elab<C> {
         super::lean_meta::forget_terms::<C>();
         self.command.scope = scope;
         self.new_entries = entries;
-        self.new_namespaces = namespaces;
         self.command.file_namespaces = file_namespaces;
+        self.command.extern_decls = extern_decls;
         self.effects = effects;
         self.command.async_realized = realized;
         self.command.mod_uses = mod_uses;

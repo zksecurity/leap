@@ -8023,7 +8023,7 @@ def alloc.vec.VecU64.Insts.Leap_kernelStoragePageRecord : storage.PageRecord
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::includes::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::includes::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse/views.rs', lines 341:53-341:85 -/
+    Source: 'src/parse/views.rs', lines 343:53-343:85 -/
 def
   parse.views.ModuleViews.includes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
   (c : parse.views.ModuleViews.includes.closure) (tupled_args : Std.U64) :
@@ -8035,7 +8035,7 @@ def
   _root_.Aeneas.Std.Result.ok (i2 != 0#u64)
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::includes::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::includes::{closure}<'_0, '_1>}]
-    Source: 'src/parse/views.rs', lines 341:53-341:85 -/
+    Source: 'src/parse/views.rs', lines 343:53-343:85 -/
 @[reducible]
 def
   parse.views.ModuleViews.includes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
@@ -8046,7 +8046,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::includes]:
-    Source: 'src/parse/views.rs', lines 339:4-342:5 -/
+    Source: 'src/parse/views.rs', lines 341:4-344:5 -/
 def parse.views.ModuleViews.includes
   (self : parse.views.ModuleViews) (current : Std.U32) (owner : Std.U32) :
   Result Bool
@@ -8065,7 +8065,7 @@ def parse.views.ModuleViews.includes
     o owner
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::visible]:
-    Source: 'src/parse/views.rs', lines 246:4-250:5 -/
+    Source: 'src/parse/views.rs', lines 248:4-252:5 -/
 def parse.views.ModuleViews.visible
   (self : parse.views.ModuleViews) (n : Std.U32) : Result Bool := do
   match self.current with
@@ -8252,7 +8252,7 @@ def env.Environment.unknown_constant
       message
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_dependency_visibility]:
-    Source: 'src/parse/views.rs', lines 1132:4-1137:5 -/
+    Source: 'src/parse/views.rs', lines 1275:4-1280:5 -/
 def parse.views.Input.check_dependency_visibility
   (self : parse.Input) («name» : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -8282,7 +8282,7 @@ def storage.Map.impl.len
   else _root_.Aeneas.Std.Result.ok self.len
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::visible_constant]:
-    Source: 'src/parse/views.rs', lines 811:4-816:5
+    Source: 'src/parse/views.rs', lines 954:4-959:5
     Visibility: public -/
 def parse.views.Input.visible_constant
   (self : parse.Input) (n : Std.U32) : Result Std.U32 := do
@@ -50336,7 +50336,7 @@ def synthetic.Context.live_with_opaque
     }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::live_context]:
-    Source: 'src/parse/views.rs', lines 936:4-938:5 -/
+    Source: 'src/parse/views.rs', lines 1079:4-1081:5 -/
 def parse.views.Input.live_context
   (self : parse.Input) : Result synthetic.Context := do
   let o ←
@@ -51793,7 +51793,7 @@ def synthetic.Context.new
     { generation, names, known, live := false, «opaque» }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::spelling]:
-    Source: 'src/parse/views.rs', lines 927:4-930:5 -/
+    Source: 'src/parse/views.rs', lines 1070:4-1073:5 -/
 def parse.views.Input.spelling
   (self : parse.Input) (text : Str) : Result (Option Std.U32) := do
   let m ← env.Environment.impl.name_map self.env
@@ -51826,7 +51826,7 @@ def parse.views.Input.spelling
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::refresh_context]: loop 0:
-    Source: 'src/parse/views.rs', lines 943:8-945:9 -/
+    Source: 'src/parse/views.rs', lines 1086:8-1088:9 -/
 @[rust_loop]
 def parse.views.Input.refresh_context_loop
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter Str))
@@ -51846,7 +51846,7 @@ def parse.views.Input.refresh_context_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::refresh_context]:
-    Source: 'src/parse/views.rs', lines 941:4-954:5 -/
+    Source: 'src/parse/views.rs', lines 1084:4-1097:5 -/
 def parse.views.Input.refresh_context
   (self : parse.Input) (force : Bool) : Result parse.Input := do
   let names := Array.repeat 25#usize none
@@ -52444,7 +52444,7 @@ def quotient.family
   | _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::quotient_member_among]: loop 0:
-    Source: 'src/parse/views.rs', lines 1064:14-1074:5 -/
+    Source: 'src/parse/views.rs', lines 1207:14-1217:5 -/
 @[rust_loop]
 def parse.views.Input.quotient_member_among_loop
   (candidates : Slice Std.U32) (kind : Str) (self : parse.Input)
@@ -52504,7 +52504,7 @@ def parse.views.Input.quotient_member_among_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::quotient_member_among]:
-    Source: 'src/parse/views.rs', lines 1062:4-1074:5 -/
+    Source: 'src/parse/views.rs', lines 1205:4-1217:5 -/
 @[reducible]
 def parse.views.Input.quotient_member_among
   (self : parse.Input) (candidates : Slice Std.U32) (quot : Std.U32)
@@ -52515,7 +52515,7 @@ def parse.views.Input.quotient_member_among
     0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::quotient_member]:
-    Source: 'src/parse/views.rs', lines 1055:4-1060:5 -/
+    Source: 'src/parse/views.rs', lines 1198:4-1203:5 -/
 def parse.views.Input.quotient_member
   (self : parse.Input) (quot : Std.U32) (kind : Str) (display : Std.U32) :
   Result (Option Std.U32)
@@ -52536,7 +52536,7 @@ def parse.views.Input.quotient_member
     parse.views.Input.quotient_member_among self s quot kind
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_member]:
-    Source: 'src/parse/views.rs', lines 1079:4-1087:5 -/
+    Source: 'src/parse/views.rs', lines 1222:4-1230:5 -/
 def parse.views.Input.check_quotient_member
   (self : parse.Input) (quot : Std.U32) (kind : Str) (display : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -52566,7 +52566,7 @@ def parse.views.Input.check_quotient_member
     else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{impl core::ops::function::FnOnce<(), core::option::Option<&'_0 u32>> for leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse/views.rs', lines 968:61-968:89 -/
+    Source: 'src/parse/views.rs', lines 1111:61-1111:89 -/
 def
   parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
   (c : parse.views.Input.display.closure) (_ : Unit) :
@@ -52580,7 +52580,7 @@ def
     PairU32U32.Insts.Leap_kernelStoragePageRecord m i
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{impl core::ops::function::FnOnce<(), core::option::Option<&'_0 u32>> for leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse/views.rs', lines 968:61-968:89 -/
+    Source: 'src/parse/views.rs', lines 1111:61-1111:89 -/
 @[reducible]
 def
   parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32
@@ -52787,7 +52787,7 @@ def env.Environment.num_name
   _root_.Aeneas.Std.Result.ok (i, self1)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::display]:
-    Source: 'src/parse/views.rs', lines 967:4-982:5 -/
+    Source: 'src/parse/views.rs', lines 1110:4-1125:5 -/
 def parse.views.Input.display
   (self : parse.Input) (n : Std.U32) : Result (Std.U32 × parse.Input) := do
   let o ←
@@ -52825,7 +52825,7 @@ def parse.views.Input.display
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::display_name]:
-    Source: 'src/parse/views.rs', lines 961:4-966:5
+    Source: 'src/parse/views.rs', lines 1104:4-1109:5
     Visibility: public -/
 def parse.views.Input.display_name
   (self : parse.Input) (n : Std.U32) : Result (Std.U32 × parse.Input) := do
@@ -55456,7 +55456,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::get_dependency]:
-    Source: 'src/parse/views.rs', lines 1128:4-1131:5 -/
+    Source: 'src/parse/views.rs', lines 1271:4-1274:5 -/
 def parse.views.Input.get_dependency
   (self : parse.Input) («name» : Std.U32) :
   Result (core.result.Result env.Decl (error_ast.Error error.Diagnostic))
@@ -58464,11 +58464,11 @@ def
 }
 
 /-- [leap_kernel::parse::views::COPY]
-    Source: 'src/parse/views.rs', lines 27:0-27:43 -/
+    Source: 'src/parse/views.rs', lines 29:0-29:43 -/
 @[global_simps, irreducible] def parse.views.COPY : Str := toStr "_leap_copy"
 
 /-- [leap_kernel::parse::views::has_copy_component]: loop 0:
-    Source: 'src/parse/views.rs', lines 609:4-620:5 -/
+    Source: 'src/parse/views.rs', lines 752:4-763:5 -/
 @[rust_loop]
 def parse.views.has_copy_component_loop
   (env1 : env.Environment) (n : Std.U32) : Result Bool := do
@@ -58490,7 +58490,7 @@ def parse.views.has_copy_component_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::has_copy_component]:
-    Source: 'src/parse/views.rs', lines 608:0-621:1 -/
+    Source: 'src/parse/views.rs', lines 751:0-764:1 -/
 @[reducible]
 def parse.views.has_copy_component
   (env1 : env.Environment) (n : Std.U32) : Result Bool := do
@@ -58503,7 +58503,7 @@ def env.Environment.impl.name_keys
   _root_.Aeneas.Std.Result.ok self.name_keys
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::screen_copy_name]:
-    Source: 'src/parse/views.rs', lines 1010:4-1018:5 -/
+    Source: 'src/parse/views.rs', lines 1153:4-1161:5 -/
 def parse.views.Input.screen_copy_name
   (self : parse.Input) (n : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -58571,7 +58571,7 @@ def parse.views.Input.screen_copy_name
     else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::reject_copy_name]:
-    Source: 'src/parse/views.rs', lines 1001:4-1006:5 -/
+    Source: 'src/parse/views.rs', lines 1144:4-1149:5 -/
 def parse.views.Input.reject_copy_name
   (self : parse.Input) (n : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -58581,7 +58581,7 @@ def parse.views.Input.reject_copy_name
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::context]:
-    Source: 'src/parse/views.rs', lines 932:4-934:5 -/
+    Source: 'src/parse/views.rs', lines 1075:4-1077:5 -/
 def parse.views.Input.context
   (self : parse.Input) : Result (alloc.sync.Arc synthetic.Context) := do
   _root_.Aeneas.Std.Result.ok (alloc.sync.Arc.clone self.context)
@@ -59263,7 +59263,7 @@ def storage.packed.OwnerMap.declaration_row
     o ()
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::declaration_identity]:
-    Source: 'src/parse/views.rs', lines 643:4-660:5 -/
+    Source: 'src/parse/views.rs', lines 786:4-803:5 -/
 def parse.views.Input.declaration_identity
   (self : parse.Input) («name» : Std.U32) :
   Result (Option parse.DeclarationIdentity)
@@ -86717,7 +86717,7 @@ def declaration.QuotientKind.as_str
     _root_.Aeneas.Std.Result.ok (toStr "ind")
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_opaque_def::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::synthetic::OpaqueMask>,), bool> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_opaque_def::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse/views.rs', lines 252:49-252:67 -/
+    Source: 'src/parse/views.rs', lines 254:49-254:67 -/
 def
   parse.views.ModuleViews.is_opaque_def.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcOpaqueMaskBool.call_once
   (c : parse.views.ModuleViews.is_opaque_def.closure)
@@ -86728,7 +86728,7 @@ def
   synthetic.OpaqueMask.is_hidden om c
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_opaque_def::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::synthetic::OpaqueMask>,), bool> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_opaque_def::{closure}<'_0, '_1>}]
-    Source: 'src/parse/views.rs', lines 252:49-252:67 -/
+    Source: 'src/parse/views.rs', lines 254:49-254:67 -/
 @[reducible]
 def
   parse.views.ModuleViews.is_opaque_def.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcOpaqueMaskBool
@@ -86739,7 +86739,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_opaque_def]:
-    Source: 'src/parse/views.rs', lines 251:4-253:5 -/
+    Source: 'src/parse/views.rs', lines 253:4-255:5 -/
 def parse.views.ModuleViews.is_opaque_def
   (self : parse.views.ModuleViews) (n : Std.U32) : Result Bool := do
   let o ← core.option.Option.as_ref self.current_opaque
@@ -86748,7 +86748,7 @@ def parse.views.ModuleViews.is_opaque_def
     o n
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::is_opaque_def]:
-    Source: 'src/parse/views.rs', lines 801:4-803:5 -/
+    Source: 'src/parse/views.rs', lines 944:4-946:5 -/
 def parse.views.Input.is_opaque_def
   (self : parse.Input) («name» : Std.U32) : Result Bool := do
   parse.views.ModuleViews.is_opaque_def self.views «name»
@@ -88518,7 +88518,7 @@ def core.result.Result.and_thenTupleErrorDiagnosticTupledeclareclosure_1
   else _root_.Aeneas.Std.Result.ok (r, (b, v, back, d))
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::opaque_mask]: loop 0:
-    Source: 'src/parse/views.rs', lines 288:8-311:5 -/
+    Source: 'src/parse/views.rs', lines 290:8-313:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.opaque_mask_loop
   (expose_private_of : Slice Std.U32) (mv : parse.views.ModuleViews)
@@ -88619,7 +88619,7 @@ def parse.views.ModuleViews.opaque_mask_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::opaque_mask]:
-    Source: 'src/parse/views.rs', lines 274:4-311:5 -/
+    Source: 'src/parse/views.rs', lines 276:4-313:5 -/
 def parse.views.ModuleViews.opaque_mask
   (self : parse.views.ModuleViews) (expose_all : Bool)
   (expose_private_of : Slice Std.U32) :
@@ -88660,7 +88660,7 @@ def parse.views.ModuleViews.opaque_mask
     | Sum.inr a => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (some a))
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select_opaque_mask]:
-    Source: 'src/parse/views.rs', lines 270:4-273:5 -/
+    Source: 'src/parse/views.rs', lines 272:4-275:5 -/
 def parse.views.ModuleViews.select_opaque_mask
   (self : parse.views.ModuleViews) (expose_all : Bool)
   (expose_private_of : Slice Std.U32) :
@@ -88676,7 +88676,7 @@ def parse.views.ModuleViews.select_opaque_mask
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{impl core::ops::function::FnOnce<((),), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure#1}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse/views.rs', lines 778:22-778:87 -/
+    Source: 'src/parse/views.rs', lines 921:22-921:87 -/
 def
   parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
   (c : parse.views.Input.enter_module_view.closure_1) (_ : Unit) :
@@ -88714,8 +88714,27 @@ def
   then _root_.Aeneas.Std.Result.ok (r, (back, b, s))
   else _root_.Aeneas.Std.Result.ok (r, (back, b, s))
 
+/-- [leap_kernel::parse::views::{impl core::default::Default for leap_kernel::parse::views::TheoremPairs}::default]:
+    Source: 'src/parse/views.rs', lines 575:9-575:16
+    Visibility: public -/
+def parse.views.TheoremPairs.Insts.CoreDefaultDefault.default
+  : Result parse.views.TheoremPairs := do
+  let hm ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      (Std.U32 × Std.U32) Bool
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm1 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      (Std.U32 × Std.U32) Bool
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm2 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 Bool rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  _root_.Aeneas.Std.Result.ok
+    { expressions := hm, declarations := hm1, buckets := hm2 }
+
 /-- [leap_kernel::parse::views::prop_cheap]: loop 0:
-    Source: 'src/parse/views.rs', lines 588:4-590:5 -/
+    Source: 'src/parse/views.rs', lines 731:4-733:5 -/
 @[rust_loop]
 def parse.views.prop_cheap_loop0
   (t : term.Terms) (e : Std.U32) : Result Std.U32 := do
@@ -88727,7 +88746,7 @@ def parse.views.prop_cheap_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::prop_cheap]: loop 1:
-    Source: 'src/parse/views.rs', lines 592:4-595:5 -/
+    Source: 'src/parse/views.rs', lines 735:4-738:5 -/
 @[rust_loop]
 def parse.views.prop_cheap_loop1
   (t : term.Terms) (e : Std.U32) (args : Std.Usize) :
@@ -88743,7 +88762,7 @@ def parse.views.prop_cheap_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::prop_cheap]: loop 2:
-    Source: 'src/parse/views.rs', lines 599:4-605:1 -/
+    Source: 'src/parse/views.rs', lines 742:4-748:1 -/
 @[rust_loop]
 def parse.views.prop_cheap_loop2
   (t : term.Terms) (args : Std.Usize) (p : Std.U32) :
@@ -88762,7 +88781,7 @@ def parse.views.prop_cheap_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::prop_cheap]:
-    Source: 'src/parse/views.rs', lines 586:0-605:1 -/
+    Source: 'src/parse/views.rs', lines 729:0-748:1 -/
 def parse.views.prop_cheap
   (t : term.Terms) (env1 : env.Environment) (ty : Std.U32) : Result Bool := do
   let e ← parse.views.prop_cheap_loop0 t ty
@@ -88790,22 +88809,166 @@ def parse.views.prop_cheap
     | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok false
   | _ => _root_.Aeneas.Std.Result.ok false
 
-/-- [leap_kernel::parse::views::subsumes::{impl core::ops::function::Fn<(&'_0 leap_kernel::env::Decl,), bool> for leap_kernel::parse::views::subsumes::{closure}}::call]:
-    Source: 'src/parse/views.rs', lines 572:18-575:5 -/
-def
-  parse.views.subsumes.closure.Insts.CoreOpsFunctionFnTupleShared0DeclBool.call
-  (_ : parse.views.subsumes.closure) (tupled_args : env.Decl) :
-  Result Bool
+/-- [leap_kernel::parse::views::{leap_kernel::parse::views::TheoremPairs}::compare_expression]:
+    Source: 'src/parse/views.rs', lines 655:4-689:5 -/
+def parse.views.TheoremPairs.compare_expression
+  (self : parse.views.TheoremPairs) (t : term.Terms)
+  (work : alloc.vec.Vec parse.views.Compare) (a : Std.U32) (b : Std.U32) :
+  Result (Bool × parse.views.TheoremPairs × (alloc.vec.Vec
+    parse.views.Compare))
   := do
+  if a = b
+  then _root_.Aeneas.Std.Result.ok (true, self, work)
+  else
+    let o ←
+      std.collections.hash.map.HashMap.get (Pair.Insts.CoreCmpEq core.cmp.EqU32
+        core.cmp.EqU32) (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash
+        U32.Insts.CoreHashHash)
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket (Std.U32 × Std.U32))
+        (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash U32.Insts.CoreHashHash)
+        (Pair.Insts.CoreCmpEq core.cmp.EqU32 core.cmp.EqU32) self.expressions
+        (a, b)
+    match o with
+    | none =>
+      let (_, hm) ←
+        std.collections.hash.map.HashMap.insert (Pair.Insts.CoreCmpEq
+          core.cmp.EqU32 core.cmp.EqU32) (Pair.Insts.CoreHashHash
+          U32.Insts.CoreHashHash U32.Insts.CoreHashHash)
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          self.expressions (a, b) false
+      let work1 ←
+        alloc.vec.Vec.push work (parse.views.Compare.FinishExpression a b)
+      let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+      let nv ← scope_backend.Storage.view_node s a
+      let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+      let nv1 ← scope_backend.Storage.view_node s1 b
+      let s2 ←
+        match nv with
+        | scope_backend.NodeView.Const n _ =>
+          match nv1 with
+          | scope_backend.NodeView.Const m _ =>
+            if n != m
+            then
+              do
+              let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+              let sv ← scope_backend.Storage.const_universe_args s3 a
+              let s4 ←
+                smallvec.SmallVec.as_slice (ArrayT4.Insts.SmallvecArray
+                  Std.U32) sv
+              let s5 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+              let sv1 ← scope_backend.Storage.const_universe_args s5 b
+              let s6 ←
+                smallvec.SmallVec.as_slice (ArrayT4.Insts.SmallvecArray
+                  Std.U32) sv1
+              let b1 ←
+                core.cmp.impls.PartialEqShared.ne
+                  (Slice.Insts.CoreCmpPartialEqSlice core.cmp.PartialEqU32) s4
+                  s6
+              if b1
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inr (false,
+                  { self with expressions := hm }, work1))
+              else
+                let work2 ←
+                  alloc.vec.Vec.push work1 (parse.views.Compare.Declaration n
+                    m)
+                _root_.Aeneas.Std.Result.ok (Sum.inr (true,
+                  { self with expressions := hm }, work2))
+            else _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+        | scope_backend.NodeView.App x y =>
+          match nv1 with
+          | scope_backend.NodeView.App u v =>
+            do
+            let work2 ←
+              alloc.vec.Vec.push work1 (parse.views.Compare.Expression y v)
+            let work3 ←
+              alloc.vec.Vec.push work2 (parse.views.Compare.Expression x u)
+            _root_.Aeneas.Std.Result.ok (Sum.inr (true,
+              { self with expressions := hm }, work3))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+        | scope_backend.NodeView.Lam x y =>
+          match nv1 with
+          | scope_backend.NodeView.Lam u v =>
+            do
+            let work2 ←
+              alloc.vec.Vec.push work1 (parse.views.Compare.Expression y v)
+            let work3 ←
+              alloc.vec.Vec.push work2 (parse.views.Compare.Expression x u)
+            _root_.Aeneas.Std.Result.ok (Sum.inr (true,
+              { self with expressions := hm }, work3))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+        | scope_backend.NodeView.Pi x y =>
+          match nv1 with
+          | scope_backend.NodeView.Pi u v =>
+            do
+            let work2 ←
+              alloc.vec.Vec.push work1 (parse.views.Compare.Expression y v)
+            let work3 ←
+              alloc.vec.Vec.push work2 (parse.views.Compare.Expression x u)
+            _root_.Aeneas.Std.Result.ok (Sum.inr (true,
+              { self with expressions := hm }, work3))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+        | scope_backend.NodeView.Let x y z =>
+          match nv1 with
+          | scope_backend.NodeView.Let u v w =>
+            do
+            let work2 ←
+              alloc.vec.Vec.push work1 (parse.views.Compare.Expression z w)
+            let work3 ←
+              alloc.vec.Vec.push work2 (parse.views.Compare.Expression y v)
+            let work4 ←
+              alloc.vec.Vec.push work3 (parse.views.Compare.Expression x u)
+            _root_.Aeneas.Std.Result.ok (Sum.inr (true,
+              { self with expressions := hm }, work4))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+        | scope_backend.NodeView.Proj n i x =>
+          match nv1 with
+          | scope_backend.NodeView.Proj m j y =>
+            if n != m
+            then
+              _root_.Aeneas.Std.Result.ok (Sum.inr (false,
+                { self with expressions := hm }, work1))
+            else
+              if i != j
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inr (false,
+                  { self with expressions := hm }, work1))
+              else
+                do
+                let work2 ←
+                  alloc.vec.Vec.push work1 (parse.views.Compare.Expression x y)
+                _root_.Aeneas.Std.Result.ok (Sum.inr (true,
+                  { self with expressions := hm }, work2))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+        | _ => _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+      match s2 with
+      | Sum.inl hm1 =>
+        let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+        let b1 ← scope_backend.Storage.nodes_equal s3 a b
+        if b1
+        then
+          _root_.Aeneas.Std.Result.ok (true, { self with expressions := hm1 },
+            work1)
+        else
+          _root_.Aeneas.Std.Result.ok (false, { self with expressions := hm1 },
+            work1)
+      | Sum.inr t1 => _root_.Aeneas.Std.Result.ok t1
+    | some complete => _root_.Aeneas.Std.Result.ok (complete, self, work)
+
+/-- [leap_kernel::parse::views::is_theorem]:
+    Source: 'src/parse/views.rs', lines 568:0-571:1 -/
+def parse.views.is_theorem (d : env.Decl) : Result Bool := do
   let b ←
-    match tupled_args.kind with
+    match d.kind with
     | env.Kind.Opaque => _root_.Aeneas.Std.Result.ok true
     | _ => _root_.Aeneas.Std.Result.ok false
   if b
   then
     let o ←
       core.option.Option.as_deref (core.ops.deref.DerefArc env.Identity)
-        tupled_args.identity
+        d.identity
     match o with
     | none => _root_.Aeneas.Std.Result.ok false
     | some i =>
@@ -88818,8 +88981,276 @@ def
       | _ => _root_.Aeneas.Std.Result.ok false
   else _root_.Aeneas.Std.Result.ok false
 
+/-- [leap_kernel::parse::views::{leap_kernel::parse::views::TheoremPairs}::all_theorems]: loop 0:
+    Source: 'src/parse/views.rs', lines 598:8-611:5 -/
+@[rust_loop]
+def parse.views.TheoremPairs.all_theorems_loop
+  (tp : parse.views.TheoremPairs) (mv : parse.views.ModuleViews)
+  (env1 : env.Environment) (display : Std.U32) (copies : alloc.vec.Vec Std.U32)
+  (i : Std.Usize) :
+  Result (_root_.Sum parse.views.TheoremPairs parse.views.TheoremPairs)
+  := do
+  let i1 := alloc.vec.Vec.len copies
+  if i < i1
+  then
+    let «name» ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        copies i
+    let b ← parse.views.ModuleViews.visible mv «name»
+    let s ←
+      if b
+      then
+        do
+        let r ← env.Environment.get env1 «name»
+        let s1 ←
+          match r with
+          | core.result.Result.Ok d =>
+            do
+            let b1 ← parse.views.is_theorem d
+            let s2 ←
+              if b1
+              then
+                if d.unsafe_
+                then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                else
+                  if d.partial
+                  then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                  else _root_.Aeneas.Std.Result.ok (Sum.inr ())
+              else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+            match s2 with
+            | Sum.inl _ =>
+              let (_, hm) ←
+                std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                  U32.Insts.CoreHashHash
+                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                  tp.buckets display false
+              _root_.Aeneas.Std.Result.ok (Sum.inl hm)
+            | Sum.inr _ => _root_.Aeneas.Std.Result.ok (Sum.inr ())
+          | core.result.Result.Err _ =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl tp.buckets)
+        match s1 with
+        | Sum.inl hm =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr { tp with buckets := hm })
+        | Sum.inr _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    match s with
+    | Sum.inl _ =>
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      parse.views.TheoremPairs.all_theorems_loop tp mv env1 display copies i2
+    | Sum.inr tp1 => _root_.Aeneas.Std.Result.ok (Sum.inl tp1)
+  else
+    let (_, hm) ←
+      std.collections.hash.map.HashMap.insert core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher tp.buckets
+        display true
+    _root_.Aeneas.Std.Result.ok (Sum.inr { tp with buckets := hm })
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::views::TheoremPairs}::all_theorems]:
+    Source: 'src/parse/views.rs', lines 592:4-611:5 -/
+def parse.views.TheoremPairs.all_theorems
+  (self : parse.views.TheoremPairs) (views : parse.views.ModuleViews)
+  (env1 : env.Environment) (display : Std.U32) :
+  Result (Bool × parse.views.TheoremPairs)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 self.buckets display
+  match o with
+  | none =>
+    let o1 ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32VecU32.Insts.Leap_kernelStoragePageRecord views.copies display
+    match o1 with
+    | none => _root_.Aeneas.Std.Result.ok (false, self)
+    | some copies =>
+      let s : _root_.Sum parse.views.TheoremPairs parse.views.TheoremPairs ←
+        parse.views.TheoremPairs.all_theorems_loop self views env1 display
+          copies 0#usize
+      match s with
+      | Sum.inl tp => _root_.Aeneas.Std.Result.ok (false, tp)
+      | Sum.inr tp => _root_.Aeneas.Std.Result.ok (true, tp)
+  | some answer => _root_.Aeneas.Std.Result.ok (answer, self)
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::views::TheoremPairs}::compare_declaration]:
+    Source: 'src/parse/views.rs', lines 630:4-653:5 -/
+def parse.views.TheoremPairs.compare_declaration
+  (self : parse.views.TheoremPairs) (views : parse.views.ModuleViews)
+  (env1 : env.Environment) (work : alloc.vec.Vec parse.views.Compare)
+  (a : Std.U32) (b : Std.U32) :
+  Result (Bool × parse.views.TheoremPairs × (alloc.vec.Vec
+    parse.views.Compare))
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get (Pair.Insts.CoreCmpEq core.cmp.EqU32
+      core.cmp.EqU32) (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash
+      U32.Insts.CoreHashHash)
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket (Std.U32 × Std.U32)) (Pair.Insts.CoreHashHash
+      U32.Insts.CoreHashHash U32.Insts.CoreHashHash) (Pair.Insts.CoreCmpEq
+      core.cmp.EqU32 core.cmp.EqU32) self.declarations (a, b)
+  match o with
+  | none =>
+    let o1 ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32U32.Insts.Leap_kernelStoragePageRecord views.copy_of a
+    let o2 ← core.option.OptionShared0T.copied core.marker.CopyU32 o1
+    let display ← lift (core.option.Option.unwrap_or o2 a)
+    let o3 ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32U32.Insts.Leap_kernelStoragePageRecord views.copy_of b
+    let o4 ← core.option.OptionShared0T.copied core.marker.CopyU32 o3
+    let i ← lift (core.option.Option.unwrap_or o4 b)
+    if i != display
+    then _root_.Aeneas.Std.Result.ok (false, self, work)
+    else
+      let b1 ← parse.views.ModuleViews.visible views a
+      if b1
+      then
+        let b2 ← parse.views.ModuleViews.visible views b
+        if b2
+        then
+          let (b3, self1) ←
+            parse.views.TheoremPairs.all_theorems self views env1 display
+          if b3
+          then
+            let r ← env.Environment.get env1 a
+            let r1 ← env.Environment.get env1 b
+            match r with
+            | core.result.Result.Ok left =>
+              match r1 with
+              | core.result.Result.Ok right =>
+                let b4 ← parse.views.is_theorem left
+                if b4
+                then
+                  if left.unsafe_
+                  then _root_.Aeneas.Std.Result.ok (false, self1, work)
+                  else
+                    if left.partial
+                    then _root_.Aeneas.Std.Result.ok (false, self1, work)
+                    else
+                      let b5 ← parse.views.is_theorem right
+                      if b5
+                      then
+                        if right.unsafe_
+                        then _root_.Aeneas.Std.Result.ok (false, self1, work)
+                        else
+                          if right.partial
+                          then _root_.Aeneas.Std.Result.ok (false, self1, work)
+                          else
+                            let b6 ←
+                              alloc.vec.partial_eq.PartialEqVec.ne
+                                core.cmp.PartialEqU32 left.params right.params
+                            if b6
+                            then
+                              _root_.Aeneas.Std.Result.ok (false, self1, work)
+                            else
+                              let (_, hm) ←
+                                std.collections.hash.map.HashMap.insert
+                                  (Pair.Insts.CoreCmpEq core.cmp.EqU32
+                                  core.cmp.EqU32) (Pair.Insts.CoreHashHash
+                                  U32.Insts.CoreHashHash
+                                  U32.Insts.CoreHashHash)
+                                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                                  self1.declarations (a, b) false
+                              let work1 ←
+                                alloc.vec.Vec.push work
+                                  (parse.views.Compare.FinishDeclaration a b)
+                              let work2 ←
+                                alloc.vec.Vec.push work1
+                                  (parse.views.Compare.Expression left.ty
+                                  right.ty)
+                              _root_.Aeneas.Std.Result.ok (true,
+                                { self1 with declarations := hm }, work2)
+                      else _root_.Aeneas.Std.Result.ok (false, self1, work)
+                else _root_.Aeneas.Std.Result.ok (false, self1, work)
+              | core.result.Result.Err _ =>
+                _root_.Aeneas.Std.Result.ok (false, self1, work)
+            | core.result.Result.Err _ =>
+              _root_.Aeneas.Std.Result.ok (false, self1, work)
+          else _root_.Aeneas.Std.Result.ok (false, self1, work)
+        else _root_.Aeneas.Std.Result.ok (false, self, work)
+      else _root_.Aeneas.Std.Result.ok (false, self, work)
+  | some complete => _root_.Aeneas.Std.Result.ok (complete, self, work)
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::views::TheoremPairs}::matches]: loop 0:
+    Source: 'src/parse/views.rs', lines 618:18-628:5 -/
+@[rust_loop]
+def parse.views.TheoremPairs.matches_loop
+  (work : alloc.vec.Vec parse.views.Compare) (self : parse.views.TheoremPairs)
+  (views : parse.views.ModuleViews) (env1 : env.Environment) (t : term.Terms) :
+  Result (Bool × parse.views.TheoremPairs)
+  := do
+  let (o, work1) ← alloc.vec.Vec.pop alloc.alloc.Global work
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok (true, self)
+  | some step =>
+    let (self1, work2, matched) ←
+      match step with
+      | parse.views.Compare.Expression a b =>
+        do
+        let (matched1, self2, work3) ←
+          parse.views.TheoremPairs.compare_expression self t work1 a b
+        _root_.Aeneas.Std.Result.ok (self2, work3, matched1)
+      | parse.views.Compare.Declaration a b =>
+        do
+        let (matched1, self2, work3) ←
+          parse.views.TheoremPairs.compare_declaration self views env1 work1 a
+            b
+        _root_.Aeneas.Std.Result.ok (self2, work3, matched1)
+      | parse.views.Compare.FinishExpression a b =>
+        do
+        let (_, hm) ←
+          std.collections.hash.map.HashMap.insert (Pair.Insts.CoreCmpEq
+            core.cmp.EqU32 core.cmp.EqU32) (Pair.Insts.CoreHashHash
+            U32.Insts.CoreHashHash U32.Insts.CoreHashHash)
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            self.expressions (a, b) true
+        _root_.Aeneas.Std.Result.ok ({ self with expressions := hm }, work1,
+          true)
+      | parse.views.Compare.FinishDeclaration a b =>
+        do
+        let (_, hm) ←
+          std.collections.hash.map.HashMap.insert (Pair.Insts.CoreCmpEq
+            core.cmp.EqU32 core.cmp.EqU32) (Pair.Insts.CoreHashHash
+            U32.Insts.CoreHashHash U32.Insts.CoreHashHash)
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            self.declarations (a, b) true
+        _root_.Aeneas.Std.Result.ok ({ self with declarations := hm }, work1,
+          true)
+    if matched
+    then parse.views.TheoremPairs.matches_loop work2 self1 views env1 t
+    else _root_.Aeneas.Std.Result.ok (false, self1)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::views::TheoremPairs}::matches]:
+    Source: 'src/parse/views.rs', lines 615:4-628:5 -/
+def parse.views.TheoremPairs.matches
+  (self : parse.views.TheoremPairs) (views : parse.views.ModuleViews)
+  (env1 : env.Environment) (t : term.Terms) (a : Std.U32) (b : Std.U32) :
+  Result (Bool × parse.views.TheoremPairs)
+  := do
+  let y ←
+    lift (Std.Array.to_slice
+      (Array.make 1#usize [ parse.views.Compare.Declaration a b ] : Array
+      parse.views.Compare 1#usize))
+  let ret := alloc.slice.Slice.into_vec y
+  parse.views.TheoremPairs.matches_loop ret self views env1 t
+
 /-- [leap_kernel::parse::views::axiom_form::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::synthetic::OpaqueMask>,), bool> for leap_kernel::parse::views::axiom_form::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse/views.rs', lines 555:97-555:118 -/
+    Source: 'src/parse/views.rs', lines 565:97-565:118 -/
 def
   parse.views.axiom_form.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcOpaqueMaskBool.call_once
   (c : parse.views.axiom_form.closure)
@@ -88830,7 +89261,7 @@ def
   synthetic.OpaqueMask.is_hidden om c
 
 /-- Trait implementation: [leap_kernel::parse::views::axiom_form::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::synthetic::OpaqueMask>,), bool> for leap_kernel::parse::views::axiom_form::{closure}<'_0, '_1>}]
-    Source: 'src/parse/views.rs', lines 555:97-555:118 -/
+    Source: 'src/parse/views.rs', lines 565:97-565:118 -/
 @[reducible]
 def
   parse.views.axiom_form.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcOpaqueMaskBool
@@ -88841,7 +89272,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::axiom_form]:
-    Source: 'src/parse/views.rs', lines 553:0-556:1 -/
+    Source: 'src/parse/views.rs', lines 563:0-566:1 -/
 def parse.views.axiom_form
   (mask : Option (alloc.sync.Arc synthetic.OpaqueMask)) («name» : Std.U32)
   (d : env.Decl) :
@@ -88871,12 +89302,11 @@ def parse.views.axiom_form
     else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::subsumes]:
-    Source: 'src/parse/views.rs', lines 561:0-583:1 -/
+    Source: 'src/parse/views.rs', lines 695:0-726:1 -/
 def parse.views.subsumes
-  (t : term.Terms) (env1 : env.Environment)
-  («opaque» : Option (alloc.sync.Arc synthetic.OpaqueMask)) (a_name : Std.U32)
-  (b_name : Std.U32) :
-  Result Bool
+  (t : term.Terms) (env1 : env.Environment) (views : parse.views.ModuleViews)
+  (pairs : parse.views.TheoremPairs) (a_name : Std.U32) (b_name : Std.U32) :
+  Result (Bool × parse.views.TheoremPairs)
   := do
   let r ← env.Environment.get env1 a_name
   let r1 ← env.Environment.get env1 b_name
@@ -88888,41 +89318,90 @@ def parse.views.subsumes
         alloc.vec.partial_eq.PartialEqVec.ne core.cmp.PartialEqU32 a.params
           b.params
       if b1
-      then _root_.Aeneas.Std.Result.ok false
+      then _root_.Aeneas.Std.Result.ok (false, pairs)
       else
-        let b2 ← term.Terms.same_structure t a.ty b.ty
-        if b2
-        then
-          let b3 ←
-            parse.views.subsumes.closure.Insts.CoreOpsFunctionFnTupleShared0DeclBool.call
-              () a
-          if b3
+        let s : _root_.Sum (parse.views.ModuleViews × parse.views.TheoremPairs)
+          (Bool × parse.views.TheoremPairs) ←
+          if a.ty != b.ty
           then
-            let b4 ←
-              parse.views.subsumes.closure.Insts.CoreOpsFunctionFnTupleShared0DeclBool.call
-                () b
-            if b4
-            then _root_.Aeneas.Std.Result.ok true
+            do
+            let b2 ← parse.views.is_theorem a
+            let s1 : _root_.Sum (parse.views.ModuleViews ×
+              parse.views.TheoremPairs) (Bool × parse.views.TheoremPairs) ←
+              if b2
+              then
+                do
+                let b3 ← parse.views.is_theorem b
+                let s2 ←
+                  if b3
+                  then
+                    do
+                    let o ←
+                      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                        U32.Insts.Leap_kernelStorageStableHash
+                        U32.Insts.CoreHashHash core.cmp.EqU32
+                        U32.Insts.Leap_kernelStorageStableHash
+                        (core.borrow.Borrow.Blanket Std.U32)
+                        PairU32U32.Insts.Leap_kernelStoragePageRecord
+                        views.copy_of a_name
+                    let o1 ←
+                      core.option.OptionShared0T.copied core.marker.CopyU32 o
+                    let display ← lift (core.option.Option.unwrap_or o1 a_name)
+                    let (b4, pairs1) ←
+                      parse.views.TheoremPairs.all_theorems pairs views env1
+                        display
+                    if b4
+                    then
+                      let (b5, pairs2) ←
+                        parse.views.TheoremPairs.matches pairs1 views env1 t
+                          a_name b_name
+                      _root_.Aeneas.Std.Result.ok (Sum.inr (b5, pairs2))
+                    else _root_.Aeneas.Std.Result.ok (Sum.inl (views, pairs1))
+                  else _root_.Aeneas.Std.Result.ok (Sum.inl (views, pairs))
+                match s2 with
+                | Sum.inl _ => _root_.Aeneas.Std.Result.ok s2
+                | Sum.inr _ => _root_.Aeneas.Std.Result.ok s2
+              else _root_.Aeneas.Std.Result.ok (Sum.inl (views, pairs))
+            match s1 with
+            | Sum.inl p =>
+              let (_, pairs1) := p
+              let b3 ← term.Terms.same_structure t a.ty b.ty
+              if b3
+              then _root_.Aeneas.Std.Result.ok s1
+              else _root_.Aeneas.Std.Result.ok (Sum.inr (false, pairs1))
+            | Sum.inr _ => _root_.Aeneas.Std.Result.ok s1
+          else _root_.Aeneas.Std.Result.ok (Sum.inl (views, pairs))
+        match s with
+        | Sum.inl p =>
+          let (mv, pairs1) := p
+          let b2 ← parse.views.is_theorem a
+          if b2
+          then
+            let b3 ← parse.views.is_theorem b
+            if b3
+            then _root_.Aeneas.Std.Result.ok (true, pairs1)
             else
-              let b5 ← parse.views.axiom_form «opaque» b_name b
-              if b5
-              then _root_.Aeneas.Std.Result.ok (! b.unsafe_)
-              else _root_.Aeneas.Std.Result.ok false
+              let b4 ← parse.views.axiom_form mv.current_opaque b_name b
+              if b4
+              then _root_.Aeneas.Std.Result.ok (! b.unsafe_, pairs1)
+              else _root_.Aeneas.Std.Result.ok (false, pairs1)
           else
-            let b4 ← parse.views.axiom_form «opaque» a_name a
-            if b4
+            let b3 ← parse.views.axiom_form mv.current_opaque a_name a
+            if b3
             then
-              let b5 ← parse.views.axiom_form «opaque» b_name b
-              if b5
+              let b4 ← parse.views.axiom_form mv.current_opaque b_name b
+              if b4
               then
                 if a.unsafe_ = b.unsafe_
-                then parse.views.prop_cheap t env1 a.ty
-                else _root_.Aeneas.Std.Result.ok false
-              else _root_.Aeneas.Std.Result.ok false
-            else _root_.Aeneas.Std.Result.ok false
-        else _root_.Aeneas.Std.Result.ok false
-    | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok false
-  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok false
+                then
+                  let b5 ← parse.views.prop_cheap t env1 a.ty
+                  _root_.Aeneas.Std.Result.ok (b5, pairs1)
+                else _root_.Aeneas.Std.Result.ok (false, pairs1)
+              else _root_.Aeneas.Std.Result.ok (false, pairs1)
+            else _root_.Aeneas.Std.Result.ok (false, pairs1)
+        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+    | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (false, pairs)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (false, pairs)
 
 /-- [leap_kernel::storage::{impl leap_kernel::storage::PageRecord for alloc::vec::Vec<u32>}::PAGE]
     Source: 'src/storage.rs', lines 40:12-40:35; this code is generated from a macro invocation at: 'src/storage.rs', lines 50:0-57:1 -/
@@ -88955,7 +89434,7 @@ def alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord : storage.PageRecord
 }
 
 /-- [leap_kernel::parse::views::add_dependents]: loop 0:
-    Source: 'src/parse/views.rs', lines 546:4-549:5 -/
+    Source: 'src/parse/views.rs', lines 556:4-559:5 -/
 @[rust_loop]
 def parse.views.add_dependents_loop
   (parents : Slice Std.U32) (dependents : Slice (alloc.vec.Vec Std.Usize))
@@ -88976,7 +89455,7 @@ def parse.views.add_dependents_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::add_dependents]:
-    Source: 'src/parse/views.rs', lines 544:0-550:1 -/
+    Source: 'src/parse/views.rs', lines 554:0-560:1 -/
 @[reducible]
 def parse.views.add_dependents
   (dependents : Slice (alloc.vec.Vec Std.Usize)) (parents : Slice Std.U32)
@@ -88986,7 +89465,7 @@ def parse.views.add_dependents
   parse.views.add_dependents_loop parents dependents module 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::name_precedes]: loop 0:
-    Source: 'src/parse/views.rs', lines 447:14-454:5 -/
+    Source: 'src/parse/views.rs', lines 457:14-464:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.name_precedes_loop
   (left : Slice Std.U8) (right : Slice Std.U8) (i : Std.Usize) :
@@ -89019,7 +89498,7 @@ def parse.views.ModuleViews.name_precedes_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::name_precedes]:
-    Source: 'src/parse/views.rs', lines 443:4-454:5 -/
+    Source: 'src/parse/views.rs', lines 453:4-464:5 -/
 def parse.views.ModuleViews.name_precedes
   (self : parse.views.ModuleViews) (left : Std.Usize) (right : Std.Usize) :
   Result Bool
@@ -89037,7 +89516,7 @@ def parse.views.ModuleViews.name_precedes
   parse.views.ModuleViews.name_precedes_loop left1 right1 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::pop_ready]: loop 0:
-    Source: 'src/parse/views.rs', lines 480:8-491:9 -/
+    Source: 'src/parse/views.rs', lines 490:8-501:9 -/
 @[rust_loop]
 def parse.views.ModuleViews.pop_ready_loop
   (self : parse.views.ModuleViews) (ready : alloc.vec.Vec Std.Usize)
@@ -89094,7 +89573,7 @@ def parse.views.ModuleViews.pop_ready_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::pop_ready]:
-    Source: 'src/parse/views.rs', lines 470:4-494:5 -/
+    Source: 'src/parse/views.rs', lines 480:4-504:5 -/
 def parse.views.ModuleViews.pop_ready
   (self : parse.views.ModuleViews) (ready : alloc.vec.Vec Std.Usize) :
   Result ((Option Std.Usize) × (alloc.vec.Vec Std.Usize))
@@ -89122,7 +89601,7 @@ def parse.views.ModuleViews.pop_ready
       _root_.Aeneas.Std.Result.ok (some first, ready3)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::push_ready]: loop 0:
-    Source: 'src/parse/views.rs', lines 459:8-467:9 -/
+    Source: 'src/parse/views.rs', lines 469:8-477:9 -/
 @[rust_loop]
 def parse.views.ModuleViews.push_ready_loop
   (self : parse.views.ModuleViews) (ready : alloc.vec.Vec Std.Usize)
@@ -89156,7 +89635,7 @@ def parse.views.ModuleViews.push_ready_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::push_ready]:
-    Source: 'src/parse/views.rs', lines 456:4-469:5 -/
+    Source: 'src/parse/views.rs', lines 466:4-479:5 -/
 def parse.views.ModuleViews.push_ready
   (self : parse.views.ModuleViews) (ready : alloc.vec.Vec Std.Usize)
   (module : Std.Usize) :
@@ -89172,7 +89651,7 @@ def parse.views.ModuleViews.push_ready
   _root_.Aeneas.Std.Result.ok (index_mut_back module)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::release_dependents]: loop 0:
-    Source: 'src/parse/views.rs', lines 434:8-441:9 -/
+    Source: 'src/parse/views.rs', lines 444:8-451:9 -/
 @[rust_loop]
 def parse.views.ModuleViews.release_dependents_loop
   (dependents : Slice Std.Usize) (self : parse.views.ModuleViews)
@@ -89199,7 +89678,7 @@ def parse.views.ModuleViews.release_dependents_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::release_dependents]:
-    Source: 'src/parse/views.rs', lines 427:4-442:5 -/
+    Source: 'src/parse/views.rs', lines 437:4-452:5 -/
 @[reducible]
 def parse.views.ModuleViews.release_dependents
   (self : parse.views.ModuleViews) (dependents : Slice Std.Usize)
@@ -89210,7 +89689,7 @@ def parse.views.ModuleViews.release_dependents
     ready 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::canonical_ranks]: loop 0:
-    Source: 'src/parse/views.rs', lines 407:8-417:9 -/
+    Source: 'src/parse/views.rs', lines 417:8-427:9 -/
 @[rust_loop]
 def parse.views.ModuleViews.canonical_ranks_loop0
   (mv : parse.views.ModuleViews) (current : Std.Usize)
@@ -89267,7 +89746,7 @@ def parse.views.ModuleViews.canonical_ranks_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::canonical_ranks]: loop 1:
-    Source: 'src/parse/views.rs', lines 420:8-424:9 -/
+    Source: 'src/parse/views.rs', lines 430:8-434:9 -/
 @[rust_loop]
 def parse.views.ModuleViews.canonical_ranks_loop1
   (ready : alloc.vec.Vec Std.Usize) (mv : parse.views.ModuleViews)
@@ -89298,7 +89777,7 @@ def parse.views.ModuleViews.canonical_ranks_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::canonical_ranks]:
-    Source: 'src/parse/views.rs', lines 400:4-426:5 -/
+    Source: 'src/parse/views.rs', lines 410:4-436:5 -/
 def parse.views.ModuleViews.canonical_ranks
   (self : parse.views.ModuleViews) : Result (alloc.vec.Vec Std.Usize) := do
   let i ←
@@ -89322,7 +89801,7 @@ def parse.views.ModuleViews.canonical_ranks
     dependents1 ranks 1#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}::{impl core::ops::function::FnOnce<(u32,), usize> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}::{closure}<'_0>}::call_once]:
-    Source: 'src/parse/views.rs', lines 382:76-382:105 -/
+    Source: 'src/parse/views.rs', lines 392:76-392:105 -/
 def
   parse.views.ModuleViews.select.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Usize.call_once
   (c : parse.views.ModuleViews.select.closure.closure') (tupled_args : Std.U32)
@@ -89333,7 +89812,7 @@ def
   alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.Usize) c i
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}::{impl core::ops::function::FnOnce<(u32,), usize> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}::{closure}<'_0>}]
-    Source: 'src/parse/views.rs', lines 382:76-382:105 -/
+    Source: 'src/parse/views.rs', lines 392:76-392:105 -/
 @[reducible]
 def
   parse.views.ModuleViews.select.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Usize
@@ -89344,7 +89823,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{impl core::ops::function::Fn<(u32,), usize> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}<'_0, '_1>}::call]:
-    Source: 'src/parse/views.rs', lines 382:35-382:106 -/
+    Source: 'src/parse/views.rs', lines 392:35-392:106 -/
 def
   parse.views.ModuleViews.select.closure.Insts.CoreOpsFunctionFnTupleU32Usize.call
   (c : parse.views.ModuleViews.select.closure) (tupled_args : Std.U32) :
@@ -89357,14 +89836,16 @@ def
     o 0#usize v
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select]: loop 0:
-    Source: 'src/parse/views.rs', lines 368:14-398:5 -/
+    Source: 'src/parse/views.rs', lines 378:14-408:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.select_loop
   (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
   (display : Std.U32) (ranks : Option (alloc.vec.Vec Std.Usize))
-  (copies : alloc.vec.Vec Std.U32) (chosen : Option Std.U32) (i : Std.Usize) :
+  (pairs : parse.views.TheoremPairs) (copies : alloc.vec.Vec Std.U32)
+  (chosen : Option Std.U32) (i : Std.Usize) :
   Result ((core.result.Result (Option Std.U32) (error_ast.Error
-    error.Diagnostic)) × (Option (alloc.vec.Vec Std.Usize)))
+    error.Diagnostic)) × (Option (alloc.vec.Vec Std.Usize)) ×
+    parse.views.TheoremPairs)
   := do
   let i1 := alloc.vec.Vec.len copies
   if i < i1
@@ -89378,13 +89859,13 @@ def parse.views.ModuleViews.select_loop
     then
       match chosen with
       | none =>
-        parse.views.ModuleViews.select_loop mv t env1 display ranks copies
-          (some c) i2
+        parse.views.ModuleViews.select_loop mv t env1 display ranks pairs
+          copies (some c) i2
       | some prev =>
-        let b1 ← parse.views.subsumes t env1 mv.current_opaque c prev
+        let (b1, pairs1) ← parse.views.subsumes t env1 mv pairs c prev
         if b1
         then
-          let b2 ← parse.views.subsumes t env1 mv.current_opaque prev c
+          let (b2, pairs2) ← parse.views.subsumes t env1 mv pairs1 prev c
           if b2
           then
             let b3 := core.option.Option.is_none ranks
@@ -89408,19 +89889,19 @@ def parse.views.ModuleViews.select_loop
             if i3 > i4
             then
               parse.views.ModuleViews.select_loop mv t env1 display ranks1
-                copies (some c) i2
+                pairs2 copies (some c) i2
             else
               parse.views.ModuleViews.select_loop mv t env1 display ranks1
-                copies chosen i2
+                pairs2 copies chosen i2
           else
-            parse.views.ModuleViews.select_loop mv t env1 display ranks copies
-              (some c) i2
+            parse.views.ModuleViews.select_loop mv t env1 display ranks pairs2
+              copies (some c) i2
         else
-          let b2 ← parse.views.subsumes t env1 mv.current_opaque prev c
+          let (b2, pairs2) ← parse.views.subsumes t env1 mv pairs1 prev c
           if b2
           then
-            parse.views.ModuleViews.select_loop mv t env1 display ranks copies
-              chosen i2
+            parse.views.ModuleViews.select_loop mv t env1 display ranks pairs2
+              copies chosen i2
           else
             let a ← env.Environment.impl.names env1
             let i3 ← lift (UScalar.cast .Usize display)
@@ -89450,20 +89931,23 @@ def parse.views.ModuleViews.select_loop
               error.ErrorDiagnostic.structured (core.convert.IntoFrom
                 (core.convert.FromSame String))
                 (error.KernelException.AlreadyDeclared display) s1
-            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ranks)
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ranks,
+              pairs2)
     else
-      parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen
-        i2
-  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok chosen, ranks)
+      parse.views.ModuleViews.select_loop mv t env1 display ranks pairs copies
+        chosen i2
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok chosen, ranks, pairs)
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select]:
-    Source: 'src/parse/views.rs', lines 364:4-398:5 -/
+    Source: 'src/parse/views.rs', lines 367:4-408:5 -/
 def parse.views.ModuleViews.select
   (self : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
-  (display : Std.U32) (ranks : Option (alloc.vec.Vec Std.Usize)) :
+  (display : Std.U32) (ranks : Option (alloc.vec.Vec Std.Usize))
+  (pairs : parse.views.TheoremPairs) :
   Result ((core.result.Result (Option Std.U32) (error_ast.Error
-    error.Diagnostic)) × (Option (alloc.vec.Vec Std.Usize)))
+    error.Diagnostic)) × (Option (alloc.vec.Vec Std.Usize)) ×
+    parse.views.TheoremPairs)
   := do
   let copies ←
     storage.Map.Insts.CoreOpsIndexIndexShared0QV.index U32.Insts.CoreHashHash
@@ -89472,16 +89956,17 @@ def parse.views.ModuleViews.select
       U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket
       Std.U32) PairU32VecU32.Insts.Leap_kernelStoragePageRecord self.copies
       display
-  parse.views.ModuleViews.select_loop self t env1 display ranks copies none
-    0#usize
+  parse.views.ModuleViews.select_loop self t env1 display ranks pairs copies
+    none 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select_all]: loop 0:
-    Source: 'src/parse/views.rs', lines 348:14-362:5 -/
+    Source: 'src/parse/views.rs', lines 351:14-365:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.select_all_loop
   (self : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
   («local» : storage.Map Std.U32 Std.U32) (i : Std.Usize)
-  (ranks : Option (alloc.vec.Vec Std.Usize)) :
+  (ranks : Option (alloc.vec.Vec Std.Usize)) (pairs : parse.views.TheoremPairs)
+  :
   Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
     error.Diagnostic)) × parse.views.ModuleViews) (parse.views.ModuleViews ×
     (storage.Map Std.U32 Std.U32)))
@@ -89492,7 +89977,8 @@ def parse.views.ModuleViews.select_all_loop
     let display ←
       storage.Base.Insts.CoreOpsIndexIndexUsizeT.index
         U32.Insts.Leap_kernelStoragePageRecord self.repeated i
-    let (r, ranks1) ← parse.views.ModuleViews.select self t env1 display ranks
+    let (r, ranks1, pairs1) ←
+      parse.views.ModuleViews.select self t env1 display ranks pairs
     match r with
     | core.result.Result.Ok val =>
       let local1 ←
@@ -89508,23 +89994,26 @@ def parse.views.ModuleViews.select_all_loop
           else _root_.Aeneas.Std.Result.ok «local»
       let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
       parse.views.ModuleViews.select_all_loop self t env1 local1 i2 ranks1
+        pairs1
     | core.result.Result.Err e =>
       _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e, self))
   else _root_.Aeneas.Std.Result.ok (Sum.inr (self, «local»))
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select_all]:
-    Source: 'src/parse/views.rs', lines 344:4-362:5 -/
+    Source: 'src/parse/views.rs', lines 346:4-365:5 -/
 def parse.views.ModuleViews.select_all
   (self : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
     parse.views.ModuleViews)
   := do
   let «local» ← storage.Map.Insts.CoreDefaultDefault.default Std.U32 Std.U32
+  let pairs ← parse.views.TheoremPairs.Insts.CoreDefaultDefault.default
   let s : _root_.Sum ((core.result.Result Unit (error_ast.Error
     error.Diagnostic)) × parse.views.ModuleViews) (parse.views.ModuleViews ×
     (storage.Map Std.U32 Std.U32)) ←
     parse.views.ModuleViews.select_all_loop self t env1 «local» 0#usize none
+      pairs
   match s with
   | Sum.inl p => _root_.Aeneas.Std.Result.ok p
   | Sum.inr p =>
@@ -89543,7 +90032,7 @@ def parse.views.ModuleViews.select_all
         { mv with «local» := local1 })
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{impl core::ops::function::FnOnce<((),), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure#2}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse/views.rs', lines 779:22-779:68 -/
+    Source: 'src/parse/views.rs', lines 922:22-922:68 -/
 def
   parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
   (c : parse.views.Input.enter_module_view.closure_2) (_ : Unit) :
@@ -90180,7 +90669,7 @@ def parse.artifact.wire.index32
     r ()
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::artifact_imports]:
-    Source: 'src/parse/views.rs', lines 1036:4-1040:5 -/
+    Source: 'src/parse/views.rs', lines 1179:4-1183:5 -/
 def parse.views.Input.artifact_imports
   (self : parse.Input) (module : Std.U32) (dependency : Std.U32) :
   Result Bool
@@ -90209,7 +90698,7 @@ def parse.views.Input.artifact_imports
       else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::native_module_index]:
-    Source: 'src/parse/views.rs', lines 1033:4-1035:5 -/
+    Source: 'src/parse/views.rs', lines 1176:4-1178:5 -/
 def parse.views.Input.native_module_index
   (self : parse.Input) («name» : Str) : Result (Option Std.U32) := do
   let o ←
@@ -93485,7 +93974,7 @@ def parse.artifact.decls.Group.read
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, reader1)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::committed_display_name]:
-    Source: 'src/parse/views.rs', lines 1047:4-1049:5 -/
+    Source: 'src/parse/views.rs', lines 1190:4-1192:5 -/
 def parse.views.Input.committed_display_name
   (self : parse.Input) («name» : Std.U32) : Result Std.U32 := do
   let o ←
@@ -94266,7 +94755,7 @@ def parse.artifact.decls.write_block
       payload)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::artifact_has_copy_component]:
-    Source: 'src/parse/views.rs', lines 1050:4-1052:5 -/
+    Source: 'src/parse/views.rs', lines 1193:4-1195:5 -/
 def parse.views.Input.artifact_has_copy_component
   (self : parse.Input) («name» : Std.U32) : Result Bool := do
   parse.views.has_copy_component self.env «name»
@@ -94295,7 +94784,7 @@ def synthetic.is_protected
       _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::is_current_view_copy]:
-    Source: 'src/parse/views.rs', lines 885:4-889:5 -/
+    Source: 'src/parse/views.rs', lines 1028:4-1032:5 -/
 def parse.views.Input.is_current_view_copy
   (self : parse.Input) (copy : Std.U32) : Result Bool := do
   let b ←
@@ -94321,7 +94810,7 @@ def parse.views.Input.is_current_view_copy
     else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::relocate_minted_prefix]:
-    Source: 'src/parse/views.rs', lines 899:4-923:5 -/
+    Source: 'src/parse/views.rs', lines 1042:4-1066:5 -/
 def parse.views.Input.relocate_minted_prefix
   (self : parse.Input) (n : Std.U32) :
   Result ((Option Std.U32) × parse.Input)
@@ -94391,7 +94880,7 @@ def parse.views.Input.relocate_minted_prefix
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::minted_prefix]:
-    Source: 'src/parse/views.rs', lines 893:4-898:5 -/
+    Source: 'src/parse/views.rs', lines 1036:4-1041:5 -/
 def parse.views.Input.minted_prefix
   (self : parse.Input) (n : Std.U32) :
   Result ((Option Std.U32) × parse.Input)
@@ -94404,7 +94893,7 @@ def parse.views.Input.minted_prefix
   else parse.views.Input.relocate_minted_prefix self n
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::view_declaration_name]: loop 0:
-    Source: 'src/parse/views.rs', lines 869:16-875:17 -/
+    Source: 'src/parse/views.rs', lines 1012:16-1018:17 -/
 @[rust_loop]
 def parse.views.Input.view_declaration_name_loop
   (i : parse.Input) (marker : Std.U32) (k : Std.U32) :
@@ -94438,7 +94927,7 @@ def parse.views.Input.view_declaration_name_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::view_declaration_name]:
-    Source: 'src/parse/views.rs', lines 835:4-883:5 -/
+    Source: 'src/parse/views.rs', lines 978:4-1026:5 -/
 def parse.views.Input.view_declaration_name
   (self : parse.Input) (n : Std.U32) (protect : Bool) :
   Result (Std.U32 × parse.Input)
@@ -94590,7 +95079,7 @@ def parse.views.Input.view_declaration_name
     | some c => _root_.Aeneas.Std.Result.ok (c, self)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::replay_declaration_name]:
-    Source: 'src/parse/views.rs', lines 832:4-834:5 -/
+    Source: 'src/parse/views.rs', lines 975:4-977:5 -/
 def parse.views.Input.replay_declaration_name
   (self : parse.Input) (n : Std.U32) : Result (Std.U32 × parse.Input) := do
   parse.views.Input.view_declaration_name self n false
@@ -97070,7 +97559,7 @@ def storage.packed.OwnerMap.insert
   | Sum.inr om => _root_.Aeneas.Std.Result.ok om
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::register]:
-    Source: 'src/parse/views.rs', lines 496:4-533:5 -/
+    Source: 'src/parse/views.rs', lines 506:4-543:5 -/
 def parse.views.ModuleViews.register
   (self : parse.views.ModuleViews) (n : Std.U32) (display : Std.U32)
   (env1 : env.Environment) :
@@ -97212,7 +97701,7 @@ def parse.views.ModuleViews.register
           })
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_artifact_declaration]:
-    Source: 'src/parse/views.rs', lines 1122:4-1126:5 -/
+    Source: 'src/parse/views.rs', lines 1265:4-1269:5 -/
 def parse.views.Input.register_artifact_declaration
   (self : parse.Input) («name» : Std.U32) (display : Std.U32) :
   Result parse.Input
@@ -97224,7 +97713,7 @@ def parse.views.Input.register_artifact_declaration
   else _root_.Aeneas.Std.Result.ok { self with views := mv }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::has_partial_axioms]:
-    Source: 'src/parse/views.rs', lines 798:4-800:5 -/
+    Source: 'src/parse/views.rs', lines 941:4-943:5 -/
 def parse.views.Input.has_partial_axioms
   (self : parse.Input) : Result Bool := do
   let b ←
@@ -98211,7 +98700,7 @@ def storage.packed.OwnerMap.impl.len
   else _root_.Aeneas.Std.Result.ok self.len
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::has_unowned_declarations]:
-    Source: 'src/parse/views.rs', lines 1041:4-1043:5 -/
+    Source: 'src/parse/views.rs', lines 1184:4-1186:5 -/
 def parse.views.Input.has_unowned_declarations
   (self : parse.Input) : Result Bool := do
   let m ← env.Environment.impl.decls self.env
@@ -99562,7 +100051,7 @@ def parse.transaction.Input.transaction_ready
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::name_native_module]:
-    Source: 'src/parse/views.rs', lines 625:4-640:5
+    Source: 'src/parse/views.rs', lines 768:4-783:5
     Visibility: public -/
 def parse.views.Input.name_native_module
   (self : parse.Input) (module : Std.U32) («name» : Str) :
@@ -99669,7 +100158,7 @@ def parse.views.Input.name_native_module
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::views::union_closure]: loop 0:
-    Source: 'src/parse/views.rs', lines 538:4-541:5 -/
+    Source: 'src/parse/views.rs', lines 548:4-551:5 -/
 @[rust_loop]
 def parse.views.union_closure_loop
   (imported : Slice Std.U64) (closure : Slice Std.U64) (i : Std.Usize) :
@@ -99688,7 +100177,7 @@ def parse.views.union_closure_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::union_closure]:
-    Source: 'src/parse/views.rs', lines 536:0-542:1 -/
+    Source: 'src/parse/views.rs', lines 546:0-552:1 -/
 @[reducible]
 def parse.views.union_closure
   (closure : Slice Std.U64) (imported : Slice Std.U64) :
@@ -99697,7 +100186,7 @@ def parse.views.union_closure
   parse.views.union_closure_loop imported closure 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module::{closure}<'_0>}::call_once]:
-    Source: 'src/parse/views.rs', lines 215:65-215:87 -/
+    Source: 'src/parse/views.rs', lines 217:65-217:87 -/
 def
   parse.views.ModuleViews.add_module.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
   (_ : parse.views.ModuleViews.add_module.closure)
@@ -99707,7 +100196,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "too many modules")
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module::{closure}<'_0>}]
-    Source: 'src/parse/views.rs', lines 215:65-215:87 -/
+    Source: 'src/parse/views.rs', lines 217:65-217:87 -/
 @[reducible]
 def
   parse.views.ModuleViews.add_module.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
@@ -99718,7 +100207,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module]: loop 0:
-    Source: 'src/parse/views.rs', lines 220:8-237:5 -/
+    Source: 'src/parse/views.rs', lines 222:8-239:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.add_module_loop
   (imports : Slice Std.U32) (mv : parse.views.ModuleViews) (module : Std.U32)
@@ -99777,7 +100266,7 @@ def parse.views.ModuleViews.add_module_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module]:
-    Source: 'src/parse/views.rs', lines 211:4-237:5 -/
+    Source: 'src/parse/views.rs', lines 213:4-239:5 -/
 def parse.views.ModuleViews.add_module
   (self : parse.views.ModuleViews) (module : Std.U32) («name» : Str)
   (imports : Slice Std.U32) :
@@ -101615,7 +102104,7 @@ def storage.packed.OwnerMap.rollback
         { self with «local» := hm, len := old_len, undo := (some ou) }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::clear_view]:
-    Source: 'src/parse/views.rs', lines 204:4-210:5 -/
+    Source: 'src/parse/views.rs', lines 206:4-212:5 -/
 def parse.views.ModuleViews.clear_view
   (self : parse.views.ModuleViews) : Result parse.views.ModuleViews := do
   let i ←
@@ -102084,7 +102573,7 @@ def error.Diagnostic.Insts.CoreFmtDebug : core.fmt.Debug error.Diagnostic := {
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::rollback]: loop 0:
-    Source: 'src/parse/views.rs', lines 187:12-190:13 -/
+    Source: 'src/parse/views.rs', lines 189:12-192:13 -/
 @[rust_loop]
 def parse.views.ModuleViews.rollback_loop
   (m : storage.Map Std.U32 Std.U32)
@@ -102126,7 +102615,7 @@ def parse.views.ModuleViews.rollback_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::rollback]:
-    Source: 'src/parse/views.rs', lines 168:4-203:5 -/
+    Source: 'src/parse/views.rs', lines 170:4-205:5 -/
 def parse.views.ModuleViews.rollback
   (self : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
   (mark : parse.views.ViewsMark) :
@@ -103096,7 +103585,7 @@ def parse.artifact.encode
     references known_addresses (alloc.vec.Vec.new Std.U32) 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse/views.rs', lines 1045:39-1045:98 -/
+    Source: 'src/parse/views.rs', lines 1188:39-1188:98 -/
 def
   parse.views.Input.current_module_is.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.views.Input.current_module_is.closure) (tupled_args : Std.U32) :
@@ -103113,7 +103602,7 @@ def
     core.cmp.PartialEqU32) o (some tupled_args)
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{closure}<'_0, '_1>}]
-    Source: 'src/parse/views.rs', lines 1045:39-1045:98 -/
+    Source: 'src/parse/views.rs', lines 1188:39-1188:98 -/
 @[reducible]
 def
   parse.views.Input.current_module_is.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
@@ -103124,7 +103613,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is]:
-    Source: 'src/parse/views.rs', lines 1044:4-1046:5 -/
+    Source: 'src/parse/views.rs', lines 1187:4-1189:5 -/
 def parse.views.Input.current_module_is
   (self : parse.Input) (module : Std.U32) : Result Bool := do
   core.option.Option.is_some_and
@@ -103132,7 +103621,7 @@ def parse.views.Input.current_module_is
     self.views.current (self, module)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::native_module_name]:
-    Source: 'src/parse/views.rs', lines 1030:4-1032:5 -/
+    Source: 'src/parse/views.rs', lines 1173:4-1175:5 -/
 def parse.views.Input.native_module_name
   (self : parse.Input) (module : Std.U32) : Result (Option Str) := do
   let o ←
@@ -107856,7 +108345,7 @@ def parse.IndexMap.commit (self : parse.IndexMap) : Result parse.IndexMap := do
     _root_.Aeneas.Std.Result.ok { self with undo := o3 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::in_module]:
-    Source: 'src/parse/views.rs', lines 1027:4-1029:5 -/
+    Source: 'src/parse/views.rs', lines 1170:4-1172:5 -/
 def parse.views.Input.in_module (self : parse.Input) : Result Bool := do
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some self.views.current)
 
@@ -107888,7 +108377,7 @@ def env.Environment.replace_view_declaration
     }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::restore_partial_definitions]: loop 0:
-    Source: 'src/parse/views.rs', lines 335:8-337:9 -/
+    Source: 'src/parse/views.rs', lines 337:8-339:9 -/
 @[rust_loop]
 def parse.views.ModuleViews.restore_partial_definitions_loop
   (iter : alloc.vec.drain.Drain (alloc.sync.Arc env.Decl) alloc.alloc.Global)
@@ -107905,7 +108394,7 @@ def parse.views.ModuleViews.restore_partial_definitions_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::restore_partial_definitions]:
-    Source: 'src/parse/views.rs', lines 334:4-338:5 -/
+    Source: 'src/parse/views.rs', lines 336:4-340:5 -/
 def parse.views.ModuleViews.restore_partial_definitions
   (self : parse.views.ModuleViews) (env1 : env.Environment) :
   Result (parse.views.ModuleViews × env.Environment)
@@ -107924,7 +108413,7 @@ def parse.transaction.Input.clear_checking_stores_for_mask
   parse.views.Input.refresh_context self true
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::restore_partial_definitions]:
-    Source: 'src/parse/views.rs', lines 804:4-809:5 -/
+    Source: 'src/parse/views.rs', lines 947:4-952:5 -/
 def parse.views.Input.restore_partial_definitions
   (self : parse.Input) : Result parse.Input := do
   let b ← parse.views.Input.has_partial_axioms self
@@ -107937,7 +108426,7 @@ def parse.views.Input.restore_partial_definitions
   else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::clear_unexposed_undo]:
-    Source: 'src/parse/views.rs', lines 165:4-167:5 -/
+    Source: 'src/parse/views.rs', lines 167:4-169:5 -/
 def parse.views.ModuleViews.clear_unexposed_undo
   (self : parse.views.ModuleViews) : Result parse.views.ModuleViews := do
   let v ← alloc.vec.Vec.clear alloc.alloc.Global self.unexposed_undo
@@ -107960,7 +108449,7 @@ def storage.packed.OwnerMap.commit
         { self with undo := (some { undo with checkpoints := v }) }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::commit]:
-    Source: 'src/parse/views.rs', lines 149:4-164:5 -/
+    Source: 'src/parse/views.rs', lines 151:4-166:5 -/
 def parse.views.ModuleViews.commit
   (self : parse.views.ModuleViews) (mark : parse.views.ViewsMark) :
   Result parse.views.ModuleViews
@@ -108942,7 +109431,7 @@ def parse.artifact.replay
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{impl core::ops::function::FnOnce<(&'_0 str,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse/views.rs', lines 770:55-770:82 -/
+    Source: 'src/parse/views.rs', lines 913:55-913:82 -/
 def
   parse.views.Input.enter_module_view.closure.Insts.CoreOpsFunctionFnOnceTupleShared0StrBool.call_once
   (c : parse.views.Input.enter_module_view.closure) (tupled_args : Str) :
@@ -108951,7 +109440,7 @@ def
   core.cmp.impls.PartialEqShared.ne Str.Insts.CoreCmpPartialEqStr tupled_args c
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{impl core::ops::function::FnOnce<(&'_0 str,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse/views.rs', lines 770:55-770:82 -/
+    Source: 'src/parse/views.rs', lines 913:55-913:82 -/
 @[reducible]
 def
   parse.views.Input.enter_module_view.closure.Insts.CoreOpsFunctionFnOnceTupleShared0StrBool
@@ -108962,7 +109451,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::resolve_owner_decl]: loop 0:
-    Source: 'src/parse/views.rs', lines 257:12-268:5 -/
+    Source: 'src/parse/views.rs', lines 259:12-270:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.resolve_owner_decl_loop
   (mv : parse.views.ModuleViews) (owner : Std.U32)
@@ -108988,7 +109477,7 @@ def parse.views.ModuleViews.resolve_owner_decl_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::resolve_owner_decl]:
-    Source: 'src/parse/views.rs', lines 254:4-268:5 -/
+    Source: 'src/parse/views.rs', lines 256:4-270:5 -/
 def parse.views.ModuleViews.resolve_owner_decl
   (self : parse.views.ModuleViews) (owner : Std.U32) (display : Std.U32) :
   Result (Option Std.U32)
@@ -109014,7 +109503,7 @@ def parse.views.ModuleViews.resolve_owner_decl
     | Sum.inr _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select_partial_axioms]: loop 0:
-    Source: 'src/parse/views.rs', lines 315:8-333:5 -/
+    Source: 'src/parse/views.rs', lines 317:8-335:5 -/
 @[rust_loop]
 def parse.views.ModuleViews.select_partial_axioms_loop
   (iter : core.slice.iter.Iter (Std.U32 × Std.U32))
@@ -109118,7 +109607,7 @@ def parse.views.ModuleViews.select_partial_axioms_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select_partial_axioms]:
-    Source: 'src/parse/views.rs', lines 313:4-333:5 -/
+    Source: 'src/parse/views.rs', lines 315:4-335:5 -/
 def parse.views.ModuleViews.select_partial_axioms
   (self : parse.views.ModuleViews) (env1 : env.Environment)
   (axioms : Slice (Std.U32 × Std.U32)) :
@@ -109165,7 +109654,7 @@ def storage.Base.pop
     _root_.Aeneas.Std.Result.ok (value, { self with values := v, flat := o })
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::remove_last_module]:
-    Source: 'src/parse/views.rs', lines 238:4-245:5 -/
+    Source: 'src/parse/views.rs', lines 240:4-247:5 -/
 def parse.views.ModuleViews.remove_last_module
   (self : parse.views.ModuleViews) (module : Std.U32) :
   Result parse.views.ModuleViews
@@ -109199,7 +109688,7 @@ def parse.views.ModuleViews.remove_last_module
     }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view]:
-    Source: 'src/parse/views.rs', lines 748:4-797:5 -/
+    Source: 'src/parse/views.rs', lines 891:4-940:5 -/
 def parse.views.Input.enter_module_view
   (self : parse.Input) (module : Std.U32) («name» : Str)
   (imports : Slice Std.U32) (partial_axioms : Slice (Std.U32 × Std.U32))
@@ -109457,7 +109946,7 @@ def storage.packed.OwnerMap.begin
   _root_.Aeneas.Std.Result.ok { self with undo := o }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::begin]:
-    Source: 'src/parse/views.rs', lines 129:4-147:5 -/
+    Source: 'src/parse/views.rs', lines 131:4-149:5 -/
 def parse.views.ModuleViews.begin
   (self : parse.views.ModuleViews) :
   Result (parse.views.ViewsMark × parse.views.ModuleViews)
@@ -110448,7 +110937,7 @@ def declaration.Declaration.names
     _root_.Aeneas.Std.Result.ok (names, alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}<'_0>}::call_once]:
-    Source: 'src/parse/views.rs', lines 1171:42-1171:99 -/
+    Source: 'src/parse/views.rs', lines 1314:42-1314:99 -/
 def
   parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.views.Input.register_installed.closure) (tupled_args : Std.U32) :
@@ -110461,7 +110950,7 @@ def
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}<'_0>}]
-    Source: 'src/parse/views.rs', lines 1171:42-1171:99 -/
+    Source: 'src/parse/views.rs', lines 1314:42-1314:99 -/
 @[reducible]
 def
   parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
@@ -110472,7 +110961,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 0:
-    Source: 'src/parse/views.rs', lines 1143:8-1146:9 -/
+    Source: 'src/parse/views.rs', lines 1286:8-1289:9 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop0
   (types : Slice Std.U32) (self : parse.Input)
@@ -110492,7 +110981,7 @@ def parse.views.Input.register_installed_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 1:
-    Source: 'src/parse/views.rs', lines 1153:12-1174:5 -/
+    Source: 'src/parse/views.rs', lines 1296:12-1317:5 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop1
   (i : parse.Input) (installed : alloc.vec.Vec Std.U32) (i1 : Std.Usize)
@@ -110515,7 +111004,7 @@ def parse.views.Input.register_installed_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 2:
-    Source: 'src/parse/views.rs', lines 1162:8-1167:9 -/
+    Source: 'src/parse/views.rs', lines 1305:8-1310:9 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop2
   (self : parse.Input) (installed : alloc.vec.Vec Std.U32) (changed : Bool)
@@ -110538,7 +111027,7 @@ def parse.views.Input.register_installed_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]:
-    Source: 'src/parse/views.rs', lines 1140:4-1174:5 -/
+    Source: 'src/parse/views.rs', lines 1283:4-1317:5 -/
 def parse.views.Input.register_installed
   (self : parse.Input) (names : Slice Std.U32) (types : Slice Std.U32) :
   Result parse.Input
@@ -110579,7 +111068,7 @@ def parse.views.Input.register_installed
   else _root_.Aeneas.Std.Result.ok self4
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::screen_copy_names]: loop 0:
-    Source: 'src/parse/views.rs', lines 1021:14-1026:5 -/
+    Source: 'src/parse/views.rs', lines 1164:14-1169:5 -/
 @[rust_loop]
 def parse.views.Input.screen_copy_names_loop
   (names : Slice Std.U32) (self : parse.Input) (i : Std.Usize) :
@@ -110599,7 +111088,7 @@ def parse.views.Input.screen_copy_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::screen_copy_names]:
-    Source: 'src/parse/views.rs', lines 1019:4-1026:5 -/
+    Source: 'src/parse/views.rs', lines 1162:4-1169:5 -/
 @[reducible]
 def parse.views.Input.screen_copy_names
   (self : parse.Input) (names : Slice Std.U32) :
@@ -121616,7 +122105,7 @@ def storage.packed.OwnerMap.Insts.CoreDefaultDefault.default
     }
 
 /-- [leap_kernel::parse::views::{impl core::default::Default for leap_kernel::parse::views::ModuleViews}::default]:
-    Source: 'src/parse/views.rs', lines 29:9-29:16
+    Source: 'src/parse/views.rs', lines 31:9-31:16
     Visibility: public -/
 def parse.views.ModuleViews.Insts.CoreDefaultDefault.default
   : Result parse.views.ModuleViews := do
@@ -121691,7 +122180,7 @@ def parse.views.ModuleViews.Insts.CoreDefaultDefault.default
     }
 
 /-- Trait implementation: [leap_kernel::parse::views::{impl core::default::Default for leap_kernel::parse::views::ModuleViews}]
-    Source: 'src/parse/views.rs', lines 29:9-29:16 -/
+    Source: 'src/parse/views.rs', lines 31:9-31:16 -/
 @[reducible]
 def parse.views.ModuleViews.Insts.CoreDefaultDefault : core.default.Default
   parse.views.ModuleViews := {
@@ -121699,7 +122188,7 @@ def parse.views.ModuleViews.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::seal]:
-    Source: 'src/parse/views.rs', lines 95:4-101:5 -/
+    Source: 'src/parse/views.rs', lines 97:4-103:5 -/
 def parse.views.ModuleViews.seal
   (self : parse.views.ModuleViews) : Result parse.views.ModuleViews := do
   let b ← storage.Base.seal self.names
@@ -121760,7 +122249,7 @@ def storage.packed.OwnerMap.Insts.CoreCloneClone.clone
     { base := o, «local» := hm, len := i, undo := o1 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::share]:
-    Source: 'src/parse/views.rs', lines 104:4-125:5 -/
+    Source: 'src/parse/views.rs', lines 106:4-127:5 -/
 def parse.views.ModuleViews.share
   (self : parse.views.ModuleViews) : Result parse.views.ModuleViews := do
   let b := core.option.Option.is_none self.current
@@ -121818,7 +122307,7 @@ def parse.views.ModuleViews.share
     }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_empty]:
-    Source: 'src/parse/views.rs', lines 126:4-128:5 -/
+    Source: 'src/parse/views.rs', lines 128:4-130:5 -/
 def parse.views.ModuleViews.is_empty
   (self : parse.views.ModuleViews) : Result Bool := do
   let b := core.option.Option.is_none self.current
@@ -121830,8 +122319,16 @@ def parse.views.ModuleViews.is_empty
     _root_.Aeneas.Std.Result.ok (Decidable.decide (i = 0#usize))
   else _root_.Aeneas.Std.Result.ok false
 
+/-- Trait implementation: [leap_kernel::parse::views::{impl core::default::Default for leap_kernel::parse::views::TheoremPairs}]
+    Source: 'src/parse/views.rs', lines 575:9-575:16 -/
+@[reducible]
+def parse.views.TheoremPairs.Insts.CoreDefaultDefault : core.default.Default
+  parse.views.TheoremPairs := {
+  default := parse.views.TheoremPairs.Insts.CoreDefaultDefault.default
+}
+
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::resolve_unexposed]: loop 0:
-    Source: 'src/parse/views.rs', lines 698:8-722:5 -/
+    Source: 'src/parse/views.rs', lines 841:8-865:5 -/
 @[rust_loop]
 def parse.views.Input.resolve_unexposed_loop
   (i : parse.Input) (module : Std.U32) (val : Std.U32)
@@ -121988,7 +122485,7 @@ def parse.views.Input.resolve_unexposed_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::resolve_unexposed]:
-    Source: 'src/parse/views.rs', lines 693:4-722:5 -/
+    Source: 'src/parse/views.rs', lines 836:4-865:5 -/
 def parse.views.Input.resolve_unexposed
   (self : parse.Input) (module : Std.U32) (display_names : Slice Std.U32) :
   Result (core.result.Result (Std.U32 × (alloc.vec.Vec (Std.U32 × Bool)) ×
@@ -122025,7 +122522,7 @@ def parse.views.Input.resolve_unexposed
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_unexposed_defs]: loop 0:
-    Source: 'src/parse/views.rs', lines 680:8-688:9
+    Source: 'src/parse/views.rs', lines 823:8-831:9
     Visibility: public -/
 @[rust_loop]
 def parse.views.Input.register_unexposed_defs_loop
@@ -122058,7 +122555,7 @@ def parse.views.Input.register_unexposed_defs_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_unexposed_defs]:
-    Source: 'src/parse/views.rs', lines 664:4-690:5
+    Source: 'src/parse/views.rs', lines 807:4-833:5
     Visibility: public -/
 def parse.views.Input.register_unexposed_defs
   (self : parse.Input) (module : Std.U32) (display_names : Slice Std.U32) :
@@ -122132,7 +122629,7 @@ def parse.views.Input.register_unexposed_defs
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_root_view]:
-    Source: 'src/parse/views.rs', lines 728:4-747:5
+    Source: 'src/parse/views.rs', lines 871:4-890:5
     Visibility: public -/
 def parse.views.Input.enter_root_view
   (self : parse.Input) (module : Std.U32) («name» : Str)
@@ -122173,14 +122670,14 @@ def parse.views.Input.enter_root_view
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::declaration_name]:
-    Source: 'src/parse/views.rs', lines 825:4-828:5
+    Source: 'src/parse/views.rs', lines 968:4-971:5
     Visibility: public -/
 def parse.views.Input.declaration_name
   (self : parse.Input) (n : Std.U32) : Result (Std.U32 × parse.Input) := do
   parse.views.Input.view_declaration_name self n self.root
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::declared]:
-    Source: 'src/parse/views.rs', lines 956:4-959:5
+    Source: 'src/parse/views.rs', lines 1099:4-1102:5
     Visibility: public -/
 def parse.views.Input.declared
   (self : parse.Input) (n : Std.U32) : Result Bool := do
@@ -122197,7 +122694,7 @@ def parse.views.Input.declared
   else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::repeated]:
-    Source: 'src/parse/views.rs', lines 984:4-986:5
+    Source: 'src/parse/views.rs', lines 1127:4-1129:5
     Visibility: public -/
 def parse.views.Input.repeated
   (self : parse.Input) (n : Std.U32) : Result Bool := do
@@ -122217,14 +122714,14 @@ def parse.views.Input.repeated
       PairU32U32.Insts.Leap_kernelStoragePageRecord self.views.local n
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::view_generation]:
-    Source: 'src/parse/views.rs', lines 988:4-990:5
+    Source: 'src/parse/views.rs', lines 1131:4-1133:5
     Visibility: public -/
 def parse.views.Input.view_generation
   (self : parse.Input) : Result Std.U64 := do
   _root_.Aeneas.Std.Result.ok self.views.generation
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::read_name_part]:
-    Source: 'src/parse/views.rs', lines 993:4-997:5 -/
+    Source: 'src/parse/views.rs', lines 1136:4-1140:5 -/
 def parse.views.Input.read_name_part
   (self : parse.Input) (part : Str) : Result parse.Input := do
   let i ← core.str.Str.len part
@@ -122240,7 +122737,7 @@ def parse.views.Input.read_name_part
   else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_bucket]: loop 0:
-    Source: 'src/parse/views.rs', lines 1105:8-1121:5 -/
+    Source: 'src/parse/views.rs', lines 1248:8-1264:5 -/
 @[rust_loop]
 def parse.views.Input.check_quotient_bucket_loop
   (candidates : Slice Std.U32) (kind : Str) (self : parse.Input)
@@ -122329,7 +122826,7 @@ def parse.views.Input.check_quotient_bucket_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_bucket]:
-    Source: 'src/parse/views.rs', lines 1102:4-1121:5 -/
+    Source: 'src/parse/views.rs', lines 1245:4-1264:5 -/
 @[reducible]
 def parse.views.Input.check_quotient_bucket
   (self : parse.Input) (candidates : Slice Std.U32) (kind : Str) :
@@ -122339,7 +122836,7 @@ def parse.views.Input.check_quotient_bucket
     (alloc.vec.Vec.new Std.U32) 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_members]: loop 0:
-    Source: 'src/parse/views.rs', lines 1091:8-1099:5 -/
+    Source: 'src/parse/views.rs', lines 1234:8-1242:5 -/
 @[rust_loop]
 def parse.views.Input.check_quotient_members_loop
   (iter : core.array.iter.IntoIter (Str × Str) 3#usize) (self : parse.Input) :
@@ -122395,7 +122892,7 @@ def parse.views.Input.check_quotient_members_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_members]:
-    Source: 'src/parse/views.rs', lines 1090:4-1099:5 -/
+    Source: 'src/parse/views.rs', lines 1233:4-1242:5 -/
 def parse.views.Input.check_quotient_members
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
