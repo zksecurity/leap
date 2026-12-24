@@ -2258,7 +2258,7 @@ impl ExternalKind for ChildHandle {
 type ChildObj = External<ChildHandle>;
 
 fn child_state<'a>(ch: Ref<'a>) -> &'a Arc<ChildState> {
-    &ch.field(3).external::<ChildHandle>().expect("IO.Process.Child handle").0
+    &ch.field(3).external::<ChildHandle>().expect("IO.Process.Child handle").get().0
 }
 
 crate::prim! {
