@@ -37,6 +37,11 @@ impl<H: Host> Rt<H> {
         self.frames.iter().rev().take(8).map(|&f| self.name_of(f)).collect::<Vec<_>>().join(" < ")
     }
 
+    /// The innermost IR functions of the last trap, without resetting the record.
+    pub(crate) fn peek_trap_frames(&self) -> String {
+        self.trapped_frames.iter().rev().take(8).map(|&f| self.name_of(f)).collect::<Vec<_>>().join(" < ")
+    }
+
     /// The innermost IR functions of the last trap, and reset the record.
     pub fn trap_frames(&mut self) -> String {
         let frames = std::mem::take(&mut self.trapped_frames);
