@@ -2072,6 +2072,7 @@ impl BuildKernel {
     pub(crate) fn open_for_repack(
         sources: &KernelSources,
         imported: &[(NativeModule, SectionAt, bool)],
+        target: (u32, &str),
     ) -> Result<Self, String> {
         let trust_log = sources.trust_log.as_deref();
         let mut kernel = Self::start_with_trust_log(trust_log)?;
@@ -2110,6 +2111,10 @@ impl BuildKernel {
             if !in_image.contains(&mapped_idx) && registered_ids.insert(mapped_idx) {
                 to_register.push((mapped_idx, module.name.clone()));
             }
+        }
+        let (target_idx, target_name) = target;
+        if !in_image.contains(&target_idx) && registered_ids.insert(target_idx) {
+            to_register.push((target_idx, target_name.to_owned()));
         }
         if !to_register.is_empty() {
             kernel.register_modules(&to_register)?;

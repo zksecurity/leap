@@ -1020,7 +1020,11 @@ impl WorkspaceImportResolver {
                     let mapped_native = sources.image_module(native_for_repack);
                     let provenance = if is_stand_in { Provenance::StandIn } else { Provenance::Source };
                     let repack_res = (|| -> Result<(Hash, Vec<u8>), String> {
-                        let mut k = BuildKernel::open_for_repack(sources, &closure)?;
+                        let mut k = BuildKernel::open_for_repack(
+                            sources,
+                            &closure,
+                            (mapped_native.index, &mapped_native.name),
+                        )?;
                         k.begin_module(mapped_native).map_err(|e| format!("{e:?}"))?;
                         k.check_stand_in(&meta.st, &meta.env, &added, &Limits::NONE)
                             .map_err(|e| e.message)?;
