@@ -50,6 +50,9 @@ pub struct Plan {
     /// Lake's `ws.serverOptions` (`ws.root.moreServerOptions`) for files outside declared libs.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "rootServerOptions")]
     pub root_server_options: Option<Box<RawValue>>,
+    /// Materialized Git dependencies in Lake traversal order, including packages outside the target closure.
+    #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
+    pub git_checkouts: Vec<(String, PathBuf)>,
     /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to.
     /// Cleared whenever the plan is mutated in place so fast dependency-memo lookups never observe stale hashes.
     #[serde(skip)]
@@ -222,7 +225,7 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0002";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0003";
 const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
 
 /// Extra metadata carried alongside a per-invocation run plan (`LPRN0004`) so trimmed workspace run plans
@@ -279,6 +282,7 @@ pub(crate) struct PlanBin {
     root_lean_args: Vec<String>,
     more_global_server_args: Vec<String>,
     root_server_options: Option<String>,
+    git_checkouts: Vec<(String, PathBuf)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -363,6 +367,7 @@ impl PlanBin {
             root_lean_args: plan.root_lean_args.clone(),
             more_global_server_args: plan.more_global_server_args.clone(),
             root_server_options: plan.root_server_options.as_ref().map(|r| r.get().to_owned()),
+            git_checkouts: plan.git_checkouts.clone(),
         }
     }
 
@@ -429,6 +434,7 @@ impl PlanBin {
             root_lean_args: self.root_lean_args,
             more_global_server_args: self.more_global_server_args,
             root_server_options: self.root_server_options.map(RawValue::from_string).transpose()?,
+            git_checkouts: self.git_checkouts,
             source_hash: None,
         })
     }
@@ -706,8 +712,8 @@ impl Plan {
         Self::load_for_run(path).0
     }
 
-    /// Load a build plan file (per-invocation `LPRN0002` with optional precomputed native keys and trimmed
-    /// precompiled dependency names, `LPBN0002` binary plan, or JSON plan).
+    /// Load a build plan file (per-invocation `LPRN0003` with optional precomputed native keys and trimmed
+    /// precompiled dependency names, `LPBN0003` binary plan, or JSON plan).
     pub fn load_for_run(path: &Path) -> (Plan, RunPlanMeta) {
         let text = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         if let Some(decoded) = Self::from_run_bin(&text) {
@@ -730,7 +736,7 @@ impl Plan {
             .collect()
     }
 
-    /// Encode this plan in a compact binary format (`LPBN0002`) for fast internal cache and daemon IPC reads.
+    /// Encode this plan in a compact binary format (`LPBN0003`) for fast internal cache and daemon IPC reads.
     pub fn to_bin(&self) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let body = bincode::serialize(&bin).expect("serialize binary build plan");
@@ -1527,6 +1533,8 @@ pub struct WorkspaceMeta {
     pub more_global_server_args: Vec<String>,
     #[serde(default)]
     pub root_server_options: Option<Box<RawValue>>,
+    #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
+    pub git_checkouts: Vec<(String, PathBuf)>,
     #[serde(default)]
     pub pkg_configs: Vec<super::toml_workspace::ExtractedPkgConfig>,
     #[serde(default)]
@@ -1555,6 +1563,8 @@ pub struct WorkspaceCatalog {
     pub more_global_server_args: Vec<String>,
     #[serde(default)]
     pub root_server_options: Option<Box<RawValue>>,
+    #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
+    pub git_checkouts: Vec<(String, PathBuf)>,
 }
 
 impl WorkspaceMeta {
@@ -1570,6 +1580,7 @@ impl WorkspaceMeta {
             root_lean_args: self.root_lean_args.clone(),
             more_global_server_args: self.more_global_server_args.clone(),
             root_server_options: self.root_server_options.clone(),
+            git_checkouts: self.git_checkouts.clone(),
         }
     }
 }
@@ -2350,6 +2361,7 @@ fn resolve_from_meta_with_kept(
         root_lean_args: meta.root_lean_args,
         more_global_server_args: meta.more_global_server_args,
         root_server_options: meta.root_server_options.filter(|so| so.get() != "[]"),
+        git_checkouts: meta.git_checkouts,
         source_hash: None,
     };
     Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, captured }))
@@ -2874,6 +2886,7 @@ pub fn resolve_targets_from_catalog(
         root_lean_args: catalog.root_lean_args.clone(),
         more_global_server_args: catalog.more_global_server_args.clone(),
         root_server_options: catalog.root_server_options.clone(),
+        git_checkouts: catalog.git_checkouts.clone(),
         pkg_configs: Vec::new(),
         kept_checked: false,
         kept_text: None,
@@ -3286,6 +3299,7 @@ mod tests {
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let r_unv = plan.resolve_natives_for_run(&plan_path);
@@ -3439,6 +3453,7 @@ mod tests {
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let rows = vec![mk_row("Base", "h_base_1"), mk_row("Left", "h_left_1"), mk_row("Right", "h_right_1")];
@@ -3498,6 +3513,7 @@ mod tests {
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let mut big_ver = rustc_hash::FxHashSet::default();
@@ -3635,6 +3651,7 @@ mod tests {
             root_lean_args: s(&["-DmaxHeartbeats=33333"]),
             more_global_server_args: s(&["-DmaxHeartbeats=15000"]),
             root_server_options: Some(server_opts),
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
 
@@ -4622,9 +4639,11 @@ mod tests {
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: vec![("a".into(), "/tmp/repo".into())],
             source_hash: None,
         };
         let decoded = Plan::from_bin(&plan.to_bin()).expect("Plan::from_bin must round-trip standalone natives");
+        assert_eq!(decoded.git_checkouts, plan.git_checkouts);
         assert_eq!(decoded.natives.len(), 3);
         assert_eq!(decoded.natives[0].standalone, None);
         assert_eq!(decoded.natives[1].standalone, Some(s_empty));
@@ -4702,6 +4721,7 @@ mod tests {
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let full_resolved = full.resolve_natives_for_run(std::path::Path::new("/tmp/full.bin"));
@@ -4723,7 +4743,7 @@ mod tests {
             .collect();
         let precompiled_deps = vec!["Dep.Native".to_owned()];
         let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps, None, &[], None);
-        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode LPRN0003");
+        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode LPRN0004");
         assert_eq!(decoded.modules.len(), 1);
         assert_eq!(decoded.precompiled_modules(&meta.precompiled_deps), vec!["Dep.Native".to_owned()]);
         assert_eq!(full_pre.precompiled_modules(&[]), vec!["Dep.Native".to_owned()]);
