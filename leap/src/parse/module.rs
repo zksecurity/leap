@@ -1092,6 +1092,27 @@ pub fn parse_raw_header_or_builtin(
     res
 }
 
+/// Parse a Lean file header with the standalone `Parser.parseHeader` grammar (`HEADER_BUILTIN_TOKENS`,
+/// `identWithPartialTrailingDot`) and pass the resulting `Lean.Parser.Module.header` syntax tree
+/// (including partial/erroneous headers, as stock `Parser.parseHeader` returns) to `f`.
+pub fn with_parsed_raw_header<R>(source: &str, f: impl FnOnce(&Names, &Stx) -> R) -> R {
+    RAW_HEADER_GRAMMAR.with(|cell| {
+        let RawHeaderGrammar { g, k, scope, header, antiquot_expr, names } = &mut *cell.borrow_mut();
+        let src_rc: Arc<str> = source.into();
+        let lines = line_starts(source);
+        let c = Parsers::ctx(scope.clone());
+        let mut rt = NullInterp { names, saw_nested_antiquot: false };
+        let mut e = Engine::new(g, &mut rt, k, &src_rc, &lines, *antiquot_expr);
+        let mut s = St::new(source.len(), 0);
+        e.whitespace(&c, &mut s);
+        if !s.has_error() {
+            e.run(*header, &c, &mut s);
+        }
+        let stx = if s.size() == 0 { Stx::Missing } else { s.back() };
+        f(rt.names, &stx)
+    })
+}
+
 /// Parse a Lean file header with Lean's full `Parser.parseHeader` grammar and error reporting
 /// (`Lean/Parser/Module.lean:67–115`), returning `(is_module, imports)` on success or all
 /// `(start_byte, end_byte_opt, message)` diagnostics on error. Expects LF-normalized input

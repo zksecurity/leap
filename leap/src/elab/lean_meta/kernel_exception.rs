@@ -119,7 +119,7 @@ struct Read {
     /// The local context before.
     saved: crate::meta::Ctx,
     aux: usize,
-    provisional: Vec<Name>,
+    provisional: Vec<crate::env::Const>,
 }
 
 fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
@@ -163,6 +163,24 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
         let x = e.m.push_local(n, ty, value, bi, false);
         if i < free { r.locals.push(x) } else { bound.push(x) }
     }
+    // The kernel's environment at the refusal: the constants it installed provisionally, kept temporarily in the
+    // engine while formatting / type-inferring mismatch terms and attached to the exception's checked environment
+    // overlay so callers catching the exception still see them after `release`.
+    let aux = rt.elab().m.aux_len();
+    let mut provisional = Vec::with_capacity(rep.provisional.len());
+    for (n, ps, ty) in &rep.provisional {
+        let e = rt.elab();
+        let ty = r.term(&mut e.m, *ty);
+        let c = crate::env::Const {
+            name: r.names[*n as usize],
+            lparams: ps.iter().map(|&p| r.names[p as usize]).collect(),
+            ty,
+            kind: crate::env::Kind::Axiom,
+            unsafe_: false,
+        };
+        e.m.add_aux(c.clone(), crate::modules::Exported::Absent);
+        provisional.push(c);
+    }
     let e = rt.elab();
     let mut term = |i: u32| {
         let t = r.term(&mut e.m, i);
@@ -192,17 +210,6 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
         Exception::Interrupted => (16, None, vec![], ""),
     };
     let name = name.map(|n| r.names[n as usize]);
-    // The kernel's environment at the refusal: the constants it installed provisionally, found while the message is
-    // made.
-    let aux = rt.elab().m.aux_len();
-    let mut provisional = Vec::new();
-    for (n, ps, ty) in &rep.provisional {
-        let e = rt.elab();
-        let ty = r.term(&mut e.m, *ty);
-        let c = crate::env::Const { name: r.names[*n as usize], lparams: ps.iter().map(|&p| r.names[p as usize]).collect(), ty, kind: crate::env::Kind::Axiom, unsafe_: false };
-        provisional.push(c.name);
-        e.m.add_aux(c, crate::modules::Exported::Absent);
-    }
     Read { kind, name, exprs, msg: msg.to_string(), saved, aux, provisional }
 }
 
@@ -247,8 +254,8 @@ fn same_up_to_binders(m: &impl Core, a: Expr, b: Expr) -> bool {
 fn release<C: Core>(rt: &mut Rt<H<C>>, r: Read) {
     rt.elab().m.set_lctx(r.saved);
     rt.elab().m.truncate_aux(r.aux);
-    for n in r.provisional {
-        rt.host.exts.consts.remove(&n.0);
+    for c in r.provisional {
+        rt.host.exts.consts.remove(&c.name.0);
     }
 }
 
@@ -267,7 +274,7 @@ pub(super) fn log<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean_rt::views::Synta
         let exprs: Vec<_> = r.exprs.iter().map(|&x| handles::term(&mut rt.host, x)).collect();
         let names: Vec<_> = r.name.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n)).collect();
         // The kernel's view of the environment, as stock's exception carries `Environment.checked`.
-        let env_root = env::checked_environment(rt)?;
+        let env_root = env::checked_environment(rt, &r.provisional)?;
         let (exprs, names) = (Obj::array_of(exprs.into_iter()), Obj::array_of(names.into_iter()));
         let kind = Obj::<lean_rt::view::Nat>::small(r.kind);
         rt.elab().m.set_lctx(r.saved);
@@ -300,14 +307,15 @@ fn lean_error<C: Core>(rt: &mut Rt<H<C>>, ex: Obj, opts: Ref<'_, lean_rt::views:
 pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str) -> R<Obj> {
     // An internal failure cannot be caught as a declaration or query refusal.
     if let Some(reason) = rt.elab().m.kernel_internal_failure() { return lean_rt::interp::trap(reason); }
-    // The kernel's view of the environment, as stock's exception carries `Environment.checked`.
-    let env_root = env::checked_environment(rt)?;
     let Some(rep) = rep else {
+        let env_root = env::checked_environment(rt, &[])?;
         let lctx = state::lean_lctx(rt, crate::meta::Ctx::default())?;
         return lean_exception(rt, env_root, lctx, 12, Vec::new(), Vec::new(), text);
     };
     let r = read(rt, rep);
     let out = (|| {
+        // The kernel's view of the environment, including provisional constants the kernel installed before refusing.
+        let env_root = env::checked_environment(rt, &r.provisional)?;
         let lctx_native = rt.elab().m.lctx();
         let lctx = state::lean_lctx(rt, lctx_native)?;
         let exprs = r.exprs.iter().map(|&x| handles::term(&mut rt.host, x)).collect();
@@ -322,7 +330,7 @@ pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>,
 /// `Leap.kernelException`, owned.
 pub(super) fn invalid_projection<C: Core>(rt: &mut Rt<H<C>>, lctx: Ref<'_, lean_rt::views::LocalContext>, proj: Obj<lean_rt::views::Expr>) -> R<Obj> {
     // The kernel's view of the environment, as stock's exception carries `Environment.checked`.
-    let env_root = env::checked_environment(rt)?;
+    let env_root = env::checked_environment(rt, &[])?;
     lean_exception(rt, env_root, lctx.to_owned(), 10, Vec::new(), vec![proj], "")
 }
 
@@ -330,7 +338,7 @@ pub(super) fn invalid_projection<C: Core>(rt: &mut Rt<H<C>>, lctx: Ref<'_, lean_
 /// variables (`declHasFVars`, 4): `Leap.kernelException`, owned.
 pub(super) fn decl_term_exception<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr) -> R<Obj> {
     // The kernel's view of the environment, as stock's exception carries `Environment.checked`.
-    let env_root = env::checked_environment(rt)?;
+    let env_root = env::checked_environment(rt, &[])?;
     let lctx_native = rt.elab().m.lctx();
     let lctx = state::lean_lctx(rt, lctx_native)?;
     let (term, name) = (handles::term(&mut rt.host, e), syntax::lean_name_owned(&mut rt.host, name));
@@ -406,7 +414,7 @@ pub(in crate::elab) fn log_refusal<C: Core>(e: &mut crate::elab::Elab<C>, refere
         let r = read(rt, rep);
         let lctx_native = rt.elab().m.lctx();
         let out = (|| -> crate::meta::R<()> {
-            let env_root = env::checked_environment(rt).map_err(crate::meta::Ex::trap)?;
+            let env_root = env::checked_environment(rt, &r.provisional).map_err(crate::meta::Ex::trap)?;
             let lctx = state::lean_lctx(rt, lctx_native).map_err(crate::meta::Ex::trap)?;
             let exprs: Vec<_> = r.exprs.iter().map(|&x| handles::term(&mut rt.host, x)).collect();
             let names: Vec<_> = r.name.into_iter().map(|n| syntax::lean_name_owned(&mut rt.host, n)).collect();
