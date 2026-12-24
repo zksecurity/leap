@@ -6251,10 +6251,10 @@ fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let map = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
     map.advise(advice).map_err(|e| format!("{}: {e}", path.display()))?;
-    if leap_sys::mmap::reads_ahead() {
+    if leap_sys::mmap::reads_ahead() && leap_sys::mmap::page_size() == 4096 {
         // An image loaded in large pages takes fewer faults, each mapping more of it. A build writes its images in
-        // pieces large enough for them; this asks for them when an image comes from the disk. A system without large
-        // pages for files refuses, and loads the image in small ones.
+        // pieces large enough for them; this asks for them when an image comes from the disk. Around a fault, Linux then
+        // reads two large pages' worth of the file, also where files get none: 4 MiB here, too much with larger base pages.
         let _ = map.advise(memmap2::Advice::HugePage);
     }
     Ok(std::sync::Arc::new(map))
