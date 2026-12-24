@@ -184,7 +184,7 @@ impl<C: Core> Elab<C> {
             "term[_]" => Self::list_literal_macro,
             "termIfThenElse" => Self::if_then_else_macro,
             "termDepIfThenElse" => Self::dep_if_then_else_macro,
-            "term__[_]" => Self::get_elem_macro,
+            "term__[_]" => return Some(self.get_elem_macro(stx).map(Some)),
             "term#[_,]" => Self::array_literal_macro,
             "Lean.termThrowError__" => Self::throw_error_macro,
             "Lean.termThrowErrorAt___" => Self::throw_error_macro,
@@ -481,15 +481,22 @@ impl<C: Core> Elab<C> {
     }
 
     /// `xs[i]`: `getElem xs i (by get_elem_tactic)`; `xs[r]` for a range `r` is Init's slice notation
-    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on).
-    fn get_elem_macro(&mut self, stx: &Syntax, sc: u64) -> Syntax {
+    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on). Its macros are tried first where they are
+    /// imported, and an attempt takes a macro scope whether it applies or not.
+    fn get_elem_macro(&mut self, stx: &Syntax) -> R<Syntax> {
+        let mut sc = self.fresh_macro_scope();
         if let Some(s) = self.slice_macro(stx, sc) {
-            return s;
+            return Ok(s);
+        }
+        // `getElem`'s macro is the first one declared, so the last one tried.
+        for _ in 1..self.macro_candidates(stx.kind()).len() {
+            sc = self.fresh_macro_scope();
         }
         let f = self.core_macro_global(sc, "GetElem.getElem");
         let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
         let by = self.ds_by(vec![tac]);
-        self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by])
+        let by = self.core_macro_paren(sc, by);
+        Ok(self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by]))
     }
 
     /// Init's slice notation (`Std`'s `macro_rules` on `c[r]`, tried before `getElem`'s): `c[r]` for a range `r` is
