@@ -33,7 +33,7 @@ if bash bench/leap-build/smoke.sh; then
 fi
 python3 -B bench/gate/pr-performance.py "$tmp" "$out"
 scripts_ok=1
-for script in early-cutoff baseline exact-manifests readonly-dist plan-cache unusable-artifacts; do
+for script in early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts; do
   bash "bench/leap-build/$script.sh" || { echo "shard-cli: $script failed" >&2; scripts_ok=0; }
 done
 if [ "$smoke_ok" = 1 ] && [ "$scripts_ok" = 1 ]; then
