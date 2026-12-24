@@ -170,17 +170,7 @@ impl<C: Core> Elab<C> {
         let Some(induct_name) = self.get_fun_induct(unfolding, cases, fun_name)? else {
             return Ok(None);
         };
-        let owner = self.def_owner(induct_name);
-        if let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, owner)) {
-            return Ok(Some(info.clone()));
-        }
-        let found = self.lean_meta_fun_ind_info(induct_name)?;
-        if let Some(ref info) = found
-            && self.m.module_of(induct_name).is_some()
-        {
-            self.command.definitions.fun_ind_infos.insert((induct_name, owner), info.clone());
-        }
-        Ok(found)
+        self.lookup_fun_ind_info(induct_name)
     }
 
     fn throw_no_fun_ind_theorem<T>(&mut self, cases: bool, fn_name: Name) -> R<T> {
