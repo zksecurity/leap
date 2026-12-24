@@ -3647,8 +3647,8 @@ def mkPoly {α : Type} {elem : α} (x : α) : α := x
 @[irreducible] def IrrFn := {secret : Nat} → Bool → Nat
 axiom irrVal : IrrFn
 def alreadyPi : {firstName : Nat} → Bool := fun {_} => true
-def chooseTy (n : Nat) : Type := match n with | 0 => Nat → Nat | _ => Nat
-def mkChoose : (n : Nat) → chooseTy n := fun n => match n with | 0 => fun k => k | _ => 0
+def chooseTy : Nat → Type | 0 => Nat → Nat | _ + 1 => Nat
+def mkChoose : (n : Nat) → chooseTy n | 0 => fun k => k | _ + 1 => 0
 
 run_cmd do
   let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
