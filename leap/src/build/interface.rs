@@ -195,6 +195,8 @@ fn dep_set_digests_cache_key(set: &crate::build::deps::DependencySet) -> Hash {
     for m in &set.modules {
         h.update(&m.hash);
     }
+    // No module has a digest of its own beside its artifact's hash.
+    h.update(&[0u8]);
     *h.finalize().as_bytes()
 }
 
