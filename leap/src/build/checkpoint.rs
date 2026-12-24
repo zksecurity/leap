@@ -704,8 +704,8 @@ fn install_prefetched_artifact_timed(
             // recorded on the worker and is returned by begin_module.
             let _ = meta.with_live_kernel(|kernel| kernel.flush_imports());
         }
-        let had = artifact.section(Section::Kernel).unwrap_or_else(|e| panic!("{module}: {e}"));
-        let added = crate::kernel::section_order::in_section_order(had, meta.env.since(&meta.st, first_env).collect(),
+        let had = artifact.section_lazy(Section::Kernel).unwrap_or_else(|e| panic!("{module}: {e}"));
+        let ordered = crate::kernel::section_order::in_section_order(had, meta.env.since(&meta.st, first_env).collect(),
             |c| crate::kernel::worker::wire_name(&meta.st.names, c.name));
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
         let provenance = if is_stand_in {
@@ -717,7 +717,7 @@ fn install_prefetched_artifact_timed(
         let checked = meta.kernel.as_mut().map(|kernel| {
             let res = kernel.begin_module(mapped)
                 .and_then(|()| {
-                    kernel.check_stand_in(&meta.st, &meta.env, &added, &crate::kernel::worker::Limits::NONE)
+                    kernel.check_stand_in(&meta.st, &meta.env, &ordered.constants, &ordered.blocks, &crate::kernel::worker::Limits::NONE)
                         .map_err(|e| RequestError::Refused(e.message))
                 })
                 .and_then(|()| kernel.commit_module(provenance));
@@ -5552,8 +5552,8 @@ fn find_adopted_const_indices(
 }
 
 /// The constants of a cached module for the kernel to check again, but for those at `skip_indices`, in the order of the
-/// kernel section `had` it has.
-fn encode_repack_packet(const_bytes: &[u8], had: &[u8], skip_indices: &rustc_hash::FxHashSet<u32>) -> Option<Vec<u8>> {
+/// kernel section `had` it has, and the blocks of definitions among them.
+fn encode_repack_packet(const_bytes: &[u8], had: &[u8], skip_indices: &rustc_hash::FxHashSet<u32>) -> Option<(Vec<u8>, Vec<crate::kernel::Mutual>)> {
     let sec = super::const_section::ConstSection::parse(const_bytes).expect("parse constants for repack");
     let count = sec.const_count();
     if count == 0 || skip_indices.len() == count {
@@ -5575,12 +5575,11 @@ fn encode_repack_packet(const_bytes: &[u8], had: &[u8], skip_indices: &rustc_has
     if constants.is_empty() {
         return None;
     }
-    let constants = crate::kernel::section_order::in_section_order(had, constants,
+    let ordered = crate::kernel::section_order::in_section_order(had, constants,
         |c| crate::kernel::worker::wire_name(&local_st.names, c.name));
-    let refs: Vec<&crate::env::Const> = constants.iter().collect();
-    let empty_env = crate::env::Env::new(Vec::new());
-    let (packet, _) = super::write::Writer::transport_ordered_in(&local_st, &empty_env, &refs);
-    Some(packet)
+    let refs: Vec<&crate::env::Const> = ordered.constants.iter().collect();
+    let (packet, _) = crate::kernel::worker::strict_packet(&local_st, &crate::env::Env::new(Vec::new()), &refs, &ordered.blocks);
+    Some((packet, ordered.blocks))
 }
 
 /// Withdraw the checkpoints of the store that are not this build's, before any lane starts, so that the lanes build those

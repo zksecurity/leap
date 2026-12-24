@@ -1,4 +1,16 @@
-"""kernel-sections-equal.py A B: whether the module artifacts of two builds of the same sources (directories of files named by module; one that only one of them has is not compared) have kernel sections of the same meaning. Positions are resolved to names, so the order of declarations, terms and imports does not count. Exits 1 when a declaration, its type, body, hint, flags, safety, inductive data or proof differs. A theorem's proof is not in the kernel section, only a fingerprint that depends on the positions of the constants it names: where fingerprints or block addresses differ, the proofs are compared by the artifacts' constants sections, byte for byte."""
+"""kernel-sections-equal.py A B: whether the module artifacts of two builds of the same sources (directories of files named
+by module) have kernel sections of the same meaning.
+
+Positions are resolved to names, so the order of declarations, terms and imports does not count. Exits 1 when a
+declaration, its type, body, hint, flags, safety, inductive data or proof differs. A theorem's proof is not in the kernel
+section, only a fingerprint over the positions of the constants it names, which equal fingerprints of reordered modules
+don't show to be the same proof: wherever two sections with theorems aren't identical, the artifacts' constants sections,
+which hold the proofs, must be.
+
+A section names each import with the hash of its kernel section. The one compared for it must have that hash, on each
+side, since positions in another version mean other declarations. The hashes are those in the artifacts' directories, and
+are not computed again. A module that only one side has is named and not compared; its importers must agree on its hash.
+An artifact that lacks part of a section is an error."""
 import struct,sys,hashlib,collections,json
 from pathlib import Path
 SELF=0xffffffff
@@ -72,13 +84,23 @@ def parse(b,imp):
     assert r.i==len(b); o.update(blocks=out,terms=len(tm),termset=collections.Counter(tm),names=len(names),order=decls)
     return o
 def section(p,kind):
-    f=open(p,'rb'); hl=struct.unpack_from('<I',f.read(16),12)[0]; f.seek(0); b=f.read(hl); at=hl-56
-    while at>=0:
-        k,_,off,ln=struct.unpack_from('<IIQQ',b,at)
-        if k==kind: f.seek(off); return f.read(ln)
-        if not 0<k<9: break
-        at-=56
+    """The bytes of the section `kind` of the artifact `p`, and its hash in the artifact's directory."""
+    with open(p,'rb') as f:
+        def read(at,n):
+            f.seek(at); b=f.read(n)
+            if len(b)!=n: raise SystemExit(f'{p}: cut off: {len(b)} of {n} bytes at {at}')
+            return b
+        end=struct.unpack('<I',read(12,4))[0]; at=end-56
+        while at>=16:
+            k,_,off,ln=struct.unpack('<IIQQ',read(at,24))
+            if k==kind: return read(off,ln),read(at+24,32)
+            if not 0<k<9: break
+            at-=56
     raise SystemExit(f'{p}: no section {kind}')
+def named(b):
+    """The direct and the referenced imports of the kernel section `b`: names and hashes."""
+    r=R(b); r.by(55); r.u8(); r.blob()
+    return [(r.blob().decode(),r.by(32)) for _ in range(2) for _ in range(r.u32())]
 def side(d,both):
     cache={}
     def order(m):
@@ -86,7 +108,7 @@ def side(d,both):
             p=Path(d)/m
             if m not in both: cache[m]=None
             else:
-                r=R(section(p,5)); r.by(55); r.u8(); r.blob()
+                r=R(section(p,5)[0]); r.by(55); r.u8(); r.blob()
                 for _ in range(2): [(r.blob(),r.by(32)) for _ in range(r.u32())]
                 ns=[]
                 for _ in range(r.u32()):
@@ -107,23 +129,26 @@ X,Y=map(Path,sys.argv[1:3]); S=lambda n:'.'.join(x if isinstance(x,str) else str
 xs,ys=({p.name for p in d.iterdir()} for d in (X,Y))
 A,B=side(X,xs&ys),side(Y,xs&ys)
 if xs!=ys: print(len(xs^ys),'modules on one side only, not compared:',sorted(xs^ys)[:4])
+hx,hy=({m:section(d/m,5)[1] for m in ms} for d,ms in ((X,xs),(Y,ys)))
 for m in sorted(xs&ys):
-    u,v=section(X/m,5),section(Y/m,5)
-    if u==v: c['identical']+=1; continue
-    a,b=parse(u,A),parse(v,B); da,db=({d[0]:(x[0],x[1],d) for x in o['blocks'] for d in x[2]} for o in (a,b)); why=[]; pos=[]
+    u,v=section(X/m,5)[0],section(Y/m,5)[0]; why=[]
+    for d,w,h in ((X,u,hx),(Y,v,hy)):
+        old=sorted({i for i,g in named(w) if h.get(i,g)!=g})
+        if old: why.append(f'in {d} it names another version of its imports {old[:3]}')
+    if u==v and not why: c['identical']+=1; continue
+    a,b=parse(u,A),parse(v,B); da,db=({d[0]:(x[0],x[1],d) for x in o['blocks'] for d in x[2]} for o in (a,b))
     if len(da)!=len(a['order']) or len(db)!=len(b['order']): why.append('a name twice')
     if da.keys()!=db.keys(): why.append(f'declarations on one side only: {[S(n) for n in da.keys()^db.keys()][:3]}')
     if (a['toolchain'],a['prov'],a['name'],[x[0] for x in a['direct']])!=(b['toolchain'],b['prov'],b['name'],[x[0] for x in b['direct']]): why.append('toolchain, origin, name or direct imports')
     ha,hb=dict(a['refs']+a['direct']),dict(b['refs']+b['direct'])
     if any(ha[n]!=hb.get(n) for n in ha if n not in xs&ys): why.append('another version of an import that was not compared')
     for n in da.keys()&db.keys():
-        (g,ad,x),(h,ae,y)=da[n],db[n]
+        (g,_,x),(h,_,y)=da[n],db[n]
         f=[k for k in x[3].keys()|y[3].keys() if k!='fingerprint' and x[3].get(k)!=y[3].get(k)]
         if g!=h or x[2]!=y[2] or (x[1] is None)!=(y[1] is None) or f: why.append(f'{S(n)}: {f or "block"}')
         if ('fingerprint' in x[3])!=('fingerprint' in y[3]): why.append(f'{S(n)}: a theorem on one side only')
-        if ad!=ae or x[3].get('fingerprint')!=y[3].get('fingerprint'): pos.append(n)
-    if pos and section(X/m,1)!=section(Y/m,1): why.append(f'constants sections differ, and the fingerprints or addresses of {len(pos)} declarations')
-    order='' if a['order']==b['order'] else ', own declarations in another order'
-    c['differs' if why else 'same meaning'+(', other fingerprints or addresses over the same proofs' if pos else '')+order]+=1
+    theorems=any('fingerprint' in d[2][3] for o in (da,db) for d in o.values())
+    if theorems and section(X/m,1)[0]!=section(Y/m,1)[0]: why.append('it has theorems, and the constants sections, which hold their proofs, differ')
+    c['differs' if why else 'same meaning'+('' if a['order']==b['order'] else ', own declarations in another order')]+=1
     if why: bad+=1; print(m,'DIFFERS:',why[:3])
 print(dict(c)); sys.exit(bool(bad))

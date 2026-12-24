@@ -38,11 +38,11 @@ def section(module, decls, imports=(), order=None):
             + u32(len(own) + 1) + names + u32(1) + b'\0' + directory + u32(len(terms)) + b''.join(terms) + payload)
 
 
-def artifact(kernel, constants=b'proofs'):
+def artifact(kernel, constants=b'proofs', digest=b'h'):
     head, parts = 16 + 2 * 56, [(1, constants), (5, kernel)]
     directory, at = b'', head
     for kind, data in parts:
-        directory += struct.pack('<IIQQ', kind, 2, at, len(data)) + b'h' * 32
+        directory += struct.pack('<IIQQ', kind, 2, at, len(data)) + digest * 32
         at += len(data)
     return b'leapartifact' + u32(head) + directory + constants + kernel
 
@@ -60,8 +60,7 @@ class KernelSectionsEqual(unittest.TestCase):
             for f in d.iterdir(): f.unlink()
             for name, data in modules.items(): (d / name).write_bytes(data)
         run = subprocess.run([sys.executable, '-B', SCRIPT, self.root / 'a', self.root / 'b'], capture_output=True, text=True)
-        self.assertEqual(run.stderr, '')
-        return run.returncode, run.stdout
+        return run.returncode, run.stdout + run.stderr
 
     BASE = [('f', 0, 'f', None), ('u', 1, 'f', None), ('g', 0, 'f', None), ('t', 0, '', b'1')]
 
@@ -70,7 +69,7 @@ class KernelSectionsEqual(unittest.TestCase):
         base = [d if d[0] != 't' else ('t', 0, '', fingerprint) for d in self.BASE]
         base = [d if d[0] != 'u' else ('u', unsafe, 'f', None) for d in base]
         names = [base[i][0] for i in order]
-        return {'Base': artifact(section('Base', base, order=order), constants),
+        return {'Base': artifact(section('Base', base, order=order), constants, h),
                 'Use': artifact(section('Use', [('use', 0, 'Base.' + body, None)], [('Base', h, names)]))}
 
     def test_identical(self):
@@ -85,11 +84,36 @@ class KernelSectionsEqual(unittest.TestCase):
         plain = self.build([0, 1, 2, 3], b'x')
         for label, other in (('body', self.build([0, 1, 2, 3], b'x', body='u')), ('safety', self.build([0, 1, 2, 3], b'x', unsafe=0)),
                              ('proof', self.build([0, 1, 2, 3], b'y', fingerprint=b'2', constants=b'others')),
-                             ('missing', plain | {'Base': artifact(section('Base', self.BASE[:3]))})):
+                             ('missing', plain | {'Base': artifact(section('Base', self.BASE[:3]), digest=b'x')})):
             with self.subTest(label):
                 code, out = self.compare(plain, other)
                 self.assertEqual(code, 1, out)
                 self.assertIn('DIFFERS', out)
+
+    def test_a_proof_that_names_what_moved_into_the_same_place(self):
+        """`t` is proved by `Base`'s row 0, `f` before the swap and `g` after it, so its fingerprint stays."""
+        def build(order, h, proof):
+            use = section('Use', [('t', 0, '', b'1')], [('Base', h, [])])
+            return {'Base': artifact(section('Base', self.BASE[:3], order=order), digest=h), 'Use': artifact(use, proof)}
+        code, out = self.compare(build([0, 1, 2], b'x', b'by f'), build([2, 1, 0], b'y', b'by g'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('Use DIFFERS', out)
+        code, out = self.compare(build([0, 1, 2], b'x', b'by f'), build([2, 1, 0], b'y', b'by f'))
+        self.assertEqual(code, 0, out)
+
+    def test_a_section_over_another_version_of_its_import(self):
+        a, b = self.build([0, 1, 2, 3], b'x'), self.build([0, 2, 3, 1], b'y')
+        code, out = self.compare(a, b | {'Use': a['Use']})
+        self.assertEqual(code, 1, out)
+        self.assertIn('names another version of its imports', out)
+
+    def test_an_artifact_that_was_cut_off(self):
+        whole = self.build([0, 1, 2, 3], b'x')
+        for length in (13, 134, len(whole['Use']) - 1):
+            short = whole | {'Use': whole['Use'][:length]}
+            code, out = self.compare(short, short)
+            self.assertEqual(code, 1, out)
+            self.assertIn('cut off', out)
 
     def test_a_module_only_one_side_has(self):
         whole, other = self.build([0, 1, 2, 3], b'x'), self.build([0, 2, 3, 1], b'y')

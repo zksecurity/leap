@@ -18,6 +18,9 @@ pub mod report;
 pub(crate) mod section_order;
 pub mod worker;
 
+/// The members of a mutual block of definitions in a batch of constants, which stand together there: their positions.
+pub(crate) type Mutual = std::ops::Range<u32>;
+
 /// Only a declaration refusal carries a Lean Kernel.Exception. The error text travels
 /// with the failed request in both cases.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -520,11 +523,11 @@ impl ToKernel {
     /// Declare the constants `cs` and check them, as one transaction of the kernel's input: all are added, or the
     /// input and the memos are back where they were. An error names the constant whose declaration the kernel
     /// refused.
-    fn constants(&mut self, st: &Store, k: &mut Input, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
+    fn constants(&mut self, st: &Store, k: &mut Input, cs: &[&Const], blocks: &[Mutual]) -> Result<(), String> {
         let cp = k.checkpoint().map_err(|e| self.input_error(e))?;
         let memo = self.checkpoint();
         // Committing finishes the checks: a typing failure found then has its structured exception too.
-        let r = self.declare_batch(st, k, cs, mutual)
+        let r = self.declare_batch(st, k, cs, blocks)
             .and_then(|()| k.commit_checkpoint(&cp).map_err(|e| self.check_error(st, k, e)));
         if r.is_err() {
             k.rollback(cp).expect("rollback to the checkpoint");
@@ -533,15 +536,22 @@ impl ToKernel {
         r
     }
 
-    /// Declare a prefix as usual, then submit the explicitly grouped suffix under a single kernel declaration.
-    fn declare_batch(&mut self, st: &Store, k: &mut Input, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
-        let Some(count) = mutual else { return self.declare(st, k, cs) };
-        let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
-        self.declare(st, k, prefix)?;
-        let first = block.first().ok_or("invalid empty mutual definition")?;
-        let safety = if first.unsafe_ { Safety::Unsafe } else { Safety::Partial };
-        let defs = self.mutual_definitions(st, k, block);
-        k.declare(Declaration::MutualDefinitions { defs, safety }).map_err(|e| self.check_error(st, k, e))
+    /// Submit each of `blocks` under a single kernel declaration, and declare what stands before, between and after
+    /// them as usual.
+    fn declare_batch(&mut self, st: &Store, k: &mut Input, cs: &[&Const], blocks: &[Mutual]) -> Result<(), String> {
+        let mut rest = 0;
+        for block in blocks {
+            let (start, end) = (block.start as usize, block.end as usize);
+            let before = cs.get(rest..start).ok_or("mutual definitions out of order in kernel batch")?;
+            let members = cs.get(start..end).ok_or("missing mutual definitions in kernel batch")?;
+            self.declare(st, k, before)?;
+            let first = members.first().ok_or("invalid empty mutual definition")?;
+            let safety = if first.unsafe_ { Safety::Unsafe } else { Safety::Partial };
+            let defs = self.mutual_definitions(st, k, members);
+            k.declare(Declaration::MutualDefinitions { defs, safety }).map_err(|e| self.check_error(st, k, e))?;
+            rest = end;
+        }
+        self.declare(st, k, &cs[rest..])
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -1257,7 +1267,7 @@ impl Kernel {
     }
     /// Declare the constants `cs` and check them, as one transaction (see [`ToKernel::constants`]).
     pub fn check(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
-        let r = self.to.constants(st, &mut self.input, cs, None);
+        let r = self.to.constants(st, &mut self.input, cs, &[]);
         self.to.reset();
         r
     }
@@ -1265,11 +1275,11 @@ impl Kernel {
     /// `check` with the checks it started finished: a refusal found while finishing them (a typing failure) has its
     /// structured exception for `take_report` too, made while the translation still knows the declarations.
     pub fn check_finished(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
-        self.check_finished_batch(st, cs, None)
+        self.check_finished_batch(st, cs, &[])
     }
 
-    fn check_finished_batch(&mut self, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
-        let r = self.to.constants(st, &mut self.input, cs, mutual)
+    fn check_finished_batch(&mut self, st: &Store, cs: &[&Const], blocks: &[Mutual]) -> Result<(), String> {
+        let r = self.to.constants(st, &mut self.input, cs, blocks)
             .and_then(|()| self.input.flush().map_err(|e| self.to.check_error(st, &self.input, e)));
         self.to.reset();
         r

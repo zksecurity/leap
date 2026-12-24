@@ -62,9 +62,20 @@ public inductive Kind where | one | two (k : Kind)
 public theorem after : before 1 = 43 := rfl
 """)
 (proj / "Proj/Above.lean").write_text("module\npublic import Proj.Unsafe\npublic theorem above (h : Kind.two .one = .two .one) : before 1 = 43 := (fun _ => after) h\n")
+# Unsafe definitions a program puts in one declaration though none names another, which their bodies don't tell.
+(proj / "Proj/Block.lean").write_text("""module
+public import Proj.Base
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd liftCoreM do
+  let all := [`blockOne, `blockTwo, `blockThree]
+  addDecl <| .mutualDefnDecl <| all.map fun name =>
+    { name, levelParams := [], type := mkConst ``Nat, value := mkConst ``exposed, hints := .opaque, safety := .unsafe, all }
+public theorem after_block : 1 + 1 = 2 := rfl
+""")
 (proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
 KERNEL = 5
-importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses", "Proj.Unsafe", "Proj.Above"]
+importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses", "Proj.Unsafe", "Proj.Above", "Proj.Block"]
 
 def build(label):
     env = dict(os.environ, LEAP_EXACT_SET="1")
