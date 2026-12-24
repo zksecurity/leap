@@ -915,7 +915,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 wd.close_all_workers();
                 return 1;
             }
-            Event::WorkerMsg { uri, generation, reader_id, msg } => {
+            Event::WorkerMsg { uri, generation, reader_id, mut msg } => {
                 let is_current = wd.workers.get(&uri).is_some_and(|w| w.generation == generation && w.reader_id == reader_id);
                 if !is_current {
                     continue;
@@ -1074,8 +1074,25 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     }
                     continue;
                 }
-                match &msg {
-                    Message::Response { id, .. } | Message::ResponseError { id, .. } => {
+                match &mut msg {
+                    Message::Response { id, result } => {
+                        if let Some(req) = wd.pending_requests.remove(id)
+                            && matches!(
+                                req.method.as_str(),
+                                "textDocument/definition"
+                                    | "textDocument/declaration"
+                                    | "textDocument/typeDefinition"
+                            )
+                            && let Ok(p) = serde_json::from_value::<TextDocumentPositionParams>(req.params)
+                        {
+                            *result = wd.refs.bend_location_links(
+                                &req.uri,
+                                p.position,
+                                std::mem::take(result),
+                            );
+                        }
+                    }
+                    Message::ResponseError { id, .. } => {
                         wd.pending_requests.remove(id);
                     }
                     _ => {}
