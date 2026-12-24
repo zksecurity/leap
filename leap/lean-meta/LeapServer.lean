@@ -137,8 +137,6 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
   let msgLog := s.messages.foldl (init := MessageLog.empty) (·.add ·)
   let cmdState := mkCmdState s.env tree msgLog
   let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog msgLog
-  let reportMsgLog := s.reportMessages.foldl (init := MessageLog.empty) (·.add ·)
-  let reportDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog reportMsgLog
   let leaf : Language.SnapshotLeaf := {
     desc := "command infoTree"
     diagnostics := .empty
@@ -149,9 +147,12 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     diagnostics
     cmdState
   }
-  let reportChildren :=
-    if reportMsgLog.isEmpty then #[]
-    else #[.finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }]
+  let reportChildren ←
+    if s.reportMessages.isEmpty then pure #[]
+    else do
+      let reportMsgLog := s.reportMessages.foldl (init := MessageLog.empty) (·.add ·)
+      let reportDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog reportMsgLog
+      pure #[.finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }]
   let elabSnap : Language.Lean.CommandElaboratingSnapshot := {
     desc := "command elab"
     diagnostics := .empty
