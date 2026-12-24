@@ -650,6 +650,20 @@ fn lean_config(cfg: &SimpCfg) -> Obj<lean::MetaSimpConfig> {
         cfg.locals, cfg.instances)
 }
 
+impl<C: Core> crate::meta::discr::LiberalMatch for Elab<C> {
+    fn engine(&mut self) -> &mut crate::meta::Meta {
+        self.m.engine()
+    }
+
+    fn cmp_fvars(&mut self, x: u32, y: u32) -> std::cmp::Ordering {
+        if super::Meta::<C>::loaded() && let Some(meta) = super::Meta::<C>::enter_alone() {
+            meta.rt.host.hs.cmp_fvar_keys(x, y)
+        } else {
+            x.cmp(&y)
+        }
+    }
+}
+
 impl<C: Core> Elab<C> {
     pub(crate) fn lean_simp_fvar_name(&mut self, x: u32) -> Name {
         let local_name = self.m.local_name(self.m.lctx(), x);
