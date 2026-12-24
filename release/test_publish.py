@@ -34,6 +34,16 @@ match args[:2]:
         db[args[2]] = {"draft": "--draft" in args, "target": option("--target"), "latest": False, "notes": Path(option("--notes-file")).read_text(),
                        "files": sorted(f.name for f in files)}; save()
     case ["release", "delete"]: del db[args[2]]; save()
+    case ["release", "upload"]:
+        assert not db[args[2]]["draft"]
+        for f in (Path(a) for a in args if a.startswith(os.environ["OUT"])):
+            store = S / "assets" / args[2] / f.name
+            if store.exists():
+                if "--clobber" not in args: sys.exit(f"{f.name} already exists")
+                store.unlink()  # gh deletes the old one before it uploads the new one
+            if (S / "fail-upload").exists() and (S / "fail-upload").read_text() == f.name: sys.exit("no network")
+            with open(S / "uploads", "a") as log: log.write(f"{args[2]} {f.name}\n")
+            shutil.copy(f, store); db[args[2]]["files"] = sorted({*db[args[2]]["files"], f.name}); save()
     case ["release", "edit"]:
         if (S / "fail-edit").exists() and f"{args[2]} {args[5]}" in (S / "fail-edit").read_text().splitlines(): sys.exit("no network")
         db[args[2]].update(draft="--draft=true" in args, latest="--latest=true" in args); save()
@@ -44,7 +54,7 @@ match args[:2]:
         print("https://github.com/zksecurity/leap/pull/9")
     case ["pr", "merge"]: (S / "queued").touch()
     case ["api", path] if "/releases/tags/" in path:
-        print(json.dumps({"assets": [{"name": f.name, "state": "uploaded", "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()}
+        print(json.dumps({"assets": [{"name": f.name, "state": "uploaded", "digest": None if (S / "no-digest").exists() and (S / "no-digest").read_text() == f.name else "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()}
                                      for f in sorted((S / "assets" / path.split("/")[-1]).iterdir())]}))
     case ["api", "graphql"]:
         q, dropped = (S / "queued").exists(), (S / "dropped").exists()
@@ -334,6 +344,98 @@ class Publish(unittest.TestCase):
         status, err = self.publish(self.b36, self.b37)
         self.assertEqual(status, 1)
         self.assertIn("4.37-0.15 is published without this leap-4.37-0.15-linux-x86_64.tar.gz", err)
+
+    def again(self, *builds: Path) -> tuple[int, str]:
+        """publish.py in a checkout of the main that has the lists; `uploads` starts anew."""
+        (self.state / "uploads").unlink(missing_ok=True)
+        self.git("fetch", "-q", "origin")
+        self.git("reset", "-q", "--hard", "origin/main")
+        return self.publish(*builds)
+
+    def uploads(self) -> list[str]:
+        """The files uploaded one by one, as `TAG NAME`."""
+        return (self.state / "uploads").read_text().splitlines() if (self.state / "uploads").exists() else []
+
+    ARM = ["metadata-linux-aarch64.json", "build-linux-aarch64.json", "leap-4.37-0.15-linux-aarch64.tar.gz"]
+
+    def test_a_platform_that_came_later_is_added(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        store = self.state / "assets/4.37-0.15"
+        before = {f.name: f.read_bytes() for f in store.iterdir()}
+        arm37 = self.build(self.main, "4.37.0", "linux-aarch64")
+        for added in ([*self.ARM, "SHA256SUMS"], []):  # the second time it finds all there
+            self.assertEqual(self.again(self.b36, self.b37, arm37), (0, ""))
+            self.assertEqual(self.uploads(), [f"4.37-0.15 {name}" for name in added])
+            after = {f.name: f.read_bytes() for f in store.iterdir()}
+            self.assertEqual(sorted(after.keys() - before.keys()), ["build-linux-aarch64.json", "leap-4.37-0.15-linux-aarch64.tar.gz", "metadata-linux-aarch64.json"])
+            self.assertEqual([n for n in before if after[n] != before[n]], ["SHA256SUMS"])
+            self.assertTrue(after["SHA256SUMS"].startswith(before["SHA256SUMS"]))
+            self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
+            self.assertEqual({f.name: f.read_bytes() for f in (self.out / "4.37-0.15").iterdir()}, after)
+        self.assertFalse(self.releases()["4.37-0.15"]["draft"])
+        # The other Lean version's follows on its own, and none goes again.
+        arm36 = self.build(self.old, "4.36.0", "linux-aarch64")
+        self.assertEqual(self.again(self.b36, self.b37, arm37, arm36), (0, ""))
+        self.assertIn("leap-4.36-0.15-linux-aarch64.tar.gz", self.releases()["4.36-0.15"]["files"])
+        status, err = self.again(self.b36, self.b37, arm37)
+        self.assertEqual((status, "4.36-0.15 is published without this SHA256SUMS" in err), (1, True), err)
+        self.assertEqual((self.state / "calls").read_text().count("pr create"), 1)
+
+    def test_an_addition_that_broke_off_is_finished_with_what_it_lacks(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        arm, store, wanted = self.build(self.main, "4.37.0", "linux-aarch64"), self.state / "assets/4.37-0.15", [*self.ARM, "SHA256SUMS"]
+        x86 = {f.name: f.read_bytes() for f in store.iterdir() if f.name != "SHA256SUMS"}
+        for i, name in enumerate(wanted):  # it breaks off at each file, SHA256SUMS gone from the release at the last
+            (self.state / "fail-upload").write_text(name)
+            self.assertEqual(self.again(self.b36, self.b37, arm)[0], 1)
+            self.assertEqual(self.uploads(), [f"4.37-0.15 {n}" for n in wanted[max(i - 1, 0):i]])
+            self.assertEqual({n: (store / n).read_bytes() for n in x86}, x86)
+        self.assertFalse((store / "SHA256SUMS").exists())
+        (self.state / "fail-upload").unlink()
+        self.assertEqual(self.again(self.b36, self.b37, arm), (0, ""))
+        self.assertEqual(self.uploads(), ["4.37-0.15 SHA256SUMS"])
+        self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
+        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 2)
+
+    def test_a_public_release_that_lost_a_file_is_refused_and_not_filled_again(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        arm, store = self.build(self.main, "4.37.0", "linux-aarch64"), self.state / "assets/4.37-0.15"
+        kept = {f.name: f.read_bytes() for f in store.iterdir()}
+        for gone in (["metadata.json"], ["build.json"], ["leap-4.37-0.15-linux-x86_64.tar.gz"], list(kept), ["leap-4.37-0.15-linux-x86_64.tar.gz", "SHA256SUMS"]):
+            for name in gone:
+                (store / name).unlink()
+            for builds in ((self.b36, self.b37), (self.b36, self.b37, arm)):
+                with self.subTest(gone=gone, builds=len(builds)):
+                    status, err = self.again(*builds)
+                    self.assertEqual((status, self.uploads()), (1, []), err)
+                    self.assertIn("4.37-0.15 is published without this", err)
+            for name in gone:
+                (store / name).write_bytes(kept[name])
+        # Checksums of ARM's build alone, or of none, are no release's.
+        for sums in (f"{'0' * 64}  leap-4.37-0.15-linux-aarch64.tar.gz\n", ""):
+            (store / "SHA256SUMS").write_text(sums)
+            self.assertIn("published without this SHA256SUMS", self.again(self.b36, self.b37, arm)[1])
+        # SHA256SUMS goes only once all of ARM's files are there.
+        (store / "SHA256SUMS").unlink()
+        self.assertIn("published without this metadata-linux-aarch64.json", self.again(self.b36, self.b37, arm)[1])
+        self.assertEqual(self.uploads(), [])
+
+    def test_a_file_without_a_digest_is_not_taken_for_a_missing_one(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        arm = self.build(self.main, "4.37.0", "linux-aarch64")
+        (self.state / "assets/4.37-0.15/metadata-linux-aarch64.json").write_text("{}")
+        for name in ("SHA256SUMS", "metadata-linux-aarch64.json"):
+            (self.state / "no-digest").write_text(name)
+            status, err = self.again(self.b36, self.b37, arm)
+            self.assertEqual((status, self.uploads()), (1, []), err)
+            self.assertIn(f"{name}, of which GitHub records no digest", err)
+
+    def test_nothing_is_added_to_a_release_of_other_files(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        arm, store = self.build(self.main, "4.37.0", "linux-aarch64"), self.state / "assets/4.37-0.15"
+        (store / "build.json").write_text("{}")
+        self.assertIn("4.37-0.15 is published without this build.json", self.again(self.b36, self.b37, arm)[1])
+        self.assertFalse((store / "leap-4.37-0.15-linux-aarch64.tar.gz").exists())
 
     def test_lists_dropped_from_the_queue_fail_and_a_second_run_lands_them(self) -> None:
         (self.state / "dropped").touch()
