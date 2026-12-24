@@ -1717,12 +1717,12 @@ impl<C: Core> Elab<C> {
                 match r {
                     Ok(b) => Ok(b),
                     Err(ex) if ex.is_postpone() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     Err(e) if e.is_internal() || e.is_auto_bound() || e.is_abort() || e.is_abort_term() || e.is_abort_tactic() => Err(e),
                     Err(e) if postpone_on_error && !e.is_runtime() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     // An error resuming for good is logged; the term counts as done.
