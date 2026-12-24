@@ -1,0 +1,129 @@
+"""kernel-sections-equal.py A B: whether the module artifacts of two builds of the same sources (directories of files named by module; one that only one of them has is not compared) have kernel sections of the same meaning. Positions are resolved to names, so the order of declarations, terms and imports does not count. Exits 1 when a declaration, its type, body, hint, flags, safety, inductive data or proof differs. A theorem's proof is not in the kernel section, only a fingerprint that depends on the positions of the constants it names: where fingerprints or block addresses differ, the proofs are compared by the artifacts' constants sections, byte for byte."""
+import struct,sys,hashlib,collections,json
+from pathlib import Path
+SELF=0xffffffff
+H=lambda *x: hashlib.blake2b(repr(x).encode(),digest_size=16).digest()
+class R:
+    def __init__(s,b): s.b=b; s.i=0
+    def by(s,n): x=s.b[s.i:s.i+n]; assert len(x)==n; s.i+=n; return x
+    def u8(s): return s.by(1)[0]
+    def u32(s): return struct.unpack('<I',s.by(4))[0]
+    def blob(s): return s.by(s.u32())
+    def row(s): return s.u32(),s.u32()
+    def nat(s): return tuple(s.u32() for _ in range(s.u32()))
+def parse(b,imp):
+    """imp(module, index) -> how an imported declaration is named"""
+    r=R(b); assert r.by(19)==b'leap-kernel-section' and r.u32()==2; o={'toolchain':r.by(32),'prov':r.u8(),'name':r.blob().decode()}
+    o['direct']=[(r.blob().decode(),r.by(32)) for _ in range(r.u32())]; o['refs']=[(r.blob().decode(),r.by(32)) for _ in range(r.u32())]
+    names=[]
+    for _ in range(r.u32()):
+        t=r.u8()
+        if t==0: names.append(()); continue
+        s,i=r.row(); assert s==SELF; names.append(names[i]+((r.blob().decode(),) if t==1 else (r.nat(),)))
+    lv=[]
+    def L(): s,i=r.row(); assert s==SELF; return lv[i]
+    for _ in range(r.u32()):
+        t=r.u8()
+        if t==0: lv.append(('0',))
+        elif t==1: s,i=r.row(); lv.append(('p',names[i]))
+        elif t==2: lv.append(('s',L()))
+        else: a=L(); lv.append((t,a,L()))
+        lv[-1]=(lv[-1][0],)+(tuple(H(x) if t>=2 else x for x in lv[-1][1:]))
+    blocks=[]; decls=[]
+    for _ in range(r.u32()):
+        g=r.u8(); n=r.u32(); ad=r.by(32); mem=[]
+        for k in range(n):
+            nm=names[r.row()[1]]; par=r.u32() if r.u8() else None; ar=r.u32(); decls.append(nm); mem.append((nm,par,ar))
+        blocks.append((g,ad,mem))
+    D=lambda rw: decls[rw[1]] if rw[0]==SELF else ('import',)+imp(o['refs'][rw[0]][0],rw[1])
+    tm=[]
+    T=lambda: tm[r.row()[1]]
+    raw=0
+    for _ in range(r.u32()):
+        t=r.u8(); raw+=1
+        if t==0: k=(0,r.u32())
+        elif t==1: k=(1,L())
+        elif t==2: d=D(r.row()); k=(2,d,tuple(L() for _ in range(r.u32())))
+        elif t in(3,4,5): k=(t,T(),T())
+        elif t==6: k=(6,T(),T(),T())
+        elif t==7: d=D(r.row()); f=r.u32(); k=(7,d,f,T())
+        elif t==8: k=(8,r.nat())
+        else: k=(9,r.blob())
+        tm.append(H(*k))
+    NN=lambda: tuple(names[r.row()[1]] for _ in range(r.u32()))
+    DD=lambda: tuple(D(r.row()) for _ in range(r.u32()))
+    out=[]
+    for g,ad,mem in blocks:
+        ds=[]
+        for nm,par,ar in mem:
+            f=collections.OrderedDict(unsafe=r.u8(),partial=r.u8(),params=NN(),type=T()); t=r.u8(); f['kind']=t
+            if t==1: f['value']=T(); h=r.u8(); f['hint']=(h,r.u32()) if h==2 else (h,)
+            elif t==3: f['ind']=(r.u32(),r.u32(),DD(),r.u8(),r.u8(),r.u32(),DD(),L(),L())
+            elif t==4: f['ctor']=(D(r.row()),r.u32(),r.u32())
+            elif t==5: f['rec']=(r.u32(),r.u32(),r.u32(),r.u32(),r.u8(),D(r.row()),tuple((D(r.row()),r.u32(),T()) for _ in range(r.u32())))
+            elif t==6: f['quot']=r.blob()
+            q=r.u8(); f['idkind']=q
+            if q==1: f['idbody']=T()
+            elif q==2: f['fingerprint']=r.by(16)
+            elif q==3: f['idind']=(r.u32(),r.u32(),DD(),DD(),r.u32(),r.u8(),r.u8(),r.u8())
+            elif q==4: f['idctor']=(D(r.row()),r.u32(),r.u32(),r.u8())
+            ds.append((nm,par,ar,f))
+        out.append((g,ad,ds))
+    assert r.i==len(b); o.update(blocks=out,terms=len(tm),termset=collections.Counter(tm),names=len(names),order=decls)
+    return o
+def section(p,kind):
+    f=open(p,'rb'); hl=struct.unpack_from('<I',f.read(16),12)[0]; f.seek(0); b=f.read(hl); at=hl-56
+    while at>=0:
+        k,_,off,ln=struct.unpack_from('<IIQQ',b,at)
+        if k==kind: f.seek(off); return f.read(ln)
+        if not 0<k<9: break
+        at-=56
+    raise SystemExit(f'{p}: no section {kind}')
+def side(d,both):
+    cache={}
+    def order(m):
+        if m not in cache:
+            p=Path(d)/m
+            if m not in both: cache[m]=None
+            else:
+                r=R(section(p,5)); r.by(55); r.u8(); r.blob()
+                for _ in range(2): [(r.blob(),r.by(32)) for _ in range(r.u32())]
+                ns=[]
+                for _ in range(r.u32()):
+                    t=r.u8()
+                    if t==0: ns.append(()); continue
+                    i=r.row()[1]; ns.append(ns[i]+((r.blob().decode(),) if t==1 else (r.nat(),)))
+                for _ in range(r.u32()): t=r.u8(); r.by({0:0,1:8,2:8,3:16,4:16}[t])
+                ds=[]
+                for _ in range(r.u32()):
+                    r.u8(); n=r.u32(); r.by(32)
+                    for _ in range(n):
+                        ds.append(ns[r.row()[1]]); r.u8() and r.u32(); r.u32()
+                cache[m]=ds
+        return cache[m]
+    return lambda m,i: (m,i) if order(m) is None else (m,order(m)[i])
+
+X,Y=map(Path,sys.argv[1:3]); S=lambda n:'.'.join(x if isinstance(x,str) else str(x) for x in n); bad=0; c=collections.Counter()
+xs,ys=({p.name for p in d.iterdir()} for d in (X,Y))
+A,B=side(X,xs&ys),side(Y,xs&ys)
+if xs!=ys: print(len(xs^ys),'modules on one side only, not compared:',sorted(xs^ys)[:4])
+for m in sorted(xs&ys):
+    u,v=section(X/m,5),section(Y/m,5)
+    if u==v: c['identical']+=1; continue
+    a,b=parse(u,A),parse(v,B); da,db=({d[0]:(x[0],x[1],d) for x in o['blocks'] for d in x[2]} for o in (a,b)); why=[]; pos=[]
+    if len(da)!=len(a['order']) or len(db)!=len(b['order']): why.append('a name twice')
+    if da.keys()!=db.keys(): why.append(f'declarations on one side only: {[S(n) for n in da.keys()^db.keys()][:3]}')
+    if (a['toolchain'],a['prov'],a['name'],[x[0] for x in a['direct']])!=(b['toolchain'],b['prov'],b['name'],[x[0] for x in b['direct']]): why.append('toolchain, origin, name or direct imports')
+    ha,hb=dict(a['refs']+a['direct']),dict(b['refs']+b['direct'])
+    if any(ha[n]!=hb.get(n) for n in ha if n not in xs&ys): why.append('another version of an import that was not compared')
+    for n in da.keys()&db.keys():
+        (g,ad,x),(h,ae,y)=da[n],db[n]
+        f=[k for k in x[3].keys()|y[3].keys() if k!='fingerprint' and x[3].get(k)!=y[3].get(k)]
+        if g!=h or x[2]!=y[2] or (x[1] is None)!=(y[1] is None) or f: why.append(f'{S(n)}: {f or "block"}')
+        if ('fingerprint' in x[3])!=('fingerprint' in y[3]): why.append(f'{S(n)}: a theorem on one side only')
+        if ad!=ae or x[3].get('fingerprint')!=y[3].get('fingerprint'): pos.append(n)
+    if pos and section(X/m,1)!=section(Y/m,1): why.append(f'constants sections differ, and the fingerprints or addresses of {len(pos)} declarations')
+    order='' if a['order']==b['order'] else ', own declarations in another order'
+    c['differs' if why else 'same meaning'+(', other fingerprints or addresses over the same proofs' if pos else '')+order]+=1
+    if why: bad+=1; print(m,'DIFFERS:',why[:3])
+print(dict(c)); sys.exit(bool(bad))
