@@ -1602,6 +1602,7 @@ impl LspSession {
                     return ElaborateOutcome::Cancelled;
                 }
                 let finish_ok: bool = $finish_ok;
+                let mut sync_msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut refusal_msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut refusal_extra: Vec<LeanDiagnostic> = Vec::new();
                 let consts_before = self.consts.len();
@@ -1621,9 +1622,11 @@ impl LspSession {
                         self.cx.e.apply_refusal_fallbacks(&own_refusals, &mut self.consts);
                     }
                     match self.cx.e.run_deferred_lint(pending_lint, own_refusals, true) {
-                        Ok((msgs, extra_errors, linted_trees)) => {
+                        Ok((msgs, extra_errors, linted_trees, sync_msg_count)) => {
                             let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
-                            refusal_msgs.extend(rendered);
+                            let split = sync_msg_count.min(rendered.len());
+                            sync_msgs.extend(rendered[..split].iter().cloned());
+                            refusal_msgs.extend(rendered[split..].iter().cloned());
                             if !linted_trees.is_empty() {
                                 if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
                                     si.replace_trees(linted_trees);
@@ -1684,8 +1687,10 @@ impl LspSession {
                 } else {
                     None
                 };
-                if !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
-                    let mut diags = messages_to_diagnostics(&refusal_msgs, file_map, self.silent_diagnostic_support);
+                if !sync_msgs.is_empty() || !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
+                    let mut all_msgs = sync_msgs.clone();
+                    all_msgs.extend(refusal_msgs.iter().cloned());
+                    let mut diags = messages_to_diagnostics(&all_msgs, file_map, self.silent_diagnostic_support);
                     diags.extend(refusal_extra);
                     if !diags.is_empty() {
                         emit(ElaborateEvent::Diagnostics {
@@ -1694,18 +1699,22 @@ impl LspSession {
                         });
                         self.snapshots[snap_idx].diagnostics.extend(diags);
                     }
-                    if !refusal_msgs.is_empty() {
-                        let lean_msgs = extract_lean_messages(&refusal_msgs);
-                        if !lean_msgs.is_empty()
-                            && let Some(si) = self.snapshots[snap_idx].snap_input.as_mut()
-                        {
-                            si.push_report_messages(lean_msgs);
+                    if !all_msgs.is_empty() {
+                        let lean_sync = extract_lean_messages(&sync_msgs);
+                        let lean_report = extract_lean_messages(&refusal_msgs);
+                        if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
+                            if !lean_sync.is_empty() {
+                                si.push_messages(lean_sync);
+                            }
+                            if !lean_report.is_empty() {
+                                si.push_report_messages(lean_report);
+                            }
                         }
                         if let Some(fm) = self.lean_file_map.as_ref() {
                             let idiags = messages_to_interactive_diags(
                                 &mut self.cx.e,
                                 fm.borrow(),
-                                &refusal_msgs,
+                                &all_msgs,
                                 file_map,
                                 self.has_widgets,
                             );

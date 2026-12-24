@@ -32,6 +32,10 @@ def msgCountProvider : Lean.Server.CodeActionProvider := fun _params snap => do
 
 def withAnotherUnused (extraUnused : Nat) : Nat := 2
 
+def syncMsg : Nat := by
+  trace "hello"
+  exact 1
+
 #check Nat.succ
 """
 
@@ -80,6 +84,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
             "simp_q": resolve_actions(client, range_of(SRC, "simp?")),
             "guard_msgs": resolve_actions(client, range_of(SRC, "#guard_msgs")),
             "lint_only_msg_log": resolve_actions(client, range_of(SRC, "extraUnused")),
+            "sync_def_msg_log": resolve_actions(client, range_of(SRC, "syncMsg")),
             "sync_check_msg_log": resolve_actions(client, range_of(SRC, "#check Nat.succ")),
         }
         client.did_close(main_uri)
@@ -96,7 +101,7 @@ stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect([stock_lake, "serve", "--", str(project_dir)], extra_env=stock_env)
 leap_res = collect([leap_bin, "serve"])
 
-for key in ("unused_var", "simp_q", "guard_msgs", "lint_only_msg_log", "sync_check_msg_log"):
+for key in ("unused_var", "simp_q", "guard_msgs", "lint_only_msg_log", "sync_def_msg_log", "sync_check_msg_log"):
     assert leap_res[key] == stock_res[key], (
         f"{key} code actions differ:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
@@ -105,4 +110,5 @@ assert any("_unusedParam" in title for title, _ in leap_res["unused_var"]), leap
 assert any("Try this:" in title for title, _ in leap_res["simp_q"]), leap_res["simp_q"]
 assert any("#guard_msgs" in title for title, _ in leap_res["guard_msgs"]), leap_res["guard_msgs"]
 assert any("_extraUnused" in title for title, _ in leap_res["lint_only_msg_log"]), leap_res["lint_only_msg_log"]
+assert any(title == "Snapshot messages: 1" for title, _ in leap_res["sync_def_msg_log"]), leap_res["sync_def_msg_log"]
 assert any(title == "Snapshot messages: 1" for title, _ in leap_res["sync_check_msg_log"]), leap_res["sync_check_msg_log"]

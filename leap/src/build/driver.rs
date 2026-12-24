@@ -5151,7 +5151,7 @@ impl LintResults {
                 if self.trace && matches!(reason, lint_worker::Decline::Unexpected(_)) {
                     return Err(report.failure(reason.to_string()));
                 }
-                let (messages, extra, _) = e.run_deferred_lint(fallback, vec![], false)
+                let (messages, extra, _, _) = e.run_deferred_lint(fallback, vec![], false)
                     .map_err(|x| report.failure(message(e, x)))?;
                 crate::elab::Elab::<crate::meta::Meta>::render_log(messages, extra)
             }
@@ -5242,7 +5242,7 @@ impl LintResults {
         let i0 = crate::instr::raw();
         let ran = e.run_deferred_lint(lint, refusals, false);
         stages.elaborated(i0, meta0, workers0);
-        let (msgs, extra, _) = ran.map_err(|x| report.failure(message(e, x)))?;
+        let (msgs, extra, _, _) = ran.map_err(|x| report.failure(message(e, x)))?;
         report.complete(e, crate::elab::Elab::<crate::meta::Meta>::render_log(msgs, extra), first_error);
         Ok(())
     }
