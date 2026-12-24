@@ -24,6 +24,27 @@ pub(super) struct BatchDoLet {
     vars: Vec<Syntax>,
 }
 
+pub(super) struct BatchDoBindCandidate {
+    mutable: bool,
+    id: Syntax,
+    ty: Option<Syntax>,
+    rhs: Syntax,
+}
+
+pub(super) struct BatchDoBind {
+    pub(super) id: u32,
+    pub(super) name: Name,
+    pub(super) ety: Expr,
+    pub(super) kty: Expr,
+    pub(super) e: Expr,
+    pub(super) lctx_with_x: crate::meta::Ctx,
+}
+
+pub(super) enum BatchBindStep<C: Core> {
+    Batched(DoCtx<C>, BatchDoBind),
+    PureFallback { ety: Expr, e: Expr, id: Syntax, mutable: bool },
+}
+
 impl<C: Core> Elab<C> {
     /// The elaborator of the `do` element `stx` (Lean's `doElemElabAttribute` entries).
     pub(super) fn elab_do_elem_core(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {
@@ -224,7 +245,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `declareMutVars`: the context with `vars` (just bound) as `mut` variables.
-    fn declare_mut_vars(&mut self, ctx: &DoCtx<C>, vars: &[Syntax], erased: bool) -> R<DoCtx<C>> {
+    pub(super) fn declare_mut_vars(&mut self, ctx: &DoCtx<C>, vars: &[Syntax], erased: bool) -> R<DoCtx<C>> {
         let mut muts = (*ctx.muts).clone();
         for ident in vars {
             let name = ident.ident_name().expect("mutable binder is an identifier");
@@ -505,6 +526,85 @@ impl<C: Core> Elab<C> {
         }
         batch_ids.push(self.m.fvar_id(x));
         self.apply_do_let_ctx(ctx, candidate.kind, &candidate.vars)
+    }
+
+    /// Parsed syntactic shape of a plain, non-final `let [mut] x [: T] ← e` (`do_id_decl` with a plain
+    /// `do_expr` right-hand side) eligible for batched `Bind.bind` abstraction.
+    pub(super) fn batch_do_bind_candidate(&mut self, ctx: &DoCtx<C>, stx: &Syntax) -> R<Option<BatchDoBindCandidate>> {
+        if crate::tactic_dump::enabled() || ctx.ops.is_some() {
+            return Ok(None);
+        }
+        let (do_let_arrow, do_expr, do_id_decl) = (self.k.do_let_arrow, self.k.do_expr, self.k.do_id_decl);
+        if stx.kind() != do_let_arrow
+            || self.do_elem_overrides_builtin(do_let_arrow)?
+            || self.do_elem_overrides_builtin(do_expr)?
+            || self.has_nested_actions(stx)
+            || stx.arg(2).arg(0).nargs() != 0
+        {
+            return Ok(None);
+        }
+        let decl = stx.arg(3);
+        if decl.kind() != do_id_decl {
+            return Ok(None);
+        }
+        let rhs = decl.arg(3);
+        if rhs.kind() != do_expr
+            || self.match_do_forward(&rhs.arg(0)).is_some()
+            || self.syntax_is_deprecated(do_expr)?
+            || !self.macro_candidates(do_expr).is_empty()
+        {
+            return Ok(None);
+        }
+        let mutable = stx.arg(1).nargs() > 0;
+        let id = decl.arg(0);
+        let ty = (decl.arg(1).nargs() > 0).then(|| decl.arg(1).arg(0).arg(1));
+        Ok(Some(BatchDoBindCandidate { mutable, id, ty, rhs }))
+    }
+
+    /// Elaborate one [`BatchDoBindCandidate`] inside an already-entered `with_do_elem_frame`, pushing its
+    /// bound variable into the local context so consecutive binds can abstract their shared body in one pass.
+    pub(super) fn elab_batch_do_bind(
+        &mut self,
+        ctx: &DoCtx<C>,
+        stx: &Syntax,
+        candidate: &BatchDoBindCandidate,
+    ) -> R<BatchBindStep<C>> {
+        let (ety, e) = self.with_deprecation_context_for_syntax(stx, |me| {
+            me.check_mut_shadowing(ctx, std::slice::from_ref(&candidate.id))?;
+            let ty_stx = candidate.ty.clone().unwrap_or_else(|| {
+                Syntax::with_info(Node::Node(me.k.hole, vec![Syntax::atom("_")]), candidate.id.synth_info())
+            });
+            let ety = me.elab_type(&ty_stx)?;
+            let e = me.with_do_elem_frame(&candidate.rhs, |me| {
+                let ma = me.monad_app(ctx, ety)?;
+                me.elab_ensuring(&candidate.rhs.arg(0), Some(ma))
+            })?;
+            Ok((ety, e))
+        })?;
+        let e1 = self.consume_mdata(e);
+        if self.is_pure_app(ctx, e1)?.is_some() {
+            return Ok(BatchBindStep::PureFallback {
+                ety,
+                e,
+                id: candidate.id.clone(),
+                mutable: candidate.mutable,
+            });
+        }
+        let x = candidate.id.ident_name().expect("do binder is an identifier");
+        let kty = self.fresh_result_type(ctx, "kResultTy");
+        let xf = self.m.push_binder(x, ety, None, BI::Default, false);
+        let id = self.m.fvar_id(xf);
+        let lctx_with_x = self.m.lctx();
+        self.add_local_var_info(&candidate.id, xf);
+        let next_ctx = if candidate.mutable {
+            self.declare_mut_vars(ctx, std::slice::from_ref(&candidate.id), false)?
+        } else {
+            ctx.clone()
+        };
+        Ok(BatchBindStep::Batched(
+            next_ctx,
+            BatchDoBind { id, name: x, ety, kty, e, lctx_with_x },
+        ))
     }
 
     /// `pushTypeIntoReassignment`: a reassignment's declaration with the type of the variables it assigns.

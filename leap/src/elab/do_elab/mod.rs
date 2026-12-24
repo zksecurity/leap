@@ -906,6 +906,7 @@ impl<C: Core> Elab<C> {
         };
         let mut cur_ctx = ctx.clone();
         let mut batch_ids = Vec::new();
+        let mut batch_binds: Vec<elems::BatchDoBind> = Vec::new();
         let outer_lctx = self.m.lctx();
         let mut outer_ref: Option<Syntax> = None;
         let mut batched_depth: usize = 0;
@@ -971,6 +972,87 @@ impl<C: Core> Elab<C> {
                         }
                     }
                 }
+                if batch_ids.is_empty() && body.is_none() {
+                    while i + 1 < elems.len() {
+                        let el = elems[i].clone();
+                        let Some(candidate) = self.batch_do_bind_candidate(&cur_ctx, &el)? else {
+                            break;
+                        };
+                        let step = self.with_do_elem_frame(&el, |me| {
+                            if let Some(r) = me.expand_macro_reporting_deprecated(&el) {
+                                let s = r?;
+                                let next_dec = make_next_dec(&elems, i + 1, &dec);
+                                let b = me.with_macro_expansion_info(&el, &s, |me| {
+                                    me.with_deprecation_context_for_do_elem(&el, next_dec, |me, dec| me.elab_do_elem(&cur_ctx, &s, dec, true))
+                                })?;
+                                return Ok(BatchStep::Done(b));
+                            }
+                            me.check_deprecated_syntax(&el)?;
+                            let saved = me.save_elab();
+                            let saved_lctx = me.m.lctx();
+                            match me.elab_batch_do_bind(&cur_ctx, &el, &candidate) {
+                                Ok(elems::BatchBindStep::Batched(next_ctx, bind)) => {
+                                    batch_binds.push(bind);
+                                    Ok(BatchStep::Batched(next_ctx))
+                                }
+                                Ok(elems::BatchBindStep::PureFallback { ety, e, id, mutable }) => {
+                                    let x = id.ident_name().expect("do binder is an identifier");
+                                    let next_dec = make_next_dec(&elems, i + 1, &dec);
+                                    let binding = id.clone();
+                                    let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| {
+                                        let fvar = me.do_local(x)?;
+                                        me.add_local_var_info(&binding, fvar);
+                                        let ctx = if mutable {
+                                            me.declare_mut_vars(ctx, std::slice::from_ref(&binding), false)?
+                                        } else {
+                                            ctx.clone()
+                                        };
+                                        me.continue_with_unit(&ctx, next_dec.clone())
+                                    });
+                                    let b = me.mk_bind_unless_pure(&cur_ctx, DoCont { name: x, ty: ety, k, dup: false }, e)?;
+                                    Ok(BatchStep::Done(b))
+                                }
+                                Err(ex) if ex.is_postpone() && catch_postpone => {
+                                    me.restore_elab(&saved);
+                                    me.m.set_lctx(saved_lctx);
+                                    let scope = me.command_scope;
+                                    let stx = el.clone();
+                                    let next_dec = make_next_dec(&elems, i + 1, &dec);
+                                    let b = me.postpone_do(&cur_ctx, move |me, ctx| {
+                                        me.with_macro_scope(scope, |me| {
+                                            me.with_deprecation_context_for_do_elem(&stx, next_dec.clone(), |me, dec| me.elab_do_elem_core(ctx, &stx, dec, false))
+                                        })
+                                    })?;
+                                    Ok(BatchStep::Done(b))
+                                }
+                                Err(ex) => {
+                                    me.m.set_lctx(saved_lctx);
+                                    Err(ex)
+                                }
+                            }
+                        })?;
+                        match step {
+                            BatchStep::Batched(next_ctx) => {
+                                if el.head_pos().is_some() {
+                                    let prev = self.replace_ref(el);
+                                    if outer_ref.is_none() {
+                                        outer_ref = Some(prev);
+                                    }
+                                }
+                                // Match stock `elabDoElem`: one depth for `doLetArrow` and one for its `doExpr` rhs.
+                                self.m.inc_rec_depth()?;
+                                self.m.inc_rec_depth()?;
+                                batched_depth += 2;
+                                cur_ctx = next_ctx;
+                                i += 1;
+                            }
+                            BatchStep::Done(b) => {
+                                body = Some(b);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             let body = match body {
                 Some(b) => b,
@@ -984,10 +1066,12 @@ impl<C: Core> Elab<C> {
                     }
                 }
             };
-            if batch_ids.is_empty() {
-                Ok(body)
-            } else {
+            if !batch_ids.is_empty() {
                 self.m.mk_let_fvars(&batch_ids, body, false)
+            } else if !batch_binds.is_empty() {
+                self.close_batch_do_binds(&cur_ctx, batch_binds, body)
+            } else {
+                Ok(body)
             }
         })();
         for _ in 0..batched_depth {
@@ -1007,6 +1091,138 @@ impl<C: Core> Elab<C> {
         }
         self.m.set_lctx(outer_lctx);
         res
+    }
+
+    /// Close a run of batched `let x ← e` elements around `body`. When `body` and the bind arguments are
+    /// metavariable-free (where `mk_lambda_fvars_lazily` would abstract eagerly), abstracts all bound
+    /// variables from `body` in one linear pass instead of `O(k²)` single-variable abstractions.
+    fn close_batch_do_binds(&mut self, ctx: &DoCtx<C>, mut binds: Vec<elems::BatchDoBind>, mut body: Expr) -> R<Expr> {
+        // First try to contract `e >>= pure` on the innermost bind (matching `mk_bind_unless_pure`).
+        let body1 = self.consume_mdata(body);
+        if let Some(last) = binds.last() {
+            let xf = self.m.st().fvar(last.id);
+            if self.is_pure_app(ctx, body1)? == Some(xf) {
+                let body2 = self.mk_pure_app(ctx, last.ety, xf)?;
+                if self.m.new_depth(|m| m.is_def_eq(body1, body2))? {
+                    body = last.e;
+                    binds.pop();
+                }
+            }
+        }
+        if binds.is_empty() {
+            return Ok(body);
+        }
+        let last_idx = binds.len() - 1;
+        self.m.set_lctx(binds[last_idx].lctx_with_x);
+        let last_body_ty = self.monad_app(ctx, binds[last_idx].kty)?;
+        body = self.ensure_has_type(Some(last_body_ty), body)?;
+        body = self.m.instantiate_mvars(body);
+
+        let MonadInfo { m, u, v } = ctx.mi;
+        let m_inst = self.m.instantiate_mvars(m);
+        let can_batch_abs = binds.len() > 1
+            && !self.m.st_ref().has_mvar(body)
+            && !self.m.st_ref().has_mvar(m_inst);
+
+        let mut split = binds.len();
+        if can_batch_abs {
+            struct ResolvedBind {
+                a: Expr,
+                kty: Expr,
+                e: Expr,
+                inst: Expr,
+                binder_ty: Expr,
+            }
+            let l = self.m.st().lv.succ(u);
+            let s = self.m.st().sort(l);
+            let mut resolved_rev: Vec<ResolvedBind> = Vec::with_capacity(binds.len());
+            let mut cur_ty = last_body_ty;
+            let mut stop_at: Option<usize> = None;
+            for j in (0..binds.len()).rev() {
+                let saved = self.save_elab();
+                self.m.set_lctx(binds[j].lctx_with_x);
+                if j < last_idx {
+                    let body_ty = self.monad_app(ctx, binds[j].kty)?;
+                    if !self.m.is_def_eq(cur_ty, body_ty)? {
+                        self.restore_elab(&saved);
+                        stop_at = Some(j);
+                        break;
+                    }
+                }
+                let a = self.ensure_has_type(Some(s), binds[j].ety)?;
+                let ma = self.m.st().app(m, a);
+                let e = self.ensure_has_type(Some(ma), binds[j].e)?;
+                if a != binds[j].ety {
+                    self.restore_elab(&saved);
+                    stop_at = Some(j);
+                    break;
+                }
+                let cls = self.mk_const_app("Bind", &[u, v], &[m]);
+                let inst = self.mk_inst_mvar(cls)?;
+                let a_i = self.m.instantiate_mvars(a);
+                let kty_i = self.m.instantiate_mvars(binds[j].kty);
+                let e_i = self.m.instantiate_mvars(e);
+                let inst_i = self.m.instantiate_mvars(inst);
+                let raw_bty = self.m.instantiate_mvars(self.m.fdecl(binds[j].id).ty);
+                let binder_ty = self.m.st().head_beta(raw_bty);
+                if self.m.st_ref().has_mvar(a_i)
+                    || self.m.st_ref().has_mvar(kty_i)
+                    || self.m.st_ref().has_mvar(e_i)
+                    || self.m.st_ref().has_mvar(inst_i)
+                    || self.m.st_ref().has_mvar(binder_ty)
+                {
+                    self.restore_elab(&saved);
+                    stop_at = Some(j);
+                    break;
+                }
+                cur_ty = self.m.st().app(m, binds[j].kty);
+                resolved_rev.push(ResolvedBind {
+                    a: a_i,
+                    kty: kty_i,
+                    e: e_i,
+                    inst: inst_i,
+                    binder_ty,
+                });
+            }
+            let start = match stop_at {
+                Some(j) => j + 1,
+                None => 0,
+            };
+            if start < binds.len() {
+                resolved_rev.reverse();
+                let xs: Vec<u32> = binds[start..].iter().map(|b| b.id).collect();
+                let mut acc = self.m.st().abstract_fvars(body, &xs);
+                for idx in (0..xs.len()).rev() {
+                    let b = &binds[start + idx];
+                    let r = &resolved_rev[idx];
+                    let prefix = &xs[..idx];
+                    let ty_abs = self.m.st().abstract_fvars(r.binder_ty, prefix);
+                    let lam = self.m.st().lam(b.name, BI::Default, ty_abs, acc);
+                    let m_abs = self.m.st().abstract_fvars(m_inst, prefix);
+                    let inst_abs = self.m.st().abstract_fvars(r.inst, prefix);
+                    let a_abs = self.m.st().abstract_fvars(r.a, prefix);
+                    let kty_abs = self.m.st().abstract_fvars(r.kty, prefix);
+                    let e_abs = self.m.st().abstract_fvars(r.e, prefix);
+                    acc = self.mk_const_app("Bind.bind", &[u, v], &[m_abs, inst_abs, a_abs, kty_abs, e_abs, lam]);
+                }
+                body = acc;
+                split = start;
+            }
+        }
+
+        for j in (0..split).rev() {
+            let b = &binds[j];
+            self.m.set_lctx(b.lctx_with_x);
+            let body_ty = self.monad_app(ctx, b.kty)?;
+            if j < last_idx {
+                body = self.ensure_has_type(Some(body_ty), body)?;
+                body = self.m.instantiate_mvars(body);
+            }
+            let xf = self.m.st().fvar(b.id);
+            let k = self.m.mk_lambda(&[xf], body)?;
+            body = self.mk_bind_app(ctx, b.ety, b.kty, b.e, k)?;
+        }
+        Ok(body)
     }
 
     /// Run `f` inside one `do` element's frame: trace, heartbeat tick, syntax ref, recursion depth, and macro scope.
