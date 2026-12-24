@@ -156,10 +156,8 @@ def buildDocument
     infoTrees := #[]
     messages := #[]
   } none
-  let mut firstCmd := terminalSnap
-  for i in [:snaps.size] do
-    let s := snaps[snaps.size - 1 - i]!
-    firstCmd ← mkCmdParsedSnap text s (some (.finished (some firstCmd.stx) firstCmd))
+  let firstCmd ← snaps.foldrM (init := terminalSnap) fun s next =>
+    mkCmdParsedSnap text s (some (.finished (some next.stx) next))
   let headerMetaLeaf : Language.SnapshotLeaf := {
     desc := "header meta"
     diagnostics := .empty
