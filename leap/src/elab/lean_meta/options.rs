@@ -516,6 +516,16 @@ pub(super) fn imported<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options
     memoized(rt, Vec::new())
 }
 
+/// Module options for resuming postponed compilation, matching `leanir` (`compiler.inLeanIR := true`,
+/// `maxHeartbeats := 0`).
+pub(super) fn lean_ir<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
+    let base = imported(rt)?;
+    extend(rt, base, &[
+        ("compiler.inLeanIR".into(), "true".into()),
+        ("maxHeartbeats".into(), "0".into()),
+    ])
+}
+
 /// The caller's owned options, including source scopes added since the enclosing native entry.
 pub(super) fn caller<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
     let scope = rt.elab().command.scope.options.clone();
