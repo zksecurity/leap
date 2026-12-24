@@ -50,7 +50,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
     client.start()
     try:
         init = client.initialize()
-        caps = init["result"]["capabilities"]
+        caps = init["capabilities"]
         out = {
             "semanticTokensProvider": caps.get("semanticTokensProvider"),
             "workDoneProgress": {
