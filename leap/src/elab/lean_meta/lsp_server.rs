@@ -470,9 +470,12 @@ impl CompletionIndex {
         let f = fun(rt, "LeapServer.importedCompletionSets");
         let sets = rt.call_values(f, vec![held(env_obj)])?;
         let bl_arr = sets.borrow().field(0).downcast::<Array<lean::Name>>().map_err(Trap)?;
-        let dep_arr = sets.borrow().field(1).downcast::<Array<lean::Name>>().map_err(Trap)?;
+        let rest = sets.borrow().field(1);
+        let dep_arr = rest.field(0).downcast::<Array<lean::Name>>().map_err(Trap)?;
+        let mod_arr = rest.field(1).downcast::<Array<lean::Name>>().map_err(Trap)?;
         let blacklisted: FxHashSet<Name> = bl_arr.iter().map(|n| syntax::native_name_ref(&mut rt.host, n)).collect();
         let deprecated: FxHashSet<Name> = dep_arr.iter().map(|n| syntax::native_name_ref(&mut rt.host, n)).collect();
+        let imported_modules: FxHashSet<Name> = mod_arr.iter().map(|n| syntax::native_name_ref(&mut rt.host, n)).collect();
 
         let (eq_ndrec, eq_ndrec_symm, eq_ndrec_on) = {
             let names = &rt.elab().m.st_ref().names;
@@ -484,8 +487,9 @@ impl CompletionIndex {
             )
         };
 
-        // Index by name only (zero constant decoding upfront); `classify_lazy` decodes and caches
-        // `CompletionItemKind` (and skips recursors) only for declarations that match a query.
+        // Index by name only (zero constant decoding upfront), restricted to modules actually imported
+        // by this document (excluding `LeapServer` and its `Lean.*` imports that share the template `m.env()`).
+        // `classify_lazy` decodes and caches `CompletionItemKind` (and skips recursors) only for matched decls.
         let m = &rt.elab().m;
         let env = m.env();
         let names = &m.st_ref().names;
@@ -494,6 +498,10 @@ impl CompletionIndex {
         let mut decls = Vec::with_capacity(imports_end / 2);
         for i in 0..imports_end {
             let n = env.name_at(i);
+            let Some(owner) = m.module_of(n) else { continue };
+            if !imported_modules.contains(&owner) {
+                continue;
+            }
             // Imported `_private.*` names are always rejected by `normPrivateName?`, and internal
             // names (any component starting with `_`) are blacklisted by `isInternalNameModuloPrivate`.
             if names.is_internal(n) || names.last_str(n).is_none() {

@@ -38,17 +38,17 @@ def phase (label : String) : IO Unit := do
     let last ← phaseClockRef.swap now
     IO.eprintln s!"lsp phase {label}: {now - last} ms"
 
-/-- Collect imported completion-blacklist and deprecated declaration names once per worker. -/
-def importedCompletionSets (env : Environment) : Array Name × Array Name := Id.run do
+/-- Collect imported completion-blacklist names, deprecated names, and imported module names once per worker. -/
+def importedCompletionSets (env : Environment) : Array Name × Array Name × Array Name := Id.run do
   let mut blacklisted : Array Name := #[]
   let mut deprecated : Array Name := #[]
-  let nMods := env.header.moduleNames.size
-  for i in [:nMods] do
+  let modNames := env.header.moduleNames
+  for i in [:modNames.size] do
     for n in Lean.Meta.completionBlackListExt.getModuleEntries env i do
       blacklisted := blacklisted.push n
     for (n, _) in Lean.Linter.deprecatedAttr.ext.getModuleEntries env i do
       deprecated := deprecated.push n
-  return (blacklisted, deprecated)
+  return (blacklisted, deprecated, modNames)
 
 @[extern "leap_fast_completion_begin"]
 opaque fastCompletionBegin : BaseIO Unit
