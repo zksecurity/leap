@@ -3197,12 +3197,8 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
                     // In the caller's environment's scope, public when it `isExporting` (`withExporting`).
                     let exporting = el.exporting();
                     let outer = std::mem::replace(&mut el.command_exporting, command_exporting);
-                    // The forwarded command publishes its own namespaces to the caller's environment.
-                    let mut outer_namespaces = std::mem::take(&mut el.new_namespaces);
                     let r = elaborate_forwarded(rt, cctx, csref, stx, entry).map_err(crate::meta::Ex::trap);
                     let el = rt.elab();
-                    outer_namespaces.append(&mut el.new_namespaces);
-                    el.new_namespaces = outer_namespaces;
                     el.command_exporting = outer;
                     // The elaborator's own flag before the forwarded command (in a public scope its view with it).
                     el.set_exporting(exporting);
