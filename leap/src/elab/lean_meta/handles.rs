@@ -3930,11 +3930,80 @@ mod tests {
                         let reference = reference.borrow();
                         let expected = if reference.is_scalar() { 2221 } else { reference.scalar_field::<u64>(reference.num_objs(), 0) };
                         assert_eq!(actual, expected, "kind {kind}, id {id}");
+                        if kind == K_EXPR {
+                            let e = Expr(id);
+                            let st = rt.elab().m.st_ref();
+                            if !st.ex.has_fvar(e) && !st.ex.has_any_mvar(e) {
+                                assert_eq!(st.closed_expr_lean_hash(e), expected as u32 as u64, "closed_expr_lean_hash {id}");
+                            }
+                        }
                         if let Some(flags) = flags {
                             assert_eq!(flags, expected & (u64::MAX << 40), "flags of expression {id}");
                             assert_eq!(expr_flags(rt, reference).unwrap(), flags);
                         }
                     }
+                }
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn closed_expr_lean_hash_matches_native_expr_hash() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            let terms = {
+                let st = elab.m.st();
+                let u_name = st.names.of("HashTest.u");
+                let v_name = st.names.of("HashTest.v");
+                let c_name = st.names.of("HashTest.Foo.bar");
+                let u = st.lv.param(u_name);
+                let v = st.lv.param(v_name);
+                let u1 = st.lv.succ(u);
+                let lmax = st.lv.max_raw(u, v);
+                let limax = st.lv.imax_raw(u1, v);
+                let levels = [crate::level::LevelStore::ZERO, u, u1, lmax, limax];
+
+                let b0 = st.bvar(0);
+                let b1 = st.bvar(17);
+                let nat_small = st.nat_lit(42);
+                let nat_max = st.nat_lit(u64::MAX);
+                let big_val = num_bigint::BigUint::from(1u64) << 130u32;
+                let big_idx = st.ex.bignats.intern(big_val.clone());
+                let nat_big = st.mk(E::BigNat(big_idx));
+                let str_idx = st.ex.strs.intern("hello, lean".into());
+                let str_lit = st.mk(E::Str(str_idx));
+                let c_empty = st.cnst(c_name, &[]);
+                let c_lvls = st.cnst(c_name, &levels);
+                let s_zero = st.sort(levels[0]);
+                let s_param = st.sort(u);
+                let s_succ = st.sort(u1);
+                let s_max = st.sort(lmax);
+                let s_imax = st.sort(limax);
+                let app = st.app(c_lvls, nat_small);
+                let lam = st.lam(u_name, crate::expr::BI::Default, s_param, b0);
+                let pi = st.pi(v_name, crate::expr::BI::Implicit, c_empty, app);
+                let let_dep = st.mk(E::Let(u_name, c_empty, nat_small, b0, false));
+                let let_nondep = st.mk(E::Let(v_name, c_empty, nat_big, str_lit, true));
+                let kv = st.kv(&[(u_name, crate::expr::KVal::Bool(true))]);
+                let mdata = st.mdata(kv, pi);
+                let proj_small = st.proj(c_name, 3, app);
+                let proj_big_idx = st.ex.proj_index(big_val);
+                let proj_big = st.mk(E::Proj(c_name, proj_big_idx, mdata));
+                vec![
+                    b0, b1, nat_small, nat_max, nat_big, str_lit,
+                    c_empty, c_lvls, s_zero, s_param, s_succ, s_max, s_imax,
+                    app, lam, pi, let_dep, let_nondep, mdata, proj_small, proj_big,
+                ]
+            };
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                for &e in &terms {
+                    let expected = u64::from(native_expr_hash(rt, e).unwrap());
+                    let actual = rt.elab().m.st_ref().closed_expr_lean_hash(e);
+                    assert_eq!(actual, expected, "closed_expr_lean_hash mismatch for {:?}", rt.elab().m.st_ref().get(e));
                 }
             });
         }).unwrap().join().unwrap();

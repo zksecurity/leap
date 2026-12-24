@@ -273,6 +273,14 @@ pub fn map_section(path: &std::path::Path, file: &File, offset: usize, size: usi
     map_section_cached(path, file, offset, size, content, None)
 }
 
+/// The identity of a self-contained artifact section, independent of where it is mapped.
+pub fn section_fingerprint(content: &[u8; 32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(content);
+    hash.update(&0u64.to_le_bytes());
+    *hash.finalize().as_bytes()
+}
+
 /// Like [`map_section`], skipping the header `pread` when `cached` supplies validated header metadata
 /// for `content` and the mapping lands at its preferred base address.
 pub fn map_section_cached(
@@ -282,10 +290,7 @@ pub fn map_section_cached(
     if !offset.is_multiple_of(8) {
         return Err(Error::Format(format!("{}: a region at offset {offset}, not a multiple of 8", path.display())));
     }
-    let mut hash = blake3::Hasher::new();
-    hash.update(content);
-    hash.update(&0u64.to_le_bytes());
-    let fingerprint = *hash.finalize().as_bytes();
+    let fingerprint = section_fingerprint(content);
     if let Some(hdr) = cached
         && size >= FIRST_OBJ
         && hdr.base != 0
@@ -382,10 +387,7 @@ pub fn map_pack_readonly(f: &File, base: usize, size: usize) -> Result<RegionRan
 
 /// Construct a [`Region`] view over an already-mapped packed section at `begin` (pre-relocated to `begin`).
 pub fn packed_region(begin: usize, size: usize, root_rel: usize, content: &[u8; 32]) -> Option<Region> {
-    let mut hash = blake3::Hasher::new();
-    hash.update(content);
-    hash.update(&0u64.to_le_bytes());
-    let fingerprint = *hash.finalize().as_bytes();
+    let fingerprint = section_fingerprint(content);
     let probe = Region { base: begin, begin, size, map_begin: begin, map_len: size, root: std::ptr::null_mut(), fingerprint };
     let root = decode_ptr(&probe, root_rel)?;
     Some(Region { root, ..probe })

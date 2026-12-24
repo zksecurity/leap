@@ -188,15 +188,11 @@ impl<C: Core> Elab<C> {
                     return self.throw_msg(crate::md!["Insufficient number of targets for `", MsgData::Expr(info.elim), "`"]);
                 };
                 ti += 1;
-                let tt = self.m.infer(target)?;
                 let old = self.m.cfg_mut().assign_synthetic_opaque;
                 self.m.cfg_mut().assign_synthetic_opaque = true;
-                let ok = self.m.is_def_eq(tt, d);
+                let res = self.ensure_has_type(Some(d), target);
                 self.m.cfg_mut().assign_synthetic_opaque = old;
-                if !ok? {
-                    return self.throw_type_mismatch("", d, tt, target);
-                }
-                target
+                res?
             } else {
                 match bi {
                     BI::Implicit | BI::StrictImplicit => self.m.new_mvar(d, MKind::Natural),
@@ -453,16 +449,6 @@ impl<C: Core> Elab<C> {
         Ok(Some((g, fsub)))
     }
 
-    /// Lean's `isConstructorApp?` (after `litToCtor`): the constructor of `e`, a natural number literal or
-    /// `OfNat.ofNat Nat k _` being `Nat.zero` or `Nat.succ`.
-    fn constructor_app_of_lit(&mut self, e: Expr) -> Option<Name> {
-        match self.nat_lit_of(e) {
-            Some(0) => Some(self.m.k().nat_zero),
-            Some(_) => Some(self.m.k().nat_succ),
-            None => self.m.is_constructor_app(e),
-        }
-    }
-
     /// `unifyEq?` of the equation `h` in goal `g` with no substitution: the new goal, `None` when the goal is closed.
     pub(super) fn unify_eq_pub(&mut self, g: u32, h: u32) -> R<Option<u32>> {
         Ok(self.unify_eq(g, h, Default::default(), false, None)?.map(|(g, _, _)| g))
@@ -479,9 +465,9 @@ impl<C: Core> Elab<C> {
         if !self.m.st().contains_fvar(rhs, x) {
             return Ok(false);
         }
-        if self.constructor_app_of_lit(rhs).is_none() {
+        if self.constructor_app(rhs)?.is_none() {
             let reduced = self.m.whnf(rhs)?;
-            if self.constructor_app_of_lit(reduced).is_none() {
+            if self.constructor_app(reduced)?.is_none() {
                 return Ok(false);
             }
         }
@@ -583,8 +569,8 @@ impl<C: Core> Elab<C> {
                 if let Some(g) = self.injection_offset(g, h, a, b)? {
                     return Ok(Some((g, fsub, 1)));
                 }
-                let ac = self.constructor_app_of_lit(a);
-                let bc = self.constructor_app_of_lit(b);
+                let ac = self.constructor_app(a)?;
+                let bc = self.constructor_app(b)?;
                 if ac.is_some() && bc.is_some() {
                     return Ok(self.injection_core(g, h)?.map(|(g, k)| (g, fsub, k)));
                 }
