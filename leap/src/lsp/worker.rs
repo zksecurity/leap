@@ -71,7 +71,10 @@ fn send_server_envelope(io_out: &WorkerIo, id: RequestId, raw: Result<String, St
 /// Check whether a queued interactive request can be answered cooperatively using snapshots
 /// elaborated up to `elaborated_end` bytes (so queries above a slow tactic do not starve).
 fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elaborated_end: usize) -> bool {
-    if method == "$/lean/rpc/connect" {
+    if matches!(
+        method,
+        "$/lean/rpc/connect" | "$/leap/finishCodeAction" | "$/leap/finishCodeActionResolve"
+    ) {
         return true;
     }
     if matches!(
@@ -84,8 +87,6 @@ fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elabora
             | "textDocument/inlayHint"
             | "textDocument/codeAction"
             | "codeAction/resolve"
-            | "$/leap/finishCodeAction"
-            | "$/leap/finishCodeActionResolve"
             | "completionItem/resolve"
     ) {
         return false;
@@ -1045,12 +1046,32 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         version = v;
                     }
                     if !change.content_changes.is_empty() {
-                        file_map.apply_changes(&change.content_changes);
-                        // Fail any queued document-dependent requests with ContentModified (-32801).
+                        // Stock `FileWorker` dispatches `codeAction` / `codeAction/resolve` on the
+                        // pre-edit document snapshot before processing a subsequent `didChange`,
+                        // and finishes in-flight unknown-identifier queries against that snapshot
+                        // (`Lean/Server/Requests.lean:179-182`).
                         let mut keep_reqs = Vec::new();
                         for (id, method, params_json) in pending_requests.drain(..) {
-                            if method == "$/lean/rpc/connect" {
+                            if matches!(
+                                method.as_str(),
+                                "$/lean/rpc/connect"
+                                    | "$/leap/finishCodeAction"
+                                    | "$/leap/finishCodeActionResolve"
+                            ) {
                                 keep_reqs.push((id, method, params_json));
+                            } else if !need_elaborate
+                                && session.is_some()
+                                && matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
+                            {
+                                let _ = dispatch_worker_request(
+                                    session.as_mut(),
+                                    &file_map,
+                                    &mut imports,
+                                    &io_out,
+                                    id,
+                                    &method,
+                                    &params_json,
+                                );
                             } else {
                                 let _ = io_out.write_msg(&Message::error(
                                     id,
@@ -1059,6 +1080,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 ));
                             }
                         }
+                        file_map.apply_changes(&change.content_changes);
                         pending_requests = keep_reqs;
                         pending_refs_version = None;
                         pending_memory_release = false;

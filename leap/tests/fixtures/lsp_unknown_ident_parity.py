@@ -46,7 +46,7 @@ open RenameNs renaming origLocalHelper → renamedHelper in
 def useRenamed : Nat := renamedHelpr 2
 """
 
-SRC_V2 = SRC_V1 + "\ndef useShared : Nat := sharedHelperVal 5\n"
+SRC_V2 = SRC_V1 + "\ndef useShared : Nat := sharedHelperVal 5\ndef useManyTie : Nat := manyTieVal 9\n"
 
 
 def range_of(text: str, needle: str, target: str | None = None) -> dict:
@@ -83,7 +83,7 @@ def request_actions(client: LspClient, rng: dict, only: list[str] | None = None)
     return out
 
 
-def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale: bool = False) -> dict:
+def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cancel: bool = False) -> dict:
     client = LspClient(cmd, project_dir, env=extra_env)
     client.start()
     try:
@@ -103,37 +103,72 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
             ),
         }
 
-        # Add the two-module ambiguous identifier in v2 so v1's `Import all` is unaffected by tie order (#715).
+        # Add the multi-module tied identifiers in v2 to compare exact tie-breaking order (#715).
         client.did_change(main_uri, 2, [{"text": SRC_V2}])
         client.wait_for_diagnostics(main_uri, 2)
         out["two_modules"] = request_actions(client, range_of(SRC_V2, "sharedHelperVal 5", "sharedHelperVal"))
+        out["many_ties"] = request_actions(client, range_of(SRC_V2, "manyTieVal 9", "manyTieVal"))
 
-        if check_stale:
-            # 1a. Coalesced `codeAction` + `didChange` exercises pre-delay / phase-1 rejection with
-            #     ContentModified (-32801) independently of scheduling.
-            #     These `-32801` assertions are leap's own behavior, not stock's (stock finishes on
-            #     its old document snapshot; tracked in #715).
-            cur_ver = 3
-            cur_src = SRC_V2 + "\n-- edited during codeAction (coalesced)\n"
-            _, q = client.request_and_notify(
-                "textDocument/codeAction",
-                {
-                    "textDocument": {"uri": main_uri},
-                    "range": range_of(SRC_V2, "extraSpecialValue"),
-                    "context": {"diagnostics": []},
-                },
-                "textDocument/didChange",
-                lambda _id: {
-                    "textDocument": {"uri": main_uri, "version": cur_ver},
-                    "contentChanges": [{"text": cur_src}],
-                },
-            )
-            stale_resp = q.get(timeout=30.0)
-            assert "error" in stale_resp and stale_resp["error"]["code"] == -32801, (
-                f"expected ContentModified (-32801) after coalesced didChange, got: {stale_resp}"
-            )
-            client.wait_for_diagnostics(main_uri, cur_ver)
+        # In-flight `didChange` probes run against BOTH stock and leap (#715):
+        # 1a. Coalesced `codeAction` + `didChange`: both servers finish on the pre-edit v2 snapshot
+        #     and return edits targeting version 2.
+        cur_ver = 3
+        cur_src = SRC_V2 + "\n-- edited during codeAction (coalesced)\n"
+        _, q = client.request_and_notify(
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(SRC_V2, "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": cur_ver},
+                "contentChanges": [{"text": cur_src}],
+            },
+        )
+        coalesced_edit_resp = q.get(timeout=30.0)
+        assert "error" not in coalesced_edit_resp, (
+            f"expected pre-edit codeAction result after coalesced didChange, got: {coalesced_edit_resp}"
+        )
+        out["did_change_coalesced"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (coalesced_edit_resp.get("result") or [])
+        ]
+        client.wait_for_diagnostics(main_uri, cur_ver)
 
+        # 2a. `didChange` during the 1s delay: both servers finish on the pre-edit v3 snapshot
+        #     and return edits targeting version 3.
+        prev_ver = cur_ver
+        next_ver = cur_ver + 1
+        next_src = cur_src + "\n-- edited during codeAction delay\n"
+        _, q3 = client.request_async(
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(cur_src, "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+        )
+        time.sleep(0.15)
+        client.did_change(main_uri, next_ver, [{"text": next_src}])
+        delay_edit_resp = q3.get(timeout=30.0)
+        assert "error" not in delay_edit_resp, (
+            f"expected pre-edit codeAction result after delayed didChange, got: {delay_edit_resp}"
+        )
+        out["did_change_delayed"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (delay_edit_resp.get("result") or [])
+        ]
+        for title, _, edit in out["did_change_delayed"]:
+            for ch in (edit or {}).get("documentChanges") or []:
+                assert ch["textDocument"]["version"] == prev_ver, (
+                    f"expected edit for pre-edit version {prev_ver}, got {ch} ({title})"
+                )
+        cur_ver, cur_src = next_ver, next_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
+        if check_cancel:
             # 1b. Coalesced `codeAction` + `$/cancelRequest` exercises pre-delay / phase-1
             #     cancellation (`PendingRequest.cancelled`) with RequestCancelled (-32800).
             _, q2 = client.request_and_notify(
@@ -150,43 +185,6 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
             assert "error" in cancel_resp and cancel_resp["error"]["code"] == -32800, (
                 f"expected RequestCancelled (-32800) after coalesced cancel, got: {cancel_resp}"
             )
-
-            # 2a. `didChange` during the 1s delay exercises the watchdog's `query_cancels` /
-            #     `QueryModuleDone` version check without a wall-clock latency assertion. If OS
-            #     scheduling stalled this process past the 1s delay before `didChange` was written,
-            #     verify any completed result still targets the pre-edit version and retry.
-            for attempt in range(3):
-                prev_ver = cur_ver
-                next_ver = cur_ver + 1
-                next_src = cur_src + f"\n-- edited during codeAction delay ({attempt})\n"
-                t0 = time.monotonic()
-                _, q3 = client.request_async(
-                    "textDocument/codeAction",
-                    {
-                        "textDocument": {"uri": main_uri},
-                        "range": range_of(cur_src, "extraSpecialValue"),
-                        "context": {"diagnostics": []},
-                    },
-                )
-                time.sleep(0.15)
-                client.did_change(main_uri, next_ver, [{"text": next_src}])
-                dt_send = time.monotonic() - t0
-                resp3 = q3.get(timeout=30.0)
-                cur_ver, cur_src = next_ver, next_src
-                client.wait_for_diagnostics(main_uri, cur_ver)
-                if "error" in resp3:
-                    assert resp3["error"]["code"] == -32801, (
-                        f"expected ContentModified (-32801) after delayed didChange, got: {resp3}"
-                    )
-                    break
-                assert dt_send >= 0.8, (
-                    f"expected ContentModified (-32801) after delayed didChange (sent at {dt_send:.2f}s), got: {resp3}"
-                )
-                for act in resp3.get("result") or []:
-                    for ch in (act.get("edit") or {}).get("documentChanges") or []:
-                        assert ch["textDocument"]["version"] == prev_ver, (
-                            f"stale edit paired against wrong version: {resp3}"
-                        )
 
             # 2b. `$/cancelRequest` during the 1s delay exercises the watchdog's `query_cancels`
             #     cancellation path without a wall-clock latency assertion.
@@ -212,6 +210,11 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
                 assert dt_send >= 0.8, (
                     f"expected RequestCancelled (-32800) after delayed cancel (sent at {dt_send:.2f}s), got: {resp4}"
                 )
+            else:
+                print(
+                    "warning: delayed $/cancelRequest probe skipped after 3 OS-stalled attempts",
+                    file=sys.stderr,
+                )
 
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0
@@ -225,17 +228,25 @@ main_file.write_text(SRC_V1)
 
 stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect([stock_lake, "serve", "--", str(project_dir)], extra_env=stock_env)
-leap_res = collect([leap_bin, "serve"], check_stale=True)
+leap_res = collect([leap_bin, "serve"], check_cancel=True)
 
-for key in ("change_to", "import_from", "open_ns", "renamed", "organize_imports"):
+for key in (
+    "change_to",
+    "import_from",
+    "open_ns",
+    "renamed",
+    "organize_imports",
+    "two_modules",
+    "many_ties",
+    "did_change_coalesced",
+    "did_change_delayed",
+):
     assert leap_res[key] == stock_res[key], (
         f"{key} code actions differ:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
 
-# Compare the individual `Import sharedHelperVal from ...` actions as a set (tie-breaking order is #715).
-leap_shared = sorted([a for a in leap_res["two_modules"] if a[0].startswith("Import sharedHelperVal ")], key=lambda a: a[0])
-stock_shared = sorted([a for a in stock_res["two_modules"] if a[0].startswith("Import sharedHelperVal ")], key=lambda a: a[0])
-assert leap_shared == stock_shared, f"two_modules code actions differ:\nstock={stock_shared}\nleap={leap_shared}"
+leap_shared = [a for a in leap_res["two_modules"] if a[0].startswith("Import sharedHelperVal ")]
+leap_many = [a for a in leap_res["many_ties"] if a[0].startswith("Import manyTieVal ")]
 
 assert any(
     title == "Change to ActionNs.myUniqueHelperFn" for title, _, _ in leap_res["change_to"]
@@ -250,6 +261,7 @@ assert any(
     title == "Change to renamedHelper" for title, _, _ in leap_res["renamed"]
 ), leap_res["renamed"]
 assert len(leap_shared) == 2, leap_shared
+assert len(leap_many) == 10, leap_many
 assert any(
     title == "Import all unambiguous unknown identifiers" for title, _, _ in leap_res["import_from"]
 ), leap_res["import_from"]

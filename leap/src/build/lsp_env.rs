@@ -200,6 +200,10 @@ pub(crate) struct LspSession {
     lean_file_map: Option<lean_rt::obj::Obj>,
     sticky_messages: Vec<String>,
     cached_doc: Option<lean_rt::obj::Obj>,
+    /// Recent pre-edit `EditableDocument` snapshots keyed by document version, retained while
+    /// background unknown-identifier `codeAction` / `codeAction/resolve` queries finish after a
+    /// subsequent `didChange` (matching stock `Lean/Server/Requests.lean:179-182`).
+    code_action_docs: std::collections::VecDeque<(i64, lean_rt::obj::Obj)>,
     /// Temporary working directory (persisted terms backing file), cleaned up on drop.
     work_dir: PathBuf,
     /// Where the template the session's worker was forked from takes what the worker learned.
@@ -1387,6 +1391,7 @@ impl LspSession {
             lean_file_map,
             sticky_messages: Vec::new(),
             cached_doc: None,
+            code_action_docs: std::collections::VecDeque::new(),
             work_dir,
             learned_dir,
             set_reader_lease,
@@ -2577,6 +2582,41 @@ impl LspSession {
         out
     }
 
+    fn handle_code_action_request(&mut self, fn_name: &str, params_json: &str) -> Result<String, String> {
+        lsp_phase("request: begin");
+        let (doc, init) = self.ensure_document()?;
+        lsp_phase("request: document");
+        let out = self.cx.e.lean_meta_lsp_request(fn_name, doc.borrow(), init.borrow(), params_json)?;
+        lsp_phase(fn_name);
+        if out.contains("\"__leapQueryModule\"") {
+            let ver = self.doc_version;
+            self.code_action_docs.retain(|(v, _)| *v != ver);
+            self.code_action_docs.push_back((ver, doc));
+            while self.code_action_docs.len() > 8 {
+                self.code_action_docs.pop_front();
+            }
+        }
+        Ok(out)
+    }
+
+    fn handle_finish_code_action_request(&mut self, fn_name: &str, params_json: &str) -> Result<String, String> {
+        lsp_phase("request: begin");
+        let saved_doc = serde_json::from_str::<serde_json::Value>(params_json)
+            .ok()
+            .and_then(|v| v.get("version").and_then(|n| n.as_i64()))
+            .and_then(|ver| self.code_action_docs.iter().rev().find(|(v, _)| *v == ver).map(|(_, d)| d.clone()));
+        let (doc, init) = if let Some(doc) = saved_doc {
+            let init = self.init_params_obj.clone().ok_or_else(|| "initParams unavailable".to_owned())?;
+            (doc, init)
+        } else {
+            self.ensure_document()?
+        };
+        lsp_phase("request: document");
+        let out = self.cx.e.lean_meta_lsp_request(fn_name, doc.borrow(), init.borrow(), params_json);
+        lsp_phase(fn_name);
+        out
+    }
+
     /// Advance background `$/leap/moduleRefs` collection by at most one uncached snapshot so
     /// interactive requests and edits can preempt between snapshots; once every snapshot is cached,
     /// encode and return the notification JSON for `version`.
@@ -2627,10 +2667,10 @@ impl LspSession {
             "textDocument/semanticTokens/full" => self.handle_lean_request("LeapServer.handleSemanticTokensFull", params_json),
             "textDocument/semanticTokens/range" => self.handle_lean_request("LeapServer.handleSemanticTokensRange", params_json),
             "textDocument/inlayHint" => self.handle_lean_request("LeapServer.handleInlayHints", params_json),
-            "textDocument/codeAction" => self.handle_lean_request("LeapServer.handleCodeAction", params_json),
-            "codeAction/resolve" => self.handle_lean_request("LeapServer.handleCodeActionResolve", params_json),
-            "$/leap/finishCodeAction" => self.handle_lean_request("LeapServer.finishCodeAction", params_json),
-            "$/leap/finishCodeActionResolve" => self.handle_lean_request("LeapServer.finishCodeActionResolve", params_json),
+            "textDocument/codeAction" => self.handle_code_action_request("LeapServer.handleCodeAction", params_json),
+            "codeAction/resolve" => self.handle_code_action_request("LeapServer.handleCodeActionResolve", params_json),
+            "$/leap/finishCodeAction" => self.handle_finish_code_action_request("LeapServer.finishCodeAction", params_json),
+            "$/leap/finishCodeActionResolve" => self.handle_finish_code_action_request("LeapServer.finishCodeActionResolve", params_json),
             _ => Err(format!("No request handler found for '{method}'")),
         }
     }

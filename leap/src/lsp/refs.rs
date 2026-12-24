@@ -1209,45 +1209,71 @@ impl ReferenceIndex {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
-        for (mod_name, w) in &self.workers {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            if w.is_setup_failure {
-                continue;
-            }
-            for (ident, info) in &w.refs {
-                let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
-                    continue;
-                };
-                if let Some(m) = match_against_query(query, name) {
-                    matches.push((mod_name.clone(), m));
+        enum ModSource<'a> {
+            Worker(&'a str, &'a WorkerModuleRefs),
+            Ilean(&'a str, &'a CompactIleanModule),
+        }
+        impl ModSource<'_> {
+            fn name(&self) -> &str {
+                match self {
+                    ModSource::Worker(n, _) | ModSource::Ilean(n, _) => n,
                 }
             }
         }
-        for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
+        // Stock `References.allRefs` is a `TreeMap Name ... Name.quickCmp` containing live workers
+        // (shadowing their `.ilean` entry) and unopened `.ilean` modules in `Name.quickCmp` order.
+        let mut modules: Vec<ModSource<'_>> = Vec::with_capacity(self.workers.len() + self.ileans.len());
+        for (mod_name, w) in &self.workers {
+            if !w.is_setup_failure {
+                modules.push(ModSource::Worker(mod_name.as_str(), w));
+            }
+        }
+        for (mod_name, il) in &self.ileans {
+            if !self.has_live_worker(mod_name) {
+                modules.push(ModSource::Ilean(mod_name.as_str(), il));
+            }
+        }
+        modules.sort_by(|a, b| lean_name_quick_cmp(a.name(), b.name()));
+
+        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
+        for (idx, src) in modules.into_iter().enumerate() {
             if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            if self.has_live_worker(mod_name) {
-                continue;
-            }
-            for entry in &il.refs {
-                if entry.definition.is_none() {
-                    continue;
+            match src {
+                ModSource::Worker(mod_name, w) => {
+                    for (ident, info) in &w.refs {
+                        let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
+                            continue;
+                        };
+                        if let Some(m) = match_against_query(query, &name) {
+                            matches.push((mod_name.to_owned(), m));
+                        }
+                    }
                 }
-                let Some(name) = self.pool.get(entry.name) else {
-                    continue;
-                };
-                if let Some(m) = match_against_query(query, name) {
-                    matches.push((mod_name.clone(), m));
+                ModSource::Ilean(mod_name, il) => {
+                    for entry in &il.refs {
+                        if entry.definition.is_none() {
+                            continue;
+                        }
+                        let Some(name) = self.pool.get(entry.name) else {
+                            continue;
+                        };
+                        if let Some(m) = match_against_query(query, &name) {
+                            matches.push((mod_name.to_owned(), m));
+                        }
+                    }
                 }
             }
         }
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        // Stock `Watchdog.lean:635` sorts with `List.mergeSort (·.fastCompare · == .gt)`.
+        // Because the comparator is strict (`false` on equal elements), `List.mergeSort` takes
+        // the right-hand equal element first at every merge, reversing equal elements relative to
+        // input order; reversing before a stable sort produces the exact same order.
+        matches.reverse();
         matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
         Some(
             matches
@@ -1273,6 +1299,36 @@ impl ReferenceIndex {
             })
             .collect()
     }
+}
+
+/// Lean's `Name.hash` on a dot-separated module name (`Lean/Data/Name.lean`).
+fn lean_name_hash(name: &str) -> u64 {
+    if name.is_empty() {
+        return 1723;
+    }
+    name.split('.').fold(1723u64, |acc, part| {
+        lean_rt::name::mix_hash(acc, lean_rt::name::string_hash(part.as_bytes()))
+    })
+}
+
+/// Lean's `Name.quickCmp` on dot-separated module names (`Lean/Data/Name.lean:85-113`):
+/// compares `Name.hash` first, then components right-to-left.
+fn lean_name_quick_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    lean_name_hash(a).cmp(&lean_name_hash(b)).then_with(|| {
+        let mut ia = a.split('.').rev();
+        let mut ib = b.split('.').rev();
+        loop {
+            match (ia.next(), ib.next()) {
+                (None, None) => return std::cmp::Ordering::Equal,
+                (None, Some(_)) => return std::cmp::Ordering::Less,
+                (Some(_), None) => return std::cmp::Ordering::Greater,
+                (Some(pa), Some(pb)) => match pa.cmp(pb) {
+                    std::cmp::Ordering::Equal => continue,
+                    ord => return ord,
+                },
+            }
+        }
+    })
 }
 
 /// Answer `$/lean/queryModule` over `queries`, acquiring the `ReferenceIndex` read lock
@@ -2522,5 +2578,51 @@ mod tests {
         assert_eq!(char_to_lower('Ω'), 'Ω');
         assert!(!contains_in_order_lower_str("é", "É"));
         assert!(contains_in_order_lower_str("É", "É"));
+    }
+
+    #[test]
+    fn query_module_tie_breaking_matches_name_quick_cmp_and_strict_mergesort() {
+        let mut idx = ReferenceIndex::default();
+        let mods: Vec<String> = (0..12).map(|i| format!("App.Tie{i:02}")).collect();
+        // Mix live workers and unopened `.ilean`s to verify both sort together by `Name.quickCmp`.
+        for (i, m) in mods.iter().enumerate() {
+            if i % 3 == 0 {
+                let uri = format!("file:///ws/{}.lean", m.replace('.', "/"));
+                idx.register_worker(&uri, m, "", &[]);
+                idx.update_worker_refs(
+                    &uri,
+                    ModuleRefsNotification {
+                        version: 1,
+                        module: m.clone(),
+                        is_setup_failure: false,
+                        direct_imports: vec![],
+                        references: vec![WireRefEntry {
+                            ident: RefIdent::Const { module: m.clone(), name: "sharedTie".into() },
+                            definition: Some(WireRefLoc { start_line: 0, start_char: 4, end_line: 0, end_char: 13, parent_decl: None }),
+                            usages: vec![],
+                        }],
+                        decls: BTreeMap::new(),
+                    },
+                );
+            } else {
+                let json = format!(
+                    r#"{{"version":6,"module":"{m}","directImports":[],"references":[[0,"{m}","sharedTie"],{{"definition":[0,4,0,13],"usages":[]}}],"decls":{{}}}}"#
+                );
+                let ilean = parse_ilean_bytes(json.as_bytes()).expect("parse ilean");
+                idx.add_ileans(vec![ilean]);
+            }
+        }
+        let got: Vec<String> = idx
+            .query_module(&[LeanModuleQuery { identifier: "sharedTie".into(), open_namespaces: vec![] }])[0]
+            .iter()
+            .map(|id| id.module.clone())
+            .collect();
+        // Stock iterates `allRefs` in `Name.quickCmp` order and applies `List.mergeSort (·.fastCompare · == .gt)`,
+        // reversing equal-score elements before taking the first 10.
+        let mut expected = mods;
+        expected.sort_by(|a, b| lean_name_quick_cmp(a, b));
+        expected.reverse();
+        expected.truncate(10);
+        assert_eq!(got, expected);
     }
 }

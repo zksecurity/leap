@@ -3720,13 +3720,23 @@ end RenameNs
         project.join("App/Extra2.lean"),
         "import Init\n\ndef sharedHelperVal (n : Nat) : Nat := n + 20\n",
     ).unwrap();
+    // 12 modules defining the same symbol `manyTieVal` to verify >10 tie-breaking order matches stock (#715).
+    let mut build_targets = vec!["build".to_owned(), "App.Extra".to_owned(), "App.Extra2".to_owned()];
+    for i in 0..12 {
+        let mod_name = format!("App.Tie{i:02}");
+        fs::write(
+            project.join(format!("App/Tie{i:02}.lean")),
+            format!("import Init\n\ndef manyTieVal (n : Nat) : Nat := n + {i}\n"),
+        ).unwrap();
+        build_targets.push(mod_name);
+    }
     fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
 
-    // Build `App.Extra` and `App.Extra2` with stock Lake so their `.ilean`s exist for both servers.
+    // Build `App.Extra`, `App.Extra2`, and `App.Tie00..11` with stock Lake so their `.ilean`s exist for both servers.
     let mut stock_build = Command::new(&stock_lake);
     stock_build
         .current_dir(&project)
-        .args(["build", "App.Extra", "App.Extra2"])
+        .args(&build_targets)
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env_remove("LEAN_PATH")
