@@ -1492,9 +1492,17 @@ impl BuildKernel {
         }
     }
 
-    pub(crate) fn pending_limit(&self, index: usize) -> Option<CheckLimit> {
+    pub(crate) fn check_limit_of(&self, index: usize) -> Option<CheckLimit> {
         match self {
             Self::Background(w) => w.limits.get(&index).copied(),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
+    }
+
+    pub(crate) fn held_replacement_of(&self, index: usize) -> Option<Const> {
+        match self {
+            Self::Background(w) => w.kept.held.get(&index).cloned(),
             #[cfg(test)]
             Self::Local(_) => None,
         }

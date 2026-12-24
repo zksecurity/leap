@@ -184,9 +184,6 @@ pub(crate) struct LspSession {
     aliases: Arc<FxHashMap<Name, AliasInfo>>,
     native_module: crate::kernel::worker::NativeModule,
     consts: Vec<crate::env::Const>,
-    /// Per-declaration kernel check limits (`maxHeartbeats` / `maxRecDepth`), keyed by `env` index,
-    /// preserved across full module rollbacks (`rollback_module` clears the kernel's copy).
-    decl_limits: rustc_hash::FxHashMap<usize, crate::kernel::worker::CheckLimit>,
     parser_entries: Vec<(Option<Name>, ParserEntry)>,
     registered_parser_decls: Vec<Name>,
     snapshots: Vec<CommandSnapshot>,
@@ -1374,7 +1371,6 @@ impl LspSession {
             aliases,
             native_module,
             consts: Vec::new(),
-            decl_limits: rustc_hash::FxHashMap::default(),
             parser_entries: Vec::new(),
             registered_parser_decls: Vec::new(),
             snapshots: vec![snap0],
@@ -1405,23 +1401,29 @@ impl LspSession {
         }
     }
 
-    /// Roll back all elaborator, parser, linter, and kernel state to `snapshots[keep]`.
+    /// Roll back all elaborator, parser, linter, and kernel state to `snapshots[keep]` (lowering
+    /// `keep` to the longest prefix whose snapshots have all completed kernel checking).
     /// If the checkpoint no longer identifies the checked prefix, resubmit the retained declarations
-    /// under their original limits. If any retained declaration is refused on resubmit, fall back to
-    /// snapshot 0 so the caller re-elaborates and reports every refusal instead of reusing stale diagnostics.
+    /// under the kernel client's recorded holds and limits. If any retained declaration is refused
+    /// on resubmit, fall back to snapshot 0 so the caller re-elaborates and reports every refusal
+    /// instead of reusing stale diagnostics.
     /// Returns `(actual_keep, kernel_resubmitted)`.
     fn rollback_to(&mut self, keep: usize, new_text: &str, force_kernel_rollback: bool) -> Result<(usize, usize), String> {
         debug_assert!(keep < self.snapshots.len());
+        let keep = self.snapshots[..=keep]
+            .iter()
+            .position(|s| !s.kernel_checked)
+            .map_or(keep, |first_unchecked| first_unchecked.saturating_sub(1));
+        debug_assert!(self.snapshots[..=keep].iter().all(|s| s.kernel_checked));
         let dropped_cmds = self.snapshots.len() - 1 > keep;
         self.snapshots.truncate(keep + 1);
         self.cached_doc = None;
         let snap = &self.snapshots[keep];
 
         self.cx.e.restore_command_snapshot(&snap.elab);
-        // Retained snapshots have already completed kernel checking; clear any `kernel_pending`
+        // Every retained snapshot in `0..=keep` is `kernel_checked`, so clear any `kernel_pending`
         // entries saved before `flush_import_lints!` drained them.
         self.cx.e.m.kernel_pending.clear();
-        self.decl_limits.retain(|&idx, _| idx < self.cx.e.m.env.len());
         self.cx.e.reset();
         lean_meta::restore_frontend_linters(&mut self.cx.e, &snap.linters);
 
@@ -1462,7 +1464,6 @@ impl LspSession {
                     &self.cx.e.m.env,
                     &self.native_module,
                     &own_refs,
-                    &self.decl_limits,
                     keep > 0,
                 )?;
                 if !accepted {
@@ -2272,15 +2273,6 @@ impl LspSession {
                         extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, x));
                     }
                 }
-                if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
-                    for c in &effects.consts {
-                        if let Some(idx) = self.cx.e.m.env.index_of(c.name)
-                            && let Some(lim) = kernel.pending_limit(idx)
-                        {
-                            self.decl_limits.insert(idx, lim);
-                        }
-                    }
-                }
                 cmd_const_names.extend(effects.consts.iter().map(|c| c.name));
                 self.consts.extend(effects.consts);
                 self.cx.e.module_records.extend(effects.entries.into_records());
@@ -2766,7 +2758,10 @@ fn messages_to_interactive_diags(
 }
 
 /// Re-install the retained prefix's checked constants after a full module rollback, restoring
-/// held fallback axioms and per-declaration check limits cleared by `rollback_module`.
+/// the exact held replacements (`w.kept.held`) and per-declaration check limits (`w.limits`)
+/// recorded in the kernel client before `rollback_module` clears them. Re-applying a limit to a
+/// declaration that already passed under it is safe: it can at worst trigger a prefix discard and
+/// full re-elaboration, never accept an invalid declaration.
 /// Returns `Ok(true)` if the kernel accepted every retained constant cleanly, `Ok(false)` if any
 /// retained constant was refused (so the caller must discard the prefix and re-elaborate from
 /// snapshot 0), or `Err(reason)` on a fatal or host-level kernel error.
@@ -2776,9 +2771,20 @@ fn resubmit_retained_prefix(
     env: &crate::env::Env,
     native_module: &crate::kernel::worker::NativeModule,
     own_refs: &[&crate::env::Const],
-    decl_limits: &rustc_hash::FxHashMap<usize, crate::kernel::worker::CheckLimit>,
     allow_discard: bool,
 ) -> Result<bool, String> {
+    let mut saved_holds = Vec::new();
+    let mut saved_limits = Vec::new();
+    for &c in own_refs {
+        if let Some(idx) = env.index_of(c.name) {
+            if let Some(held) = kernel.held_replacement_of(idx) {
+                saved_holds.push((c.name, held));
+            }
+            if let Some(lim) = kernel.check_limit_of(idx) {
+                saved_limits.push((idx, lim));
+            }
+        }
+    }
     kernel.rollback_module().unwrap_or_else(|reason| panic!("{reason}"));
     kernel.begin_module(native_module.clone()).map_err(|error| match error {
         crate::kernel::worker::RequestError::Refused(reason) => reason,
@@ -2787,19 +2793,11 @@ fn resubmit_retained_prefix(
     if own_refs.is_empty() {
         return Ok(true);
     }
-    for &c in own_refs {
-        if let Some((idx, installed)) = env.get_indexed(st, c.name) {
-            let is_fallback = matches!(c.kind, crate::env::Kind::Axiom)
-                && (!matches!(installed.kind, crate::env::Kind::Axiom)
-                    || c.ty != installed.ty
-                    || c.lparams != installed.lparams);
-            if is_fallback {
-                kernel.hold(env, c.name, c.clone());
-            }
-            if let Some(&lim) = decl_limits.get(&idx) {
-                kernel.limit_pending(idx, lim.heartbeats, lim.max_rec_depth);
-            }
-        }
+    for (name, held) in saved_holds {
+        kernel.hold(env, name, held);
+    }
+    for (idx, lim) in saved_limits {
+        kernel.limit_pending(idx, lim.heartbeats, lim.max_rec_depth);
     }
     let check_res = kernel.submit(st, env, own_refs).and_then(|()| kernel.finish());
     match check_res {
@@ -2808,6 +2806,7 @@ fn resubmit_retained_prefix(
             if kernel.internal_failure().is_some() || !allow_discard {
                 Err(reason)
             } else {
+                eprintln!("leap lsp: kernel resubmit failed ({reason}); discarding retained prefix");
                 Ok(false)
             }
         }
@@ -2923,7 +2922,7 @@ mod tests {
     #[test]
     fn resubmit_retained_prefix_rejects_refusals_and_enforces_decl_limits() {
         use crate::env::{Block, Const, Env, Hints, Kind, Store};
-        use crate::kernel::worker::{BuildKernel, CheckLimit, NativeModule};
+        use crate::kernel::worker::{BuildKernel, NativeModule};
 
         let (mut bk, server) = BuildKernel::in_process_for_test();
         let mut st = Store::empty();
@@ -2981,8 +2980,6 @@ mod tests {
         bk.register_module(0, "Test").unwrap();
         bk.begin_module(native.clone()).unwrap();
 
-        let no_limits = rustc_hash::FxHashMap::default();
-
         // 1. A genuinely ill-typed retained constant must be rejected (never silently dropped).
         let accepted = super::resubmit_retained_prefix(
             &mut bk,
@@ -2990,54 +2987,52 @@ mod tests {
             &env,
             &native,
             &[&c_nat, &c_zero, &c_bad],
-            &no_limits,
             true,
         )
         .unwrap();
         assert!(!accepted, "refused constant in retained prefix must force prefix discard");
 
-        // 2. A retained constant that passes unlimited must still fail under its heartbeat limit.
-        let mut hb_limits = rustc_hash::FxHashMap::default();
-        hb_limits.insert(deep_idx, CheckLimit { heartbeats: 10, max_rec_depth: 512 });
+        // 2. A retained constant that passes unlimited must still fail under the client's recorded heartbeat limit.
+        bk.limit_pending(deep_idx, 10, 512);
         let accepted = super::resubmit_retained_prefix(
             &mut bk,
             &st,
             &env,
             &native,
             &[&c_nat, &c_zero, &c_succ, &c_deep],
-            &hb_limits,
             true,
         )
         .unwrap();
         assert!(!accepted, "heartbeat-limited constant must not pass on rollback resubmit");
 
-        // 3. Same constant must fail under its maxRecDepth limit (48 apps > 1*16 frames).
-        let mut depth_limits = rustc_hash::FxHashMap::default();
-        depth_limits.insert(deep_idx, CheckLimit { heartbeats: 0, max_rec_depth: 1 });
+        // 3. Same constant must fail under the client's recorded maxRecDepth limit (48 apps > 1*16 frames).
+        bk.limit_pending(deep_idx, 0, 1);
         let accepted = super::resubmit_retained_prefix(
             &mut bk,
             &st,
             &env,
             &native,
             &[&c_nat, &c_zero, &c_succ, &c_deep],
-            &depth_limits,
             true,
         )
         .unwrap();
         assert!(!accepted, "maxRecDepth-limited constant must not pass on rollback resubmit");
 
-        // 4. Unlimited retained constants and held fallback axioms succeed cleanly.
+        // 4. Unlimited retained constants and client-held fallback axioms succeed cleanly even when
+        //    `own_refs` carries the original refused constant.
+        bk.rollback_module().unwrap();
+        bk.begin_module(native.clone()).unwrap();
+        bk.hold(&env, bad_n, c_bad_fallback);
         let accepted = super::resubmit_retained_prefix(
             &mut bk,
             &st,
             &env,
             &native,
-            &[&c_nat, &c_zero, &c_succ, &c_deep, &c_bad_fallback],
-            &no_limits,
+            &[&c_nat, &c_zero, &c_succ, &c_deep, &c_bad],
             true,
         )
         .unwrap();
-        assert!(accepted, "valid constants and fallback axiom must be accepted on resubmit");
+        assert!(accepted, "valid constants and client-held fallback axiom must be accepted on resubmit");
         assert!(bk.declared(&st, bad_n), "held fallback axiom must be installed in kernel");
 
         drop(bk);
