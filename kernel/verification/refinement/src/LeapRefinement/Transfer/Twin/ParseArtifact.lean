@@ -1599,10 +1599,10 @@ private theorem replay_directory_contains_src {owner : Option InputId}
     (backing : ∀ fm, m.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries) :
     DirTransfer owner
-      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_6 m key)
+      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3 m key)
       (directoryContains m key) := by
   intro q rest out legal ran
-  rw [Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_6.eq_body] at ran
+  rw [Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3.eq_body] at ran
   unfold directoryContains storage.Map.contains_key
   obtain ⟨_, _, lookup, finish⟩ := body_bind_ok ran
   exact (Accessors.bind_ok_of (mapGet_U32_Arc_Decl_EqU32_Blanket_PairU32ArcDecl backing legal lookup)).trans
@@ -2000,7 +2000,7 @@ private noncomputable def placeDirectoryNameBody {Arg Out : Unit → Type}
       (motive := Function.const _ (MBody pureSignature Unit Arg Out (DirectoryStop ⊕ DirectoryNext))) status
       (Function.const Unit ((MBody.lift (env.Environment.impl.decls s.env)).bind fun decls =>
         (MBody.ofBody
-          (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_6
+          (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3
             decls actual)).bind fun present =>
           MBody.lift (recordDirectoryMember dir s reader rows reserved children block tag group size address start index
             g available payload display actual generated present)))
@@ -2012,7 +2012,7 @@ private theorem place_directory_name_src {owner : Option InputId} {P : parse.Inp
       (Twin.Body.Kernel.parse.artifact.decls.check_relocation s display key)
       (parse.artifact.decls.check_relocation s display key))
     (contains : ∀ (s : parse.Input) key, P s → DirTransfer owner
-      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_6
+      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3
         s.env.decls.deref key) (directoryContains s.env.decls.deref key))
     {Arg Out : Unit → Type} {calls : (c : Unit) → Arg c → Core pureSignature (Out c)}
     {dir : parse.artifact.decls.Directory} {s : parse.Input} {reader : parse.artifact.wire.Reader}
@@ -2108,7 +2108,7 @@ private theorem select_directory_member_src {owner : Option InputId} {P : parse.
       (Twin.Body.Kernel.parse.artifact.decls.check_relocation s display key)
       (parse.artifact.decls.check_relocation s display key))
     (contains : ∀ (s : parse.Input) key, P s → DirTransfer owner
-      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_6
+      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3
         s.env.decls.deref key) (directoryContains s.env.decls.deref key))
     {Arg Out : Unit → Type} {calls : (c : Unit) → Arg c → Core pureSignature (Out c)}
     (prefixOf : ∀ c a q value rest, calls c a q = Result.ok (value, rest) → ∃ used, q = used ++ rest)
@@ -2194,6 +2194,207 @@ private theorem select_directory_member_src {owner : Option InputId} {P : parse.
         fun next eq => keep.1 _ ((Result.ok_injective finished).trans eq),
         fun stop eq => keep.2 _ ((Result.ok_injective finished).trans eq)⟩
 
+private noncomputable def guardDirectoryMemberBody {Arg Out : Unit → Type}
+    (dir : parse.artifact.decls.Directory) (s : parse.Input) (reader : parse.artifact.wire.Reader)
+    (rows : parse.artifact.arena.Rows) (reserved children : DirectoryReserved) (block : U32)
+    (tag : parse.artifact.manifest.Provenance) (group : parse.artifact.decls.Group) (size : Usize)
+    (address : Array U8 32#usize) (start index : Usize) (g : parse.artifact.decls.Group)
+    (available payload : Slice U8) (display : U32) (generated : Bool) :
+    MBody pureSignature Unit Arg Out (DirectoryStop ⊕ DirectoryNext) :=
+  (MBody.ofBody (Twin.Body.Kernel.parse.artifact.decls.check_child_display s children display generated)).bind fun read =>
+    core.result.Result.casesOn (motive := Function.const _ (MBody pureSignature Unit Arg Out (DirectoryStop ⊕ DirectoryNext)))
+      read.1
+      (fun _ => selectDirectoryMemberBody dir s reader rows reserved read.2 block tag group size address
+        start index g available payload display generated)
+      (fun err => MBody.lift (Result.ok (.inl (.Err err, dir.blocks, dir.arities, dir.display, dir.generated,
+        s, reader, rows.declarations, reserved, read.2))))
+
+private noncomputable abbrev guardDirectoryMember
+    (dir : parse.artifact.decls.Directory) (s : parse.Input) (reader : parse.artifact.wire.Reader)
+    (rows : parse.artifact.arena.Rows) (reserved children : DirectoryReserved) (block : U32)
+    (tag : parse.artifact.manifest.Provenance) (group : parse.artifact.decls.Group) (size : Usize)
+    (address : Array U8 32#usize) (start index : Usize) (g : parse.artifact.decls.Group)
+    (available payload : Slice U8) (display : U32) (generated : Bool) :
+    Result (DirectoryStop ⊕ DirectoryNext) := do
+  let (decision, updated) ← parse.artifact.decls.check_child_display s children display generated
+  match decision with
+  | .Ok _ =>
+    selectDirectoryMember dir s reader rows reserved updated block tag group size address
+      start index g available payload display generated
+  | .Err _ => Result.ok (.inl (decision, dir.blocks, dir.arities, dir.display, dir.generated,
+      s, reader, rows.declarations, reserved, updated))
+
+private theorem guard_directory_member_src {owner : Option InputId} {P : parse.Input → Prop}
+    (childGuard : ∀ s children key generated, P s → DirTransfer owner
+      (Twin.Body.Kernel.parse.artifact.decls.check_child_display s children key generated)
+      (parse.artifact.decls.check_child_display s children key generated))
+    (nameKey : ∀ (s : parse.Input) key, P s → DirTransfer owner
+      (Twin.Body.Kernel.env.Environment.name_key s.env key) (s.env.name_key key))
+    (strName : ∀ (s : parse.Input) key text, P s → DirNameTransfer owner
+      (fun result => P { s with env := result.2 })
+      (Twin.Body.Kernel.env.Environment.str_name s.env key text) (s.env.str_name key text))
+    (getName : ∀ s key, P s → DirNameTransfer owner (fun result => P result.2)
+      (Twin.Body.Kernel.parse.views.Input.replay_declaration_name s key)
+      (parse.views.Input.replay_declaration_name s key))
+    (relocation : ∀ s display key, P s → DirTransfer owner
+      (Twin.Body.Kernel.parse.artifact.decls.check_relocation s display key)
+      (parse.artifact.decls.check_relocation s display key))
+    (contains : ∀ (s : parse.Input) key, P s → DirTransfer owner
+      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3
+        s.env.decls.deref key) (directoryContains s.env.decls.deref key))
+    {Arg Out : Unit → Type} {calls : (c : Unit) → Arg c → Core pureSignature (Out c)}
+    (prefixOf : ∀ c a q value rest, calls c a q = Result.ok (value, rest) → ∃ used, q = used ++ rest)
+    {dir : parse.artifact.decls.Directory} {s : parse.Input} {afterFlag : parse.artifact.wire.Reader}
+    {rows : parse.artifact.arena.Rows} {seen children : DirectoryReserved} {block display : U32}
+    {tag : parse.artifact.manifest.Provenance} {group g : parse.artifact.decls.Group}
+    {size start index : Usize} {address : Array U8 32#usize} {available payload : Slice U8}
+    {isGenerated : Bool} {afterFlagRead rest : Cursor pureSignature} {placement : DirectoryStop ⊕ DirectoryNext}
+    (phys : P s) (legalCopy : AllReplies (LegalReply pureClosures owner) afterFlagRead)
+    (place : (guardDirectoryMemberBody dir s afterFlag rows seen children block tag group size address
+      start index g available payload display isGenerated).evalWith calls
+      (guardDirectoryMemberBody dir s afterFlag rows seen children block tag group size address
+        start index g available payload display isGenerated).entry afterFlagRead = .ok (placement, rest)) :
+    guardDirectoryMember dir s afterFlag rows seen children block tag group size address start index g available
+      payload display isGenerated = .ok placement ∧
+      (∀ next, placement = .inr next → P next.2.1) ∧
+      (∀ stop, placement = .inl stop → P stop.2.2.2.2.2.1) := by
+  unfold guardDirectoryMemberBody at place
+  unfold guardDirectoryMember
+  obtain ⟨⟨decision, updated⟩, _, check, place⟩ := bind_body_ok place
+  have guardAt := childGuard _ _ _ _ phys _ _ _ legalCopy check
+  have legalChild := dir_next_replies legalCopy check
+  rw [guardAt, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  cases decision with
+  | Err err =>
+    have refused := (MBody.evalWith_lift_ok place).1
+    exact ⟨refused,
+      (fun _ next => by cases Result.ok_injective (refused.trans (congrArg Result.ok next))),
+      fun _ stop => by
+        cases Sum.inl.inj (Result.ok_injective (refused.trans (congrArg Result.ok stop)))
+        exact phys⟩
+  | Ok _ =>
+    exact select_directory_member_src (dir := dir) (rows := rows) (seen := seen) (children := updated)
+      (block := block) (tag := tag) (group := group) (size := size) (address := address)
+      (start := start) (index := index) (g := g) (available := available) (payload := payload)
+      (display := display) (isGenerated := isGenerated) nameKey strName getName relocation
+      contains prefixOf phys legalChild place
+
+private abbrev DirectoryChecked := parse.artifact.wire.Reader ⊕ (DirectoryNext ⊕ DirectoryStop)
+
+private noncomputable def readDirectoryFlagBody {Arg Out : Unit → Type}
+    (dir : parse.artifact.decls.Directory) (s : parse.Input) (reader : parse.artifact.wire.Reader)
+    (rows : parse.artifact.arena.Rows) (reserved children : DirectoryReserved) (block : U32)
+    (tag : parse.artifact.manifest.Provenance) (group : parse.artifact.decls.Group) (size : Usize)
+    (address : Array U8 32#usize) (start index : Usize) (g : parse.artifact.decls.Group)
+    (available payload : Slice U8) (display : U32) :
+    MBody pureSignature Unit Arg Out DirectoryChecked :=
+  (MBody.lift reader.flag).bind fun read =>
+    (core.result.Result.casesOn (motive := Function.const _ (MBody pureSignature Unit Arg Out (DirectoryStop ⊕ DirectoryNext)))
+      read.1
+      (fun generated => guardDirectoryMemberBody dir s read.2 rows reserved children block tag group size address
+        start index g available payload display generated)
+      (fun err => MBody.lift (Result.ok (.inl (.Err err, dir.blocks, dir.arities, dir.display, dir.generated,
+        s, read.2, rows.declarations, reserved, children))))).bind fun placed =>
+      MBody.lift (match placed with
+        | .inl stop => Result.ok (.inr (.inr stop))
+        | .inr next => Result.ok (.inr (.inl next)))
+
+private noncomputable abbrev readDirectoryFlag
+    (dir : parse.artifact.decls.Directory) (s : parse.Input) (reader : parse.artifact.wire.Reader)
+    (rows : parse.artifact.arena.Rows) (reserved children : DirectoryReserved) (block : U32)
+    (tag : parse.artifact.manifest.Provenance) (group : parse.artifact.decls.Group) (size : Usize)
+    (address : Array U8 32#usize) (start index : Usize) (g : parse.artifact.decls.Group)
+    (available payload : Slice U8) (display : U32) :
+    Result DirectoryChecked := do
+  let (flag, tail) ← reader.flag
+  let placed : DirectoryStop ⊕ DirectoryNext ← match flag with
+    | .Ok generated =>
+      guardDirectoryMember dir s tail rows reserved children block tag group size address
+        start index g available payload display generated
+    | .Err err => Result.ok (.inl (.Err err, dir.blocks, dir.arities, dir.display, dir.generated,
+        s, tail, rows.declarations, reserved, children))
+  match placed with
+  | .inl stop => Result.ok (.inr (.inr stop))
+  | .inr next => Result.ok (.inr (.inl next))
+
+private theorem read_directory_flag_src {owner : Option InputId} {P : parse.Input → Prop}
+    (childGuard : ∀ s children key generated, P s → DirTransfer owner
+      (Twin.Body.Kernel.parse.artifact.decls.check_child_display s children key generated)
+      (parse.artifact.decls.check_child_display s children key generated))
+    (nameKey : ∀ (s : parse.Input) key, P s → DirTransfer owner
+      (Twin.Body.Kernel.env.Environment.name_key s.env key) (s.env.name_key key))
+    (strName : ∀ (s : parse.Input) key text, P s → DirNameTransfer owner
+      (fun result => P { s with env := result.2 })
+      (Twin.Body.Kernel.env.Environment.str_name s.env key text) (s.env.str_name key text))
+    (getName : ∀ s key, P s → DirNameTransfer owner (fun result => P result.2)
+      (Twin.Body.Kernel.parse.views.Input.replay_declaration_name s key)
+      (parse.views.Input.replay_declaration_name s key))
+    (relocation : ∀ s display key, P s → DirTransfer owner
+      (Twin.Body.Kernel.parse.artifact.decls.check_relocation s display key)
+      (parse.artifact.decls.check_relocation s display key))
+    (contains : ∀ (s : parse.Input) key, P s → DirTransfer owner
+      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3
+        s.env.decls.deref key) (directoryContains s.env.decls.deref key))
+    {Arg Out : Unit → Type} {calls : (c : Unit) → Arg c → Core pureSignature (Out c)}
+    (prefixOf : ∀ c a q value rest, calls c a q = Result.ok (value, rest) → ∃ used, q = used ++ rest)
+    {dir : parse.artifact.decls.Directory} {s : parse.Input} {reader : parse.artifact.wire.Reader}
+    {rows : parse.artifact.arena.Rows} {seen children : DirectoryReserved} {block display : U32}
+    {tag : parse.artifact.manifest.Provenance} {group g : parse.artifact.decls.Group}
+    {size start index : Usize} {address : Array U8 32#usize} {available payload : Slice U8}
+    {beforeFlag rest : Cursor pureSignature} {checked : DirectoryChecked}
+    (phys : P s) (legalRoot : AllReplies (LegalReply pureClosures owner) beforeFlag)
+    (check : (readDirectoryFlagBody dir s reader rows seen children block tag group size address
+      start index g available payload display).evalWith calls
+      (readDirectoryFlagBody dir s reader rows seen children block tag group size address
+        start index g available payload display).entry beforeFlag = .ok (checked, rest)) :
+    readDirectoryFlag dir s reader rows seen children block tag group size address start index g available
+      payload display = .ok checked ∧
+      (∀ next, checked = .inr (.inl next) → P next.2.1) ∧
+      (∀ stop, checked = .inr (.inr stop) → P stop.2.2.2.2.2.1) := by
+  unfold readDirectoryFlagBody at check
+  unfold readDirectoryFlag
+  obtain ⟨⟨flag, afterFlag⟩, flagAt, check⟩ := bind_lift_ok check
+  rw [flagAt, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨placement, _, place, packed⟩ := MBody.evalWith_bind_ok check
+  have packedAt := (MBody.evalWith_lift_ok packed).1
+  refine dir_step (a := placement) (b := checked)
+    (P := fun value => (∀ next, value = .inr next → P next.2.1) ∧
+      (∀ stop, value = .inl stop → P stop.2.2.2.2.2.1))
+    (Q := fun value => (∀ next, value = .inr (.inl next) → P next.2.1) ∧
+      (∀ stop, value = .inr (.inr stop) → P stop.2.2.2.2.2.1)) ?_ ?_
+  · cases flag with
+    | Err err =>
+      have refused := (MBody.evalWith_lift_ok place).1
+      exact ⟨refused,
+        (fun _ next => by cases Result.ok_injective (refused.trans (congrArg Result.ok next))),
+        fun _ stop => by
+          cases Sum.inl.inj (Result.ok_injective (refused.trans (congrArg Result.ok stop)))
+          exact phys⟩
+    | Ok isGenerated =>
+      exact guard_directory_member_src (dir := dir) (rows := rows) (seen := seen) (children := children)
+        (block := block) (tag := tag) (group := group) (size := size) (address := address)
+        (start := start) (index := index) (g := g) (available := available) (payload := payload)
+        (display := display) (isGenerated := isGenerated) childGuard nameKey strName getName relocation
+        contains prefixOf phys legalRoot place
+  · intro keep
+    refine ⟨packedAt, ?_, ?_⟩
+    · intro next eq
+      cases placement with
+      | inl err => cases Result.ok_injective (packedAt.trans (congrArg Result.ok eq))
+      | inr placed =>
+        cases Sum.inl.inj (Sum.inr.inj (Result.ok_injective
+          (packedAt.trans (congrArg Result.ok eq))))
+        exact keep.1 _ rfl
+    · intro stop eq
+      cases placement with
+      | inl err =>
+        cases Sum.inr.inj (Sum.inr.inj (Result.ok_injective
+          (packedAt.trans (congrArg Result.ok eq))))
+        exact keep.2 _ rfl
+      | inr placed => cases Result.ok_injective (packedAt.trans (congrArg Result.ok eq))
+
 set_option pp.maxSteps 350 in
 -- The directory loop couples nested early exits to the reader's recursive continuation.
 private theorem replay_directory_members_src {owner : Option InputId}
@@ -2219,7 +2420,7 @@ private theorem replay_directory_members_src {owner : Option InputId}
       (Twin.Body.Kernel.parse.artifact.decls.check_relocation s display key)
       (parse.artifact.decls.check_relocation s display key))
     (contains : ∀ (s : parse.Input) key, P s → DirTransfer owner
-      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_6
+      (Twin.Body.Kernel.storage.Map.contains_key.i2632023131.LeapRefinement.Host.Twin.Bodies.L000_3
         s.env.decls.deref key) (directoryContains s.env.decls.deref key))
     {imports : Slice parse.artifact.InstalledRows} {dir : parse.artifact.decls.Directory}
     {input : parse.Input} {reader : parse.artifact.wire.Reader} {rows : parse.artifact.arena.Rows}
@@ -2259,8 +2460,7 @@ private theorem replay_directory_members_src {owner : Option InputId}
   · replace run := (evalWith_dite_pos more).symm.trans run
     simp only [more, ↓reduceIte]
     obtain ⟨⟨read, afterRow⟩, rowAt, run⟩ := bind_lift_ok run
-    have afterRow : _ := rowAt
-    rw [afterRow, bind_ok]
+    rw [rowAt, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
     obtain ⟨stage, mid, step, run⟩ := MBody.evalWith_bind_ok run
     obtain ⟨_, consumed⟩ := member_prefix prefixOf _ _ step
@@ -2344,60 +2544,11 @@ private theorem replay_directory_members_src {owner : Option InputId}
                       exact phys
                   · rw [ite_eq_right scratch]
                     replace check := (evalWith_dite_neg scratch).symm.trans check
-                    obtain ⟨⟨flag, afterFlag⟩, flagAt, check⟩ := bind_lift_ok check
-                    rw [flagAt, bind_ok]
-                    simp only [Aeneas.Std.uncurry_apply_pair]
-                    obtain ⟨placement, _, place, packed⟩ := MBody.evalWith_bind_ok check
-                    have packedAt := (MBody.evalWith_lift_ok packed).1
-                    refine dir_step (a := placement) (b := checked)
-                      (P := fun value => (∀ next, value = .inr next → P next.2.1) ∧
-                        (∀ stop, value = .inl stop → P stop.2.2.2.2.2.1))
-                      (Q := fun value => (∀ next, value = .inr (.inl next) → P next.2.1) ∧
-                        (∀ stop, value = .inr (.inr stop) → P stop.2.2.2.2.2.1)) ?_ ?_
-                    · cases flag with
-                      | Err err =>
-                        have refused := (MBody.evalWith_lift_ok place).1
-                        exact ⟨refused,
-                          (fun _ next => by cases Result.ok_injective (refused.trans (congrArg Result.ok next))),
-                          fun _ stop => by
-                            cases Sum.inl.inj (Result.ok_injective (refused.trans (congrArg Result.ok stop)))
-                            exact phys⟩
-                      | Ok isGenerated =>
-                        obtain ⟨⟨decision, childrenNext⟩, _, guardRun, place⟩ := bind_body_ok place
-                        have guardAt := childGuard _ _ _ _ phys _ _ _ legalRoot guardRun
-                        have legalChild := dir_next_replies legalRoot guardRun
-                        rw [guardAt, bind_ok]
-                        simp only [Aeneas.Std.uncurry_apply_pair]
-                        cases decision with
-                        | Err err =>
-                          have refused := (MBody.evalWith_lift_ok place).1
-                          exact ⟨refused,
-                            (fun _ next => by cases Result.ok_injective (refused.trans (congrArg Result.ok next))),
-                            fun _ stop => by
-                              cases Sum.inl.inj (Result.ok_injective (refused.trans (congrArg Result.ok stop)))
-                              exact phys⟩
-                        | Ok _ =>
-                          exact select_directory_member_src (dir := dir) (rows := rows) (seen := seen) (children := childrenNext)
-                            (block := block) (tag := tag) (group := group) (size := size) (address := address)
-                            (start := start) (index := index) (g := g) (available := available) (payload := payload)
-                            (display := display) (isGenerated := isGenerated) nameKey strName getName relocation
-                            contains prefixOf phys legalChild place
-                    · intro keep
-                      refine ⟨packedAt, ?_, ?_⟩
-                      · intro next eq
-                        cases placement with
-                        | inl err => cases Result.ok_injective (packedAt.trans (congrArg Result.ok eq))
-                        | inr placed =>
-                          cases Sum.inl.inj (Sum.inr.inj (Result.ok_injective
-                            (packedAt.trans (congrArg Result.ok eq))))
-                          exact keep.1 _ rfl
-                      · intro stop eq
-                        cases placement with
-                        | inl err =>
-                          cases Sum.inr.inj (Sum.inr.inj (Result.ok_injective
-                            (packedAt.trans (congrArg Result.ok eq))))
-                          exact keep.2 _ rfl
-                        | inr placed => cases Result.ok_injective (packedAt.trans (congrArg Result.ok eq))
+                    exact read_directory_flag_src (dir := dir) (rows := rows) (seen := seen) (children := children)
+                      (block := block) (tag := tag) (group := group) (size := size) (address := address)
+                      (start := start) (index := index) (g := g) (available := available) (payload := payload)
+                      (reader := afterRow) (display := display) childGuard nameKey strName getName relocation
+                      contains prefixOf phys legalRoot check
           · intro keep
             refine ⟨closeAt, ?_, ?_⟩
             · intro next eq
@@ -2713,10 +2864,12 @@ theorem parse.artifact.decls.Directory.read_block_loop_src
     {res : (core.result.Result Unit (error_ast.Error error.Diagnostic) ×
         parse.artifact.decls.Directory × parse.Input × parse.artifact.wire.Reader ×
         parse.artifact.arena.Rows ×
-        DirectoryReserved × DirectoryReserved) ⊕
+        std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
+        std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global) ⊕
       (parse.artifact.decls.Directory × parse.Input × parse.artifact.wire.Reader ×
         parse.artifact.arena.Rows ×
-        DirectoryReserved × DirectoryReserved)}
+        std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
+        std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)}
     (hdecls : ∀ fm, input.env.decls.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hclosure : ∀ current, input.views.current = some current →
@@ -2740,7 +2893,7 @@ theorem parse.artifact.decls.Directory.read_block_loop_src
 private theorem dir_backing_read_block {owner : Option InputId}
     (dir : parse.artifact.decls.Directory) (s : parse.Input) (rd : parse.artifact.wire.Reader)
     (imports : Slice parse.artifact.InstalledRows) (rows : parse.artifact.arena.Rows)
-    (seen children : DirectoryReserved) (ordinal : U32) (tag : parse.artifact.manifest.Provenance)
+    (seen children : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global) (ordinal : U32) (tag : parse.artifact.manifest.Provenance)
     (q rest : Cursor pureSignature) (out) (phys : DirBackingOK s)
     (legal : AllReplies (LegalReply pureClosures owner) q)
     (ran : (Twin.Body.Kernel.parse.artifact.decls.Directory.read_block dir s rd imports rows seen children ordinal tag).eval
@@ -2764,7 +2917,8 @@ theorem parse.artifact.decls.Directory.read_block_src
     {res : core.result.Result Unit (error_ast.Error error.Diagnostic) ×
       parse.artifact.decls.Directory × parse.Input × parse.artifact.wire.Reader ×
       parse.artifact.arena.Rows ×
-      DirectoryReserved × DirectoryReserved}
+      std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
+      std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     (hdecls : ∀ fm, input.env.decls.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hclosure : ∀ current, input.views.current = some current →

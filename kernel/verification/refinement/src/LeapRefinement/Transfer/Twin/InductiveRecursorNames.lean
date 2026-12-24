@@ -82,7 +82,7 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind} {c
     simp only [Aeneas.Std.uncurry_apply_pair]
     iterate 6
       obtain ⟨_, stepEq, run⟩ := bind_lift_ok run
-      rw [stepEq, bind_ok]
+      rw (occs := .pos [1]) [stepEq, bind_ok]
     obtain ⟨⟨new, e'⟩, _, newRun, run⟩ := bind_body_ok run
     have newEq := env.Environment.str_name_src wfOld.1.1 wfOld.1.2.1 wfOld.1.2.2.1 wfOld.1.2.2.2
       legalOld newRun

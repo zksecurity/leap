@@ -197,10 +197,10 @@ theorem inductive.recursor_display_replay {s : parse.Input} {pre physical : U32}
     exact ⟨eq, by rw [← Result.ok_injective eq]; exact ⟨rfl, rfl⟩⟩
   rw [ite_eq_right same]
   replace run := (body_dite_neg same).symm.trans run
-  obtain ⟨_, prefix⟩ := body_prefix _ _ lookup
+  obtain ⟨_, consumed⟩ := body_prefix _ _ lookup
   obtain ⟨⟨_, ev⟩, _, added, run⟩ := body_bind_ok run
   have source := env.Environment.str_name_src bases.1 bases.2.1 bases.2.2.1 bases.2.2.2
-    (allReplies_suffix (prefix ▸ legal)) added
+    (allReplies_suffix (consumed ▸ legal)) added
   rw [source, bind_ok]
   have eq := (body_lift_ok run).1
   exact ⟨eq, by rw [← Result.ok_injective eq]; exact ⟨str_name_backing source, rfl⟩⟩
@@ -252,7 +252,8 @@ theorem inductive.check_recursor_names_loop_src {names : Slice U32} {ctors : Sli
     | none => exact (MBody.evalWith_lift_ok hrun).1
     | some pair =>
       rcases pair with ⟨idx, n⟩
-      dsimp only at hrun ⊢
+      dsimp only at hrun
+      simp only [Aeneas.Std.uncurry_apply_pair]
       obtain ⟨parent, parentAt, hrun⟩ := bind_lift_ok hrun
       rw [parentAt, bind_ok]
       obtain ⟨⟨display, next⟩, _, displayRun, hrun⟩ := bind_body_ok hrun
