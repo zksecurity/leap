@@ -132,8 +132,8 @@ enum Form {
     /// `UIntN.ofNat` of a small number.
     OfNat(u8),
     MixHash,
-    /// `Lean.Name.hash` (`mix_zero: false`) or `deriving Hashable` 1-field Name wrapper (`mixHash 0 (hash n)`).
-    NameHash { mix_zero: bool },
+    /// `Lean.Name.hash` and 1-field Name wrapper `deriving Hashable` (`FVarId`, `MVarId`, `LevelMVarId`).
+    NameHash,
     /// `Lean.Expr.hash` / `Lean.ExprStructEq.hash` on non-external expressions.
     ExprHash,
     /// `Lean.Expr.hasFVar` / `hasLooseBVars` / `has*MVar` / `hasLevelParam` on non-external expressions.
@@ -203,7 +203,7 @@ impl Form {
             ) | Form::PtrAddr | Form::NameEq | Form::ExprEqv | Form::StrEq
             | Form::StrNext | Form::StrGet | Form::StrAtEnd | Form::RefGet | Form::RefTake | Form::GetD { .. }
             | Form::BytesSize { .. } | Form::ByteGet { string: false, .. }
-            | Form::NameHash { .. } | Form::ExprHash | Form::ExprHas { .. } | Form::ExprIs(_) | Form::ExprIsAtomic
+            | Form::NameHash | Form::ExprHash | Form::ExprHas { .. } | Form::ExprIs(_) | Form::ExprIsAtomic
             | Form::ExprCleanup { strip_mdata: true }
             | Form::ExprConsumeMData | Form::ExprAppFn { .. } | Form::ExprAppNumArgs { .. }
             | Form::ExprIsConstOf | Form::ExprIsAppOf
@@ -239,11 +239,12 @@ fn inline_form(name: &str, nargs: usize) -> Option<Form> {
         "String.decEq" if nargs == 2 => return Some(Form::StrEq),
         "String.append" if nargs == 2 => return Some(Form::StrAppend),
         "String.push" if nargs == 2 => return Some(Form::StrPush),
-        "Lean.Name.hash" | "Lean.instHashableName.hash" if nargs == 1 => return Some(Form::NameHash { mix_zero: false }),
-        "Lean.instHashableFVarId.hash" | "Lean.instHashableMVarId.hash"
-        | "Lean.instHashableLMVarId.hash" if nargs == 1 => return Some(Form::NameHash { mix_zero: true }),
+        "Lean.Name.hash" | "Lean.instHashableName.hash"
+        | "Lean.instHashableFVarId.hash" | "Lean.instHashableMVarId.hash"
+        | "Lean.instHashableLMVarId.hash" | "Lean.instHashableLevelMVarId.hash" if nargs == 1 => return Some(Form::NameHash),
         "Lean.instBEqName.beq" | "Lean.instBEqFVarId.beq"
-        | "Lean.instBEqMVarId.beq" | "Lean.instBEqLMVarId.beq" if nargs == 2 => return Some(Form::NameEq),
+        | "Lean.instBEqMVarId.beq" | "Lean.instBEqLMVarId.beq"
+        | "Lean.instBEqLevelMVarId.beq" if nargs == 2 => return Some(Form::NameEq),
         "Lean.Expr.hash" | "Lean.ExprStructEq.hash" if nargs == 1 => return Some(Form::ExprHash),
         "Lean.Expr.hasFVar" if nargs == 1 => return Some(Form::ExprHas { shift: 40, width: 1 }),
         "Lean.Expr.hasExprMVar" if nargs == 1 => return Some(Form::ExprHas { shift: 41, width: 1 }),
@@ -1195,7 +1196,7 @@ impl Fun<'_> {
             _ => {}
         }
         match form {
-            Form::NameHash { mix_zero } => {
+            Form::NameHash => {
                 let n = &vs[0];
                 let s = self.is_scalar(n);
                 let (sc, ob, done) = (self.l(), self.l(), self.l());
@@ -1207,8 +1208,7 @@ impl Fun<'_> {
                 let h = self.load("i64", n, layout::ctor_scalar(2, 0));
                 self.line(&format!("br label %{done}"));
                 self.begin(&done);
-                let raw = self.phi(("1723", &sc), (&h, &ob));
-                return if mix_zero { self.mix_hash("0", &raw) } else { raw };
+                return self.phi(("1723", &sc), (&h, &ob));
             }
             Form::ExprHash | Form::ExprHas { .. } | Form::ExprIs(_) | Form::ExprIsAtomic => {
                 let o = &vs[0];
@@ -2218,8 +2218,7 @@ impl Fun<'_> {
                 self.line(&format!("br label %{got_h}"));
                 self.begin(&got_h);
                 let nh = self.phi(("1723", &sc), (&h_raw, &ob));
-                let h1 = self.mix_hash("0", &nh);
-                let h2 = self.mix_hash(&salt.to_string(), &h1);
+                let h2 = self.mix_hash(&salt.to_string(), &nh);
                 let h32 = self.t();
                 self.line(&format!("{h32} = and i64 {h2}, 4294967295"));
                 let data = self.t();

@@ -293,7 +293,7 @@ fn decode_reader<C: Core>(rt: &mut Rt<MetaHost<C>>, reader: Ref) -> RuntimeResul
         e.lean_do_op_with_action(ctx, &k, Some(value))
     }) };
     let ci = ContInfo { ret, brk: decode_jump(ci.field(1)), cont: decode_jump(ci.field(2)) };
-    let liveness = match reader.scalar_field::<u8>(6, 0) {
+    let liveness = match reader.scalar_field::<u8>(7, 0) {
         0 => CodeLiveness::DeadSyntactically,
         1 => CodeLiveness::DeadSemantically,
         _ => CodeLiveness::Alive,

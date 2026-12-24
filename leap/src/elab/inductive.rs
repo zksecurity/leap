@@ -510,6 +510,11 @@ impl<C: Core> Elab<C> {
         for (name, state) in &mut structures {
             for parent in &mut state.parents {
                 if let Some(terms) = &mut parent.copied {
+                    let pty = self.m.instantiate_mvars(terms[0]);
+                    if self.m.st_ref().ex.has_any_mvar(pty) {
+                        // The error was already reported by `checkOtherParents`; skip creating this projection.
+                        continue;
+                    }
                     for term in terms {
                         let t = replace_inds(self, *term);
                         let t = self.m.mk_binding(true, &param_ids, t, false)?;

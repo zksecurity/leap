@@ -1232,7 +1232,7 @@ lean_rt::prim! {
 /// Scrambled bucket hash for a `Lean.FVarId` in a `Std.DHashMap` (matching `FVarId`'s derived `Hashable` and `mkIdx`).
 #[inline(always)]
 pub(in crate::elab::lean_meta) fn fvar_hash_index(key: Ref<'_, lean::FVarId>) -> usize {
-    let hash = lean_rt::name::mix_hash(0, key.hash());
+    let hash = key.hash();
     let fold = hash ^ (hash >> 32);
     (fold ^ (fold >> 16)) as usize
 }
@@ -1430,7 +1430,7 @@ mod tests {
             for n in [1, 2, 16, 64, 256] {
                 let mut buckets: Vec<Obj<lean::AssocList<lean::FVarId, Nat>>> = (0..n).map(|_| Obj::<lean::AssocList<lean::FVarId, Nat>>::nil()).collect();
                 for (i, k) in keys[..128].iter().enumerate() {
-                    let hash = lean_rt::name::mix_hash(0, k.borrow().hash());
+                    let hash = k.borrow().hash();
                     let fold = hash ^ (hash >> 32);
                     let index = ((fold ^ (fold >> 16)) as usize) & (n - 1);
                     let tail = std::mem::replace(&mut buckets[index], Obj::<lean::AssocList<lean::FVarId, Nat>>::nil());

@@ -1324,9 +1324,6 @@ impl<C: Core> Elab<C> {
             fn_ = inner;
         }
         let E::Const(struct_name, struct_lvls) = self.m.st_ref().get(fn_) else { return Ok(None) };
-        if self.m.is_structure_like(struct_name).is_none() {
-            return Ok(None);
-        }
         let Some(c) = self.m.find(struct_name) else { return Ok(None) };
         let crate::env::Kind::Induct { nparams, ref ctors, flags, .. } = c.kind else { return Ok(None) };
         if flags.has_projections || ctors.len() != 1 {

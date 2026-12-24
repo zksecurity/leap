@@ -2052,7 +2052,7 @@ fn substitute_info_tree_phm<'a>(
             }
             V::Hole(h) => {
                 let id = h.mvar_id();
-                let hash = lean_rt::name::mix_hash(0, lean_rt::name::hash(id));
+                let hash = lean_rt::name::hash(id);
                 let Ok(found) = phm::phm_find(assignment, hash, |k| -> Result<_, std::convert::Infallible> {
                     Ok(lean_rt::name::eq(k, id))
                 });
@@ -2111,7 +2111,7 @@ fn substitute_info_tree_phm_iter<'a>(
                     }
                     V::Hole(h) => {
                         let id = h.mvar_id();
-                        let hash = lean_rt::name::mix_hash(0, lean_rt::name::hash(id));
+                        let hash = lean_rt::name::hash(id);
                         let Ok(found) = phm::phm_find(assignment, hash, |k| -> Result<_, std::convert::Infallible> {
                             Ok(lean_rt::name::eq(k, id))
                         });

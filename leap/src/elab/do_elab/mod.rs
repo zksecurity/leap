@@ -582,7 +582,7 @@ impl<C: Core> Elab<C> {
             }
             match self.m.st_ref().get(cur) {
                 E::FVar(id) => {
-                    if !self.m.ctx_contains(lctx, id) {
+                    if self.m.local_fvar(lctx, id).is_none() {
                         escaped = Some((id, cur));
                         break;
                     }

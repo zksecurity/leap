@@ -35,6 +35,7 @@ pub(super) mod mctx {
     pub const LASSIGNMENT: usize = 7;
     pub const EASSIGNMENT: usize = 8;
     pub const DASSIGNMENT: usize = 9;
+    pub const INSTANCE_TYPED: usize = 10;
 }
 
 const IDSET_PAGE_WORDS: usize = 16;
@@ -1501,7 +1502,7 @@ struct FVarKeys;
 impl super::phm::Keys<lean::FVarId> for FVarKeys {
     type Error = std::convert::Infallible;
     fn hash(&mut self, key: Ref<lean::FVarId>) -> Result<u64, Self::Error> {
-        Ok(lean_rt::name::mix_hash(0, key.hash()))
+        Ok(key.hash())
     }
     fn equal(&mut self, a: Ref<lean::FVarId>, b: Ref<lean::FVarId>) -> Result<bool, Self::Error> {
         Ok(lean_rt::name::eq(a, b))
@@ -1540,7 +1541,7 @@ pub(super) fn lctx_reuse_slot(lctx: Obj<lean::LocalContext>, slot: Obj<Opt<lean:
 fn lctx_push_slot(
     lctx: Obj<lean::LocalContext>, fvar_id: Obj<lean::FVarId>, decl: Obj<lean::LocalDecl>, slot: Obj<Opt<lean::LocalDecl>>,
 ) -> Obj<lean::LocalContext> {
-    let hash = lean_rt::name::mix_hash(0, fvar_id.borrow().hash());
+    let hash = fvar_id.borrow().hash();
     let mut lctx = lctx.into_mut();
     lctx.update_fvar_id_to_decl(|map| {
         let Ok(map) = super::phm::phm_insert(&mut FVarKeys, map, hash, 1, fvar_id, decl);
@@ -2519,7 +2520,7 @@ fn reachable<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], fresh: &[u32]) -
 struct IdKeys;
 impl super::phm::Keys<lean::Name> for IdKeys {
     type Error = std::convert::Infallible;
-    fn hash(&mut self, key: Ref<lean::Name>) -> Result<u64, Self::Error> { Ok(lean_rt::name::mix_hash(0, lean_rt::name::hash(key))) }
+    fn hash(&mut self, key: Ref<lean::Name>) -> Result<u64, Self::Error> { Ok(lean_rt::name::hash(key)) }
     fn equal(&mut self, a: Ref<lean::Name>, b: Ref<lean::Name>) -> Result<bool, Self::Error> { Ok(lean_rt::name::eq(a, b)) }
 }
 
@@ -2566,6 +2567,13 @@ pub(super) fn assign_delayed(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Nam
     m.into_obj()
 }
 
+/// Mark metavariable `id` (borrowed) as instance-typed in `m` (owned).
+pub(super) fn mark_instance_typed(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>) -> Obj<lean::MetavarContext> {
+    let mut m = m.into_mut();
+    m.update_instance_typed_m_vars(|map| insert_map(map, IdKeys, id.to_owned(), Obj::scalar(0)));
+    m.into_obj()
+}
+
 /// Erase the binding of `id` (borrowed) from `field` of `m` (owned).
 pub(super) fn erase_field(m: Obj<lean::MetavarContext>, field: usize, id: Ref<'_, lean::Name>) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
@@ -2576,6 +2584,7 @@ pub(super) fn erase_field(m: Obj<lean::MetavarContext>, field: usize, id: Ref<'_
         mctx::LASSIGNMENT => { m.update_l_assignment(|map| super::phm::phm_erase(&mut IdKeys, map, hash, id).unwrap()); }
         mctx::EASSIGNMENT => { m.update_e_assignment(|map| super::phm::phm_erase(&mut IdKeys, map, hash, id).unwrap()); }
         mctx::DASSIGNMENT => { m.update_d_assignment(|map| super::phm::phm_erase(&mut IdKeys, map, hash, id).unwrap()); }
+        mctx::INSTANCE_TYPED => { m.update_instance_typed_m_vars(|map| super::phm::phm_erase(&mut IdKeys, map, hash, id).unwrap()); }
         _ => panic!("a metavariable map field"),
     }
     m.into_obj()
@@ -2777,7 +2786,8 @@ fn add_captured_decl<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarCont
     let insts = lean_insts(rt, d.lctx)?;
     let ty = super::boundary::lean_expr(&mut rt.host, d.ty);
     let decl = expr_decl(un, lctx, insts, ty, kind_byte(d.kind) as u8, d.num_scope_args as usize, d.depth, index);
-    Ok(add_expr_decl(m, name.borrow(), decl))
+    let m = add_expr_decl(m, name.borrow(), decl);
+    Ok(if d.instance_typed { mark_instance_typed(m, name.borrow()) } else { m })
 }
 
 /// The entries of map `new` that map `old` lacks or maps to another value (keys are names, with `old`'s value, held:
@@ -2914,12 +2924,13 @@ struct Added<'m> {
     /// `{ depth, index }` of a universe metavariable.
     ldecls: Vec<Change<'m, Any>>,
     lassigns: Vec<Change<'m, lean::Level>>,
+    inst_typed: Vec<Change<'m, Any>>,
 }
 
-/// Whether all five synchronized maps of `m` are empty.
+/// Whether all six synchronized maps of `m` are empty.
 fn maps_empty(m: Ref<'_, lean::MetavarContext>) -> bool {
     use super::phm::phm_empty as none;
-    none(m.decls()) && none(m.e_assignment()) && none(m.d_assignment()) && none(m.l_decls()) && none(m.l_assignment())
+    none(m.decls()) && none(m.e_assignment()) && none(m.d_assignment()) && none(m.l_decls()) && none(m.l_assignment()) && none(m.instance_typed_m_vars())
 }
 
 /// Whether context `m` is a context made from nothing: its counters at zero and its maps empty. Every declaration
@@ -2929,7 +2940,7 @@ fn is_empty(m: Ref<'_, lean::MetavarContext>) -> bool {
         && maps_empty(m)
 }
 
-/// Whether any key in `m`'s five maps is already bound to an engine metavariable.
+/// Whether any key in `m`'s six maps is already bound to an engine metavariable.
 fn names_engine_mctx(hs: &super::handles::Handles, m: Ref<'_, lean::MetavarContext>) -> bool {
     use super::phm::phm_visit;
     let mvars = hs.mvar_bindings();
@@ -2939,6 +2950,7 @@ fn names_engine_mctx(hs: &super::handles::Handles, m: Ref<'_, lean::MetavarConte
         || !phm_visit(m.e_assignment(), &mut |k, _| !mvars.contains_key(&NameRef(k)))
         || !phm_visit(m.d_assignment(), &mut |k, _| !mvars.contains_key(&NameRef(k)))
         || !phm_visit(m.l_assignment(), &mut |k, _| !lmvars.contains_key(&NameRef(k)))
+        || !phm_visit(m.instance_typed_m_vars(), &mut |k, _| !mvars.contains_key(&NameRef(k)))
 }
 
 /// A fresh `MetaM.run'` starts both counters at zero. Erasing declarations preserves them.
@@ -2968,12 +2980,13 @@ fn starts_at_zero(m: Ref<'_, lean::MetavarContext>) -> bool {
 
 /// What `m` adds to the version context `base`, when `m` extends it: it has every entry `base` has.
 fn extension<'m>(base: Ref<'_, lean::MetavarContext>, m: Ref<'m, lean::MetavarContext>) -> Option<Added<'m>> {
-    let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new() };
+    let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new(), inst_typed: Vec::new() };
     if !phm_added_ext(base.l_assignment(), m.l_assignment(), &mut a.lassigns)
         || !phm_added_ext(base.d_assignment(), m.d_assignment(), &mut a.delayed)
         || !phm_added_ext(base.l_decls(), m.l_decls(), &mut a.ldecls)
         || !phm_added_ext(base.e_assignment(), m.e_assignment(), &mut a.assigns)
         || !phm_added_ext(base.decls(), m.decls(), &mut a.decls)
+        || !phm_added_ext(base.instance_typed_m_vars(), m.instance_typed_m_vars(), &mut a.inst_typed)
     {
         return None;
     }
@@ -2995,6 +3008,7 @@ struct Removed {
     delayed: Vec<Obj<lean::Name>>,
     ldecls: Vec<Obj<lean::Name>>,
     lassigns: Vec<Obj<lean::Name>>,
+    inst_typed: Vec<Obj<lean::Name>>,
 }
 
 fn phm_removed_keys<V>(
@@ -3010,19 +3024,20 @@ fn phm_removed_keys<V>(
 
 /// All entries of `m` that `base` (or empty when `None`) lacks or maps to another object.
 fn forward_diff<'m>(base: Option<Ref<'_, lean::MetavarContext>>, m: Ref<'m, lean::MetavarContext>) -> Added<'m> {
-    let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new() };
+    let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new(), inst_typed: Vec::new() };
     phm_added_all(base.map(|b| b.l_assignment()), m.l_assignment(), &mut a.lassigns);
     phm_added_all(base.map(|b| b.d_assignment()), m.d_assignment(), &mut a.delayed);
     phm_added_all(base.map(|b| b.l_decls()), m.l_decls(), &mut a.ldecls);
     phm_added_all(base.map(|b| b.e_assignment()), m.e_assignment(), &mut a.assigns);
     phm_added_all(base.map(|b| b.decls()), m.decls(), &mut a.decls);
+    phm_added_all(base.map(|b| b.instance_typed_m_vars()), m.instance_typed_m_vars(), &mut a.inst_typed);
     a
 }
 
-/// Bidirectional diff `(base -> m)` across all five maps using `phm_diff` forward and (only when keys
+/// Bidirectional diff `(base -> m)` across all six maps using `phm_diff` forward and (only when keys
 /// were removed) in reverse.
 fn full_diff<'m>(base: Ref<'_, lean::MetavarContext>, m: Ref<'m, lean::MetavarContext>) -> (Added<'m>, Removed) {
-    let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new() };
+    let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new(), inst_typed: Vec::new() };
     let mut r = Removed::default();
     if phm_added_all(Some(base.l_assignment()), m.l_assignment(), &mut a.lassigns) {
         phm_removed_keys(base.l_assignment(), m.l_assignment(), &mut r.lassigns);
@@ -3038,6 +3053,9 @@ fn full_diff<'m>(base: Ref<'_, lean::MetavarContext>, m: Ref<'m, lean::MetavarCo
     }
     if phm_added_all(Some(base.decls()), m.decls(), &mut a.decls) {
         phm_removed_keys(base.decls(), m.decls(), &mut r.decls);
+    }
+    if phm_added_all(Some(base.instance_typed_m_vars()), m.instance_typed_m_vars(), &mut a.inst_typed) {
+        phm_removed_keys(base.instance_typed_m_vars(), m.instance_typed_m_vars(), &mut r.inst_typed);
     }
     (a, r)
 }
@@ -3401,7 +3419,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
         Base::Independent(added) => (0, true, added, Removed::default()),
         Base::Reconcile(i, added, removed) => (i, false, added, removed),
     };
-    let Added { decls, ldecls, assigns, delayed, lassigns } = added;
+    let Added { decls, ldecls, assigns, delayed, lassigns, inst_typed } = added;
     let depth = meta_depth(mc.depth())? as usize;
     // A declaration's type may mention an earlier metavariable.
     let mut expr_decls = decls.iter().map(|(k, d, old)| Ok((*k, *d, old.as_ref().map(Obj::borrow), meta_index(d.index_())?, meta_depth(d.depth())?)))
@@ -3446,6 +3464,11 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
             rt.elab().m.undeclare_mvar(j, diag);
             open.remove(&j);
             declared.remove(&j);
+        }
+    }
+    for key in &removed.inst_typed {
+        if let Some(&j) = rt.host.hs.mvar_bindings().get(&NameRef(key.borrow())) {
+            rt.elab().m.set_instance_typed(j, false);
         }
     }
     // Resolve assignment values after the complete level declaration map.
@@ -3630,6 +3653,11 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
     if !moved.is_empty() {
         // Conversions of Lean's terms that mention the names are the earlier metavariables'.
         rt.host.hs.release_volatile_conversions();
+    }
+    for (key, _, _) in inst_typed {
+        if let Some(j) = rt.host.hs.known_mvar(key, false) {
+            rt.elab().m.set_instance_typed(j, true);
+        }
     }
     if removed.assigns.is_empty() && removed.delayed.is_empty() {
         for (key, v, _) in assigns {

@@ -1939,7 +1939,7 @@ fn level_data_native<C: Core>(h: &mut MetaHost<C>, root: Level) -> R<u64> {
                 LNode::Param(n) => {
                     let nh = native_name_hash(h, n);
                     let v = if !h.hs.retained_lmvars.is_empty() && h.hs.retained_lmvars.contains(&n) {
-                        (mix_hash(2237, mix_hash(0, nh)) as u32 as u64) | (1 << 32)
+                        (mix_hash(2237, nh) as u32 as u64) | (1 << 32)
                     } else {
                         (mix_hash(2239, nh) as u32 as u64) | (1 << 33)
                     };
@@ -1948,7 +1948,7 @@ fn level_data_native<C: Core>(h: &mut MetaHost<C>, root: Level) -> R<u64> {
                 }
                 LNode::MVar(m) => {
                     let mh = lmvar_name_hash(h, m);
-                    let v = (mix_hash(2237, mix_hash(0, mh)) as u32 as u64) | (1 << 32);
+                    let v = (mix_hash(2237, mh) as u32 as u64) | (1 << 32);
                     h.hs.level_data_cache.insert(l.0, v);
                     continue;
                 }
@@ -2044,11 +2044,11 @@ fn expr_data_native_rec<C: Core>(h: &mut MetaHost<C>, e: Expr, depth: u32) -> R<
         }
         E::FVar(i) => {
             let nh = fvar_name_hash(h, i);
-            (mix_hash(13, mix_hash(0, nh)) as u32 as u64) | (1 << 40)
+            (mix_hash(13, nh) as u32 as u64) | (1 << 40)
         }
         E::MVar(i) => {
             let nh = mvar_name_hash(h, i);
-            (mix_hash(17, mix_hash(0, nh)) as u32 as u64) | (1 << 41)
+            (mix_hash(17, nh) as u32 as u64) | (1 << 41)
         }
         E::Sort(u) => {
             let ud = level_data_native(h, u)?;
@@ -2143,11 +2143,11 @@ fn expr_data_native_iter<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u
                 }
                 E::FVar(i) => {
                     let nh = fvar_name_hash(h, i);
-                    (mix_hash(13, mix_hash(0, nh)) as u32 as u64) | (1 << 40)
+                    (mix_hash(13, nh) as u32 as u64) | (1 << 40)
                 }
                 E::MVar(i) => {
                     let nh = mvar_name_hash(h, i);
-                    (mix_hash(17, mix_hash(0, nh)) as u32 as u64) | (1 << 41)
+                    (mix_hash(17, nh) as u32 as u64) | (1 << 41)
                 }
                 E::Sort(u) => {
                     let ud = level_data_native(h, u)?;

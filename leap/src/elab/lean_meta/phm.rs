@@ -575,7 +575,7 @@ pub(super) fn name_value<'a, V>(map: Ref<'a, PhmNode<lean_rt::views::Name, V>>, 
 
 /// Lookup in a map keyed by a metavariable or free variable ID (a one-field name wrapper).
 pub(super) fn id_value<'a, V>(map: Ref<'a, PhmNode<lean_rt::views::Name, V>>, id: Ref<lean_rt::views::Name>) -> Option<Ref<'a, V>> {
-    let hash = lean_rt::name::mix_hash(0, id.hash());
+    let hash = id.hash();
     let found: Result<_, std::convert::Infallible> = phm_find(map, hash, |other| Ok(id.eq(other)));
     let Ok(entry) = found;
     entry.map(|(_, v)| v)
@@ -598,8 +598,7 @@ pub(super) fn id_value_generated<'a, V>(
     prefix_hash: u64,
     idx: u32,
 ) -> Option<Ref<'a, V>> {
-    let name_hash = lean_rt::name::mix_hash(prefix_hash, idx as u64);
-    let hash = lean_rt::name::mix_hash(0, name_hash);
+    let hash = lean_rt::name::mix_hash(prefix_hash, idx as u64);
     let found: Result<_, std::convert::Infallible> = phm_find(map, hash, |other| {
         Ok(match other.view() {
             lean_rt::views::NameView::Num(n) => {
@@ -687,7 +686,7 @@ mod tests {
         impl Keys<lean_rt::views::Name> for NameIdKeys {
             type Error = std::convert::Infallible;
             fn hash(&mut self, key: Ref<lean_rt::views::Name>) -> Result<u64, Self::Error> {
-                Ok(lean_rt::name::mix_hash(0, key.hash()))
+                Ok(key.hash())
             }
             fn equal(&mut self, a: Ref<lean_rt::views::Name>, b: Ref<lean_rt::views::Name>) -> Result<bool, Self::Error> {
                 Ok(a.eq(b))
@@ -703,13 +702,13 @@ mod tests {
         let lmvar_h = generated_prefix_hash("_leap_lmvar");
         for &id in &[0u32, 1, 7, 42, 1024, 999_999] {
             let k1 = lean_rt::name::mk_num(mvar_pfx.clone(), id as u64);
-            let h1 = lean_rt::name::mix_hash(0, k1.borrow().hash());
+            let h1 = k1.borrow().hash();
             root = phm_insert(&mut NameIdKeys, root, h1, 1, k1, Obj::scalar(id as usize + 100)).unwrap();
             let k2 = lean_rt::name::mk_num(lmvar_pfx.clone(), id as u64);
-            let h2 = lean_rt::name::mix_hash(0, k2.borrow().hash());
+            let h2 = k2.borrow().hash();
             root = phm_insert(&mut NameIdKeys, root, h2, 1, k2, Obj::scalar(id as usize + 200)).unwrap();
             let k3 = lean_rt::name::mk_num(other_pfx.clone(), id as u64);
-            let h3 = lean_rt::name::mix_hash(0, k3.borrow().hash());
+            let h3 = k3.borrow().hash();
             root = phm_insert(&mut NameIdKeys, root, h3, 1, k3, Obj::scalar(id as usize + 300)).unwrap();
         }
         for &id in &[0u32, 1, 7, 42, 1024, 999_999] {

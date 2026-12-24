@@ -6333,7 +6333,7 @@ mod tests {
                 impl super::super::phm::Keys<lean::Name> for NameKeys {
                     type Error = std::convert::Infallible;
                     fn hash(&mut self, key: Ref<lean::Name>) -> Result<u64, Self::Error> {
-                        Ok(lean_rt::name::mix_hash(0, key.hash()))
+                        Ok(key.hash())
                     }
                     fn equal(&mut self, key: Ref<lean::Name>, other: Ref<lean::Name>) -> Result<bool, Self::Error> {
                         Ok(key.eq(other))
@@ -6343,7 +6343,7 @@ mod tests {
                 let lean_val = constructors::mk_fvar(Obj::<lean::Name>::of_str("live.lean.identity"));
                 let mut mctx_mut = mctx.clone().into_mut();
                 mctx_mut.update_e_assignment(|node| {
-                    let h = lean_rt::name::mix_hash(0, lean_key.borrow().hash());
+                    let h = lean_key.borrow().hash();
                     super::super::phm::phm_insert(&mut NameKeys, node, h, 1, lean_key.clone(), lean_val.clone()).unwrap()
                 });
                 let mctx_assigned = mctx_mut.into_obj();
@@ -6369,7 +6369,7 @@ mod tests {
                 let add_e = |mc: Obj<lean::MetavarContext>, k: Obj<lean::Name>, v: Obj<lean::Expr>| -> Obj<lean::MetavarContext> {
                     let mut mm = mc.into_mut();
                     mm.update_e_assignment(|node| {
-                        let h = lean_rt::name::mix_hash(0, k.borrow().hash());
+                        let h = k.borrow().hash();
                         super::super::phm::phm_insert(&mut NameKeys, node, h, 1, k, v).unwrap()
                     });
                     mm.into_obj()
@@ -6378,7 +6378,7 @@ mod tests {
                     let da = Obj::<lean::DelayedMetavarAssignment>::new(Obj::array_of(fvs.into_iter()), p);
                     let mut mm = mc.into_mut();
                     mm.update_d_assignment(|node| {
-                        let h = lean_rt::name::mix_hash(0, k.borrow().hash());
+                        let h = k.borrow().hash();
                         super::super::phm::phm_insert(&mut NameKeys, node, h, 1, k, da).unwrap()
                     });
                     mm.into_obj()

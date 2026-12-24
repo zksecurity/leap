@@ -681,8 +681,7 @@ impl<'a> FVarCollector<'a> {
         }).is_some() {
             return;
         }
-        let mixed = lean_rt::name::mix_hash(0, name_h);
-        let fold = mixed ^ (mixed >> 32);
+        let fold = name_h ^ (name_h >> 32);
         let idx_h = (fold ^ (fold >> 16)) as usize;
         if self.old_size > 0 && fvar_hashmap_find_hashed(self.old_map, fv, idx_h).is_some() {
             return;
@@ -1680,8 +1679,7 @@ fn fun_decl_info_update_impl<C: Core>(
                 }
                 return;
             }
-            let mixed = lean_rt::name::mix_hash(0, name_h);
-            let fold = mixed ^ (mixed >> 32);
+            let fold = name_h ^ (name_h >> 32);
             let idx_h = (fold ^ (fold >> 16)) as usize;
             let old_tag = if old_size > 0 {
                 fvar_hashmap_find_hashed(old_map, fv, idx_h).map(|v| v.erase().unbox() as u8)
@@ -2089,8 +2087,7 @@ impl<'a> Internalizer<'a> {
         }) {
             self.new_subst[pos].3 = arg;
         } else {
-            let mixed = lean_rt::name::mix_hash(0, old_h);
-            let fold = mixed ^ (mixed >> 32);
+            let fold = old_h ^ (old_h >> 32);
             let old_idx_h = (fold ^ (fold >> 16)) as usize;
             let pos = self.new_subst.len();
             self.new_subst.push((old_h, old_idx_h, old_fv.to_owned(), arg));
@@ -2110,8 +2107,7 @@ impl<'a> Internalizer<'a> {
             return Some(self.new_subst[pos].3.borrow());
         }
         if self.old_subst_size > 0 && let Some(old_subst) = self.old_subst {
-            let mixed = lean_rt::name::mix_hash(0, h);
-            let fold = mixed ^ (mixed >> 32);
+            let fold = h ^ (h >> 32);
             let idx_h = (fold ^ (fold >> 16)) as usize;
             return fvar_hashmap_find_hashed(old_subst, fv, idx_h);
         }
@@ -2139,8 +2135,7 @@ impl<'a> Internalizer<'a> {
             return true;
         }
         if let Some(old_params) = self.old_params {
-            let mixed = lean_rt::name::mix_hash(0, h);
-            let fold = mixed ^ (mixed >> 32);
+            let fold = h ^ (h >> 32);
             let idx_h = (fold ^ (fold >> 16)) as usize;
             return fvar_hashmap_find_hashed(old_params, fv, idx_h).is_some();
         }

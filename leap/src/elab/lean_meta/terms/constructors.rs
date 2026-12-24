@@ -28,7 +28,7 @@ pub(in super::super) fn level_bits<C: Core>(rt: &mut Rt<H<C>>, u: Ref<lean::Leve
 
 /// `Expr.data` of `fvar` (`kind` [`FVAR`]) or `mvar` of `name`.
 pub(crate) fn variable_data(name: Ref<lean::Name>, kind: usize) -> u64 {
-    let h = mix_hash(if kind == FVAR { 13 } else { 17 }, mix_hash(0, name.hash()));
+    let h = mix_hash(if kind == FVAR { 13 } else { 17 }, name.hash());
     (h as u32 as u64) | (1 << if kind == FVAR { 40 } else { 41 })
 }
 
@@ -235,7 +235,7 @@ pub(crate) fn level_param_data(n: Ref<lean::Name>) -> u64 {
 }
 /// `Level.data` of `mvar n`.
 pub(crate) fn level_mvar_data(n: Ref<lean::LevelMVarId>) -> u64 {
-    (mix_hash(2237, mix_hash(0, n.hash())) as u32 as u64) | 1 << 32
+    (mix_hash(2237, n.hash()) as u32 as u64) | 1 << 32
 }
 
 /// `Level.succ u`.

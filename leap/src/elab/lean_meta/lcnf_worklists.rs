@@ -2274,7 +2274,7 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
             BorrowKey::Jp(name, jp) => {
                 let h = lean_rt::name::mix_hash(
                     lean_rt::name::mix_hash(1, lean_rt::name::hash(name.borrow())),
-                    lean_rt::name::mix_hash(0, lean_rt::name::hash(jp.borrow())),
+                    lean_rt::name::hash(jp.borrow()),
                 );
                 (Obj::ctor(1, [name.erase(), jp.erase()], 0), h)
             }

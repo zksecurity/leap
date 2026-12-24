@@ -41,7 +41,7 @@ impl MapKey for DiscrKeyKey {
                 LiteralView::StrVal(s) => lean_rt::name::string_hash(s.val().bytes()),
                 LiteralView::ByteArrayVal(b) => lean_rt::name::string_hash(b.val().as_slice()),
             }),
-            DiscrKeyView::Fvar(k) => mix_hash(3541, mix_hash(mix_hash(0, k.field0().hash()), k.field1().to_u64_wrapping())),
+            DiscrKeyView::Fvar(k) => mix_hash(3541, mix_hash(k.field0().hash(), k.field1().to_u64_wrapping())),
             DiscrKeyView::Const(k) => mix_hash(5237, mix_hash(k.field0().hash(), k.field1().to_u64_wrapping())),
             DiscrKeyView::Proj(k) => mix_hash(k.field2().to_u64_wrapping(), mix_hash(k.field0().hash(), k.field1().to_u64_wrapping())),
         }

@@ -1272,14 +1272,20 @@ fn code_to_expr_m_native<C: Core>(
                         let body = to_expr_mk_lambda_params(rt, ps, cur_offset, level_map, k_e)?;
                         let cn = syntax::native_name_ref(&mut rt.host, a.ctor_name());
                         let st = rt.elab().m.st();
+                        let lc_case = st.names.of("lcCase");
+                        let lc_case = st.cnst(lc_case, &[]);
                         let c_expr = st.cnst(cn, &[]);
-                        alt_exprs.push(st.app(c_expr, body));
+                        let app1 = st.app(lc_case, c_expr);
+                        alt_exprs.push(st.app(app1, body));
                     }
                     LcnfAltView::Default(a) => {
                         let Some(k_e) = code_to_expr_m_native(rt, a.code(), offset, level_map)? else {
                             return Ok(None);
                         };
-                        alt_exprs.push(k_e);
+                        let st = rt.elab().m.st();
+                        let lc_default = st.names.of("lcCaseDefault");
+                        let lc_default = st.cnst(lc_default, &[]);
+                        alt_exprs.push(st.app(lc_default, k_e));
                     }
                     LcnfAltView::CtorAlt(_) => return Ok(None),
                 }
@@ -1292,7 +1298,7 @@ fn code_to_expr_m_native<C: Core>(
                 Some(&lvl) => st.bvar(offset.saturating_sub(lvl).saturating_sub(1)),
                 None => st.fvar(discr_id),
             };
-            let cases_name = st.names.of("cases");
+            let cases_name = st.names.of("lcCases");
             let head = st.cnst(cases_name, &[]);
             let head = st.app(head, discr_e);
             Ok(Some(st.apps(head, &alt_exprs)))

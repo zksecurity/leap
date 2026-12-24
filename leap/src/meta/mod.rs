@@ -4145,6 +4145,19 @@ impl Meta {
         self.undo_epoch += 1;
         self.mark_m(m);
     }
+    /// Set `m`'s `instance_typed` mark (`MetavarContext.instanceTypedMVars`).
+    pub fn set_instance_typed(&mut self, m: u32, v: bool) {
+        if self.mvars[m as usize].instance_typed == v {
+            return;
+        }
+        let old = self.mvars[m as usize].clone();
+        self.mvars[m as usize].instance_typed = v;
+        self.push_trail(Undo::Redeclare(m, Box::new(old)), true);
+        self.assign_epoch += 1;
+        self.massign_epoch[m as usize] = self.assign_epoch;
+        self.undo_epoch += 1;
+        self.mark_m(m);
+    }
     pub fn is_assignable(&self, m: u32) -> bool {
         self.mvars[m as usize].depth == self.depth
     }

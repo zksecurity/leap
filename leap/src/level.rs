@@ -1,7 +1,6 @@
 //! Interned universe levels and level lists.
 #![forbid(unsafe_code)]
 use crate::name::{MapPrefix, MapVec, Name, Names, Part};
-use rustc_hash::FxHashMap;
 use crate::shared::WriterIndex;
 use std::sync::{Arc, RwLock};
 
@@ -289,7 +288,7 @@ impl LevelStore {
         use lean_rt::name::mix_hash;
         let h = match self.get(l) {
             LNode::Zero => 2221,
-            LNode::MVar(i) => mix_hash(2237, mix_hash(0, i as u64)),
+            LNode::MVar(i) => mix_hash(2237, i as u64),
             LNode::Param(n) => mix_hash(2239, names.lean_hash(n)),
             LNode::Succ(a) => mix_hash(2243, self.lean_hash(names, a)),
             LNode::Max(a, b) => mix_hash(2251, mix_hash(self.lean_hash(names, a), self.lean_hash(names, b))),
@@ -917,20 +916,92 @@ impl LevelStore {
             LNode::Succ(_) => unreachable!(),
         }
     }
-    /// Lean's `Level.isEquiv`; any order of metavariables normalizes both sides alike.
+    /// Lean's `Level.isEquiv` (with `Level.Canonical` normalization for `imax`/`max` laws).
     pub fn is_equiv(&mut self, names: &Names, a: Level, b: Level) -> bool {
         if self.same_level(a, b) {
             return true;
         }
         let a = self.normalize(names, &|x, y| x < y, a);
         let b = self.normalize(names, &|x, y| x < y, b);
-        self.same_level(a, b)
+        if self.same_level(a, b) {
+            return true;
+        }
+        self.canonical_normalize(a) == self.canonical_normalize(b)
     }
-    /// `u ≥ v` for all parameter values (Lean's incomplete `Level.geq`).
+    /// `u ≥ v` for all parameter values (Lean's `Level.geq`, falling back to `Level.Canonical`).
     pub fn geq(&mut self, names: &Names, u: Level, v: Level) -> bool {
+        if self.same_level(u, v) {
+            return true;
+        }
         let u = self.normalize(names, &|x, y| x < y, u);
         let v = self.normalize(names, &|x, y| x < y, v);
-        self.geq_go(u, v)
+        self.geq_go(u, v) || self.canonical_normalize(v).le(&self.canonical_normalize(u))
+    }
+    fn canonical_normalize(&self, l: Level) -> CanonNormLevel {
+        let mut acc = CanonNormLevel::default();
+        self.canonical_normalize_aux(l, &[], 0, &mut acc);
+        acc.subsumption();
+        acc
+    }
+    fn canonical_normalize_aux(&self, l: Level, path: &[CanonVar], k: u64, acc: &mut CanonNormLevel) {
+        match self.get(l) {
+            LNode::Zero => acc.add_const(k, path),
+            LNode::Succ(u) => self.canonical_normalize_aux(u, path, k.saturating_add(1), acc),
+            LNode::Max(u, v) => {
+                self.canonical_normalize_aux(u, path, k, acc);
+                self.canonical_normalize_aux(v, path, k, acc);
+            }
+            LNode::IMax(u, v) => self.canonical_normalize_imax(u, v, path, k, acc),
+            LNode::Param(p) => Self::canonical_add_atom(CanonVar::Param(p), path, k, acc),
+            LNode::MVar(m) => Self::canonical_add_atom(CanonVar::MVar(m), path, k, acc),
+        }
+    }
+    fn canonical_add_atom(v: CanonVar, path: &[CanonVar], k: u64, acc: &mut CanonNormLevel) {
+        match canon_ordered_insert(v, path) {
+            Some(path2) => {
+                acc.add_const(k, path);
+                acc.add_node(v, k, path2);
+            }
+            None => {
+                if k != 0 {
+                    acc.add_var(v, k, path);
+                }
+            }
+        }
+    }
+    fn canonical_normalize_imax(&self, u: Level, v: Level, path: &[CanonVar], k: u64, acc: &mut CanonNormLevel) {
+        match self.get(v) {
+            LNode::Zero => acc.add_const(k, path),
+            LNode::Succ(v1) => {
+                self.canonical_normalize_aux(u, path, k, acc);
+                self.canonical_normalize_aux(v1, path, k.saturating_add(1), acc);
+            }
+            LNode::Max(v1, v2) => {
+                self.canonical_normalize_imax(u, v1, path, k, acc);
+                self.canonical_normalize_imax(u, v2, path, k, acc);
+            }
+            LNode::IMax(v1, v2) => {
+                self.canonical_normalize_imax(u, v2, path, k, acc);
+                self.canonical_normalize_imax(v1, v2, path, k, acc);
+            }
+            LNode::Param(p) => self.canonical_normalize_imax_atom(u, CanonVar::Param(p), path, k, acc),
+            LNode::MVar(m) => self.canonical_normalize_imax_atom(u, CanonVar::MVar(m), path, k, acc),
+        }
+    }
+    fn canonical_normalize_imax_atom(&self, u: Level, v: CanonVar, path: &[CanonVar], k: u64, acc: &mut CanonNormLevel) {
+        match canon_ordered_insert(v, path) {
+            Some(path2) => {
+                acc.add_const(k, path);
+                acc.add_node(v, k, path2.clone());
+                self.canonical_normalize_aux(u, &path2, k, acc);
+            }
+            None => {
+                if k != 0 {
+                    acc.add_var(v, k, path);
+                }
+                self.canonical_normalize_aux(u, path, k, acc);
+            }
+        }
     }
     fn geq_go(&self, u: Level, v: Level) -> bool {
         if self.same_level(u, v) {
@@ -1114,4 +1185,201 @@ mod publication_tests {
         assert_eq!(name_cmp_root(&names, a_b, a_b_val), Ordering::Less);
         assert_eq!(name_cmp_root(&names, a_b_val, a_b_val), Ordering::Equal);
     }
+
+    #[test]
+    fn canonical_level_equiv_and_geq_match_lean_4_38() {
+        let mut names = crate::name::Names::new();
+        let mut lv = LevelStore::new();
+        let u = lv.param(names.of("u"));
+        let v = lv.param(names.of("v"));
+        let w = lv.param(names.of("w"));
+        let imax_vw = lv.imax(v, w);
+        let lhs1 = lv.imax(u, imax_vw);
+        let max_uv = lv.max(u, v);
+        let rhs1 = lv.imax(max_uv, w);
+        assert!(lv.is_equiv(&names, lhs1, rhs1));
+        let imax_uv = lv.imax(u, v);
+        let lhs2 = lv.max(u, imax_uv);
+        assert!(lv.is_equiv(&names, lhs2, max_uv));
+        let lhs3 = lv.imax(u, max_uv);
+        assert!(lv.is_equiv(&names, lhs3, max_uv));
+        let lhs4 = lv.imax(max_uv, v);
+        assert!(lv.is_equiv(&names, lhs4, imax_uv));
+        let two = lv.of_nat(2);
+        let imax_2v = lv.imax(two, v);
+        let max_2v = lv.max(two, v);
+        assert!(lv.geq(&names, max_2v, imax_2v));
+        assert!(!lv.geq(&names, imax_2v, max_2v));
+    }
+}
+
+/// Lean 4.38's `Lean.Level.Canonical` form (Yoan Géran, "A Canonical Form for Universe Levels in
+/// Impredicative Type Theory") for complete `is_equiv` and `geq`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum CanonVar {
+    Param(Name),
+    MVar(u32),
+}
+
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+struct CanonNode {
+    const_: u64,
+    var: Vec<(CanonVar, u64)>,
+}
+
+impl CanonNode {
+    fn is_empty(&self) -> bool {
+        self.const_ == 0 && self.var.is_empty()
+    }
+
+    fn add_var(&mut self, v: CanonVar, k: u64) {
+        match self.var.binary_search_by_key(&v, |&(x, _)| x) {
+            Ok(i) => self.var[i].1 = self.var[i].1.max(k),
+            Err(i) => self.var.insert(i, (v, k)),
+        }
+    }
+
+    fn subsume_by(&self, same: bool, other: &CanonNode) -> CanonNode {
+        let keep_const = self.const_ == 0
+            || (same || self.const_ > other.const_)
+                && (other.var.is_empty()
+                    || self.const_ > other.var.iter().map(|&(_, o)| o).max().unwrap_or(0).saturating_add(1));
+        let const_ = if keep_const { self.const_ } else { 0 };
+        let var = if same || other.var.is_empty() {
+            self.var.clone()
+        } else {
+            canon_subsume_vars(&self.var, &other.var)
+        };
+        CanonNode { const_, var }
+    }
+
+    fn subsume(&self, p1: &[CanonVar], p2: &[CanonVar], n2: &CanonNode) -> CanonNode {
+        if canon_subset(p2, p1) {
+            self.subsume_by(p1.len() == p2.len(), n2)
+        } else {
+            self.clone()
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+struct CanonNormLevel {
+    map: std::collections::BTreeMap<Vec<CanonVar>, CanonNode>,
+}
+
+impl CanonNormLevel {
+    fn add_var(&mut self, v: CanonVar, k: u64, path: &[CanonVar]) {
+        if let Some(n) = self.map.get_mut(path) {
+            n.add_var(v, k);
+        }
+    }
+
+    fn add_node(&mut self, v: CanonVar, k: u64, path: Vec<CanonVar>) {
+        self.map.entry(path).or_default().add_var(v, k);
+    }
+
+    fn add_const(&mut self, k: u64, path: &[CanonVar]) {
+        if k == 0 || (k == 1 && !path.is_empty()) {
+            return;
+        }
+        if let Some(n) = self.map.get_mut(path) {
+            n.const_ = n.const_.max(k);
+        } else {
+            self.map.insert(path.to_vec(), CanonNode { const_: k, var: Vec::new() });
+        }
+    }
+
+    fn minimize(&self, p1: &[CanonVar], mut n1: CanonNode) -> CanonNode {
+        for (p2, n2) in &self.map {
+            n1 = n1.subsume(p1, p2, n2);
+        }
+        n1
+    }
+
+    fn subsumption(&mut self) {
+        let entries: Vec<(Vec<CanonVar>, CanonNode)> = self.map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (p1, n1) in entries {
+            let n = self.minimize(&p1, n1);
+            if n.is_empty() {
+                self.map.remove(&p1);
+            } else {
+                self.map.insert(p1, n);
+            }
+        }
+    }
+
+    fn le(&self, other: &CanonNormLevel) -> bool {
+        for (p1, n1) in &self.map {
+            let mut n = n1.clone();
+            for (p2, n2) in &other.map {
+                if canon_subset(p2, p1) {
+                    n = n.subsume_by(false, n2);
+                    if n.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if !n.is_empty() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn canon_subset(xs: &[CanonVar], ys: &[CanonVar]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    while i < xs.len() {
+        if j >= ys.len() {
+            return false;
+        }
+        match xs[i].cmp(&ys[j]) {
+            std::cmp::Ordering::Less => return false,
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    true
+}
+
+fn canon_ordered_insert(a: CanonVar, xs: &[CanonVar]) -> Option<Vec<CanonVar>> {
+    match xs.binary_search(&a) {
+        Ok(_) => None,
+        Err(i) => {
+            let mut out = Vec::with_capacity(xs.len() + 1);
+            out.extend_from_slice(&xs[..i]);
+            out.push(a);
+            out.extend_from_slice(&xs[i..]);
+            Some(out)
+        }
+    }
+}
+
+fn canon_subsume_vars(xs: &[(CanonVar, u64)], ys: &[(CanonVar, u64)]) -> Vec<(CanonVar, u64)> {
+    let mut out = Vec::with_capacity(xs.len());
+    let (mut i, mut j) = (0, 0);
+    while i < xs.len() {
+        if j >= ys.len() {
+            out.extend_from_slice(&xs[i..]);
+            break;
+        }
+        match xs[i].0.cmp(&ys[j].0) {
+            std::cmp::Ordering::Less => {
+                out.push(xs[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                if xs[i].1 > ys[j].1 {
+                    out.push(xs[i]);
+                }
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    out
 }

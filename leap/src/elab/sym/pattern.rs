@@ -683,7 +683,7 @@ impl<C: Core> Elab<C> {
                 if u.t_pending.contains(&i) {
                     let ty = self.u_instantiate(s, u, u.p.var_types[i], &args)?;
                     let vt = self.sym_infer(s, val)?;
-                    if !self.m.with_transparency(T::Reducible, |m| m.is_def_eq(ty, vt))? {
+                    if !self.m.with_transparency(T::Implicit, |m| m.is_def_eq(ty, vt))? {
                         return Ok(None);
                     }
                 }
@@ -853,7 +853,7 @@ impl<C: Core> Elab<C> {
         if d.mvars_to_check_type.contains(&m) {
             let mt = self.m.mdecl(m).ty;
             let vt = self.sym_infer(s, v)?;
-            if !self.m.with_transparency(T::Reducible, |me| me.is_def_eq(mt, vt))? {
+            if !self.m.with_transparency(T::Implicit, |me| me.is_def_eq(mt, vt))? {
                 return Ok(LB::False);
             }
         }

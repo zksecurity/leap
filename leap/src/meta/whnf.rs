@@ -1745,6 +1745,37 @@ impl Meta {
                 self.lctx = saved;
                 Ok(r?.map(|r| (r, false)))
             }
+            E::Pi(..) => {
+                let saved = self.lctx;
+                let mut xs = Vec::new();
+                let mut cur = e;
+                let mut ok = true;
+                while let E::Pi(n, bi, d, body) = self.st.get(cur) {
+                    let d = self.st.instantiate_rev(d, &xs);
+                    match self.smart_unfolding_reduce(d)? {
+                        Some(d) => {
+                            self.lean_fresh += 1;
+                            xs.push(self.push_local(n, d, None, bi, false));
+                            cur = body;
+                        }
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                let r = if ok {
+                    let body = self.st.instantiate_rev(cur, &xs);
+                    match self.smart_unfolding_reduce(body) {
+                        Ok(Some(b)) => self.mk_forall(&xs, b).map(Some),
+                        r => r,
+                    }
+                } else {
+                    Ok(None)
+                };
+                self.lctx = saved;
+                Ok(r?.map(|r| (r, false)))
+            }
             E::App(..) => {
                 // Do not visit the discarded argument: a marked `match` there may be stuck.
                 if let Some(selected) = self.reduce_smart_unfolding_cond(e)? {

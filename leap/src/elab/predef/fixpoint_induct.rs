@@ -86,9 +86,7 @@ impl<C: Core> Elab<C> {
         self.realize_const(name, theorem, |me| {
             let suffix = if mutual { "mutual_fixpoint_induct" } else { "fixpoint_induct" };
             let induct = me.m.st().names.str(name, suffix);
-            if me.m.find(induct).is_none() {
-                me.derive_fixpoint_induction(name, mutual, false)?;
-            }
+            me.derive_fixpoint_induction(name, mutual, false)?;
             let prefix = "Cannot derive partial correctness theorem (please report this issue)";
             me.prepend_error(prefix.into(), |me| {
                 let ctx = me.m.lctx();

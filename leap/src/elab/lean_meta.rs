@@ -11001,6 +11001,8 @@ impl<C: Core> Elab<C> {
                 "Lean.Parser.Term.leading_parser" => Some("Lean.Elab.Term.elabLeadingParserMacro"),
                 "Lean.Parser.Term.trailing_parser" => Some("Lean.Elab.Term.elabTrailingParserMacro"),
                 "Lean.Parser.Term.contractEPosts" => Some("Lean.Elab.Tactic.Do.elabContractEPosts"),
+                "Lean.Parser.Term.rawTerm" => Some("_private.Lean.Elab.RawTerm.0.Lean.Elab.RawTerm.elabRawTerm"),
+                "Lean.Parser.Term.showRawTerm" => Some("_private.Lean.Elab.RawTerm.0.Lean.Elab.RawTerm.elabShowRawTerm"),
                 "Lean.Html.Syntax.html%" => Some("Lean.Elab.Html._aux_Lean_Data_Html_Elab___elabRules_Lean_Html_Syntax_html%_1"),
                 _ => None,
             };
