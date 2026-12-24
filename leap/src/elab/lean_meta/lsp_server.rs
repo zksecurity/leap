@@ -264,11 +264,11 @@ fn imports_end<C: Core>(rt: &mut Rt<H<C>>) -> usize {
 }
 
 fn is_prop_expr(st: &crate::env::Store, e: crate::expr::Expr) -> bool {
-    matches!(st.expr(e), crate::expr::E::Sort(l) if st.levels.is_zero(l))
+    matches!(st.get(e), crate::expr::E::Sort(l) if st.lv.is_zero(l))
 }
 
 fn unwrap_mdata(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr::Expr {
-    while let crate::expr::E::MData(_, inner) = st.expr(e) {
+    while let crate::expr::E::MData(_, inner) = st.get(e) {
         e = inner;
     }
     e
@@ -277,7 +277,7 @@ fn unwrap_mdata(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr
 fn head_of_app(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr::Expr {
     loop {
         e = unwrap_mdata(st, e);
-        match st.expr(e) {
+        match st.get(e) {
             crate::expr::E::App(f, _) => e = f,
             _ => return e,
         }
@@ -285,11 +285,11 @@ fn head_of_app(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr:
 }
 
 /// Whether `e` cannot reduce to a `Pi` or unfold to another type under `whnf` / `unfoldDefinition?`.
-fn is_non_reducible_head(m: &crate::meta::Meta, e: crate::expr::Expr) -> bool {
+fn is_non_reducible_head<C: Core>(m: &C, e: crate::expr::Expr) -> bool {
     use crate::env::Kind;
     use crate::expr::E;
     let st = m.st_ref();
-    match st.expr(head_of_app(st, e)) {
+    match st.get(head_of_app(st, e)) {
         E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) | E::FVar(_) => true,
         E::Const(head, _) => matches!(
             m.env().get(st, head).map(|c| &c.kind),
@@ -300,7 +300,7 @@ fn is_non_reducible_head(m: &crate::meta::Meta, e: crate::expr::Expr) -> bool {
 }
 
 /// Exact port of `Lean.isEnumType` (`MonadEnv.lean:210`).
-fn is_enum_type(m: &crate::meta::Meta, c: &crate::env::Const) -> bool {
+fn is_enum_type<C: Core>(m: &C, c: &crate::env::Const) -> bool {
     use crate::env::Kind;
     let st = m.st_ref();
     let Kind::Induct { nparams, nindices, all, ctors, is_rec, .. } = &c.kind else {
@@ -323,11 +323,11 @@ fn is_enum_type(m: &crate::meta::Meta, c: &crate::env::Const) -> bool {
 
 /// Classify `CompletionItemKind` (1-based) from native `Const` when `whnf` / `wasOriginallyTheorem` is
 /// unnecessary; returns `KIND_SKIP` for recursors and `KIND_UNKNOWN` (`0`) when Lean MetaM resolution is needed.
-fn classify_decl_kind(m: &crate::meta::Meta, n: Name, c: &crate::env::Const) -> u8 {
+fn classify_decl_kind<C: Core>(m: &C, n: Name, c: &crate::env::Const) -> u8 {
     use crate::env::Kind;
     use crate::expr::E;
     match &c.kind {
-        Kind::Recursor { .. } => KIND_SKIP,
+        Kind::Rec { .. } => KIND_SKIP,
         Kind::Ctor { .. } => KIND_CONSTRUCTOR,
         Kind::Induct { .. } => {
             if m.info().classes.contains_key(&n) {
@@ -347,7 +347,7 @@ fn classify_decl_kind(m: &crate::meta::Meta, n: Name, c: &crate::env::Const) -> 
                 return KIND_FIELD;
             }
             let ty = unwrap_mdata(m.st_ref(), c.ty);
-            if matches!(m.st_ref().expr(ty), E::Pi(..)) {
+            if matches!(m.st_ref().get(ty), E::Pi(..)) {
                 KIND_FUNCTION
             } else if is_non_reducible_head(m, ty) {
                 KIND_CONSTANT
@@ -368,14 +368,14 @@ enum DotCheck {
 /// Sound syntactic pre-filter for `isDotCompletionMethod`: returns `Yes` if a leading `Pi` domain
 /// syntactically has head `type_name`, `No` if neither any domain nor the return type can unfold,
 /// and `Maybe` when `MetaM` unfolding is needed.
-fn classify_dot_method(m: &crate::meta::Meta, c: &crate::env::Const, type_name: Name) -> DotCheck {
+fn classify_dot_method<C: Core>(m: &C, c: &crate::env::Const, type_name: Name) -> DotCheck {
     use crate::expr::E;
     let st = m.st_ref();
     let mut ty = unwrap_mdata(st, c.ty);
     let mut any_dom_reducible = false;
-    while let E::Pi(_, _, dom, body) = st.expr(ty) {
+    while let E::Pi(_, _, dom, body) = st.get(ty) {
         let h = head_of_app(st, dom);
-        if let E::Const(head, _) = st.expr(h)
+        if let E::Const(head, _) = st.get(h)
             && head == type_name
         {
             return DotCheck::Yes;
@@ -393,15 +393,15 @@ fn classify_dot_method(m: &crate::meta::Meta, c: &crate::env::Const, type_name: 
 }
 
 /// Sound syntactic pre-filter for `isDotIdCompletionMethod`.
-fn classify_dot_id_method(m: &crate::meta::Meta, c: &crate::env::Const, type_names: &[Name]) -> DotCheck {
+fn classify_dot_id_method<C: Core>(m: &C, c: &crate::env::Const, type_names: &[Name]) -> DotCheck {
     use crate::expr::E;
     let st = m.st_ref();
     let mut ty = unwrap_mdata(st, c.ty);
-    while let E::Pi(_, _, _, body) = st.expr(ty) {
+    while let E::Pi(_, _, _, body) = st.get(ty) {
         ty = unwrap_mdata(st, body);
     }
     let h = head_of_app(st, ty);
-    if let E::Const(head, _) = st.expr(h)
+    if let E::Const(head, _) = st.get(h)
         && type_names.contains(&head)
     {
         return DotCheck::Yes;
@@ -523,7 +523,7 @@ impl CompletionIndex {
         })
     }
 
-    fn classify_lazy(&mut self, m: &crate::meta::Meta, name: Name) -> u8 {
+    fn classify_lazy<C: Core>(&mut self, m: &C, name: Name) -> u8 {
         if let Some(&k) = self.kind_overrides.get(&name) {
             return k;
         }
@@ -922,7 +922,7 @@ lean_rt::prim! {
                             continue;
                         }
                         let Some(c) = env.get(st, entry.name) else { continue };
-                        if matches!(c.kind, crate::env::Kind::Recursor { .. }) {
+                        if matches!(c.kind, crate::env::Kind::Rec { .. }) {
                             continue;
                         }
                         match classify_dot_method(m, c, p) {
@@ -1027,7 +1027,7 @@ lean_rt::prim! {
                             }
                         }
                         let Some(c) = env.get(st, entry.name) else { continue };
-                        if matches!(c.kind, crate::env::Kind::Recursor { .. }) {
+                        if matches!(c.kind, crate::env::Kind::Rec { .. }) {
                             continue;
                         }
                         match classify_dot_id_method(m, c, &prefix_list) {
