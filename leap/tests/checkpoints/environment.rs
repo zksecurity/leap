@@ -3241,8 +3241,8 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
     }
 }
 
-/// Linter `Try this:` / hint code actions (e.g. unused variable rename) and `UnknownIdentifier`
-/// quick-fixes match stock Lean 4.37.
+/// Linter `Try this:` / hint code actions (unused variable rename), tactic `Try this:` (`simp?`),
+/// `#guard_msgs` update actions, and `snap.msgLog` code-action providers match stock Lean 4.37.
 #[test]
 fn lsp_code_actions_match_stock() {
     use std::fs;

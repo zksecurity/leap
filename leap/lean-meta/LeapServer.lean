@@ -93,16 +93,16 @@ private def combineInfoTrees (fileMap : FileMap) (env : Environment) (stx : Synt
       (trees.foldl (init := .empty) (·.push ·))
     Elab.InfoTree.context (.commandCtx cc) inner
 
-private def mkCmdState (env : Environment) (tree : Elab.InfoTree) : Elab.Command.State :=
-  { Elab.Command.mkState env with
+private def mkCmdState (env : Environment) (tree : Elab.InfoTree) (messages : MessageLog := {}) : Elab.Command.State :=
+  { Elab.Command.mkState env messages with
     infoState := { enabled := true, trees := PersistentArray.empty.push tree } }
 
 private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     (next? : Option (Language.SnapshotTask Language.Lean.CommandParsedSnapshot)) :
     IO Language.Lean.CommandParsedSnapshot := do
   let tree := combineInfoTrees fileMap s.env s.stx s.infoTrees
-  let cmdState := mkCmdState s.env tree
   let msgLog := s.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let cmdState := mkCmdState s.env tree msgLog
   let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog msgLog
   let leaf : Language.SnapshotLeaf := {
     desc := "command infoTree"
@@ -148,7 +148,9 @@ def buildDocument
     dependencyBuildMode := .never
   }
   let headerTree := combineInfoTrees text header.env header.stx header.infoTrees
-  let headerCmdState := mkCmdState header.env headerTree
+  let headerMsgLog := header.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let headerCmdState := mkCmdState header.env headerTree headerMsgLog
+  let headerDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog headerMsgLog
   let terminalSnap ← mkCmdParsedSnap text {
     stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
     endPos := text.source.rawEndPos.byteIdx
@@ -165,7 +167,7 @@ def buildDocument
   }
   let headerProcessed : Language.Lean.HeaderProcessedSnapshot := {
     desc := "header processed"
-    diagnostics := .empty
+    diagnostics := headerDiagnostics
     metaSnap := .finished (some header.stx) headerMetaLeaf
     result? := some {
       cmdState := headerCmdState
