@@ -340,12 +340,6 @@ pub struct MetaHost<C: Core> {
     tasks: Vec<Option<TaskMark>>,
     /// The environments of the `evalConst`s running, innermost last: where the IR of a function the runtime lacks
     /// is found (`Host::resolve`).
-    /// Changed Lean `EnvExtension` states (for extensions with `replay?`) captured during a realization, replayed
-    /// onto requesting branches when a memoized realization is reused.
-    realization_ext_replays: FxHashMap<crate::name::Name, Vec<env::RealizationExtReplay>>,
-    /// Post-realization extension state snapshots keyed by each realized constant name, served for
-    /// `EnvExtension.getState (asyncMode := .async _) (asyncDecl := d)` across branches (like `matchEqnsExt`).
-    realization_exts: FxHashMap<crate::name::Name, Obj>,
     eval_envs: Vec<env::State>,
     /// The environments of `eval_envs` the running task began with, held for it.
     eval_envs_held: Vec<Obj>,
@@ -2938,8 +2932,6 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         record_exts: None,
         adds_native: None,
         tasks: Vec::new(),
-        realization_ext_replays: FxHashMap::default(),
-        realization_exts: FxHashMap::default(),
         eval_envs: Vec::new(),
         eval_envs_held: Vec::new(),
         term_states: Default::default(),
@@ -5227,8 +5219,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
-    rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_state();
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -5303,8 +5294,7 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
-    rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_state();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
@@ -5374,8 +5364,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
-    rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_state();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
@@ -9784,7 +9773,7 @@ impl<C: Core> Elab<C> {
                 let n = syntax::native_name_ref(&mut rt.host, p.fst());
                 let phase = p.snd().fst().to_machine::<usize>().and_then(|i| d.trees.get_mut(i))
                     .ok_or_else(|| Trap("invalid cbv simproc phase".into()))?;
-                let keys = p.snd().snd().iter().map(|k| simp::cbv_key(rt, k)).collect::<Result<Vec<_>, _>>().map_err(Trap)?;
+                let keys = p.snd().snd().iter().map(|k| simp::local_key(rt, k)).collect::<Result<Vec<_>, _>>().map_err(Trap)?;
                 phase.insert(&keys, d.procs.len() as u32);
                 d.procs.push(n);
             }
