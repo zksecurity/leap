@@ -14888,9 +14888,8 @@ lean_rt::prim! {
     }
 }
 
-fn find_native_sparse_cases_on<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_>, ind: Ref<'_>, ctors: Ref<'_>) -> R<Option<Obj>> {
-    let env_obj = csref.downcast::<lean_rt::view::StRef<lean_rt::views::CoreState>>()
-        .map_err(Trap)?.get_owned().borrow().env().to_owned();
+fn find_native_sparse_cases_on<C: Core>(rt: &mut Rt<H<C>>, csref: CoreRef<'_>, ind: Ref<'_>, ctors: Ref<'_>) -> R<Option<Obj>> {
+    let env_obj = csref.with_value(rt, |st| st.env().to_owned());
     let checked = Env::of(env_obj.borrow())?;
     if !checked.engine() {
         return Ok(None);
@@ -14913,7 +14912,7 @@ fn find_native_sparse_cases_on<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_>, ind: 
 lean_rt::prim! {
     /// `Lean.Meta.findSparseCasesOn?._redArg (indName) (ctors) (csref : @&) (w)`:
     /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
-    fn find_sparse_cases_on_red_arg[C: Core](rt: H<C>, ind: Obj, ctors: Obj, csref: Ref, _w: Erased) -> Obj {
+    fn find_sparse_cases_on_red_arg[C: Core](rt: H<C>, ind: Obj, ctors: Obj, csref: CoreRef, _w: Erased) -> Obj {
         let out: Obj = rt.fallback_fn((ind.clone(), ctors.clone(), csref, Erased))?;
         if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
@@ -14927,7 +14926,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Lean.Meta.findSparseCasesOn? (indName) (ctors) (cctx : @&) (csref : @&) (w)`:
     /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
-    fn find_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, cctx: Ref, csref: Ref, _w: Erased) -> Obj {
+    fn find_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, cctx: Ref, csref: CoreRef, _w: Erased) -> Obj {
         let out: Obj = rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref, Erased))?;
         if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
@@ -14941,7 +14940,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Lean.Meta.mkSparseCasesOn (indName) (ctors) (mctx : @&) (mstate : @&) (cctx : @&) (csref : @&) (w)`:
     /// reuses a sparse `casesOn` already built natively in this module before creating a new one.
-    fn mk_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, mctx: Ref, mstate: Ref, cctx: Ref, csref: Ref, _w: Erased) -> Obj {
+    fn mk_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, mctx: Ref, mstate: Ref, cctx: Ref, csref: CoreRef, _w: Erased) -> Obj {
         if let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())? {
             return Ok(Obj::ctor(0, [name], 0));
         }
