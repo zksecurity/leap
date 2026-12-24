@@ -1638,6 +1638,25 @@ private theorem reserved_name_map_keeps {inp out : parse.Input} {names : Slice U
     (h : inductive.reserved_recursor_names inp names = Result.ok (recnames, out)) :
     NameMapKeeps inp.env out.env := ⟨reserved_recursor_names_total h⟩
 
+private theorem checked_recursor_name_map_keeps {inp out : parse.Input} {recnames names : Slice U32}
+    {ctors : Slice inductive.Ctor} {r}
+    (h : inductive.check_recursor_names inp recnames names ctors = .ok (r, out)) :
+    NameMapKeeps inp.env out.env := by
+  have work : ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32))
+      (s : parse.Input) result,
+      inductive.check_recursor_names_loop names ctors it s = .ok result →
+      NameMapTotal s.env → NameMapTotal result.2.env := by
+    partial_induct inductive.check_recursor_names_loop
+    intro loop ih it s result run prior
+    unwind run
+    all_goals first
+      | (cases Result.ok_injective run; exact prior)
+      | (cases Result.ok_injective run; exact recursor_display_total (by assumption) prior)
+      | exact ih _ _ _ run (recursor_display_total (by assumption) prior)
+  unfold inductive.check_recursor_names at h
+  iterate 2 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  exact ⟨work _ _ _ h⟩
+
 private theorem metadata_name_map_keeps {inp out : parse.Input} {inds : Slice inductive.Ind}
     {rec refl : Bool} {nested : Usize} {res : U32} {ils : Slice U32}
     (h : inductive.install_inductive_metadata inp inds rec refl nested res ils = Result.ok out) :
@@ -1654,7 +1673,8 @@ theorem check_block_store_generated_total {cfg : limits.Config} {inp out : parse
       Result.ok (.Ok (), out, checksOut))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
   unfold inductive.check_block_with_store at h
-  unwind h using [check_literals_name_map_keeps, reserved_name_map_keeps, metadata_name_map_keeps, validate_name_map_keeps]
+  unwind h using [check_literals_name_map_keeps, reserved_name_map_keeps, checked_recursor_name_map_keeps,
+    metadata_name_map_keeps, validate_name_map_keeps]
   all_goals
     first
     | (have neq := (Prod.mk.inj (Result.ok_injective h)).1; contradiction)

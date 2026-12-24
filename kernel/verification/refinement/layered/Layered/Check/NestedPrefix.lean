@@ -735,6 +735,13 @@ theorem primaryRecursorFrame {inp reserved out : parse.Input} {names : Slice U32
   obtain ⟨last, after⟩ := checkRecursorNamesFrame prior.tables prior.compact check
   exact ⟨by rw [last, first], prior.trans after, after⟩
 
+private theorem recursorBranch {α : Type} {b : Bool} {collision clear : Result α} {out : α}
+    (h : (if b = true then collision else clear) = .ok out) :
+    collision = .ok out ∨ (b ≠ true ∧ clear = .ok out) := by
+  split at h
+  · exact .inl h
+  · exact .inr ⟨by assumption, h⟩
+
 private theorem nestedRecNamesLoop (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor) (nst : inductive.Nested) :
     ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind))
       (inp : parse.Input) (names : alloc.vec.Vec U32) (map : alloc.vec.Vec (U32 × U32)) out,
@@ -772,13 +779,13 @@ private theorem nestedRecNamesLoop (inds : Slice inductive.Ind) (ctors : Slice i
     have both := first.trans (second.trans third)
     simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨taken, hTaken, h⟩ := bind_eq_ok h
-    split at h
+    rcases recursorBranch h with h | ⟨_, h⟩
     · obtain ⟨_, _, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
       cases success
     iterate 2
       obtain ⟨_, _, h⟩ := bind_eq_ok h
-      split at h
+      rcases recursorBranch h with h | ⟨_, h⟩
       · obtain ⟨_, _, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         cases success
@@ -786,7 +793,7 @@ private theorem nestedRecNamesLoop (inds : Slice inductive.Ind) (ctors : Slice i
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
       simp only [Aeneas.Std.uncurry_apply_pair] at h
-      split at h
+      rcases recursorBranch h with h | ⟨_, h⟩
       · obtain ⟨_, _, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         cases success
@@ -1468,16 +1475,15 @@ theorem nestedRecursorNameFrame {inp out : parse.Input} {nst : inductive.Nested}
       have both := first.trans (second.trans third)
       simp only [Aeneas.Std.uncurry_apply_pair] at run
       obtain ⟨taken, hTaken, run⟩ := bind_eq_ok run
-      split at run
+      rcases recursorBranch run with run | ⟨notTaken, run⟩
       · obtain ⟨_, _, run⟩ := bind_eq_ok run
         cases Result.ok_injective run
         exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
-      rename_i notTaken
       have free : rows new = none := taken_false_rows (er.kept both.declarations)
         (by have eq : taken = false := Bool.eq_false_of_not_eq_true notTaken; simpa only [eq] using hTaken)
       iterate 2
         obtain ⟨_, _, run⟩ := bind_eq_ok run
-        split at run
+        rcases recursorBranch run with run | ⟨_, run⟩
         · obtain ⟨_, _, run⟩ := bind_eq_ok run
           cases Result.ok_injective run
           exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
@@ -1485,7 +1491,7 @@ theorem nestedRecursorNameFrame {inp out : parse.Input} {nst : inductive.Nested}
         obtain ⟨_, _, run⟩ := bind_eq_ok run
         obtain ⟨⟨_, _⟩, _, run⟩ := bind_eq_ok run
         simp only [Aeneas.Std.uncurry_apply_pair] at run
-        split at run
+        rcases recursorBranch run with run | ⟨_, run⟩
         · obtain ⟨_, _, run⟩ := bind_eq_ok run
           cases Result.ok_injective run
           exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
