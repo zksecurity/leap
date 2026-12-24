@@ -2043,8 +2043,8 @@ pub struct Meta {
     pub(crate) kernel_replayed: Vec<(u32, crate::kernel::worker::SectionAt, bool)>,
     /// Delta kernel sections after the session's frozen snapshot that a forked lane replays on connect.
     pub(crate) kernel_lane_extra: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
-    /// Whether the forked lane builds its module on an isolated kernel instead of connecting to a zygote fork.
-    pub(crate) kernel_lane_isolated: bool,
+    /// The module for which the forked lane opens its own kernel, if any.
+    pub(crate) kernel_lane_isolated: Option<usize>,
     /// Whether `self.kernel` is currently a per-module isolated kernel rather than the build's shared kernel.
     pub(crate) kernel_in_isolated: bool,
     /// Workspace kernel sections (`>= dep_end`) deferred from the zygote's kernel worker until `0..dep_end` is captured.
@@ -2353,7 +2353,7 @@ impl Meta {
             kernel_pending: Default::default(),
             kernel_replayed: Vec::new(),
             kernel_lane_extra: Vec::new(),
-            kernel_lane_isolated: false,
+            kernel_lane_isolated: None,
             kernel_in_isolated: false,
             kernel_deferred: std::collections::VecDeque::new(),
             kernel_preinstalled: Default::default(),

@@ -73,6 +73,19 @@ pub(super) struct Failure {
     pub olean: Option<Cause>,
 }
 
+impl Failure {
+    pub(super) fn needs_dedicated_kernel(&self) -> bool {
+        self.kernel_lost && self.build.is_none() && self.stand_in.is_none()
+    }
+}
+
+/// A retry after losing a request and a module importing an excluded section both need
+/// a fresh process with exactly the target's imports. Neither can be batched.
+pub(super) fn isolated_lane_module(modules: &[usize], failure: Option<&Failure>, excluded: impl FnOnce(usize) -> bool) -> Option<usize> {
+    let &[k] = modules else { return None };
+    (failure.is_some_and(Failure::needs_dedicated_kernel) || excluded(k)).then_some(k)
+}
+
 pub(super) fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1166,7 +1179,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 held_back = false;
                 oom_tracker.sync_idle();
                 let threads = kernel_threads_for_lane(cores, 0, 0, true);
-                let kernel = match zygote.fork_kernel(i, threads) {
+                let kernel = match zygote.fork_kernel(i, threads, failures.get(&lanes.names[k])) {
                     Ok(kernel) => kernel,
                     Err(why) => {
                         let code = end_without_kernel(&why, oom_tracker.kills_since_start(), lanes, out, &works, &mut running, &mut leaving, &mut watch);
@@ -1313,7 +1326,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 } else {
                     1
                 };
-                        let kernel = match zygote.fork_kernel(i, threads) {
+                let kernel = match zygote.fork_kernel(i, threads, failures.get(&lanes.names[mod_k])) {
                     Ok(kernel) => kernel,
                     Err(why) => {
                         let code = end_without_kernel(&why, oom_tracker.kills_since_start(), lanes, out, &works, &mut running, &mut leaving, &mut watch);
@@ -1539,7 +1552,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     let is_olean = zygote.has_olean(k);
                     let ready_after = zygote.ready_count(|m| solo_retry_set.contains(&m));
                     let threads = kernel_threads_for_lane(cores, running.len(), ready_after, process.solo);
-                    let kernel = match zygote.fork_kernel(i, threads) {
+                    let kernel = match zygote.fork_kernel(i, threads, failures.get(&lanes.names[k])) {
                         Ok(kernel) => kernel,
                         Err(why) => {
                             let code = end_without_kernel(&why, oom_tracker.kills_since_start(), lanes, out, &works, &mut running, &mut leaving, &mut watch);
@@ -2259,9 +2272,16 @@ mod tests {
         let abort_status = leap_sys::process::wait_status(libc::SIGABRT);
         assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
         assert!(kfail["M"].kernel_lost && kfail["M"].build.is_none());
+        // A lane already isolated for an excluded import stays isolated on replay. An
+        // ordinary lane also opens just the target's closure, without deferred siblings.
+        for excluded in [false, true] {
+            assert_eq!(super::isolated_lane_module(&[7], None, |_| excluded), excluded.then_some(7));
+            assert_eq!(super::isolated_lane_module(&[7], kfail.get("M"), |_| excluded), Some(7));
+        }
         // Second LOST_IN_REQUEST with own kernel becomes permanent build failure (not infinite retry).
         assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
         assert!(kfail["M"].build.is_some());
+        assert_eq!(super::isolated_lane_module(&[7], kfail.get("M"), |_| false), None);
 
         let _ = fs::remove_dir_all(&dir);
     }

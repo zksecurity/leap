@@ -1002,6 +1002,11 @@ impl LspSession {
         if of != base_of || base_deps.key() != base_key {
             return Err((0, format!("{}: the dependency set changed while the file opened", config.set_dir.display())));
         }
+        // The template knows only its base. The file's worker restores these imports
+        // itself, so importModules must find them among build modules, outside the base IR.
+        for m in &extra {
+            lean_meta::add_build_module(&m.header.module);
+        }
         lean_meta::add_build_module(&config.module_name);
         lsp_phase("open: dependency set partition");
         // Read only `is_module` in parallel, dropping each `Artifact` immediately so we never hold

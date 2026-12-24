@@ -341,7 +341,7 @@ impl KernelSources {
                 order.push(i);
             } else if loaded.insert(i) {
                 stack.push((i, true));
-                stack.extend(modules.import_indices(i).rev().map(|j| (j, false)));
+                stack.extend(modules.kernel_imports(i).rev().map(|j| (j, false)));
             }
         }
         let image: FxHashMap<_, _> = self.image.iter().flat_map(|(_, sections)| sections.iter().copied()).collect();
@@ -371,7 +371,7 @@ impl KernelSources {
                 return Err((i, format!("missing kernel section for {}", name(i))));
             };
             let mut direct = Vec::new();
-            for j in modules.import_indices(i) {
+            for j in modules.kernel_imports(i) {
                 let Some(&hash) = hashes.get(&j) else {
                     return Err((j, format!("missing import of {}", name(i))));
                 };
@@ -11176,7 +11176,8 @@ mod tests {
                         }
                     }
                     match state[i] {
-                        1 | 4 => sources.imported.push((native(k), at, true)),
+                        1 => sources.imported.push((native(k), at, true)),
+                        4 => sources.imported.push((native(k), SectionAt { path: "shadow".into(), hash: [99; 32], ..at }, false)),
                         2 => sources.record_excluded(native(k), at, false, &["False".into()]),
                         _ => {}
                     }
@@ -11201,7 +11202,9 @@ mod tests {
                         assert!(!installed[i], "{state:?}: duplicate {i}");
                         assert_eq!(at.hash, [i as u8; 32]);
                         assert_eq!(cached, state[i] != 2);
-                        let expected: Vec<_> = modules.import_indices(module.index).map(|j| (j, [j as u8; 32])).collect();
+                        assert_eq!(at.path, std::path::PathBuf::from(format!("M{i}")));
+                        let edges: [&[u32]; 4] = [&[], &[0], &[0], &[1, 2]];
+                        let expected: Vec<_> = edges[i].iter().map(|&j| (j, [j as u8; 32])).collect();
                         assert_eq!(module.imports, expected);
                         assert!(module.imports.iter().all(|&(j, _)| installed[j as usize]), "{state:?}: early {i}");
                         installed[i] = true;
@@ -11210,6 +11213,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn replay_uses_kernel_slots_for_retained_stand_ins() {
+        // Client imports both the retained stand-in S and the excluded E. E also imports S.
+        let all = |i| (i, true, true, false);
+        let mut modules = crate::modules::Modules::from_import_graph(
+            &[vec![], vec![all(0)], vec![all(1)], vec![all(1), all(2)]], &[true; 4],
+        );
+        let name = |i: u32| ["Base", "S", "E", "Client"][i as usize].to_owned();
+        let at = |i: u32| SectionAt { path: name(i).into(), offset: 0, len: 1, hash: [i as u8; 32] };
+        let mut sources = KernelSources::default();
+        sources.imported.push((native(1), at(1), false));
+        sources.record_excluded(native(2), at(2), false, &["False".into()]);
+        sources.record_installed_special(1, &["True".into()]);
+        let stand_in = modules.stand_in(1);
+        assert_eq!(stand_in, 4);
+        let loaded = modules.loaded(3);
+        assert!(!loaded.contains(1) && loaded.contains(stand_in));
+        assert!(sources.hidden_special_for(|i| modules.owner_loaded(&loaded, i)).is_empty());
+        assert_eq!(modules.kernel_imports(3).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(modules.body_visibility(3), (false, vec![1, 2, 0]));
+        let imports = modules.kernel_imports(3).collect::<Vec<_>>();
+        let missing = sources.replay_plan(&modules, &imports, ReplayFor::Module, name).err().unwrap();
+        assert_eq!(missing.0, 0);
+        sources.imported.push((native(0), at(0), false));
+        for purpose in [ReplayFor::Module, ReplayFor::ImportRoot] {
+            let plan = sources.replay_plan(&modules, &imports, purpose, name).unwrap();
+            assert!(!plan.use_image);
+            assert_eq!(plan.sections.iter().map(|(m, _, _)| m.index).collect::<Vec<_>>(), [0, 1, 2]);
+            let e = &plan.sections[2].0;
+            assert_eq!(e.imports, [(1, [1; 32])]);
+            assert_eq!(e.expose_private_of, [1, 0]);
+        }
+        // A protected owner in the actual closure must not force replay of the image.
+        sources.image_slots = Some((vec![7, 3, 5, 0], 8));
+        sources.image = Some(("image".into(), vec![(7, at(0).hash), (3, at(1).hash)]));
+        sources.dep_special_owners.insert("True".into(), 1);
+        let plan = sources.replay_plan(&modules, &imports, ReplayFor::Module, name).unwrap();
+        assert!(plan.use_image);
+        assert_eq!(plan.sections.len(), 1);
+        let mapped = sources.image_module(plan.sections[0].0.clone());
+        assert_eq!(mapped.index, 5);
+        assert_eq!(mapped.imports, [(3, [1; 32])]);
+        assert_eq!(mapped.expose_private_of, [3, 7]);
+        modules.rollback_stand_in(stand_in, 1, 0);
+        assert!(modules.loaded(3).contains(1));
+        assert_eq!(modules.kernel_imports(3).collect::<Vec<_>>(), imports);
     }
 
     #[test]
@@ -11408,6 +11459,29 @@ mod tests {
         let fresh_excl = Const { name: st.names.of("FreshExclAx"), lparams: vec![], ty: false_c, kind: Kind::Axiom, unsafe_: false };
         root_excl.check(&st, &env, &[&fresh_excl]).unwrap();
         drop(root_excl);
+
+        // Lose the reply to a pending begin on an isolated lane. A fresh worker must
+        // replay the excluded import, ignoring an unrelated queued sibling.
+        let target = NativeModule { imports: vec![(3, k3_hash)], ..native(4) };
+        let unrelated = SectionAt { path: dir.join("pending"), offset: 0, len: 1, hash: [9; 32] };
+        sources.imported.push((native(9), unrelated, false));
+        let open_lane = || {
+            let plan = sources.replay_plan(&modules, &[3], ReplayFor::Module, name).unwrap();
+            BuildKernel::open_isolated(&sources, plan, target.index, &target.name).unwrap()
+        };
+        let mut lane = open_lane();
+        lane.begin_module_start(target.clone()).unwrap();
+        let BuildKernel::Background(worker) = &mut lane else { unreachable!() };
+        worker.output = BufReader::new(Box::new(std::io::empty()));
+        assert!(matches!(lane.begin_module_finish(), Err(RequestError::Irreversible(e)) if e.starts_with(LOST_IN_REQUEST)));
+        drop(lane);
+        let mut retry = open_lane();
+        retry.begin_module(target.clone()).unwrap();
+        assert!(retry.declared(&st, wval_n));
+        assert!(!retry.declared(&st, oval_n));
+        retry.check(&st, &env, &[&fresh_excl]).unwrap();
+        retry.rollback_module().unwrap();
+        drop(retry);
 
         // A live editor target can have a different registration from the saved file in the image.
         let plan = sources.replay_plan(&modules, &[3], ReplayFor::Module, name).unwrap();

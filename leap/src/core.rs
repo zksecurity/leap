@@ -906,9 +906,8 @@ impl Core for Meta {
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
         let mut uses_workspace = false;
-        let indices: Vec<_> = imports.iter().map(|&(i, ..)| i).collect();
         if let Some(start) = workspace_start {
-            for &i in &indices {
+            for &(i, ..) in &imports {
                 for j in modules.loaded(i).iter().filter(|&j| j >= start) {
                     if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
                         return Err(ImportRootError::NotLoaded(modules.name(j)));
@@ -918,6 +917,7 @@ impl Core for Meta {
             }
         }
         let sources = &self.root_kernels.sources;
+        let indices: Vec<_> = imports.iter().map(|&(i, ..)| modules.kernel_index(i)).collect();
         let plan = if self.kernel.is_none() && sources.image.is_none() && sources.imported.is_empty() && sources.excluded.is_empty() {
             // An elaborator without a kernel worker has no sections to install.
             Default::default()
@@ -2761,5 +2761,11 @@ mod extra_mod_uses_tests {
         assert!(!m.import_root(r5, &[(dep, true, false, false)], false, false).ok().unwrap().uses_workspace);
         let r6 = m.st.names.of("_root6");
         assert!(m.import_root(r6, &[(imported, true, false, false)], false, false).ok().unwrap().uses_workspace);
+
+        // The graph points to a new elaborator node, but the root takes the original image slot.
+        let replacement = m.modules.as_mut().unwrap().stand_in(imported_i);
+        assert!(m.modules.as_ref().unwrap().loaded(reader_i).contains(replacement));
+        let r7 = m.st.names.of("_root7");
+        assert!(m.import_root(r7, &[(imported, true, false, false)], false, false).ok().unwrap().uses_workspace);
     }
 }

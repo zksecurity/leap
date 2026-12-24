@@ -1245,23 +1245,15 @@ fn build_with(
         if let Some(zygote_kernel) = cx.e.m.kernel.take() {
             std::mem::forget(zygote_kernel);
             let kernel_start = crate::instr::count_with_workers();
-            if cx.e.m.kernel_lane_isolated {
-                cx.e.m.kernel_lane_isolated = false;
-                let isolated_k: usize = std::env::var("LEAP_BUILD_MODULE")
-                    .or_else(|_| std::env::var("LEAP_BUILD_MODULES"))
-                    .expect("the isolated lane's module")
-                    .split(',')
-                    .next()
-                    .expect("an isolated module index")
-                    .parse()
-                    .expect("a module index");
-                match build_isolated_kernel_for(&cx, isolated_k, cx.artifacts.name(isolated_k)) {
-                    Ok(kernel) => {
-                        cx.e.m.kernel = Some(kernel);
-                        cx.e.m.kernel_in_isolated = true;
-                    }
-                    Err(reason) => panic!("{}: opening isolated kernel: {reason}", crate::kernel::worker::LOST_IDLE),
-                }
+            if let Some(k) = cx.e.m.kernel_lane_isolated.take() {
+                let m = &layout.names[k];
+                // Charge a failed reconstruction to the active module so recovery stays bounded.
+                recovery.enter(m, Phase::Build);
+                let isolated = build_isolated_kernel_for(&cx, k, cx.artifacts.name(k))
+                    .unwrap_or_else(|reason| panic!("{m}: opening isolated kernel: {reason}"));
+                cx.e.m.kernel = Some(isolated);
+                cx.e.m.kernel_in_isolated = true;
+                recovery.leave();
             } else {
                 let name = std::env::var("LEAP_BUILD_KERNEL").expect("the lane's kernel worker");
                 match crate::kernel::worker::BuildKernel::connect(&name) {
@@ -1347,7 +1339,9 @@ fn build_with(
         // A module of another lane's: its checkpoint, waited for. A lane the zygote forked waits for none: the zygote forks
         // it only once the imports of its module are published, so a missing one would never come.
         let theirs = lane.as_ref().is_some_and(|lane| !lane.owned[k]);
-        if needs_dedicated_kernel(failure, blocker.is_some(), theirs, cx.e.m.kernel.is_some()) {
+        // A forked lane has already opened its dedicated worker with the target's closure.
+        // A sequential worker must preserve the shared view for subsequent modules.
+        if !recovery::in_lane() && needs_dedicated_kernel(failure, blocker.is_some(), theirs, cx.e.m.kernel.is_some()) {
             // The module's request was running when the kernel process ended: it builds with a kernel process of its
             // own, so that if it ends that one too, no other module's kernel ends with it. Record the active module
             // before reconstruction so a persistent bootstrap/load EOF charges `m` instead of replaying without
@@ -1611,9 +1605,10 @@ fn build_with(
                 if !cx.e.m.kernel_in_isolated && cx.e.m.kernel.is_some() {
                     let sources = &cx.e.m.root_kernels.sources;
                     if !sources.excluded.is_empty() || !sources.special_owners.is_empty() {
-                        let loaded = cx.e.m.modules.as_ref().expect("the build's modules").loaded(k as u32);
+                        let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+                        let loaded = modules.loaded(k as u32);
                         let imports_excluded = !sources.excluded.is_empty()
-                            && sources.excluded.iter().any(|&ex| ex != k as u32 && loaded.contains(ex));
+                            && sources.excluded.iter().any(|&ex| ex != k as u32 && modules.owner_loaded(&loaded, ex));
                         if imports_excluded {
                             match build_isolated_kernel_for(&cx, k, cx.artifacts.name(k)) {
                                 Ok(isolated) => {
@@ -1623,7 +1618,7 @@ fn build_with(
                                 Err(reason) => panic!("{m}: opening isolated kernel: {reason}"),
                             }
                         } else {
-                            let hidden = sources.hidden_special_for(|o| o != k as u32 && loaded.contains(o));
+                            let hidden = sources.hidden_special_for(|o| o != k as u32 && modules.owner_loaded(&loaded, o));
                             if !hidden.is_empty() {
                                 used_prefix_refs = true;
                                 cx.e.m.kernel.as_mut().unwrap().set_hidden_special(hidden);
@@ -6907,7 +6902,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
 pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize, target: &str) -> Result<crate::kernel::worker::BuildKernel, String> {
     let modules = cx.e.m.modules.as_ref().expect("the build's modules");
     let sources = &cx.e.m.root_kernels.sources;
-    let imports: Vec<_> = modules.import_indices(k as u32).collect();
+    let imports: Vec<_> = modules.kernel_imports(k as u32).collect();
     let plan = sources.replay_plan(modules, &imports, crate::kernel::worker::ReplayFor::Module,
         |j| cx.artifacts.name(j as usize).to_owned()).map_err(|(_, why)| format!("isolated kernel for {target}: {why}"))?;
     for (module, at, _) in &plan.sections {
@@ -7029,7 +7024,7 @@ fn needs_dedicated_kernel(failure: Option<&recovery::Failure>, blocked: bool, th
     has_kernel
         && !blocked
         && !theirs
-        && failure.is_some_and(|f| f.kernel_lost && f.build.is_none() && f.stand_in.is_none())
+        && failure.is_some_and(recovery::Failure::needs_dedicated_kernel)
 }
 
 /// Seed `held.stand_in` and `held.on_stand_ins` across every non-toolchain module in a layered dependency set

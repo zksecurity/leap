@@ -5573,11 +5573,12 @@ impl<'a> Zygote<'a> {
         !excluded.is_empty() && self.lane.imports[k].iter().any(|&j| excluded.contains(&(j as u32)))
     }
 
-    pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
+    pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize, failure: Option<&super::recovery::Failure>) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
         self.cx.e.m.kernel_lane_extra.clear();
-        self.cx.e.m.kernel_lane_isolated = false;
-        if self.lane_modules[lane].len() == 1 && self.needs_isolated_kernel(self.lane_modules[lane][0]) {
-            self.cx.e.m.kernel_lane_isolated = true;
+        self.cx.e.m.kernel_lane_isolated = super::recovery::isolated_lane_module(
+            &self.lane_modules[lane], failure, |k| self.needs_isolated_kernel(k),
+        );
+        if self.cx.e.m.kernel_lane_isolated.is_some() {
             return Ok(None);
         }
         // Each checker owns a separate term store. On short source files the batches
@@ -5604,7 +5605,7 @@ impl<'a> Zygote<'a> {
 
     pub(super) fn clear_kernel_lane_extra(&mut self) {
         self.cx.e.m.kernel_lane_extra.clear();
-        self.cx.e.m.kernel_lane_isolated = false;
+        self.cx.e.m.kernel_lane_isolated = None;
     }
 
     /// Whether every module of the build is published (and, under `LEAP_EXACT_SET=1`, repacked to exact manifests).

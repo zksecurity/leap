@@ -160,7 +160,7 @@ Trace every module used to build the image, including any prefix loaded from a p
 
 Account for the user cache, workspace files, imports from before a build starts, and any store the worker has permission to read. For a root image reused from `ROOT_IMAGE_CACHE`, trace the file already mapped in memory (`worker.rs:4447–4452`). Paths, build identifiers, permission records, and matching hashes alone cannot establish producer history. Unused files need no producer.
 
-When an isolated build (`open_isolated`) or an import root with imports (`RootKernels::take`) skips the image, it can trust the dependency store for kernel sections. Each such section must still trace to the same producer as when building the image.
+When an isolated build, the editor checking a file with excluded imports (both via `open_isolated`), or an import root with imports (`RootKernels::take`) skips the image, it can trust the dependency store for kernel sections. Each such section must still trace to the same producer as when building the image.
 
 ### Shipped libraries and downloads
 

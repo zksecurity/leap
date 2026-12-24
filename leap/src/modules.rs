@@ -1671,6 +1671,20 @@ impl ModuleConstIndex {
 
 type ImportClosures = im::HashMap<(u32, ImportAccess, bool), ModuleSet, rustc_hash::FxBuildHasher>;
 
+/// A stand-in redirects elaborator imports, while the checked section and kernel registration
+/// keep the original module's index.
+#[derive(Clone, Copy)]
+struct ModuleIndices {
+    current: u32,
+    kernel: u32,
+}
+
+impl ModuleIndices {
+    fn new(index: u32) -> Self {
+        Self { current: index, kernel: index }
+    }
+}
+
 #[derive(Clone)]
 pub struct Modules {
     /// The module the current declarations are of (`Meta::enter_module`).
@@ -1682,7 +1696,7 @@ pub struct Modules {
     /// (`processHeaderCore`), or a program imports them at that level (`importModules (level := .server)`).
     server: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
     names: crate::shared::AppendVec<Name>,
-    by_name: crate::shared::LayeredCopyMap<Name, u32>,
+    by_name: crate::shared::LayeredCopyMap<Name, ModuleIndices>,
     imports: crate::shared::AppendVec<crate::shared::Shared<Vec<Import>>>,
     /// Whether each module is a `module` file (others export everything).
     is_module: crate::shared::Shared<Vec<bool>>,
@@ -1982,7 +1996,7 @@ impl Modules {
                 flat.added_names.restore(names);
                 let mut by_name = FxHashMap::with_capacity_and_hasher(flat.names.len(), Default::default());
                 for (i, &n) in flat.names.iter().enumerate() {
-                    by_name.insert(n, i as u32);
+                    by_name.insert(n, ModuleIndices::new(i as u32));
                 }
                 let by_name = by_name.into();
                 let axioms = Axioms::from_indices(flat.axioms);
@@ -2028,7 +2042,7 @@ impl Modules {
     fn read(dir: &Path, names: &mut Names, env: &Env) -> Modules {
         let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
         let module_names: Vec<Name> = read("modules.txt").lines().map(|m| crate::meta::discr::parse_name(names, m)).collect();
-        let by_name: crate::shared::LayeredCopyMap<Name, u32> = module_names.iter().enumerate().map(|(i, &m)| (m, i as u32)).collect::<FxHashMap<_, _>>().into();
+        let by_name: crate::shared::LayeredCopyMap<Name, ModuleIndices> = module_names.iter().enumerate().map(|(i, &m)| (m, ModuleIndices::new(i as u32))).collect::<FxHashMap<_, _>>().into();
         let imports: Vec<crate::shared::Shared<Vec<Import>>> = read("imports.txt")
             .lines()
             .map(|l| {
@@ -2097,7 +2111,7 @@ impl Modules {
             Err(_) => false,
         }
     }
-    fn read_lossy_modules(dir: &Path, by_name: &crate::shared::LayeredCopyMap<Name, u32>, names: &mut Names) -> rustc_hash::FxHashSet<u32> {
+    fn read_lossy_modules(dir: &Path, by_name: &crate::shared::LayeredCopyMap<Name, ModuleIndices>, names: &mut Names) -> rustc_hash::FxHashSet<u32> {
         let Ok(text) = std::fs::read_to_string(dir.join(crate::build::deps::LOSSY_MODULES)) else {
             return Default::default();
         };
@@ -2107,8 +2121,8 @@ impl Modules {
                 continue;
             }
             let n = crate::meta::discr::parse_name(names, line);
-            if let Some(&m) = by_name.get(&n) {
-                out.insert(m);
+            if let Some(m) = by_name.get(&n) {
+                out.insert(m.current);
             }
         }
         out
@@ -2236,7 +2250,7 @@ impl Modules {
         self.edit_closures();
         self.headers = Default::default();
         let m = self.imports.len() as u32;
-        assert!(self.by_name.insert(name, m).is_none(), "a second module of one name");
+        assert!(self.by_name.insert(name, ModuleIndices::new(m)).is_none(), "a second module of one name");
         self.names.push(name);
         self.imports.push(imports.iter().map(|&(module, public, all, meta)| Import { module, public, all, meta }).collect::<Vec<_>>().into());
         self.is_module.push(is_module);
@@ -2251,7 +2265,7 @@ impl Modules {
         let n = self.imports.len() as u32;
         let name = self.names[m as usize];
         self.names.push(name);
-        self.by_name.insert(name, n);
+        self.by_name.insert(name, ModuleIndices { current: n, kernel: self.kernel_index(m) });
         let imports = self.imports[m as usize].clone();
         let is_module = self.is_module[m as usize];
         self.imports.push(imports);
@@ -2296,7 +2310,7 @@ impl Modules {
         self.names.pop();
         self.imports.pop();
         self.is_module.pop();
-        self.by_name.insert(name, ours);
+        self.by_name.insert(name, ModuleIndices { current: ours, kernel: self.kernel_index(ours) });
         for imports in self.imports.iter_mut() {
             if !imports.iter().any(|i| i.module == stand_in) { continue; }
             for i in imports.iter_mut() {
@@ -2337,8 +2351,15 @@ impl Modules {
     }
     /// Whether module `m` stands in for an earlier module of its name (`stand_in`).
     pub fn is_stand_in(&self, m: u32) -> bool {
-        let target = self.names[m as usize];
-        self.names.iter().take(m as usize).any(|&n| n == target)
+        m != self.kernel_index(m)
+    }
+    /// The stable kernel slot of an elaborator module, including a retained stand-in.
+    pub(crate) fn kernel_index(&self, m: u32) -> u32 {
+        self.by_name.get(&self.name(m)).expect("registered module").kernel
+    }
+    /// Membership of a kernel owner in an elaborator import closure.
+    pub(crate) fn owner_loaded(&self, loaded: &ModuleSet, owner: u32) -> bool {
+        loaded.contains(self.index(self.name(owner)).expect("registered owner"))
     }
     /// Note the environment's `i`-th constant, `c`, just added, as a constant of module `m` that importers not
     /// seeing `m`'s private part see as `export` says.
@@ -2459,9 +2480,9 @@ impl Modules {
     pub fn is_module(&self, m: u32) -> bool {
         self.is_module[m as usize]
     }
-    /// Module `m`'s direct imports, by index.
-    pub fn import_indices(&self, m: u32) -> impl DoubleEndedIterator<Item = u32> + '_ {
-        self.imports[m as usize].iter().map(|i| i.module)
+    /// Direct imports in kernel registration order, including any stand-ins under their original slots.
+    pub(crate) fn kernel_imports(&self, m: u32) -> impl DoubleEndedIterator<Item = u32> + '_ {
+        self.imports[m as usize].iter().map(|i| self.kernel_index(i.module))
     }
     /// Module `m`'s direct imports, retaining their order and flags.
     pub fn direct_imports(&self, m: u32) -> (bool, Vec<(Name, bool, bool, bool)>) {
@@ -2550,7 +2571,7 @@ impl Modules {
         }
     }
     pub fn index(&self, module: Name) -> Option<u32> {
-        self.by_name.get(&module).copied()
+        self.by_name.get(&module).map(|indices| indices.current)
     }
     /// The modules whose data `v` sees, each with whether `v` sees its private part (always for a module that is not
     /// a `module` file, whose exported part is all of it).
@@ -2857,7 +2878,7 @@ impl Modules {
     pub(crate) fn body_visibility(&self, root: u32) -> (bool, Vec<u32>) {
         if !self.is_module(root) { return (true, Vec::new()); }
         (false, bodies_seen(root, |m| self.imports[m as usize].iter()
-            .filter(|edge| ImportAccess::All.through(edge) == Some(ImportAccess::All)).map(|edge| edge.module)))
+            .filter(|edge| ImportAccess::All.through(edge) == Some(ImportAccess::All)).map(|edge| self.kernel_index(edge.module))))
     }
 
     /// Like [`Modules::visible`], without retaining the result in `self.closures` (used during startup planning).

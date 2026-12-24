@@ -6,7 +6,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bench/lsp"))
 from diff import LspClient
 
 leap, workspace = map(Path, sys.argv[1:])
-uri = (workspace / "App/RootExcl.lean").as_uri()
+target = workspace / "App/RootExcl.lean"
+uri = target.as_uri()
+root = target.read_text()
+root = root[root.index("open Lean\n"):]
 client = LspClient(["bash", "-c", 'exec -a lake "$1" serve', "lake", str(leap)], workspace, timeout=240)
 client.start()
 try:
@@ -17,6 +20,7 @@ try:
             f"theorem fromExcluded : True := {proof}\n"
             "example : exclVal = 10 := rfl\n"
             "#check exclVal\n"
+            + root
         )
         if version == 1:
             client.did_open(uri, text, version)
