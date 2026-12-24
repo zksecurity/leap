@@ -5,6 +5,7 @@ pub mod io;
 pub mod json;
 pub mod llvm;
 pub mod num;
+pub mod paths;
 pub mod string;
 pub mod sys;
 pub mod uv;

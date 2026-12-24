@@ -1409,7 +1409,7 @@ fn validate_settled_with_bg<T: Send>(
             rustc_hash::FxHashMap::default()
         };
 
-        // Pair byte-identical paths present in both `obs.read` and `obs.real` (both sorted from `BTreeSet`)
+        // Pair byte-identical paths present in both `obs.read` and `obs.real` (both in a `PathSet`'s order)
         // so non-symlink files verify both `real` and `read` stamp in a single `lstat` syscall.
         // Paths that are only component-equal (e.g. `p` vs `p/` or `p/.`) are left unpaired so each spelling
         // is validated independently.
@@ -1418,15 +1418,10 @@ fn validate_settled_with_bg<T: Send>(
         {
             let (mut ri, mut rj) = (0usize, 0usize);
             while ri < obs.read.len() && rj < obs.real.len() {
-                if obs.read[ri].as_os_str() == obs.real[rj].as_os_str() {
-                    real_for_read[ri] = Some(rj);
-                    real_handled[rj] = true;
-                    ri += 1;
-                    rj += 1;
-                    continue;
-                }
-                match obs.read[ri].cmp(&obs.real[rj]) {
+                match obs.read[ri].as_os_str().cmp(obs.real[rj].as_os_str()) {
                     std::cmp::Ordering::Equal => {
+                        real_for_read[ri] = Some(rj);
+                        real_handled[rj] = true;
                         ri += 1;
                         rj += 1;
                     }
@@ -2708,54 +2703,48 @@ pub(crate) fn merge_with_snapshot(
         return None;
     }
     let taken = base_snap.taken.min(more_snap.taken);
-    let mut read_map: std::collections::BTreeMap<PathBuf, (Option<Stamp>, Content)> = std::collections::BTreeMap::new();
-    for (p, (&st, c)) in base_obs.read.iter().zip(base_snap.stamps.iter().zip(&base_snap.read)) {
-        read_map.insert(p.clone(), (st, c.clone()));
+    /// The values beside the elements of `union`, the union of two sorted sets whose elements come with their values as `a`
+    /// and `b`: `join` of both for an element of both, `None` when it has none.
+    fn beside<'k, K: PartialEq + 'k, V>(
+        union: impl Iterator<Item = &'k K>,
+        a: impl Iterator<Item = (&'k K, V)>,
+        b: impl Iterator<Item = (&'k K, V)>,
+        join: impl Fn(V, V) -> Option<V>,
+    ) -> Option<Vec<V>> {
+        let (mut a, mut b) = (a.peekable(), b.peekable());
+        union.map(|k| match (a.next_if(|(p, _)| *p == k), b.next_if(|(p, _)| *p == k)) {
+            (Some((_, x)), Some((_, y))) => join(x, y),
+            (Some((_, x)), None) | (None, Some((_, x))) => Some(x),
+            (None, None) => unreachable!("both sets keep the order of their union"),
+        }).collect()
     }
-    for (p, (&st, c)) in more_obs.read.iter().zip(more_snap.stamps.iter().zip(&more_snap.read)) {
-        if let Some((prev_st, prev_c)) = read_map.get_mut(p) {
-            if prev_c != c {
-                return None;
-            }
-            if prev_st.is_none() {
-                *prev_st = st;
-            }
-        } else {
-            read_map.insert(p.clone(), (st, c.clone()));
-        }
+    macro_rules! merge {
+        ($field:ident) => {{
+            let mut union = base_obs.$field.clone();
+            union.extend(more_obs.$field.iter().cloned());
+            let vals = beside(
+                union.iter(),
+                base_obs.$field.iter().zip(base_snap.$field.iter().cloned()),
+                more_obs.$field.iter().zip(more_snap.$field.iter().cloned()),
+                |x, y| (x == y).then_some(x),
+            )?;
+            (union, vals)
+        }};
     }
-    fn merge_map<K: Ord + Clone, V: PartialEq + Clone>(
-        a_keys: &std::collections::BTreeSet<K>,
-        a_vals: &[V],
-        b_keys: &std::collections::BTreeSet<K>,
-        b_vals: &[V],
-    ) -> Option<(std::collections::BTreeSet<K>, Vec<V>)> {
-        let mut map: std::collections::BTreeMap<K, V> = std::collections::BTreeMap::new();
-        for (k, v) in a_keys.iter().zip(a_vals) {
-            map.insert(k.clone(), v.clone());
-        }
-        for (k, v) in b_keys.iter().zip(b_vals) {
-            if let Some(prev) = map.get(k) {
-                if prev != v {
-                    return None;
-                }
-            } else {
-                map.insert(k.clone(), v.clone());
-            }
-        }
-        let mut keys = std::collections::BTreeSet::new();
-        let mut vals = Vec::with_capacity(map.len());
-        for (k, v) in map {
-            keys.insert(k);
-            vals.push(v);
-        }
-        Some((keys, vals))
-    }
-    let (listed, listed_vals) = merge_map(&base_obs.listed, &base_snap.listed, &more_obs.listed, &more_snap.listed)?;
-    let (stat, stat_vals) = merge_map(&base_obs.stat, &base_snap.stat, &more_obs.stat, &more_snap.stat)?;
-    let (lstat, lstat_vals) = merge_map(&base_obs.lstat, &base_snap.lstat, &more_obs.lstat, &more_snap.lstat)?;
-    let (real, real_vals) = merge_map(&base_obs.real, &base_snap.real, &more_obs.real, &more_snap.real)?;
-    let (env, env_vals) = merge_map(&base_obs.env, &base_snap.env, &more_obs.env, &more_snap.env)?;
+    let mut read = base_obs.read.clone();
+    read.extend(more_obs.read.iter().cloned());
+    let stamped = |s: &Snapshot| s.stamps.iter().copied().zip(s.read.iter().cloned()).collect::<Vec<_>>();
+    let (stamps, read_vals): (Vec<_>, Vec<_>) = beside(
+        read.iter(),
+        base_obs.read.iter().zip(stamped(base_snap)),
+        more_obs.read.iter().zip(stamped(more_snap)),
+        |(stamp, x), (more, y)| (x == y).then(|| (stamp.or(more), x)),
+    )?.into_iter().unzip();
+    let (listed, listed_vals) = merge!(listed);
+    let (stat, stat_vals) = merge!(stat);
+    let (lstat, lstat_vals) = merge!(lstat);
+    let (real, real_vals) = merge!(real);
+    let (env, env_vals) = merge!(env);
 
     let mut spawned = base_obs.spawned.clone();
     let mut spawned_vals = base_snap.spawned.clone();
@@ -2770,14 +2759,6 @@ pub(crate) fn merge_with_snapshot(
         }
     }
 
-    let mut read = std::collections::BTreeSet::new();
-    let mut stamps = Vec::with_capacity(read_map.len());
-    let mut read_vals = Vec::with_capacity(read_map.len());
-    for (p, (st, c)) in read_map {
-        read.insert(p);
-        stamps.push(st);
-        read_vals.push(c);
-    }
     let mut read_details = base_obs.read_details.clone();
     read_details.extend(more_obs.read_details.iter().cloned());
     let out_obs = Observed {

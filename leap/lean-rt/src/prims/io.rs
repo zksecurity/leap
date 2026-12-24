@@ -10,6 +10,7 @@
 //! counter that follows children, from spawn to exit), so that they can be reported beside the in-process count, as
 //! stock's baseline counts in-process only.
 #![forbid(unsafe_code)]
+use super::paths::{PathMap, PathSet};
 use super::string::string_from_bytes;
 use crate::interp::{Host, R, Rt};
 use crate::obj::*;
@@ -134,7 +135,7 @@ pub struct Io {
 /// lexical absolute path, whether it originated from a package-relative read (`include_str` or verified
 /// non-interfering `fileName`-relative read), and (when redirected through `path_redirect`) its pre-redirect
 /// lexical absolute path.
-#[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ObservedRead {
     pub raw: std::path::PathBuf,
     pub abs: std::path::PathBuf,
@@ -144,38 +145,55 @@ pub struct ObservedRead {
     pub redirected_from: Option<std::path::PathBuf>,
 }
 
+impl ObservedRead {
+    /// What orders two reads: their paths by bytes (see [`PathSet`]).
+    fn key(&self) -> (&std::ffi::OsStr, &std::ffi::OsStr, bool, Option<&std::ffi::OsStr>) {
+        (self.raw.as_os_str(), self.abs.as_os_str(), self.source_relative, self.redirected_from.as_deref().map(std::path::Path::as_os_str))
+    }
+}
+impl PartialEq for ObservedRead {
+    fn eq(&self, other: &Self) -> bool { self.key() == other.key() }
+}
+impl Eq for ObservedRead {}
+impl Ord for ObservedRead {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering { self.key().cmp(&other.key()) }
+}
+impl PartialOrd for ObservedRead {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+}
+
 /// What Lean code observed of the world outside the process, through the primitives that read it: each path made
 /// absolute against the current directory as Lean code passed it, not resolved further.
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Observed {
     /// Files opened for reading (`IO.FS.Handle.mk`), whether they opened or not.
-    pub read: std::collections::BTreeSet<std::path::PathBuf>,
+    pub read: PathSet,
     /// Detailed read records preserving raw vs cwd-anchored paths and builtin `include_str` provenance.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub read_details: std::collections::BTreeSet<ObservedRead>,
     /// Directories listed (`System.FilePath.readDir`).
-    pub listed: std::collections::BTreeSet<std::path::PathBuf>,
+    pub listed: PathSet,
     /// Paths whose metadata was read following a final symbolic link (`System.FilePath.metadata`), or not
     /// (`symlinkMetadata`).
-    pub stat: std::collections::BTreeSet<std::path::PathBuf>,
-    pub lstat: std::collections::BTreeSet<std::path::PathBuf>,
+    pub stat: PathSet,
+    pub lstat: PathSet,
     /// Whether a `metadata` (`follow = true`) call observed a non-regular file (directory, FIFO, etc.) or an error
     /// other than `NotFound`, which `UserCache` cannot content-hash.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stat_untracked: bool,
     /// Paths resolved (`IO.FS.realPath`).
-    pub real: std::collections::BTreeSet<std::path::PathBuf>,
+    pub real: PathSet,
     /// Environment variables read (`IO.getEnv`).
     pub env: std::collections::BTreeSet<String>,
     /// Processes started (`IO.Process.spawn`), in order.
     pub spawned: Vec<Spawn>,
     /// Unique temporary files created (`IO.FS.createTempFile`, `O_CREAT | O_EXCL`) during this observation window:
     /// self-created scratch files are not external filesystem inputs.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub created_temps: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "PathSet::is_empty")]
+    pub created_temps: PathSet,
     /// Unique temporary directories created (`IO.FS.createTempDir`) during this observation window.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub created_temp_dirs: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "PathSet::is_empty")]
+    pub created_temp_dirs: PathSet,
     /// Whether Lean code opened/modified/removed a filesystem path outside its own created temporary files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrote_non_temp: bool,
@@ -210,17 +228,17 @@ pub enum CapturedReadContent {
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CapturedValues {
     pub taken: i64,
-    pub read: std::collections::BTreeMap<std::path::PathBuf, (Option<CapturedStamp>, CapturedReadContent)>,
-    pub listed: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
-    pub stat: std::collections::BTreeMap<std::path::PathBuf, u8>,
-    pub lstat: std::collections::BTreeMap<std::path::PathBuf, u8>,
-    pub real: std::collections::BTreeMap<std::path::PathBuf, Option<std::path::PathBuf>>,
+    pub read: PathMap<(Option<CapturedStamp>, CapturedReadContent)>,
+    pub listed: PathMap<Option<String>>,
+    pub stat: PathMap<u8>,
+    pub lstat: PathMap<u8>,
+    pub real: PathMap<Option<std::path::PathBuf>>,
     pub env: std::collections::BTreeMap<String, Option<String>>,
     /// Captured `(exit_code, blake3_hex(stdout))` for each entry in `Observed::spawned`, in order (`None` if incomplete).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spawned: Vec<Option<(Option<i32>, String)>>,
     /// Paths whose observed value changed across repeated observations in the same run.
-    pub changed_paths: std::collections::BTreeSet<std::path::PathBuf>,
+    pub changed_paths: PathSet,
     /// True if an observation occurred whose value could not be captured cleanly.
     pub incomplete: bool,
 }
