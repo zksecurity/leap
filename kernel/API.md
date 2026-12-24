@@ -59,7 +59,7 @@ Pass the structural display name to `Input::declaration_name` for each declarati
 
 A fresh ordinary declaration ending in `rec` or `rec_k` (a positive decimal slot without leading zeros that fits in `usize`) gets a separate key even if its display name is free. The kernel generates recursors under the physical key of the inductive type. Requesting a name alone does not reserve the display. For example, installing `T` can supersede an unused request for `T.rec`. Only the installed recursor then resolves through that display.
 
-Use `Input::display_name` to recover a declaration's display name for diagnostics. With read-only access, `Input::declaration_display` returns the display recorded for the exact handle. For an unregistered descendant, walk the prefixes until a recorded copy is found and append the remaining components. Keep binder names and universe parameter names unchanged.
+Use `Input::display_name` to recover a declaration's display name for diagnostics. It can intern missing display names for descendants of copied declarations. It installs no declaration. Copy out the name components before rollback. Keep binder names and universe parameter names unchanged.
 
 The kernel reserves the first name component `_nested` for temporary declarations. A provisional signature or an exception term can mention a numbered auxiliary declaration such as `_nested.1`. Leap rejects all declarations under `_nested`. This is a known bug for declarations that stock Lean accepts, including ordinary definitions and members of unsafe or partial mutual definitions.
 

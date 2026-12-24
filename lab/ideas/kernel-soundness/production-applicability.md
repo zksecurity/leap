@@ -49,9 +49,9 @@ Six files under `leap/src/` call into the kernel. The three build files `build/a
 
 Of the 42 modeled operations used in production, 26 are in `Call` (the proof’s list of session operations) and 16 in `MultiProcess.Call` (its list of module operations). `name_text` is unused, while `term_counts` and the unmodeled `Input::count` are test-only.
 
-Eight helpers handle paths (`snapshot::path`), spelling (`is_special_name`), universe arguments (`universe_args`, `UniverseArgs::as_slice`), diagnostics (`Error::exception`, `Error::provisional_constants`, `Input::declaration_display`), and checking limits (`with_limits`).
+Seven helpers handle paths (`snapshot::path`), spelling (`is_special_name`), universe arguments (`universe_args`, `UniverseArgs::as_slice`), diagnostics (`Error::exception`, `Error::provisional_constants`), and checking limits (`with_limits`).
 
-`kernel/report.rs` uses `Input::declaration_display` as a read-only diagnostic lookup outside the modeled session trace. It returns a copied `Name` without interning or retaining a borrow. The reporter walks the prefixes itself. The modeled `display_name` operation can intern names as it walks the prefixes.
+`kernel/report.rs` calls the modeled `Input::display_name` operation within the session trace and copies out the name components before rollback, leaving binder and universe names unchanged. The call can intern missing display names for descendants of copied declarations and installs no declaration.
 
 ### Call alphabet and release checklist
 
@@ -62,7 +62,7 @@ Eight helpers handle paths (`snapshot::path`), spelling (`is_special_name`), uni
 | **Session operations (`Call`)** | `Input::new`, builders, `declare`, `flush`, `checkpoint`, `commit_checkpoint`, `rollback`, queries, inspections, memory calls | `CallReturn` | `kernel.rs`, `kernel/report.rs`, `kernel/worker.rs` |
 | **Root creation** | `Input::new_root(threads)` (`parse.rs`) | `InputId` (`root = true`) | `kernel/worker.rs` |
 | **Module identity and root view** | `Input::name_native_module(module, name)`, `Input::register_unexposed_defs(module, display_names)`, `Input::enter_root_view(module, name, imports, partial_axioms, expose_all, expose_private_of)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs` |
-| **View naming and inspection** | `visible_constant`, `declaration_name`, `declared`, `display_name`, `repeated`, `view_generation` (`parse/views.rs`) | `Name` / `bool` / `u64` | `kernel.rs` |
+| **View naming and inspection** | `visible_constant`, `declaration_name`, `declared`, `display_name`, `repeated`, `view_generation` (`parse/views.rs`) | `Name` / `bool` / `u64` | `kernel.rs`, `kernel/report.rs` |
 | **Module artifacts** | `begin_module_artifact`, `commit_module_artifact`, `rollback_module_artifact`, `import_module_artifact` (`artifact/{mod,io}.rs`) | `ModuleCheckpoint` / `Section` / `()` / `Provenance` | `kernel/worker.rs` |
 | **Bootstrap snapshots** | `snapshot::write_bootstrap`, `snapshot::load_bootstrap_mapped`, `snapshot::load_bootstrap_mapped_root` (`snapshot.rs`) | `io::Result<()>` / `io::Result<InputId>` | `build/dependency_cache.rs`, `kernel/worker.rs` |
 | **In-process freeze/thaw** | `snapshot::freeze`, `snapshot::thaw` (`snapshot/thaw.rs`) | `Result<Arc<Frozen>, (io::Error, Input)>` / `InputId` | `kernel/worker.rs` |
@@ -75,7 +75,7 @@ Applying `Leap.Statement.kernel_sound` or `Leap.Statement.MultiProcess.kernel_so
 
 Audit every public kernel call in each configured mode (`leap/src/build/{artifacts,cache,dependency_cache}.rs`, `kernel.rs`, `kernel/{report,worker}.rs`), including wrappers, imports, and callbacks. `ConsumerCallsCovered` (`ReleaseAudit.Coverage`) checks supplied entry lists against `Call`, and `MultiProcess.ConsumerCallsCovered` (`ReleaseAudit.DagCoverage`) checks supplied entry lists against `MultiProcess.Call` plus the exempt `snapshot::path` helper.
 
-Neither establishes list completeness. `Input::count` and the standalone NDJSON reader `read_and_check` are outside both modeled alphabets. Account for `with_limits` scopes and cancellation polls, `is_special_name`, `universe_args` / `UniverseArgs::as_slice`, and `Error::exception` / `Error::provisional_constants` / `Input::declaration_display`.
+Neither establishes list completeness. `Input::count` and the standalone NDJSON reader `read_and_check` are outside both modeled alphabets. Account for `with_limits` scopes and cancellation polls, `is_special_name`, `universe_args` / `UniverseArgs::as_slice`, and `Error::exception` / `Error::provisional_constants`.
 #### Safe-caller and execution rules
 
 Safe Rust enforces the borrow, exclusive-access, and move rules (`CallerBorrowing`, `MultiProcess.CallerBorrowing`), synchronous calls pair returns with invocations (`CallReturnPairing`, `MultiProcess.CallReturnPairing`), and `panic = "abort"` ends the process on panic so no input is reused after an unwind (`NoReuseAfterUnwind`, `MultiProcess.NoReuseAfterUnwind`).

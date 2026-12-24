@@ -640,7 +640,7 @@ impl ToKernel {
         }
     }
 
-    fn check_error(&mut self, st: &Store, k: &Input, e: leap_kernel::error::Error) -> String {
+    fn check_error(&mut self, st: &Store, k: &mut Input, e: leap_kernel::error::Error) -> String {
         if !matches!(e, leap_kernel::error::Error::Internal(_)) {
             self.diagnostic = Some(Diagnostic::Refused(self.report_of(st, k, &e)));
         }
@@ -649,7 +649,7 @@ impl ToKernel {
 
     /// The report of the kernel's refusal `e`, made before its input rolls back: a binder the kernel's terms
     /// share with ours has our binder name and kind.
-    fn report_of(&self, st: &Store, k: &Input, e: &leap_kernel::error::Error) -> report::Report {
+    fn report_of(&self, st: &Store, k: &mut Input, e: &leap_kernel::error::Error) -> report::Report {
         let mut ours: FxHashMap<kt::Expr, Expr> = FxHashMap::default();
         for (&x, &h) in &self.local_exprs {
             ours.entry(h).or_insert(x);
@@ -1247,7 +1247,7 @@ impl Kernel {
 
     fn check_finished_batch(&mut self, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
         let r = self.to.constants(st, &mut self.input, cs, mutual)
-            .and_then(|()| self.input.flush().map_err(|e| self.to.check_error(st, &self.input, e)));
+            .and_then(|()| self.input.flush().map_err(|e| self.to.check_error(st, &mut self.input, e)));
         self.to.reset();
         r
     }
@@ -1294,7 +1294,7 @@ impl Kernel {
                 _ => return Err(format!("a kernel query of {} terms for {op:?}", terms.len())),
             };
             // A refusal has its structured exception for `take_report`, made before the rollback.
-            answer.map_err(|e| self.to.check_error(st, &self.input, e))
+            answer.map_err(|e| self.to.check_error(st, &mut self.input, e))
         })();
         let back = self.input.rollback(cp).map_err(|e| e.to_string());
         self.to.rollback(memo);

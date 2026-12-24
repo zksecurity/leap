@@ -120,7 +120,7 @@ impl Report {
 pub type Binders<'a> = &'a dyn Fn(kt::Expr) -> Option<(Vec<Part>, u8)>;
 
 struct Builder<'a> {
-    k: &'a Input,
+    k: &'a mut Input,
     binders: Binders<'a>,
     raw_names: FxHashMap<kt::Name, u32>,
     display_names: FxHashMap<kt::Name, u32>,
@@ -160,25 +160,6 @@ impl Builder<'_> {
         out[start..].reverse();
     }
 
-    fn expand_display(&self, n: kt::Name, out: &mut Vec<Part>) {
-        let d = self.k.declaration_display(n);
-        if d != n {
-            self.expand_raw(d, out);
-            return;
-        }
-        match self.k.name_key(n).clone() {
-            leap_kernel::env::NameKey::Root => {}
-            leap_kernel::env::NameKey::Str(p, s) => {
-                self.expand_display(p, out);
-                out.push(Part::Str(s.to_string()));
-            }
-            leap_kernel::env::NameKey::Num(p, i) => {
-                self.expand_display(p, out);
-                out.push(Part::Num(num_traits::ToPrimitive::to_u64(&i).expect("a name component within u64")));
-            }
-        }
-    }
-
     fn raw_name(&mut self, n: kt::Name) -> u32 {
         if let Some(&i) = self.raw_names.get(&n) {
             return i;
@@ -196,7 +177,8 @@ impl Builder<'_> {
             return i;
         }
         let mut parts = Vec::new();
-        self.expand_display(n, &mut parts);
+        let display = self.k.display_name(n);
+        self.expand_raw(display, &mut parts);
         let i = self.out.names.len() as u32;
         self.out.names.push(parts);
         self.display_names.insert(n, i);
@@ -279,7 +261,7 @@ impl Builder<'_> {
 }
 
 /// The report of the refusal `e`, whose handles are `k`'s, the elaborator's binders read back by `binders`.
-pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) -> Report {
+pub fn of_error(k: &mut Input, e: &leap_kernel::error::Error, binders: Binders<'_>) -> Report {
     let out = Report::without_terms(Exception::Interrupted);
     let mut b = Builder {
         k,
@@ -401,7 +383,7 @@ mod tests {
             safety: Safety::Safe,
         }).and_then(|()| k.flush()).unwrap_err();
         let no_binders = |_: kt::Expr| None;
-        let rep = of_error(&k, &err, &no_binders);
+        let rep = of_error(&mut k, &err, &no_binders);
         let Exception::DeclTypeMismatch { name, given_type, .. } = rep.exception else { panic!("expected DeclTypeMismatch, got {:?}", rep.exception) };
         assert_eq!(rep.names[name as usize], vec![Part::Str("X".into()), Part::Str("rec".into())]);
         let Term::Sort(given_lv) = rep.terms[given_type as usize] else { panic!("expected Sort given_type, got {:?}", rep.terms[given_type as usize]) };
@@ -411,6 +393,7 @@ mod tests {
         k.rollback_module_artifact(cp_b).unwrap();
 
         // Referencing an unregistered descendant under copied prefix `T` (`T._leap_copy.1.rec`) displays `T.rec`.
+        let before_module = k.name_count();
         let cp_b2 = k.begin_module_artifact(&mod_b).unwrap();
         let t_raw2 = k.str_name(0, "T");
         let t_copy2 = k.declaration_name(t_raw2);
@@ -422,10 +405,18 @@ mod tests {
             signature: Signature { name: use_unreg, params: Vec::new(), ty: unregistered_ty },
             unsafe_: false,
         }).and_then(|()| k.flush()).unwrap_err();
-        let rec_rep = of_error(&k, &rec_err, &no_binders);
+        let before_report = k.name_count();
+        let generation = k.view_generation();
+        let rec_rep = of_error(&mut k, &rec_err, &no_binders);
+        assert_eq!(k.name_count(), before_report + 1);
+        let repeated = of_error(&mut k, &rec_err, &no_binders);
+        assert_eq!(repeated.names, rec_rep.names);
+        assert_eq!(k.name_count(), before_report + 1);
+        assert_eq!(k.view_generation(), generation);
+        k.rollback_module_artifact(cp_b2).unwrap();
+        assert_eq!(k.name_count(), before_module);
         let Exception::UnknownConstant { name: rec_name } = rec_rep.exception else { panic!("expected UnknownConstant, got {:?}", rec_rep.exception) };
         assert_eq!(rec_rep.names[rec_name as usize], vec![Part::Str("T".into()), Part::Str("rec".into())]);
-        k.rollback_module_artifact(cp_b2).unwrap();
 
         // Numeric `_nested.1` stays numeric in error terms.
         let cp_b3 = k.begin_module_artifact(&mod_b).unwrap();
@@ -437,7 +428,7 @@ mod tests {
             signature: Signature { name: use_nested, params: Vec::new(), ty: nested_ty },
             unsafe_: false,
         }).and_then(|()| k.flush()).unwrap_err();
-        let nested_rep = of_error(&k, &nested_err, &no_binders);
+        let nested_rep = of_error(&mut k, &nested_err, &no_binders);
         let Exception::UnknownConstant { name: nested_name } = nested_rep.exception else { panic!("expected UnknownConstant, got {:?}", nested_rep.exception) };
         assert_eq!(nested_rep.names[nested_name as usize], vec![Part::Str("_nested".into()), Part::Num(1)]);
         k.rollback_module_artifact(cp_b3).unwrap();
