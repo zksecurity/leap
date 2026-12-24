@@ -1068,24 +1068,30 @@ impl Core for Meta {
         Meta::sees_name(self, n)
     }
     fn submit_pending_kernel_declarations(&mut self) -> R<()> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
         if !self.kernel_pending.is_empty() || kernel.has_parked() {
             let pending = self.kernel_pending.iter().map(|&n| {
                 self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
             }).collect::<R<Vec<_>>>()?;
-            kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error)?;
+            if let Err(e) = kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error) {
+                self.refusal_source = Some(RefusalSource::decls(pending.into_iter().cloned().collect()));
+                return Err(e);
+            }
             self.kernel_pending.clear();
         }
         Ok(())
     }
     fn kernel_refusals_of(&mut self, names: &[Name]) -> R<Vec<crate::kernel::worker::Refusal>> {
         self.submit_pending_kernel_declarations()?;
+        self.clear_kernel_report();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(Vec::new()) };
         kernel.finish().map_err(crate::meta::Ex::error)?;
         Ok(kernel.take_refusals_of(&self.st, names))
     }
     fn checked_kernel_replacement(&mut self, n: Name) -> R<Option<Option<Const>>> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
@@ -1097,9 +1103,14 @@ impl Core for Meta {
             let pending = self.kernel_pending.iter().map(|&n| {
                 self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
             }).collect::<R<Vec<_>>>()?;
-            kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error)?;
+            if let Err(e) = kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error) {
+                self.refusal_source = Some(RefusalSource::decls(pending.into_iter().cloned().collect()));
+                return Err(e);
+            }
             self.kernel_pending.clear();
         }
+        self.clear_kernel_report();
+        let Some(kernel) = self.kernel.as_mut() else { return Ok(None) };
         kernel.checked_replacement(&mut self.st, &self.env, n).map_err(crate::meta::Ex::error)
     }
     fn kernel_refuse(&mut self, n: Name, message: String, fallback: crate::kernel::worker::Fallback, replacement: Option<crate::env::Const>) {
@@ -1368,6 +1379,7 @@ impl Core for Meta {
     fn check_declaration_batch(&mut self, cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
         // The declaration corpus checks the whole block in its gate. Diagnostic prefix builds run
         // without a kernel base. Both can elaborate commands that publish declarations.
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else {
             self.kernel_missed = true;
@@ -1385,6 +1397,7 @@ impl Core for Meta {
         res
     }
     fn check_pending_decide(&mut self, c: &Const) -> R<()> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let limits = crate::kernel::worker::Limits::from_options(self.opts());
         let Some(kernel) = self.kernel.as_mut() else {
@@ -1422,6 +1435,7 @@ impl Core for Meta {
         }
     }
     fn check_staged_declaration_batch(&mut self, prefix: &[(Const, crate::kernel::worker::CheckLimit)], cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else {
             self.kernel_missed = true;

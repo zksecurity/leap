@@ -152,6 +152,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
         levels.push(x);
     }
     let mut r = Reader { rep, source, names, levels, terms: vec![None; rep.terms.len()], locals: Vec::new() };
+    let mut budget = MAX_RECOVERY_WORK;
     // The kernel's locals, then its bound context, whose terms refer to the bound locals before them by index.
     let free = rep.locals.len() - rep.bound as usize;
     let use_query_locals = !source.query_terms.is_empty() && source.query_locals.len() == free;
@@ -164,9 +165,9 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let ql = &source.query_locals[i];
             let orig_ty = replace_fvars(e.m.st(), ql.ty, &orig_query_fvars, &r.locals);
             let orig_val = ql.value.map(|v| replace_fvars(e.m.st(), v, &orig_query_fvars, &r.locals));
-            let ty = adopt_if_same(e.m.st(), k_ty, orig_ty);
+            let ty = adopt_if_same(e.m.st(), k_ty, orig_ty, &mut budget);
             let value = match (k_val, orig_val) {
-                (Some(kv), Some(ov)) => Some(adopt_if_same(e.m.st(), kv, ov)),
+                (Some(kv), Some(ov)) => Some(adopt_if_same(e.m.st(), kv, ov, &mut budget)),
                 (kv, _) => kv,
             };
             orig_query_fvars.push(ql.fvar_id);
@@ -204,7 +205,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
         let cname = r.names[*n as usize];
         let mut ty = r.term(&mut e.m, *ty);
         if let Some(orig) = find_decl(&e.m, source, cname).cloned() {
-            ty = adopt_if_same(e.m.st(), ty, orig.ty);
+            ty = adopt_if_same(e.m.st(), ty, orig.ty, &mut budget);
         }
         let c = crate::env::Const {
             name: cname,
@@ -230,10 +231,9 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let mut given = term(*given_type);
             let decl_name = r.names[*name as usize];
             if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
-                expected = adopt_if_same(e.m.st(), expected, decl.ty);
+                expected = adopt_if_same(e.m.st(), expected, decl.ty, &mut budget);
                 if let Some(val) = decl.ready_value() {
-                    let rec = named_kernel_type(&mut e.m, val, given, false);
-                    given = if rec != given { rec } else { adopt_lam_spine_to_pi(e.m.st(), given, val) };
+                    given = named_kernel_type(&mut e.m, val, given, false, &mut budget);
                 }
             }
             (2, Some(decl_name), vec![expected, given], "")
@@ -242,7 +242,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let mut expr = term(*expr);
             let decl_name = r.names[*name as usize];
             if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
-                expr = recover_decl_expr(e.m.st(), expr, &decl);
+                expr = recover_decl_expr(e.m.st(), expr, &decl, &mut budget);
             }
             (3, Some(decl_name), vec![expr], "")
         }
@@ -250,51 +250,51 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let mut expr = term(*expr);
             let decl_name = r.names[*name as usize];
             if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
-                expr = recover_decl_expr(e.m.st(), expr, &decl);
+                expr = recover_decl_expr(e.m.st(), expr, &decl, &mut budget);
             }
             (4, Some(decl_name), vec![expr], "")
         }
         Exception::FunExpected { expr } => {
             let mut expr = term(*expr);
-            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut []);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut [], &mut budget);
             (5, None, vec![expr], "")
         }
         Exception::TypeExpected { expr } => {
             let mut expr = term(*expr);
-            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut []);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut [], &mut budget);
             (6, None, vec![expr], "")
         }
         Exception::LetTypeMismatch { name, given_type, expected_type } => {
             let mut given = term(*given_type);
             let mut expected = term(*expected_type);
             let mut let_name = r.names[*name as usize];
-            recover_site_let(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut let_name, &mut given, &mut expected);
+            recover_site_let(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut let_name, &mut given, &mut expected, &mut budget);
             (7, Some(let_name), vec![given, expected], "")
         }
         Exception::ExprTypeMismatch { expr, expected_type } => {
             let mut expr = term(*expr);
             let mut expected = term(*expected_type);
-            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut [&mut expected]);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut [&mut expected], &mut budget);
             (8, None, vec![expr, expected], "")
         }
         Exception::AppTypeMismatch { app, fn_type, arg_type } => {
             let mut app = term(*app);
             let mut fn_type = term(*fn_type);
             let mut arg_type = term(*arg_type);
-            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut app, &mut [&mut fn_type, &mut arg_type]);
-            let (fn_type, arg_type) = app_mismatch_types(&mut e.m, app, fn_type, arg_type);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut app, &mut [&mut fn_type, &mut arg_type], &mut budget);
+            let (fn_type, arg_type) = app_mismatch_types(&mut e.m, app, fn_type, arg_type, &mut budget);
             (9, None, vec![app, fn_type, arg_type], "")
         }
         Exception::InvalidProj { proj } => {
             let mut proj = term(*proj);
-            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut proj, &mut []);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut proj, &mut [], &mut budget);
             (10, None, vec![proj], "")
         }
         Exception::ThmTypeIsNotProp { name, ty } => {
             let mut ty = term(*ty);
             let decl_name = r.names[*name as usize];
             if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
-                ty = adopt_if_same(e.m.st(), ty, decl.ty);
+                ty = adopt_if_same(e.m.st(), ty, decl.ty, &mut budget);
             }
             (11, Some(decl_name), vec![ty], "")
         }
@@ -331,12 +331,12 @@ fn collect_roots(
     roots
 }
 
-fn recover_decl_expr(st: &mut Store, expr: Expr, decl: &Const) -> Expr {
-    if same_up_to_binders(st, expr, decl.ty) {
-        return adopt_binders(st, expr, decl.ty);
+fn recover_decl_expr(st: &mut Store, expr: Expr, decl: &Const, budget: &mut usize) -> Expr {
+    if same_up_to_binders(st, expr, decl.ty, budget) {
+        return adopt_binders(st, expr, decl.ty, budget);
     }
-    if let Some(val) = decl.ready_value() && same_up_to_binders(st, expr, val) {
-        return adopt_binders(st, expr, val);
+    if let Some(val) = decl.ready_value() && same_up_to_binders(st, expr, val, budget) {
+        return adopt_binders(st, expr, val, budget);
     }
     expr
 }
@@ -352,14 +352,17 @@ fn replace_fvars(st: &mut Store, e: Expr, old_ids: &[u32], new_fvars: &[Expr]) -
 /// The types of an application type mismatch with their binders named: the kernel's terms keep no binder names or
 /// kinds where it instantiated a declaration's type, which `inferType` and `ensurePi` (`whnf` at `Transparency::All`)
 /// of the function and the argument give back.
-fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Expr) -> (Expr, Expr) {
+fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Expr, budget: &mut usize) -> (Expr, Expr) {
     let E::App(f, a) = m.st_ref().get(app) else { return (fn_type, arg_type) };
-    (named_kernel_type(m, f, fn_type, true), named_kernel_type(m, a, arg_type, false))
+    (named_kernel_type(m, f, fn_type, true, budget), named_kernel_type(m, a, arg_type, false, budget))
 }
 
 /// `x`'s inferred type under kernel transparency (`ensurePi`'d for a function) where it matches `kernel` up to
 /// binder names/kinds (or zeta reduction of `let`s, or `ensurePi` unfolding of `kernel`), else `kernel`.
-fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool) -> Expr {
+fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool, budget: &mut usize) -> Expr {
+    if *budget == 0 {
+        return kernel;
+    }
     m.with_transparency(Transparency::All, |m| {
         m.with_smart_unfolding(false, |m| {
             let Ok(t) = m.infer(x) else { return kernel };
@@ -373,64 +376,25 @@ fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool) 
                 t
             };
             let st = m.st();
-            if same_up_to_binders(st, t, kernel) {
-                return adopt_binders(st, kernel, t);
+            if same_up_to_binders(st, t, kernel, budget) {
+                return adopt_binders(st, kernel, t, budget);
             }
-            let z = zeta_reduce(st, t);
-            if same_up_to_binders(st, z, kernel) {
+            let z = zeta_reduce(st, t, budget);
+            if same_up_to_binders(st, z, kernel, budget) {
                 return st.strip_mdata(t);
             }
-            if ensure_pi && !matches!(st.get(kernel), E::Pi(..)) && let Ok(kw) = m.whnf(kernel) {
+            if ensure_pi && !matches!(st.get(kernel), E::Pi(..)) && *budget > 0 && let Ok(kw) = m.whnf(kernel) {
                 let st = m.st();
-                if same_up_to_binders(st, t, kw) {
-                    return adopt_binders(st, kw, t);
+                if same_up_to_binders(st, t, kw, budget) {
+                    return adopt_binders(st, kw, t, budget);
                 }
-                if same_up_to_binders(st, z, kw) {
+                if same_up_to_binders(st, z, kw, budget) {
                     return st.strip_mdata(t);
                 }
             }
             kernel
         })
     })
-}
-
-/// Fallback for `DeclTypeMismatch`: when full `infer` did not match `given_type` (e.g. a reduced subterm),
-/// copy binder names and kinds along matching leading `Lam` → `Pi` binders from `val` onto `given_type`.
-fn adopt_lam_spine_to_pi(st: &mut Store, given_type: Expr, mut val: Expr) -> Expr {
-    let mut binders: Vec<(Name, BI, Expr)> = Vec::new();
-    let mut pi = given_type;
-    loop {
-        while let E::MData(_, inner) = st.get(val) {
-            val = inner;
-        }
-        match st.get(val) {
-            E::Let(_, _, v, b, _) => {
-                val = st.instantiate1(b, v);
-                continue;
-            }
-            E::Lam(n, bi, d, b) => {
-                let E::Pi(_, _, kd, kb) = st.get(pi) else { break };
-                let dom = if same_up_to_binders(st, d, kd) {
-                    adopt_binders(st, kd, d)
-                } else {
-                    let zd = zeta_reduce(st, d);
-                    if same_up_to_binders(st, zd, kd) { kd } else { break }
-                };
-                binders.push((n, bi, dom));
-                val = b;
-                pi = kb;
-            }
-            _ => break,
-        }
-    }
-    if binders.is_empty() {
-        return given_type;
-    }
-    let mut out = pi;
-    for (n, bi, dom) in binders.into_iter().rev() {
-        out = st.pi(n, bi, dom, out);
-    }
-    out
 }
 
 #[derive(Clone)]
@@ -441,10 +405,17 @@ struct MatchedBinder {
     value: Option<Expr>,
 }
 
-const MAX_SEARCH_VISITS: usize = 50_000;
+/// Total work budget (node visits, structural comparisons, zeta reductions, and binder adoptions combined) for
+/// recovering binder metadata on a single kernel exception.
+const MAX_RECOVERY_WORK: usize = 50_000;
+/// Maximum number of candidate `let` values inferred in `find_let_site`, bounding worst-case elaboration work.
+const MAX_LET_INFER_CANDIDATES: usize = 8;
+/// Budget charged per candidate `m.infer` in `find_let_site`.
+const LET_INFER_COST: usize = 256;
 
 /// Search `roots` in kernel checking order for the site whose enclosing binders match `bound_info` and whose
 /// term matches `target` up to binders. Rebuilds `bound` locals in `m.lctx` and copies binder metadata onto `target`.
+/// If no exact site is found within `budget`, the kernel's locals and target stay untouched (no guessing).
 fn recover_site_expr(
     m: &mut impl Core,
     roots: &[Expr],
@@ -453,24 +424,32 @@ fn recover_site_expr(
     bound_info: &[(Expr, Option<Expr>)],
     target: &mut Expr,
     extras: &mut [&mut Expr],
+    budget: &mut usize,
 ) {
-    if roots.is_empty() {
+    if roots.is_empty() || *budget == 0 {
         return;
     }
     let mut path = Vec::with_capacity(bound.len());
-    let mut visits = 0;
+    let mut seen: FxHashSet<(Expr, usize)> = FxHashSet::default();
     let found = roots.iter().find_map(|&root| {
         path.clear();
-        find_expr_site(m.st(), root, bound, bound_info, *target, &mut path, &mut visits)
+        find_expr_site(m.st(), root, bound, bound_info, *target, &mut path, &mut seen, budget)
     });
-    let Some(matched_cur) = found else {
-        recover_bound_spine(m, roots, lctx_after_free, bound, bound_info, Some(target), extras);
-        return;
-    };
-    let matched_cur = rebuild_bound_locals(m, lctx_after_free, bound, bound_info, &path, matched_cur, Some(target), extras);
-    *target = adopt_if_same(m.st(), *target, matched_cur);
+    let Some(matched_cur) = found else { return };
+    let matched_cur = rebuild_bound_locals(m, lctx_after_free, bound, bound_info, &path, matched_cur, Some(target), extras, budget);
+    *target = adopt_if_same(m.st(), *target, matched_cur, budget);
 }
 
+fn same_head_tag_under(st: &Store, mut cur: Expr, bvars: &[Expr], mut target: Expr) -> bool {
+    while let E::MData(_, inner) = st.get(cur) { cur = inner; }
+    while let E::MData(_, inner) = st.get(target) { target = inner; }
+    if let E::BVar(idx) = st.get(cur) && (idx as usize) < bvars.len() {
+        return bvars[bvars.len() - 1 - idx as usize] == target;
+    }
+    std::mem::discriminant(&st.get(cur)) == std::mem::discriminant(&st.get(target))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn find_expr_site(
     st: &mut Store,
     mut cur: Expr,
@@ -478,33 +457,43 @@ fn find_expr_site(
     bound_info: &[(Expr, Option<Expr>)],
     target: Expr,
     path: &mut Vec<MatchedBinder>,
-    visits: &mut usize,
+    seen: &mut FxHashSet<(Expr, usize)>,
+    budget: &mut usize,
 ) -> Option<Expr> {
-    if *visits >= MAX_SEARCH_VISITS {
+    if *budget == 0 {
         return None;
     }
-    *visits += 1;
+    *budget -= 1;
     while let E::MData(_, inner) = st.get(cur) {
         cur = inner;
     }
     let depth = path.len();
-    if depth == bound.len() && same_up_to_binders(st, cur, target) {
+    if !seen.insert((cur, depth)) {
+        return None;
+    }
+    let bvars = &bound[..depth];
+    if depth == bound.len()
+        && same_head_tag_under(st, cur, bvars, target)
+        && same_up_to_binders_under(st, cur, bvars, target, budget)
+    {
         return Some(cur);
     }
     match st.get(cur) {
         E::App(f, a) => {
-            find_expr_site(st, f, bound, bound_info, target, path, visits)
-                .or_else(|| find_expr_site(st, a, bound, bound_info, target, path, visits))
+            find_expr_site(st, f, bound, bound_info, target, path, seen, budget)
+                .or_else(|| find_expr_site(st, a, bound, bound_info, target, path, seen, budget))
         }
-        E::Proj(_, _, x) => find_expr_site(st, x, bound, bound_info, target, path, visits),
+        E::Proj(_, _, x) => find_expr_site(st, x, bound, bound_info, target, path, seen, budget),
         E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
-            if let Some(hit) = find_expr_site(st, d, bound, bound_info, target, path, visits) {
+            if let Some(hit) = find_expr_site(st, d, bound, bound_info, target, path, seen, budget) {
                 return Some(hit);
             }
-            if depth < bound.len() && bound_info[depth].1.is_none() && binder_ty_matches(st, d, bound_info[depth].0) {
+            if depth < bound.len()
+                && bound_info[depth].1.is_none()
+                && binder_ty_matches_under(st, d, bvars, bound_info[depth].0, budget)
+            {
                 path.push(MatchedBinder { name: n, bi, ty: d, value: None });
-                let b_inst = st.instantiate1(b, bound[depth]);
-                if let Some(hit) = find_expr_site(st, b_inst, bound, bound_info, target, path, visits) {
+                if let Some(hit) = find_expr_site(st, b, bound, bound_info, target, path, seen, budget) {
                     return Some(hit);
                 }
                 path.pop();
@@ -512,24 +501,22 @@ fn find_expr_site(
             None
         }
         E::Let(n, t, v, b, _) => {
-            if let Some(hit) = find_expr_site(st, t, bound, bound_info, target, path, visits) {
+            if let Some(hit) = find_expr_site(st, t, bound, bound_info, target, path, seen, budget) {
                 return Some(hit);
             }
-            if let Some(hit) = find_expr_site(st, v, bound, bound_info, target, path, visits) {
+            if let Some(hit) = find_expr_site(st, v, bound, bound_info, target, path, seen, budget) {
                 return Some(hit);
             }
-            if depth < bound.len() && bound_info[depth].1.is_some() && binder_ty_matches(st, t, bound_info[depth].0) {
+            if depth < bound.len()
+                && let Some(k_val) = bound_info[depth].1
+                && binder_ty_matches_under(st, t, bvars, bound_info[depth].0, budget)
+                && binder_ty_matches_under(st, v, bvars, k_val, budget)
+            {
                 path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
-                let b_inst = st.instantiate1(b, bound[depth]);
-                if let Some(hit) = find_expr_site(st, b_inst, bound, bound_info, target, path, visits) {
+                if let Some(hit) = find_expr_site(st, b, bound, bound_info, target, path, seen, budget) {
                     return Some(hit);
                 }
                 path.pop();
-            } else {
-                let b_zeta = st.instantiate1(b, v);
-                if let Some(hit) = find_expr_site(st, b_zeta, bound, bound_info, target, path, visits) {
-                    return Some(hit);
-                }
             }
             None
         }
@@ -538,7 +525,7 @@ fn find_expr_site(
 }
 
 /// Search `roots` for the `let` expression that triggered `LetTypeMismatch`, recovering the bound locals,
-/// the `let` binder's name, `expected_type`, and `given_type`.
+/// the `let` binder's name, `expected_type`, and `given_type`. Leaves them untouched if no exact site is found.
 fn recover_site_let(
     m: &mut impl Core,
     roots: &[Expr],
@@ -548,35 +535,35 @@ fn recover_site_let(
     let_name: &mut Name,
     given_type: &mut Expr,
     expected_type: &mut Expr,
+    budget: &mut usize,
 ) {
-    if roots.is_empty() {
+    if roots.is_empty() || *budget == 0 {
         return;
     }
     let mut path = Vec::with_capacity(bound.len());
-    let mut visits = 0;
+    let mut seen: FxHashSet<(Expr, usize)> = FxHashSet::default();
+    let mut infer_left = MAX_LET_INFER_CANDIDATES;
     let found = roots.iter().find_map(|&root| {
         path.clear();
-        find_let_site(m, root, bound, bound_info, *given_type, *expected_type, &mut path, &mut visits)
+        find_let_site(m, root, bound, bound_info, *given_type, *expected_type, &mut path, &mut seen, budget, &mut infer_left)
     });
-    let Some(matched_let) = found else {
-        recover_bound_spine(m, roots, lctx_after_free, bound, bound_info, None, &mut [given_type, expected_type]);
-        return;
-    };
+    let Some(matched_let) = found else { return };
     let matched_let = rebuild_bound_locals(
-        m, lctx_after_free, bound, bound_info, &path, matched_let, None, &mut [given_type, expected_type],
+        m, lctx_after_free, bound, bound_info, &path, matched_let, None, &mut [given_type, expected_type], budget,
     );
     if let E::Let(ln, lt, lv, _, _) = m.st_ref().get(matched_let) {
         *let_name = ln;
         let st = m.st();
-        *expected_type = if same_up_to_binders(st, lt, *expected_type) {
-            adopt_binders(st, *expected_type, lt)
+        *expected_type = if same_up_to_binders(st, lt, *expected_type, budget) {
+            adopt_binders(st, *expected_type, lt, budget)
         } else {
             st.strip_mdata(lt)
         };
-        *given_type = named_kernel_type(m, lv, *given_type, false);
+        *given_type = named_kernel_type(m, lv, *given_type, false, budget);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_let_site(
     m: &mut impl Core,
     mut cur: Expr,
@@ -585,62 +572,73 @@ fn find_let_site(
     given_type: Expr,
     expected_type: Expr,
     path: &mut Vec<MatchedBinder>,
-    visits: &mut usize,
+    seen: &mut FxHashSet<(Expr, usize)>,
+    budget: &mut usize,
+    infer_left: &mut usize,
 ) -> Option<Expr> {
-    if *visits >= MAX_SEARCH_VISITS {
+    if *budget == 0 {
         return None;
     }
-    *visits += 1;
+    *budget -= 1;
     while let E::MData(_, inner) = m.st_ref().get(cur) {
         cur = inner;
     }
     let depth = path.len();
+    if !seen.insert((cur, depth)) {
+        return None;
+    }
+    let bvars = &bound[..depth];
     match m.st_ref().get(cur) {
         E::Let(n, t, v, b, _) => {
-            if depth == bound.len() && binder_ty_matches(m.st(), t, expected_type) {
-                // Verify the value's inferred type matches `given_type` (up to binders or zeta) so an unrelated
-                // well-typed `let` with the same annotation is not picked.
+            if depth == bound.len()
+                && *infer_left > 0
+                && binder_ty_matches_under(m.st(), t, bvars, expected_type, budget)
+            {
+                *infer_left -= 1;
+                *budget = budget.saturating_sub(LET_INFER_COST);
+                // Instantiate only for the bounded set of matching `let` candidates so traversal never allocates.
+                let v_inst = m.st().instantiate_rev(v, bvars);
                 let inferred = m.with_transparency(Transparency::All, |m| {
-                    m.with_smart_unfolding(false, |m| m.infer(v).ok().map(|x| m.instantiate_mvars(x)))
+                    m.with_smart_unfolding(false, |m| m.infer(v_inst).ok().map(|x| m.instantiate_mvars(x)))
                 });
-                if let Some(inf) = inferred && binder_ty_matches(m.st(), inf, given_type) {
+                if let Some(inf) = inferred && binder_ty_matches_under(m.st(), inf, &[], given_type, budget) {
                     return Some(cur);
                 }
             }
-            if let Some(hit) = find_let_site(m, t, bound, bound_info, given_type, expected_type, path, visits) {
+            if let Some(hit) = find_let_site(m, t, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
                 return Some(hit);
             }
-            if let Some(hit) = find_let_site(m, v, bound, bound_info, given_type, expected_type, path, visits) {
+            if let Some(hit) = find_let_site(m, v, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
                 return Some(hit);
             }
-            if depth < bound.len() && bound_info[depth].1.is_some() && binder_ty_matches(m.st(), t, bound_info[depth].0) {
+            if depth < bound.len()
+                && let Some(k_val) = bound_info[depth].1
+                && binder_ty_matches_under(m.st(), t, bvars, bound_info[depth].0, budget)
+                && binder_ty_matches_under(m.st(), v, bvars, k_val, budget)
+            {
                 path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
-                let b_inst = m.st().instantiate1(b, bound[depth]);
-                if let Some(hit) = find_let_site(m, b_inst, bound, bound_info, given_type, expected_type, path, visits) {
+                if let Some(hit) = find_let_site(m, b, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
                     return Some(hit);
                 }
                 path.pop();
-            } else {
-                let b_zeta = m.st().instantiate1(b, v);
-                if let Some(hit) = find_let_site(m, b_zeta, bound, bound_info, given_type, expected_type, path, visits) {
-                    return Some(hit);
-                }
             }
             None
         }
         E::App(f, a) => {
-            find_let_site(m, f, bound, bound_info, given_type, expected_type, path, visits)
-                .or_else(|| find_let_site(m, a, bound, bound_info, given_type, expected_type, path, visits))
+            find_let_site(m, f, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left)
+                .or_else(|| find_let_site(m, a, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left))
         }
-        E::Proj(_, _, x) => find_let_site(m, x, bound, bound_info, given_type, expected_type, path, visits),
+        E::Proj(_, _, x) => find_let_site(m, x, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left),
         E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
-            if let Some(hit) = find_let_site(m, d, bound, bound_info, given_type, expected_type, path, visits) {
+            if let Some(hit) = find_let_site(m, d, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
                 return Some(hit);
             }
-            if depth < bound.len() && bound_info[depth].1.is_none() && binder_ty_matches(m.st(), d, bound_info[depth].0) {
+            if depth < bound.len()
+                && bound_info[depth].1.is_none()
+                && binder_ty_matches_under(m.st(), d, bvars, bound_info[depth].0, budget)
+            {
                 path.push(MatchedBinder { name: n, bi, ty: d, value: None });
-                let b_inst = m.st().instantiate1(b, bound[depth]);
-                if let Some(hit) = find_let_site(m, b_inst, bound, bound_info, given_type, expected_type, path, visits) {
+                if let Some(hit) = find_let_site(m, b, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
                     return Some(hit);
                 }
                 path.pop();
@@ -651,66 +649,7 @@ fn find_let_site(
     }
 }
 
-/// Fallback when the failing term itself was produced by reduction/unfolding and is not a syntactic subterm of
-/// `roots`: if a unique leading binder spine among `roots` matches every `bound` local's domain up to binders,
-/// recover those locals' names, kinds, and domain types.
-fn recover_bound_spine(
-    m: &mut impl Core,
-    roots: &[Expr],
-    lctx_after_free: crate::meta::Ctx,
-    bound: &[Expr],
-    bound_info: &[(Expr, Option<Expr>)],
-    target: Option<&mut Expr>,
-    extras: &mut [&mut Expr],
-) {
-    if bound.is_empty() || roots.is_empty() {
-        return;
-    }
-    let mut matched_path: Option<Vec<MatchedBinder>> = None;
-    for &root in roots {
-        let mut cur = root;
-        let mut path = Vec::with_capacity(bound.len());
-        let st = m.st();
-        let mut ok = true;
-        while path.len() < bound.len() {
-            while let E::MData(_, inner) = st.get(cur) {
-                cur = inner;
-            }
-            let depth = path.len();
-            match st.get(cur) {
-                E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b)
-                    if bound_info[depth].1.is_none() && binder_ty_matches(st, d, bound_info[depth].0) =>
-                {
-                    path.push(MatchedBinder { name: n, bi, ty: d, value: None });
-                    cur = st.instantiate1(b, bound[depth]);
-                }
-                E::Let(n, t, v, b, _) => {
-                    if bound_info[depth].1.is_some() && binder_ty_matches(st, t, bound_info[depth].0) {
-                        path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
-                        cur = st.instantiate1(b, bound[depth]);
-                    } else {
-                        cur = st.instantiate1(b, v);
-                    }
-                }
-                _ => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if ok && path.len() == bound.len() {
-            if matched_path.is_some() {
-                return;
-            }
-            matched_path = Some(path);
-        }
-    }
-    if let Some(path) = matched_path {
-        let dummy = bound[0];
-        let _ = rebuild_bound_locals(m, lctx_after_free, bound, bound_info, &path, dummy, target, extras);
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn rebuild_bound_locals(
     m: &mut impl Core,
     lctx_after_free: crate::meta::Ctx,
@@ -720,6 +659,7 @@ fn rebuild_bound_locals(
     matched_cur: Expr,
     target: Option<&mut Expr>,
     extras: &mut [&mut Expr],
+    budget: &mut usize,
 ) -> Expr {
     if path.is_empty() {
         return matched_cur;
@@ -731,14 +671,14 @@ fn rebuild_bound_locals(
     m.set_lctx(lctx_after_free);
     let mut new_bound: Vec<Expr> = Vec::with_capacity(path.len());
     for (k, mb) in path.iter().enumerate() {
-        let orig_ty = replace_fvars(m.st(), mb.ty, &old_ids[..k], &new_bound[..k]);
+        let orig_ty = m.st().instantiate_rev(mb.ty, &new_bound[..k]);
         let k_ty = replace_fvars(m.st(), bound_info[k].0, &old_ids[..k], &new_bound[..k]);
-        let ty = adopt_if_same(m.st(), k_ty, orig_ty);
+        let ty = adopt_if_same(m.st(), k_ty, orig_ty, budget);
         let value = match (bound_info[k].1, mb.value) {
             (Some(kv), Some(ov)) => {
                 let kv = replace_fvars(m.st(), kv, &old_ids[..k], &new_bound[..k]);
-                let ov = replace_fvars(m.st(), ov, &old_ids[..k], &new_bound[..k]);
-                Some(adopt_if_same(m.st(), kv, ov))
+                let ov = m.st().instantiate_rev(ov, &new_bound[..k]);
+                Some(adopt_if_same(m.st(), kv, ov, budget))
             }
             (Some(kv), None) => Some(replace_fvars(m.st(), kv, &old_ids[..k], &new_bound[..k])),
             (None, _) => None,
@@ -751,20 +691,25 @@ fn rebuild_bound_locals(
     for extra in extras.iter_mut() {
         **extra = replace_fvars(m.st(), **extra, &old_ids, &new_bound);
     }
-    replace_fvars(m.st(), matched_cur, &old_ids, &new_bound)
+    m.st().instantiate_rev(matched_cur, &new_bound)
 }
 
-fn binder_ty_matches(st: &mut Store, source_ty: Expr, kernel_ty: Expr) -> bool {
-    if same_up_to_binders(st, source_ty, kernel_ty) {
+fn binder_ty_matches_under(st: &mut Store, mut source_ty: Expr, bvars: &[Expr], mut kernel_ty: Expr, budget: &mut usize) -> bool {
+    while let E::MData(_, inner) = st.get(source_ty) { source_ty = inner; }
+    while let E::MData(_, inner) = st.get(kernel_ty) { kernel_ty = inner; }
+    if !matches!(st.get(source_ty), E::Let(..)) && !same_head_tag_under(st, source_ty, bvars, kernel_ty) {
+        return false;
+    }
+    if same_up_to_binders_under(st, source_ty, bvars, kernel_ty, budget) {
         return true;
     }
-    let z = zeta_reduce(st, source_ty);
-    z != source_ty && same_up_to_binders(st, z, kernel_ty)
+    let z = zeta_reduce(st, source_ty, budget);
+    z != source_ty && same_up_to_binders_under(st, z, bvars, kernel_ty, budget)
 }
 
-fn adopt_if_same(st: &mut Store, target: Expr, source: Expr) -> Expr {
-    if same_up_to_binders(st, target, source) {
-        adopt_binders(st, target, source)
+fn adopt_if_same(st: &mut Store, target: Expr, source: Expr, budget: &mut usize) -> Expr {
+    if same_up_to_binders(st, target, source, budget) {
+        adopt_binders(st, target, source, budget)
     } else {
         target
     }
@@ -775,18 +720,31 @@ fn levels_equiv(st: &mut Store, a: Level, b: Level) -> bool {
 }
 
 /// `a` and `b` equal apart from their binders' names, kinds, `MData` annotations, and equivalent universe levels.
-fn same_up_to_binders(st: &mut Store, a: Expr, b: Expr) -> bool {
-    let mut seen: FxHashSet<(Expr, Expr)> = FxHashSet::default();
-    let mut todo = vec![(a, b)];
-    while let Some((mut a, mut b)) = todo.pop() {
+fn same_up_to_binders(st: &mut Store, a: Expr, b: Expr, budget: &mut usize) -> bool {
+    same_up_to_binders_under(st, a, &[], b, budget)
+}
+
+/// Like [`same_up_to_binders`], treating loose `BVar(i)` in `a` (for `i < bvars.len()`) as `bvars[bvars.len() - 1 - i]`
+/// without instantiating `a`.
+fn same_up_to_binders_under(st: &mut Store, a: Expr, bvars: &[Expr], b: Expr, budget: &mut usize) -> bool {
+    let mut seen: FxHashSet<(Expr, Expr, u32)> = FxHashSet::default();
+    let mut todo = vec![(a, b, 0u32)];
+    while let Some((mut a, mut b, inner)) = todo.pop() {
         while let E::MData(_, x) = st.get(a) { a = x; }
         while let E::MData(_, y) = st.get(b) { b = y; }
-        if a == b || !seen.insert((a, b)) {
+        if !bvars.is_empty() && let E::BVar(idx) = st.get(a) && idx >= inner {
+            let outer = (idx - inner) as usize;
+            if outer < bvars.len() {
+                a = bvars[bvars.len() - 1 - outer];
+            }
+        }
+        if (a == b && (bvars.is_empty() || st.ex.lbr(a) <= inner)) || !seen.insert((a, b, inner)) {
             continue;
         }
-        if seen.len() > MAX_SEARCH_VISITS {
+        if *budget == 0 {
             return false;
         }
+        *budget -= 1;
         match (st.get(a), st.get(b)) {
             (E::Sort(l1), E::Sort(l2)) => {
                 if !levels_equiv(st, l1, l2) { return false; }
@@ -798,10 +756,14 @@ fn same_up_to_binders(st: &mut Store, a: Expr, b: Expr) -> bool {
                     return false;
                 }
             }
-            (E::App(f, x), E::App(g, y)) => todo.extend([(f, g), (x, y)]),
-            (E::Lam(_, _, t, x), E::Lam(_, _, u, y)) | (E::Pi(_, _, t, x), E::Pi(_, _, u, y)) => todo.extend([(t, u), (x, y)]),
-            (E::Let(_, t, v, x, _), E::Let(_, u, w, y, _)) => todo.extend([(t, u), (v, w), (x, y)]),
-            (E::Proj(s, i, x), E::Proj(t, j, y)) if s == t && i == j => todo.push((x, y)),
+            (E::App(f, x), E::App(g, y)) => todo.extend([(f, g, inner), (x, y, inner)]),
+            (E::Lam(_, _, t, x), E::Lam(_, _, u, y)) | (E::Pi(_, _, t, x), E::Pi(_, _, u, y)) => {
+                todo.extend([(t, u, inner), (x, y, inner + 1)]);
+            }
+            (E::Let(_, t, v, x, _), E::Let(_, u, w, y, _)) => {
+                todo.extend([(t, u, inner), (v, w, inner), (x, y, inner + 1)]);
+            }
+            (E::Proj(s, i, x), E::Proj(t, j, y)) if s == t && i == j => todo.push((x, y, inner)),
             _ => return false,
         }
     }
@@ -810,40 +772,41 @@ fn same_up_to_binders(st: &mut Store, a: Expr, b: Expr) -> bool {
 
 /// Copy binder names, `BinderInfo`, and `Let` `non_dep` flags from `source` onto `target`, preserving `target`'s
 /// own structure and universe levels. Assumes `same_up_to_binders(st, target, source)`.
-fn adopt_binders(st: &mut Store, target: Expr, source: Expr) -> Expr {
-    fn go(st: &mut Store, mut target: Expr, mut source: Expr, memo: &mut FxHashMap<(Expr, Expr), Expr>) -> Expr {
+fn adopt_binders(st: &mut Store, target: Expr, source: Expr, budget: &mut usize) -> Expr {
+    fn go(st: &mut Store, mut target: Expr, mut source: Expr, memo: &mut FxHashMap<(Expr, Expr), Expr>, budget: &mut usize) -> Expr {
         while let E::MData(_, y) = st.get(source) { source = y; }
         while let E::MData(_, x) = st.get(target) { target = x; }
-        if target == source {
+        if target == source || *budget == 0 {
             return target;
         }
         if let Some(&cached) = memo.get(&(target, source)) {
             return cached;
         }
+        *budget -= 1;
         let out = match (st.get(target), st.get(source)) {
             (E::App(kf, ka), E::App(sf, sa)) => {
-                let f = go(st, kf, sf, memo);
-                let a = go(st, ka, sa, memo);
+                let f = go(st, kf, sf, memo, budget);
+                let a = go(st, ka, sa, memo, budget);
                 if f == kf && a == ka { target } else { st.app(f, a) }
             }
             (E::Lam(_, _, kt, kb), E::Lam(n, bi, st_ty, sb)) => {
-                let t = go(st, kt, st_ty, memo);
-                let b = go(st, kb, sb, memo);
+                let t = go(st, kt, st_ty, memo, budget);
+                let b = go(st, kb, sb, memo, budget);
                 st.lam(n, bi, t, b)
             }
             (E::Pi(_, _, kt, kb), E::Pi(n, bi, st_ty, sb)) => {
-                let t = go(st, kt, st_ty, memo);
-                let b = go(st, kb, sb, memo);
+                let t = go(st, kt, st_ty, memo, budget);
+                let b = go(st, kb, sb, memo, budget);
                 st.pi(n, bi, t, b)
             }
             (E::Let(_, kt, kv, kb, _), E::Let(n, st_ty, sv, sb, nd)) => {
-                let t = go(st, kt, st_ty, memo);
-                let v = go(st, kv, sv, memo);
-                let b = go(st, kb, sb, memo);
+                let t = go(st, kt, st_ty, memo, budget);
+                let v = go(st, kv, sv, memo, budget);
+                let b = go(st, kb, sb, memo, budget);
                 st.mk(E::Let(n, t, v, b, nd))
             }
             (E::Proj(s, i, kx), E::Proj(_, _, sx)) => {
-                let x = go(st, kx, sx, memo);
+                let x = go(st, kx, sx, memo, budget);
                 if x == kx { target } else { st.mk(E::Proj(s, i, x)) }
             }
             _ => target,
@@ -852,11 +815,11 @@ fn adopt_binders(st: &mut Store, target: Expr, source: Expr) -> Expr {
         out
     }
     let mut memo = FxHashMap::default();
-    go(st, target, source, &mut memo)
+    go(st, target, source, &mut memo, budget)
 }
 
-/// Zeta-reduce `let` expressions and strip `MData` annotations, bounded to prevent blowup on deeply nested `let`s.
-fn zeta_reduce(st: &mut Store, e: Expr) -> Expr {
+/// Zeta-reduce `let` expressions and strip `MData` annotations, charging the shared recovery `budget`.
+fn zeta_reduce(st: &mut Store, e: Expr, budget: &mut usize) -> Expr {
     fn go(st: &mut Store, e: Expr, memo: &mut FxHashMap<Expr, Expr>, budget: &mut usize) -> Expr {
         if *budget == 0 {
             return e;
@@ -897,8 +860,7 @@ fn zeta_reduce(st: &mut Store, e: Expr) -> Expr {
         out
     }
     let mut memo = FxHashMap::default();
-    let mut budget = MAX_SEARCH_VISITS;
-    go(st, e, &mut memo, &mut budget)
+    go(st, e, &mut memo, budget)
 }
 
 /// Drop what `read` added and restore the local context.
@@ -1091,6 +1053,139 @@ mod tests {
     use super::*;
     use lean_rt::typed::Value;
     use lean_rt::view::StRef;
+
+    #[test]
+    fn let_site_distinguishes_same_type_different_values() {
+        let mut st = Store::empty();
+        let nat = st.cnst(st.names.of("Nat"), &[]);
+        let mk_choose = st.cnst(st.names.of("mkChoose"), &[]);
+        let pair = st.cnst(st.names.of("pair"), &[]);
+        let z0 = st.nat_lit(0);
+        let z1 = st.nat_lit(1);
+        let first_n = st.names.of("firstLet");
+        let second_n = st.names.of("secondLet");
+        let bv0 = st.bvar(0);
+        let body = {
+            let c = st.app(mk_choose, bv0);
+            st.app(c, z0)
+        };
+        let let1 = st.mk(E::Let(first_n, nat, z0, body, false));
+        let let2 = st.mk(E::Let(second_n, nat, z1, body, false));
+        let root = {
+            let p = st.app(pair, let1);
+            st.app(p, let2)
+        };
+        let k_fv = st.fvar(42);
+        let target = {
+            let c = st.app(mk_choose, k_fv);
+            st.app(c, z0)
+        };
+        let mut path = Vec::new();
+        let mut seen = FxHashSet::default();
+        let mut budget = MAX_RECOVERY_WORK;
+        let hit = find_expr_site(&mut st, root, &[k_fv], &[(nat, Some(z1))], target, &mut path, &mut seen, &mut budget);
+        assert!(hit.is_some(), "must match second let with value 1");
+        assert_eq!(path.len(), 1);
+        assert_eq!(path[0].name, second_n, "must not match first let whose value is 0");
+    }
+
+    #[test]
+    fn site_recovery_does_not_guess_when_target_is_absent() {
+        let mut st = Store::empty();
+        let nat = st.cnst(st.names.of("Nat"), &[]);
+        let helper = st.cnst(st.names.of("helper"), &[]);
+        let other = st.cnst(st.names.of("other"), &[]);
+        let outer_n = st.names.of("outerParam");
+        let inner_n = st.names.of("innerParam");
+        let bv0 = st.bvar(0);
+        let inner_lam = st.lam(inner_n, BI::Default, nat, bv0);
+        let call = st.app(helper, inner_lam);
+        let root = st.lam(outer_n, BI::Default, nat, call);
+
+        let mut m = crate::meta::Meta::new(st, crate::env::Env::new(Vec::new()), crate::info::Info::default());
+        let lctx0 = m.lctx();
+        let synth_n = m.st().names.of("_x_0");
+        let k_fv = m.push_local(synth_n, nat, None, BI::Default, false);
+        let mut target = m.st().app(other, k_fv);
+        let mut budget = MAX_RECOVERY_WORK;
+        recover_site_expr(&mut m, &[root], lctx0, &[k_fv], &[(nat, None)], &mut target, &mut [], &mut budget);
+
+        let E::FVar(id) = m.st_ref().get(k_fv) else { unreachable!() };
+        let decl = m.lctx_ref().find(id).expect("synthetic local preserved");
+        assert_eq!(decl.name, synth_n, "must keep _x_0 instead of guessing outerParam");
+    }
+
+    #[test]
+    fn site_recovery_bounds_total_work_on_exponential_dag_and_deep_binders() {
+        let mut st = Store::empty();
+        let nat = st.cnst(st.names.of("Nat"), &[]);
+        let combine = st.cnst(st.names.of("combine"), &[]);
+        let f = st.cnst(st.names.of("f"), &[]);
+        let miss = st.cnst(st.names.of("neverAppears"), &[]);
+        let x_name = st.names.of("x");
+
+        // 1. 30-level binary DAG (2^30 tree paths) under 8 matching binders.
+        let mut dag = st.bvar(7);
+        for _ in 0..30 {
+            let p = st.app(combine, dag);
+            dag = st.app(p, dag);
+        }
+        let mut dag_root = dag;
+        for _ in 0..8 {
+            dag_root = st.lam(x_name, BI::Default, nat, dag_root);
+        }
+        let dag_bound: Vec<Expr> = (0..8).map(|i| st.fvar(100 + i)).collect();
+        let dag_info: Vec<(Expr, Option<Expr>)> = (0..8).map(|_| (nat, None)).collect();
+        let dag_target = st.app(miss, dag_bound[7]);
+
+        let t0 = std::time::Instant::now();
+        let mut path = Vec::new();
+        let mut seen = FxHashSet::default();
+        let mut budget = MAX_RECOVERY_WORK;
+        let hit = find_expr_site(&mut st, dag_root, &dag_bound, &dag_info, dag_target, &mut path, &mut seen, &mut budget);
+        let dag_ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert!(hit.is_none());
+        assert!(budget > 0, "DAG deduplication should visit only O(nodes), remaining budget={budget}");
+
+        // 2. 500 nested matching binders wrapping a 20,000-node deep App chain (10M pairs if naively instantiated).
+        let mut chain = st.bvar(499);
+        for _ in 0..20_000 {
+            chain = st.app(f, chain);
+        }
+        let mut deep_root = chain;
+        for _ in 0..500 {
+            deep_root = st.lam(x_name, BI::Default, nat, deep_root);
+        }
+        let deep_bound: Vec<Expr> = (0..500).map(|i| st.fvar(200 + i)).collect();
+        let deep_info: Vec<(Expr, Option<Expr>)> = (0..500).map(|_| (nat, None)).collect();
+        let deep_target = st.app(f, miss);
+
+        let t1 = std::time::Instant::now();
+        path.clear();
+        seen.clear();
+        let mut deep_budget = MAX_RECOVERY_WORK;
+        let hit2 = find_expr_site(&mut st, deep_root, &deep_bound, &deep_info, deep_target, &mut path, &mut seen, &mut deep_budget);
+        let deep_ms = t1.elapsed().as_secs_f64() * 1e3;
+        assert!(hit2.is_none());
+
+        // 3. Adversarial tree exceeding the budget: 60,000 distinct App nodes under matching head tag.
+        let mut wide = st.nat_lit(0);
+        for i in 1..60_000u64 {
+            let lit = st.nat_lit(i);
+            wide = st.app(wide, lit);
+        }
+        let t2 = std::time::Instant::now();
+        path.clear();
+        seen.clear();
+        let mut wide_budget = MAX_RECOVERY_WORK;
+        let hit3 = find_expr_site(&mut st, wide, &[], &[], deep_target, &mut path, &mut seen, &mut wide_budget);
+        let wide_ms = t2.elapsed().as_secs_f64() * 1e3;
+        assert!(hit3.is_none());
+        assert_eq!(wide_budget, 0, "work budget must cap traversal on oversized terms");
+        eprintln!("kernel_exception worst-case recovery: dag30={dag_ms:.2}ms (rem={budget}), deep500x20k={deep_ms:.2}ms (rem={deep_budget}), wide60k={wide_ms:.2}ms (rem={wide_budget})");
+        assert!(dag_ms < 200.0 && deep_ms < 200.0 && wide_ms < 200.0,
+            "worst-case recovery took too long: dag={dag_ms:.2}ms deep={deep_ms:.2}ms wide={wide_ms:.2}ms");
+    }
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]

@@ -351,6 +351,7 @@ impl Meta {
     /// The module's constants before the block are declared first, as Lean's `addDecl` has checked them at their
     /// commands.
     pub fn declare_inductive(&mut self, block: &[Const], nested: NestedRecursors) -> Result<(), String> {
+        self.clear_kernel_report();
         let mut names = rustc_hash::FxHashSet::default();
         for c in block {
             if !names.insert(c.name) || self.find(c.name).is_some() {
@@ -367,6 +368,11 @@ impl Meta {
             self.refusal_source = Some(crate::core::RefusalSource::decls(before));
             return Err(e);
         }
+        self.clear_kernel_report();
+        let Some(kernel) = self.kernel.as_mut() else {
+            self.kernel_missed = true;
+            return Err("no kernel".into());
+        };
         // Raw inductive blocks take addDecl’s synchronous path and retain their kernel form in the export.
         let mut checked = match kernel.inductive(&mut self.st, &self.env, block) {
             Ok(checked) => checked,
@@ -375,7 +381,6 @@ impl Meta {
                 return Err(e);
             }
         };
-        self.refusal_source = None;
         self.name_inductive_recursors(&mut checked)?;
         for c in checked {
             let kernel_only = nested == NestedRecursors::Kernel && matches!(c.kind, Kind::Rec { .. })

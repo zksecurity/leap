@@ -3647,6 +3647,8 @@ def mkPoly {α : Type} {elem : α} (x : α) : α := x
 @[irreducible] def IrrFn := {secret : Nat} → Bool → Nat
 axiom irrVal : IrrFn
 def alreadyPi : {firstName : Nat} → Bool := fun {_} => true
+def chooseTy (n : Nat) : Type := match n with | 0 => Nat → Nat | _ => Nat
+def mkChoose : (n : Nat) → chooseTy n := fun n => match n with | 0 => fun k => k | _ => 0
 
 run_cmd do
   let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
@@ -3748,6 +3750,23 @@ run_cmd do
       [⟨`BadInd, mkSort .one,
         [⟨`BadInd.mk, Expr.forallE `indArg piImp
           (mkApp (mkApp (mkBVar 0) (mkLit (.natVal 0))) (mkLit (.natVal 0))) .default⟩]⟩] false),
+    ("let_same_type_diff_val", Declaration.defnDecl {
+      name := `badLetSameTy, levelParams := [], type := mkConst ``Nat,
+      value := mkApp2 (mkConst ``Nat.add)
+        (Expr.letE `firstLet (mkConst ``Nat) (mkLit (.natVal 0))
+          (mkApp (mkApp (mkConst ``mkChoose) (mkBVar 0)) (mkLit (.natVal 0))) false)
+        (Expr.letE `secondLet (mkConst ``Nat) (mkLit (.natVal 1))
+          (mkApp (mkApp (mkConst ``mkChoose) (mkBVar 0)) (mkLit (.natVal 0))) false),
+      hints := .abbrev, safety := .safe
+    }),
+    ("arg_lam_same_domain", Declaration.defnDecl {
+      name := `badArgLam, levelParams := [],
+      type := Expr.forallE `outerParam (mkConst ``Nat) (mkConst ``Nat) .default,
+      value := mkApp (mkConst ``Nat.add)
+        (Expr.lam `innerParam (mkConst ``Nat)
+          (mkApp (mkBVar 0) (mkLit (.natVal 0))) .default),
+      hints := .abbrev, safety := .safe
+    }),
   ]
   for (label, d) in cases do
     let env ← getEnv
@@ -3898,6 +3917,6 @@ run_cmd do
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
     let stock_cases = extract_cases(&stock_out);
     let leap_cases = extract_cases(&leap_out);
-    assert_eq!(stock_cases.len(), 21, "expected 21 cases from stock:\n{stock_out}");
+    assert_eq!(stock_cases.len(), 23, "expected 23 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }
