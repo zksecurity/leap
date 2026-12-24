@@ -14922,10 +14922,10 @@ lean_rt::prim! {
     {
         let out: Obj<lean_rt::view::IoResult<lean_rt::view::Opt<lean::Name>>> =
             rt.fallback_fn((ind.clone(), ctors.clone(), csref, w))?;
-        if let Some(opt) = out.borrow().ok() && opt.is_none()
+        if let Some(opt) = out.borrow().ok() && opt.get().is_none()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
         {
-            return Ok(Obj::ok(Obj::some(name)));
+            return Ok(Obj::<lean_rt::view::IoResult<_>>::ok(Obj::some(name)));
         }
         Ok(out)
     }
@@ -14939,10 +14939,10 @@ lean_rt::prim! {
     {
         let out: Obj<lean_rt::view::IoResult<lean_rt::view::Opt<lean::Name>>> =
             rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref, w))?;
-        if let Some(opt) = out.borrow().ok() && opt.is_none()
+        if let Some(opt) = out.borrow().ok() && opt.get().is_none()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
         {
-            return Ok(Obj::ok(Obj::some(name)));
+            return Ok(Obj::<lean_rt::view::IoResult<_>>::ok(Obj::some(name)));
         }
         Ok(out)
     }
@@ -14955,7 +14955,7 @@ lean_rt::prim! {
         => (ind, ctors, mctx, mstate, cctx, csref, w) -> Obj<lean_rt::view::IoResult<lean::Name>>
     {
         if let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())? {
-            return Ok(Obj::ok(name));
+            return Ok(Obj::<lean_rt::view::IoResult<_>>::ok(name));
         }
         rt.fallback_fn((ind, ctors, mctx, mstate, cctx, csref, w))
     }
