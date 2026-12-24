@@ -1,6 +1,7 @@
 import Layered.Check.Iter
 import Layered.Check.MapSpec
 import Layered.Check.EnvInsert
+import Layered.Check.ModuleNameFrame
 
 /-!
 # Reserving a Block's Names
@@ -171,19 +172,19 @@ theorem reserve_names_sound {inp : parse.Input} {inds : Slice inductive.Ind} {ct
   · unwind h
     all_goals (cases Result.ok_injective h)
 
-/-- `inductive::check_recursor_names` (`inductive.rs:803-818`): every reserved recursor name of an
+/-- `inductive::check_recursor_names`: every reserved recursor name of an
 accepted block is untaken, not one of the block's types, and not a constructor's name. -/
 theorem check_recursor_names_sound {inp : parse.Input} {recnames names : Slice U32}
-    {ctors : Slice inductive.Ctor}
-    (h : inductive.check_recursor_names inp recnames names ctors = Result.ok (.Ok ())) :
-    ∀ rn ∈ recnames.val, env.Environment.taken inp.env rn = Result.ok false ∧ rn ∉ names.val ∧
+    {ctors : Slice inductive.Ctor} {out : parse.Input}
+    (h : inductive.check_recursor_names inp recnames names ctors = Result.ok (.Ok (), out)) :
+    ∀ rn ∈ recnames.val, (∃ ev, DeclsKept inp.env ev ∧ env.Environment.taken ev rn = Result.ok false) ∧ rn ∉ names.val ∧
       ∀ c ∈ ctors.val, c.d.name ≠ rn := by
-  have loop : ∀ (iter : core.slice.iter.Iter U32) r,
-      inductive.check_recursor_names_loop names ctors iter inp = Result.ok r → r = .Ok () →
-      ∀ rn ∈ sliceRest iter, env.Environment.taken inp.env rn = Result.ok false ∧ rn ∉ names.val ∧
+  have loop : ∀ (iter : core.slice.iter.Iter U32) (cur : parse.Input) r,
+      inductive.check_recursor_names_loop names ctors iter cur = Result.ok r → r = (.Ok (), out) →
+      ∀ rn ∈ sliceRest iter, (∃ ev, DeclsKept cur.env ev ∧ env.Environment.taken ev rn = Result.ok false) ∧ rn ∉ names.val ∧
         ∀ c ∈ ctors.val, c.d.name ≠ rn := by
-    intro iter
-    induction hlen : (sliceRest iter).length generalizing iter with
+    intro iter cur
+    induction hlen : (sliceRest iter).length generalizing iter cur with
     | zero =>
       intro r _ _ rn hrn
       rw [List.length_eq_zero_iff.mp hlen] at hrn
@@ -202,14 +203,28 @@ theorem check_recursor_names_sound {inp : parse.Input} {recnames names : Slice U
         subst ho
         simp only [List.tail_cons] at hrest
         dsimp only at h
+        obtain ⟨⟨display, next⟩, shown, h⟩ := bind_eq_ok h
+        have kept := (ModuleCodec.display_name_frame shown).1.1
+        simp only [Aeneas.Std.uncurry_apply_pair] at h
         obtain ⟨b, hb, h⟩ := bind_eq_ok h
         cases b with
         | true =>
-          simp only [↓reduceIte] at h
           obtain ⟨_, _, h⟩ := bind_eq_ok h
           cases Result.ok_injective h; cases hr
         | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at h
+        iterate 2
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          split at h
+          · obtain ⟨_, _, h⟩ := bind_eq_ok h
+            cases Result.ok_injective h; cases hr
+        iterate 2
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
+          simp only [Aeneas.Std.uncurry_apply_pair] at h
+          split at h
+          · obtain ⟨_, _, h⟩ := bind_eq_ok h
+            cases Result.ok_injective h; cases hr
         rw [Leap.Refinement.Levels.slice_contains_u32_spec, bind_ok] at h
         by_cases hy : y ∈ names.val
         · simp only [hy, decide_true, ↓reduceIte] at h
@@ -230,19 +245,20 @@ theorem check_recursor_names_sound {inp : parse.Input} {recnames names : Slice U
           intro c hc heq
           have := any_false (Q := fun c : inductive.Ctor => c.d.name ≠ y) (p0 := y) slice_pops
             (fun x b p' hx => by
-              simp only [inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool.call_mut]
+              simp only [inductive.check_recursor_names.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool.call_mut]
                 at hx
               obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hx)
               exact ⟨rfl, fun hb => of_decide_eq_false hb⟩) _ _ _ hany rfl c (by simpa [sliceRest] using hc)
           exact this heq
         rcases List.mem_cons.mp hrn with rfl | hrn
-        · exact ⟨hb, hy, hctor⟩
-        · exact ih iter1 (by rw [hrest]; simp [hR] at hlen; omega) r h hr rn (by rw [hrest]; exact hrn)
+        · exact ⟨⟨_, kept, hb⟩, hy, hctor⟩
+        · obtain ⟨⟨ev, later, free⟩, other⟩ := ih iter1 next (by rw [hrest]; simp [hR] at hlen; omega) r h hr rn (by rw [hrest]; exact hrn)
+          exact ⟨⟨ev, kept.trans later, free⟩, other⟩
   unfold inductive.check_recursor_names
     SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at h
   simp only [bind_ok] at h
   intro rn hrn
-  exact loop _ _ h rfl rn (by simpa [sliceRest] using hrn)
+  exact loop _ _ _ h rfl rn (by simpa [sliceRest] using hrn)
 
 /-- `inductive::check_ind_metadata` (`inductive.rs:749-759`): every type of an accepted block has the
 block's safety, parameter count, universe parameters and member list. -/

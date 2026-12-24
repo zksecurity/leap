@@ -209,6 +209,47 @@ theorem parse.views.Input.is_current_view_copy_src {self : parse.Input} {copy : 
     rw [hg2', bind_ok]
     exact (body_lift_ok h).1
 
+/-- A reservation is tested on the parent selected in this view. -/
+theorem parse.views.Input.visible_reservation_src {self : parse.Input} {display : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
+    (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord self.env.name_keys.base)
+    (hdecls : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hcl : FlatBaseOK GetKind.VecU64.kind.record self.views.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.parse.views.Input.visible_reservation self display).eval
+      (Leap.Host.Twin.Body.Kernel.parse.views.Input.visible_reservation self display).entry q = ok (r, rest)) :
+    parse.views.Input.visible_reservation self display = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.parse.views.Input.visible_reservation.eq_body] at h
+  unfold parse.views.Input.visible_reservation
+  obtain ⟨o, q1, slotRun, h⟩ := body_bind_ok h
+  rw [env.Environment.recursor_slot_src hkeys hq slotRun, bind_ok]
+  cases o with
+  | none => exact (body_lift_ok h).1
+  | some val =>
+    rcases val with ⟨parent, slot⟩
+    obtain ⟨_, pre⟩ := body_prefix _ _ slotRun
+    have ok1 : AllReplies (LegalReply pureClosures own) q1 := allReplies_suffix (pre ▸ hq)
+    dsimp only at h
+    obtain ⟨selected, q2, selectedRun, h⟩ := body_bind_ok h
+    obtain ⟨_, pre2⟩ := body_prefix _ _ selectedRun
+    have ok2 : AllReplies (LegalReply pureClosures own) q2 := allReplies_suffix (pre2 ▸ ok1)
+    obtain ⟨visible, q3, visibleRun, h⟩ := body_bind_ok h
+    obtain ⟨_, pre3⟩ := body_prefix _ _ visibleRun
+    have ok3 : AllReplies (LegalReply pureClosures own) q3 := allReplies_suffix (pre3 ▸ ok2)
+    have sel := parse.views.Input.visible_constant_src ok1 selectedRun
+    have vis := parse.views.ModuleViews.visible_src (fun _ _ => hcl) ok2 visibleRun
+    change Std.bind (parse.views.Input.visible_constant self parent) (fun key =>
+      Std.bind (self.views.visible key) (fun okView =>
+        if okView then self.env.reserves_slot key slot else ok false)) = ok r
+    by_cases v : visible = true
+    · replace h := (body_dite_pos v).symm.trans h
+      simp only [sel, vis, bind_ok, v, ↓reduceIte]
+      exact env.Environment.reserves_slot_src hdecls ok3 h
+    · replace h := (body_dite_neg v).symm.trans h
+      simp only [sel, vis, bind_ok, v]
+      exact (body_lift_ok h).1
+
 /-- A returning pure run of `Input::declared` gives the source equation. -/
 theorem parse.views.Input.declared_src {self : parse.Input} {n : U32} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : Bool}
@@ -1148,29 +1189,33 @@ theorem parse.views.ModuleViews.register_src {self : parse.views.ModuleViews}
       obtain ⟨u2, hu2⟩ := body_prefix _ _ hget
       have hq2 : AllReplies (LegalReply pureClosures own) mid2 := allReplies_suffix (hu2 ▸ hq1)
       rw [hget', bind_ok]
+      obtain ⟨copies, mid3, copied, h⟩ := body_bind_ok h
+      obtain ⟨u3, hu3⟩ := body_prefix _ _ copied
+      have hq3 : AllReplies (LegalReply pureClosures own) mid3 := allReplies_suffix (hu3 ▸ hq2)
+      obtain ⟨⟨removed, routes⟩, mid4, removedAt, finished⟩ := body_bind_ok h
+      have removedEq := storage.Map.remove.i457470440_src hq3 removedAt
       cases o1 with
       | none =>
-        dsimp only at h ⊢
-        exact (body_lift_ok h).1
+        dsimp only at copied ⊢
+        rw [(body_lift_ok copied).1, bind_ok, removedEq, bind_ok]
+        exact (body_lift_ok finished).1
       | some val_1 =>
-        dsimp only at h ⊢
-        obtain ⟨copies1, hclone, h⟩ := body_bind_lift_ok h
+        dsimp only at copied ⊢
+        obtain ⟨copies1, hclone, copied⟩ := body_bind_lift_ok copied
         rw [hclone, bind_ok]
-        obtain ⟨b1, hb1, h⟩ := body_bind_lift_ok h
+        obtain ⟨b1, hb1, copied⟩ := body_bind_lift_ok copied
         rw [hb1, bind_ok]
         by_cases hb1t : b1 = true
-        · replace h := (body_dite_pos hb1t).symm.trans h
-          rw [ite_eq_left hb1t]
-          exact (body_lift_ok h).1
-        · replace h := (body_dite_neg hb1t).symm.trans h
+        · replace copied := (body_dite_pos hb1t).symm.trans copied
+          rw [ite_eq_left hb1t, (body_lift_ok copied).1, bind_ok, removedEq, bind_ok]
+          exact (body_lift_ok finished).1
+        · replace copied := (body_dite_neg hb1t).symm.trans copied
           rw [ite_eq_right hb1t]
-          obtain ⟨copies2, hpush, h⟩ := body_bind_lift_ok h
+          obtain ⟨copies2, hpush, copied⟩ := body_bind_lift_ok copied
           rw [hpush, bind_ok]
-          obtain ⟨m, mid3, hins, h⟩ := body_bind_ok h
-          have hins' := Leap.Host.Accessors.mapInsert_U32_Vec_EqU32_CloneU32_PairU32VecU32
-            hq2 hins
-          rw [hins', bind_ok]
-          exact (body_lift_ok h).1
+          have inserted := Leap.Host.Accessors.mapInsert_U32_Vec_EqU32_CloneU32_PairU32VecU32 hq2 copied
+          rw [inserted, bind_ok, removedEq, bind_ok]
+          exact (body_lift_ok finished).1
     · replace h := (body_dite_neg hdn).symm.trans h
       rw [ite_eq_right hdn]
       obtain ⟨o1, mid2, hget, h⟩ := body_bind_ok h
