@@ -9386,6 +9386,7 @@ pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>, provisional: &[Con
             &prev.bindings,
             prev.imported.clone(),
             Some(extra),
+            prev.max_env_len,
         ))
     };
     let owner = rt.tasks.owner_id();
