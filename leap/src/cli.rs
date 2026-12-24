@@ -10433,8 +10433,8 @@ fn copy_bundled_slots(src: &Path, dst: &Path) {
     }
 }
 
-/// Recursively copy directory `src` into `dst`, skipping lock/temporary files and `module-visibility.bin`
-/// (which hashes `dev`/`ino` and is rebuilt cheaply per install).
+/// Copy the startup files, including the module visibility table keyed by its enclosing snapshot.
+/// Only locks and temporary files belong to the build machine.
 fn copy_bundled_dir(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap_or_else(|e| fail(&format!("{}: {e}", dst.display())));
     for entry in std::fs::read_dir(src).unwrap_or_else(|e| fail(&format!("{}: {e}", src.display()))) {
@@ -10442,7 +10442,7 @@ fn copy_bundled_dir(src: &Path, dst: &Path) {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
         if name_str.starts_with('.') || name_str.ends_with(".lease") || name_str.ends_with(".build")
-            || name_str.ends_with(".tmp") || name_str == crate::modules::VISIBILITY_CACHE
+            || name_str.ends_with(".tmp")
         {
             continue;
         }
