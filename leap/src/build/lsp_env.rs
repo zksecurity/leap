@@ -2772,7 +2772,7 @@ fn messages_to_interactive_diags(
 /// snapshot 0), or `Err(reason)` on a fatal or host-level kernel error.
 fn resubmit_retained_prefix(
     kernel: &mut crate::kernel::worker::BuildKernel,
-    st: &crate::store::Store,
+    st: &crate::env::Store,
     env: &crate::env::Env,
     native_module: &crate::kernel::worker::NativeModule,
     own_refs: &[&crate::env::Const],
@@ -2922,9 +2922,8 @@ mod tests {
 
     #[test]
     fn resubmit_retained_prefix_rejects_refusals_and_enforces_decl_limits() {
-        use crate::env::{Block, Const, Env, Hints, Kind};
+        use crate::env::{Block, Const, Env, Hints, Kind, Store};
         use crate::kernel::worker::{BuildKernel, CheckLimit, NativeModule};
-        use crate::store::Store;
 
         let (mut bk, server) = BuildKernel::in_process_for_test();
         let mut st = Store::empty();
