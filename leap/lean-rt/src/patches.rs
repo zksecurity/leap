@@ -37,7 +37,9 @@ pub const fn newest() -> &'static LeanPatch {
     &PATCHES[PATCHES.len() - 1]
 }
 
-/// Read the active patch from `slot`, latching an unset slot to `0` (`base`).
+/// Read the active patch from `slot`, latching an unset slot to `0` (`base`). The fallback latch exists for
+/// unit tests that call into the runtime directly without CLI startup; production commands must fix the patch
+/// via [`set_active_version`] before the first read.
 #[inline]
 fn load_or_latch(slot: &AtomicUsize) -> &'static LeanPatch {
     let i = slot.load(Ordering::Acquire);

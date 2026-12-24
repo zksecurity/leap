@@ -136,6 +136,15 @@ verdict() {
 # checks: the checks job's work, which in the merge queue the unit job does first (pr.json keeps the checks job to the
 # head); it ends the job with a failure, or returns.
 checks() {
+  if [ -f leap/lean-meta/lean-patches.tsv ]; then
+    local elan_home=${ELAN_HOME:-$HOME/.elan} ver
+    while read -r ver; do
+      [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+      [ -d "$elan_home/toolchains/leanprover--lean4---v$ver" ] ||
+        elan toolchain install "leanprover/lean4:v$ver" ||
+        result failure "Failed to install listed stock Lean toolchain v$ver"
+    done < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' leap/lean-meta/lean-patches.tsv)
+  fi
   bash bench/gate/landing-guards.sh "$BASE" HEAD ||
     result failure "Landing guards failed (reversions, generated calls, heartbeat accounting, shell syntax or unsafe budget)"
   # A merge whose code lowers a file's unsafe count carries the lowered budget in its own table (the lines in the log).

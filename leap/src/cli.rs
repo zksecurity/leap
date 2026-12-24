@@ -1050,6 +1050,16 @@ fn print_version(as_lake: bool, patch: &lean_rt::patches::LeanPatch) {
     }
 }
 
+fn print_version_for_dir(as_lake: bool, dir: &Path) {
+    match resolve_lean_patch_for_dir(dir) {
+        Ok(patch) => print_version(as_lake, patch),
+        Err(e) => {
+            print_version(as_lake, lean_rt::patches::newest());
+            eprintln!("note: {e}");
+        }
+    }
+}
+
 /// Keep the running release intact while this command and its children use it. The release
 /// directory itself is the lock, so read-only installations need no extra file.
 fn running_release() -> Option<std::fs::File> {
@@ -1084,8 +1094,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         fail_usage(&e);
     }
     if opts.wants_version && i == args.len() {
-        let patch = resolve_lean_patch_for_dir(&opts.workspace_dir().0).unwrap_or_else(|e| fail(&e));
-        print_version(as_lake, patch);
+        print_version_for_dir(as_lake, &opts.workspace_dir().0);
         maybe_hint_update(as_lake, opts.verbosity == Verbosity::Quiet, opts.offline);
         return 0;
     }
@@ -1097,8 +1106,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         fail_usage("expected a command (run `leap --help` for usage)");
     }
     if opts.wants_version {
-        let patch = resolve_lean_patch_for_dir(&opts.workspace_dir().0).unwrap_or_else(|e| fail(&e));
-        print_version(as_lake, patch);
+        print_version_for_dir(as_lake, &opts.workspace_dir().0);
         return 0;
     }
 

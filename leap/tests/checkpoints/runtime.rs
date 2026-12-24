@@ -1489,7 +1489,7 @@ def main : IO Unit :=
         )
     };
 
-    // `--version` follows the project's lean-toolchain, supports `-d`, defaults to newest, and rejects unlisted patches.
+    // `--version` follows the project's lean-toolchain, supports `-d`, defaults to newest, and notes an unsupported pin.
     let (ok, out, err) = run_in(&p_base, &["--version"]);
     assert!(ok && out.contains(&format!("Lean {}", base.version)), "base --version: {out}{err}");
     let (ok, out, err) = run_in(&p_newest, &["--version"]);
@@ -1499,7 +1499,8 @@ def main : IO Unit :=
     let (ok, out, err) = run_in(&p_default, &["--version"]);
     assert!(ok && out.contains(&format!("Lean {}", newest.version)), "default --version: {out}{err}");
     let (ok, out, err) = run_in(&p_bad, &["--version"]);
-    assert!(!ok && format!("{out}{err}").contains(newest.version), "unlisted patch --version should fail: {out}{err}");
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)) && err.contains("4.37.99") && err.contains(newest.version),
+        "unlisted patch --version should print version line and note unsupported pin: {out}{err}");
 
     // Unlisted patch fails with a clear message naming every supported patch.
     let (ok, out, err) = run_in(&p_bad, &["build"]);
