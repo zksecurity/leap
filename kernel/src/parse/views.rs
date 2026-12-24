@@ -613,68 +613,77 @@ impl TheoremPairs {
     /// Syntactic comparison except that different references to a theorem may have
     /// matching statements of their own. Never unfold a proof or identify its key.
     fn matches(&mut self, views: &ModuleViews, env: &Environment, t: &Terms, a: Name, b: Name) -> bool {
-        use crate::scope_backend::NodeView;
         use Compare::*;
         let mut work = vec![Declaration(a, b)];
         while let Some(step) = work.pop() {
-            match step {
-                FinishDeclaration(a, b) => { self.declarations.insert((a, b), true); }
-                FinishExpression(a, b) => { self.expressions.insert((a, b), true); }
-                Declaration(a, b) => {
-                    if let Some(&complete) = self.declarations.get(&(a, b)) {
-                        if !complete { return false; }
-                        continue;
-                    }
-                    let display = views.copy_of.get(&a).copied().unwrap_or(a);
-                    if views.copy_of.get(&b).copied().unwrap_or(b) != display
-                        || !views.visible(a) || !views.visible(b) || !self.all_theorems(views, env, display)
-                    {
-                        return false;
-                    }
-                    let (Ok(left), Ok(right)) = (env.get(a), env.get(b)) else { return false };
-                    if !is_theorem(left) || left.unsafe_ || left.partial
-                        || !is_theorem(right) || right.unsafe_ || right.partial || left.params != right.params
-                    {
-                        return false;
-                    }
-                    self.declarations.insert((a, b), false);
-                    work.push(FinishDeclaration(a, b));
-                    work.push(Expression(left.ty, right.ty));
-                }
-                Expression(a, b) => {
-                    if a == b { continue; }
-                    if let Some(&complete) = self.expressions.get(&(a, b)) {
-                        if !complete { return false; }
-                        continue;
-                    }
-                    self.expressions.insert((a, b), false);
-                    work.push(FinishExpression(a, b));
-                    match (t.view_node(a), t.view_node(b)) {
-                        (NodeView::App(x, y), NodeView::App(u, v))
-                        | (NodeView::Lam(x, y), NodeView::Lam(u, v))
-                        | (NodeView::Pi(x, y), NodeView::Pi(u, v)) => {
-                            work.push(Expression(y, v));
-                            work.push(Expression(x, u));
-                        }
-                        (NodeView::Let(x, y, z), NodeView::Let(u, v, w)) => {
-                            work.push(Expression(z, w));
-                            work.push(Expression(y, v));
-                            work.push(Expression(x, u));
-                        }
-                        (NodeView::Proj(n, i, x), NodeView::Proj(m, j, y)) => {
-                            if n != m || i != j { return false; }
-                            work.push(Expression(x, y));
-                        }
-                        (NodeView::Const(n, _), NodeView::Const(m, _)) if n != m => {
-                            if t.const_universe_args(a).as_slice() != t.const_universe_args(b).as_slice() {
-                                return false;
-                            }
-                            work.push(Declaration(n, m));
-                        }
-                        _ => if !t.nodes_equal(a, b) { return false; },
-                    }
-                }
+            let matched = match step {
+                FinishDeclaration(a, b) => { self.declarations.insert((a, b), true); true }
+                FinishExpression(a, b) => { self.expressions.insert((a, b), true); true }
+                Declaration(a, b) => self.compare_declaration(views, env, &mut work, a, b),
+                Expression(a, b) => self.compare_expression(t, &mut work, a, b),
+            };
+            if !matched { return false; }
+        }
+        true
+    }
+
+    fn compare_declaration(
+        &mut self, views: &ModuleViews, env: &Environment, work: &mut Vec<Compare>, a: Name, b: Name,
+    ) -> bool {
+        use Compare::*;
+        if let Some(&complete) = self.declarations.get(&(a, b)) {
+            return complete;
+        }
+        let display = views.copy_of.get(&a).copied().unwrap_or(a);
+        if views.copy_of.get(&b).copied().unwrap_or(b) != display
+            || !views.visible(a) || !views.visible(b) || !self.all_theorems(views, env, display)
+        {
+            return false;
+        }
+        let (Ok(left), Ok(right)) = (env.get(a), env.get(b)) else { return false };
+        if !is_theorem(left) || left.unsafe_ || left.partial
+            || !is_theorem(right) || right.unsafe_ || right.partial || left.params != right.params
+        {
+            return false;
+        }
+        self.declarations.insert((a, b), false);
+        work.push(FinishDeclaration(a, b));
+        work.push(Expression(left.ty, right.ty));
+        true
+    }
+
+    fn compare_expression(&mut self, t: &Terms, work: &mut Vec<Compare>, a: Expr, b: Expr) -> bool {
+        use crate::scope_backend::NodeView;
+        use Compare::*;
+        if a == b { return true; }
+        if let Some(&complete) = self.expressions.get(&(a, b)) {
+            return complete;
+        }
+        self.expressions.insert((a, b), false);
+        work.push(FinishExpression(a, b));
+        match (t.view_node(a), t.view_node(b)) {
+            (NodeView::App(x, y), NodeView::App(u, v))
+            | (NodeView::Lam(x, y), NodeView::Lam(u, v))
+            | (NodeView::Pi(x, y), NodeView::Pi(u, v)) => {
+                work.push(Expression(y, v));
+                work.push(Expression(x, u));
             }
+            (NodeView::Let(x, y, z), NodeView::Let(u, v, w)) => {
+                work.push(Expression(z, w));
+                work.push(Expression(y, v));
+                work.push(Expression(x, u));
+            }
+            (NodeView::Proj(n, i, x), NodeView::Proj(m, j, y)) => {
+                if n != m || i != j { return false; }
+                work.push(Expression(x, y));
+            }
+            (NodeView::Const(n, _), NodeView::Const(m, _)) if n != m => {
+                if t.const_universe_args(a).as_slice() != t.const_universe_args(b).as_slice() {
+                    return false;
+                }
+                work.push(Declaration(n, m));
+            }
+            _ => if !t.nodes_equal(a, b) { return false; },
         }
         true
     }
