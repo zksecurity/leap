@@ -2640,7 +2640,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
         rt.host.exts.retired_bindings.keep(&binding.identity, RetiredConstant { forms: [Some(private), public], staged: None });
         bindings.insert(c.name.0, binding);
     }
-    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.imported.clone(), constants.extra.clone());
+    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.imported.clone(), constants.extra.clone(), constants.max_env_len);
     let mut env = State::from(with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), consts));
     for aux in auxiliary {
         if let Some(info) = &aux.matcher {
@@ -4289,7 +4289,7 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     let epoch = rt.host.exts.enter_constants_epoch(module, parent, &names);
     update_state_environment(rt, state, |rt, env| {
         let checked = Env::lean(env);
-        let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(checked, epoch), &rt.host.exts.added_at, imported_projection(checked), None);
+        let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(checked, epoch), &rt.host.exts.added_at, imported_projection(checked), None, None);
         with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
             let mut kernel = replace_field(kernel, 0, consts);
             kernel.set(3, states.into_obj());

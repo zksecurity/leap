@@ -516,7 +516,7 @@ pub fn run(_args: &[String]) -> i32 {
     crate::build::lsp_env::lsp_phase("worker: workspace setup");
     let toolchain_override = (!setup.toolchain_dir.as_os_str().is_empty()).then_some(setup.toolchain_dir.as_path());
     let src_search_path = setup.src_search_path.clone();
-    let workspace_module_names: Vec<String> = setup.workspace_modules.iter().map(|m| m.module.clone()).collect();
+    let workspace_module_names: Vec<String> = setup.workspace_modules.iter().map(|m| m.name.clone()).collect();
     let src_search_override = (!src_search_path.is_empty()).then_some(src_search_path.clone());
 
     let setup_notif = WorkerSetupParams {

@@ -2,7 +2,7 @@
 //! plainGoal / plainTermGoal, completion, and `$/lean/rpc/*`).
 #![forbid(unsafe_code)]
 use super::lend::Lend as _;
-use super::{MetaHost, env, fun, syntax};
+use super::{MetaHost, fun, syntax};
 use crate::core::Core;
 use crate::name::Name;
 use lean_rt::interp::{R, Rt, Trap};
@@ -207,6 +207,7 @@ pub(crate) fn encode_module_refs<C: Core>(
 
 /// LSP `CompletionItemKind` 1-based JSON numbers (matching `Lean.Lsp.CompletionItemKind`).
 const KIND_UNKNOWN: u8 = 0;
+const KIND_SKIP: u8 = u8::MAX;
 const KIND_FUNCTION: u8 = 3;
 const KIND_CONSTRUCTOR: u8 = 4;
 const KIND_FIELD: u8 = 5;
@@ -219,8 +220,6 @@ const KIND_EVENT: u8 = 23;
 #[derive(Clone, Copy)]
 struct DeclEntry {
     name: Name,
-    /// `KIND_UNKNOWN` (`0`) when `whnf` is required to distinguish `.function` from `.constant`.
-    kind: u8,
     deprecated: bool,
 }
 
@@ -264,18 +263,18 @@ fn imports_end<C: Core>(rt: &mut Rt<H<C>>) -> usize {
     (env.imported_len()..env.len()).find(|&i| m.module_of(env.name_at(i)).is_none()).unwrap_or(env.len())
 }
 
-fn is_prop_expr(st: &crate::expr::Store, e: crate::expr::Expr) -> bool {
-    matches!(st.expr(e), crate::expr::E::Sort(l) if l == crate::level::Level::ZERO)
+fn is_prop_expr(st: &crate::env::Store, e: crate::expr::Expr) -> bool {
+    matches!(st.expr(e), crate::expr::E::Sort(l) if st.levels.is_zero(l))
 }
 
-fn unwrap_mdata(st: &crate::expr::Store, mut e: crate::expr::Expr) -> crate::expr::Expr {
+fn unwrap_mdata(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr::Expr {
     while let crate::expr::E::MData(_, inner) = st.expr(e) {
         e = inner;
     }
     e
 }
 
-fn head_of_app(st: &crate::expr::Store, mut e: crate::expr::Expr) -> crate::expr::Expr {
+fn head_of_app(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr::Expr {
     loop {
         e = unwrap_mdata(st, e);
         match st.expr(e) {
@@ -285,13 +284,13 @@ fn head_of_app(st: &crate::expr::Store, mut e: crate::expr::Expr) -> crate::expr
     }
 }
 
-/// Whether `e` cannot reduce to a `Forall` or unfold to another type under `whnf` / `unfoldDefinition?`.
-fn is_non_reducible_head(m: &crate::elab::Meta, e: crate::expr::Expr) -> bool {
+/// Whether `e` cannot reduce to a `Pi` or unfold to another type under `whnf` / `unfoldDefinition?`.
+fn is_non_reducible_head(m: &crate::meta::Meta, e: crate::expr::Expr) -> bool {
     use crate::env::Kind;
     use crate::expr::E;
     let st = m.st_ref();
     match st.expr(head_of_app(st, e)) {
-        E::Sort(_) | E::Lit(_) | E::BVar(_) | E::FVar(_) => true,
+        E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) | E::FVar(_) => true,
         E::Const(head, _) => matches!(
             m.env().get(st, head).map(|c| &c.kind),
             Some(Kind::Induct { .. } | Kind::Ctor { .. } | Kind::Axiom | Kind::Opaque { .. } | Kind::Quot(_))
@@ -301,7 +300,7 @@ fn is_non_reducible_head(m: &crate::elab::Meta, e: crate::expr::Expr) -> bool {
 }
 
 /// Exact port of `Lean.isEnumType` (`MonadEnv.lean:210`).
-fn is_enum_type(m: &crate::elab::Meta, c: &crate::env::Const) -> bool {
+fn is_enum_type(m: &crate::meta::Meta, c: &crate::env::Const) -> bool {
     use crate::env::Kind;
     let st = m.st_ref();
     let Kind::Induct { nparams, nindices, all, ctors, is_rec, .. } = &c.kind else {
@@ -322,12 +321,13 @@ fn is_enum_type(m: &crate::elab::Meta, c: &crate::env::Const) -> bool {
     })
 }
 
-/// Classify `CompletionItemKind` (1-based) from native `Const` when `whnf` is unnecessary; returns
-/// `KIND_UNKNOWN` (`0`) when `whnf` on `c.ty` is needed.
-fn classify_decl_kind(m: &crate::elab::Meta, n: Name, c: &crate::env::Const, axiom_was_thm: bool) -> u8 {
+/// Classify `CompletionItemKind` (1-based) from native `Const` when `whnf` / `wasOriginallyTheorem` is
+/// unnecessary; returns `KIND_SKIP` for recursors and `KIND_UNKNOWN` (`0`) when Lean MetaM resolution is needed.
+fn classify_decl_kind(m: &crate::meta::Meta, n: Name, c: &crate::env::Const) -> u8 {
     use crate::env::Kind;
     use crate::expr::E;
     match &c.kind {
+        Kind::Recursor { .. } => KIND_SKIP,
         Kind::Ctor { .. } => KIND_CONSTRUCTOR,
         Kind::Induct { .. } => {
             if m.info().classes.contains_key(&n) {
@@ -339,13 +339,15 @@ fn classify_decl_kind(m: &crate::elab::Meta, n: Name, c: &crate::env::Const, axi
             }
         }
         Kind::Thm { .. } => KIND_EVENT,
-        Kind::Axiom if axiom_was_thm => KIND_EVENT,
+        // Under the module system, imported theorems are exported as `Kind::Axiom` and distinguished via
+        // `Lean.wasOriginallyTheorem`, so resolve axioms lazily through Lean's `getCompletionKindForDecl`.
+        Kind::Axiom => KIND_UNKNOWN,
         _ => {
             if m.info().projections.contains_key(&n) {
                 return KIND_FIELD;
             }
             let ty = unwrap_mdata(m.st_ref(), c.ty);
-            if matches!(m.st_ref().expr(ty), E::Forall(..)) {
+            if matches!(m.st_ref().expr(ty), E::Pi(..)) {
                 KIND_FUNCTION
             } else if is_non_reducible_head(m, ty) {
                 KIND_CONSTANT
@@ -363,15 +365,15 @@ enum DotCheck {
     Maybe,
 }
 
-/// Sound syntactic pre-filter for `isDotCompletionMethod`: returns `Yes` if a leading `Forall` domain
+/// Sound syntactic pre-filter for `isDotCompletionMethod`: returns `Yes` if a leading `Pi` domain
 /// syntactically has head `type_name`, `No` if neither any domain nor the return type can unfold,
 /// and `Maybe` when `MetaM` unfolding is needed.
-fn classify_dot_method(m: &crate::elab::Meta, c: &crate::env::Const, type_name: Name) -> DotCheck {
+fn classify_dot_method(m: &crate::meta::Meta, c: &crate::env::Const, type_name: Name) -> DotCheck {
     use crate::expr::E;
     let st = m.st_ref();
     let mut ty = unwrap_mdata(st, c.ty);
     let mut any_dom_reducible = false;
-    while let E::Forall(_, dom, body, _) = st.expr(ty) {
+    while let E::Pi(_, _, dom, body) = st.expr(ty) {
         let h = head_of_app(st, dom);
         if let E::Const(head, _) = st.expr(h)
             && head == type_name
@@ -391,11 +393,11 @@ fn classify_dot_method(m: &crate::elab::Meta, c: &crate::env::Const, type_name: 
 }
 
 /// Sound syntactic pre-filter for `isDotIdCompletionMethod`.
-fn classify_dot_id_method(m: &crate::elab::Meta, c: &crate::env::Const, type_names: &[Name]) -> DotCheck {
+fn classify_dot_id_method(m: &crate::meta::Meta, c: &crate::env::Const, type_names: &[Name]) -> DotCheck {
     use crate::expr::E;
     let st = m.st_ref();
     let mut ty = unwrap_mdata(st, c.ty);
-    while let E::Forall(_, _, body, _) = st.expr(ty) {
+    while let E::Pi(_, _, _, body) = st.expr(ty) {
         ty = unwrap_mdata(st, body);
     }
     let h = head_of_app(st, ty);
@@ -472,35 +474,6 @@ impl CompletionIndex {
         let blacklisted: FxHashSet<Name> = bl_arr.iter().map(|n| syntax::native_name_ref(&mut rt.host, n)).collect();
         let deprecated: FxHashSet<Name> = dep_arr.iter().map(|n| syntax::native_name_ref(&mut rt.host, n)).collect();
 
-        // Find imported `Kind::Axiom` declarations whose original kind was `.thm` (module files).
-        let axiom_candidates: Vec<Name> = {
-            let m = &rt.elab().m;
-            let env = m.env();
-            let st = m.st_ref();
-            let mut out = Vec::new();
-            for i in 0..imports_end {
-                if env.const_tag(i) == crate::env::Kind::AXIOM {
-                    let n = env.name_at(i);
-                    if !st.names.is_internal(n) && st.names.last_str(n).is_some() {
-                        out.push(n);
-                    }
-                }
-            }
-            out
-        };
-        let mut orig_theorems: FxHashSet<Name> = FxHashSet::default();
-        if !axiom_candidates.is_empty()
-            && let Some(was_thm_fn) = rt.find_str("Lean.wasOriginallyTheorem")
-        {
-            for n in axiom_candidates {
-                let ln = syntax::lean_name_owned(&mut rt.host, n);
-                let is_thm = rt.call_values_scalar(was_thm_fn, vec![held(env_obj), Value::Obj(ln.erase())])?;
-                if is_thm != 0 {
-                    orig_theorems.insert(n);
-                }
-            }
-        }
-
         let (eq_ndrec, eq_ndrec_symm, eq_ndrec_on) = {
             let names = &rt.elab().m.st_ref().names;
             let eq = names.find_str(Name::ANON, "Eq");
@@ -511,10 +484,11 @@ impl CompletionIndex {
             )
         };
 
+        // Index by name only (zero constant decoding upfront); `classify_lazy` decodes and caches
+        // `CompletionItemKind` (and skips recursors) only for declarations that match a query.
         let m = &rt.elab().m;
         let env = m.env();
-        let st = m.st_ref();
-        let names = &st.names;
+        let names = &m.st_ref().names;
         let info = m.info();
         let mut by_prefix: FxHashMap<Name, Vec<u32>> = FxHashMap::default();
         let mut decls = Vec::with_capacity(imports_end / 2);
@@ -523,9 +497,6 @@ impl CompletionIndex {
             // Imported `_private.*` names are always rejected by `normPrivateName?`, and internal
             // names (any component starting with `_`) are blacklisted by `isInternalNameModuloPrivate`.
             if names.is_internal(n) || names.last_str(n).is_none() {
-                continue;
-            }
-            if env.const_tag(i) == crate::env::Kind::RECURSOR {
                 continue;
             }
             if info.aux_recursors.contains(&n)
@@ -538,11 +509,9 @@ impl CompletionIndex {
             {
                 continue;
             }
-            let Some(c) = env.get(st, n) else { continue };
-            let kind = classify_decl_kind(m, n, c, orig_theorems.contains(&n));
             let is_dep = deprecated.contains(&n);
             let idx = decls.len() as u32;
-            decls.push(DeclEntry { name: n, kind, deprecated: is_dep });
+            decls.push(DeclEntry { name: n, deprecated: is_dep });
             let prefix = names.prefix(n);
             by_prefix.entry(prefix).or_default().push(idx);
         }
@@ -554,12 +523,19 @@ impl CompletionIndex {
         })
     }
 
-    fn effective_kind(&self, entry: DeclEntry) -> u8 {
-        if entry.kind != KIND_UNKNOWN {
-            entry.kind
-        } else {
-            self.kind_overrides.get(&entry.name).copied().unwrap_or(KIND_UNKNOWN)
+    fn classify_lazy(&mut self, m: &crate::meta::Meta, name: Name) -> u8 {
+        if let Some(&k) = self.kind_overrides.get(&name) {
+            return k;
         }
+        let Some(c) = m.env().get(m.st_ref(), name) else {
+            self.kind_overrides.insert(name, KIND_SKIP);
+            return KIND_SKIP;
+        };
+        let k = classify_decl_kind(m, name, c);
+        if k != KIND_UNKNOWN {
+            self.kind_overrides.insert(name, k);
+        }
+        k
     }
 }
 
@@ -674,8 +650,8 @@ fn match_name_in_namespaces(
     }
     let s1 = names.last_str(id_name)?.to_owned();
     let p1 = names.prefix(id_name);
-    let leaf = names.last_str(cand)?;
-    if !characters_in(&s1, leaf) {
+    let leaf_owned = names.last_str(cand)?.to_owned();
+    if !characters_in(&s1, &leaf_owned) {
         return None;
     }
     if !p1.is_anon() {
@@ -685,7 +661,6 @@ fn match_name_in_namespaces(
             }
             let target = if ns.is_anon() { p1 } else { names.append(*ns, p1) };
             if names.prefix(cand) == target {
-                let leaf_owned = leaf.to_owned();
                 return Some(names.str(Name::ANON, &leaf_owned));
             }
         }
@@ -770,7 +745,7 @@ lean_rt::prim! {
         let mut pattern = String::new();
         let mut matched_ns: Vec<(Name, Name)> = Vec::new();
         {
-            let all_namespaces: Vec<Name> = rt.elab().m.info().namespaces.iter().copied().collect();
+            let all_namespaces: Vec<Name> = rt.elab().m.info().namespaces.to_vec();
             let names = &mut rt.elab().m.st().names;
             if dangling_dot != 0 {
                 for (ns, exs) in &ns_list {
@@ -880,20 +855,27 @@ lean_rt::prim! {
         }
 
         let mut unknown_kinds: Vec<Name> = Vec::new();
-        rt.host.completion.pending.reserve(pairs.len());
-        for (label, entry) in pairs {
-            let kind = index.effective_kind(entry);
-            if kind == KIND_UNKNOWN {
-                unknown_kinds.push(entry.name);
+        let mut to_push = Vec::with_capacity(pairs.len());
+        {
+            let m = &rt.elab().m;
+            for (label, entry) in pairs {
+                let kind = index.classify_lazy(m, entry.name);
+                if kind == KIND_SKIP {
+                    continue;
+                }
+                if kind == KIND_UNKNOWN {
+                    unknown_kinds.push(entry.name);
+                }
+                to_push.push(PendingItem::Decl {
+                    c_pos: c_pos_usize,
+                    label,
+                    decl: entry.name,
+                    kind,
+                    deprecated: entry.deprecated,
+                });
             }
-            rt.host.completion.pending.push(PendingItem::Decl {
-                c_pos: c_pos_usize,
-                label,
-                decl: entry.name,
-                kind,
-                deprecated: entry.deprecated,
-            });
         }
+        rt.host.completion.pending.extend(to_push);
         rt.host.completion.index = Some(index);
 
         let unk_arr = Obj::array_of(
@@ -940,6 +922,9 @@ lean_rt::prim! {
                             continue;
                         }
                         let Some(c) = env.get(st, entry.name) else { continue };
+                        if matches!(c.kind, crate::env::Kind::Recursor { .. }) {
+                            continue;
+                        }
                         match classify_dot_method(m, c, p) {
                             DotCheck::Yes => definite.push(entry),
                             DotCheck::No => {}
@@ -962,16 +947,26 @@ lean_rt::prim! {
         }
 
         let mut unknown_kinds: Vec<Name> = Vec::new();
-        let mut to_push = Vec::with_capacity(definite.len());
+        let mut classified: Vec<(DeclEntry, u8)> = Vec::with_capacity(definite.len());
         {
-            let names = &mut rt.elab().m.st().names;
+            let m = &rt.elab().m;
             for entry in definite {
-                let Some(leaf) = names.last_str(entry.name).map(str::to_owned) else { continue };
-                let label = names.str(Name::ANON, &leaf);
-                let kind = index.effective_kind(entry);
+                let kind = index.classify_lazy(m, entry.name);
+                if kind == KIND_SKIP {
+                    continue;
+                }
                 if kind == KIND_UNKNOWN {
                     unknown_kinds.push(entry.name);
                 }
+                classified.push((entry, kind));
+            }
+        }
+        let mut to_push = Vec::with_capacity(classified.len());
+        {
+            let names = &mut rt.elab().m.st().names;
+            for (entry, kind) in classified {
+                let Some(leaf) = names.last_str(entry.name).map(str::to_owned) else { continue };
+                let label = names.str(Name::ANON, &leaf);
                 to_push.push(PendingItem::Decl {
                     c_pos: c_pos_usize,
                     label,
@@ -1032,6 +1027,9 @@ lean_rt::prim! {
                             }
                         }
                         let Some(c) = env.get(st, entry.name) else { continue };
+                        if matches!(c.kind, crate::env::Kind::Recursor { .. }) {
+                            continue;
+                        }
                         match classify_dot_id_method(m, c, &prefix_list) {
                             DotCheck::Yes => definite.push(entry),
                             DotCheck::No => {}
@@ -1061,16 +1059,26 @@ lean_rt::prim! {
         }
 
         let mut unknown_kinds: Vec<Name> = Vec::new();
-        let mut to_push = Vec::with_capacity(definite.len());
+        let mut classified: Vec<(DeclEntry, u8)> = Vec::with_capacity(definite.len());
         {
-            let names = &mut rt.elab().m.st().names;
+            let m = &rt.elab().m;
             for entry in definite {
-                let Some(leaf) = names.last_str(entry.name).map(str::to_owned) else { continue };
-                let label = names.str(Name::ANON, &leaf);
-                let kind = index.effective_kind(entry);
+                let kind = index.classify_lazy(m, entry.name);
+                if kind == KIND_SKIP {
+                    continue;
+                }
                 if kind == KIND_UNKNOWN {
                     unknown_kinds.push(entry.name);
                 }
+                classified.push((entry, kind));
+            }
+        }
+        let mut to_push = Vec::with_capacity(classified.len());
+        {
+            let names = &mut rt.elab().m.st().names;
+            for (entry, kind) in classified {
+                let Some(leaf) = names.last_str(entry.name).map(str::to_owned) else { continue };
+                let label = names.str(Name::ANON, &leaf);
                 to_push.push(PendingItem::Decl {
                     c_pos: c_pos_usize,
                     label,
