@@ -2680,7 +2680,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `mkCoe`: the coercion, else postponed while it cannot be decided; when there is none or it fails (any
     /// exception but a runtime one), `throwTypeMismatchError`.
-    fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
+    pub(super) fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
         match self.coerce_with_info(e, expected) {
             Ok(Some(c)) => Ok(c),
             Err(ex) if ex.is_stuck() => {

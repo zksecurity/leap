@@ -2098,19 +2098,24 @@ impl LspSession {
                 if is_cancelled() {
                     break;
                 }
+                let r = r.or_else(|x| match x.into_caught() {
+                    Err(interrupt) if interrupt.kind() == crate::meta::RuntimeLimit::Interrupt => {
+                        interrupt.report();
+                        Ok(())
+                    }
+                    x => Err(x.map_or_else(crate::meta::Runtime::raise, crate::meta::Caught::raise)),
+                });
+                if r.is_err() {
+                    todo.clear();
+                    self.cx.e.effects.commands.clear();
+                }
                 let r = if todo.is_empty() && self.cx.e.effects.commands.is_empty() {
                     let uses = self.cx.e.record_used_syntax_kinds(&top_ref, &self.cx.ps.builtin.kinds);
                     r.and(uses)
                 } else {
                     r
                 };
-                if let Err(x) = r.or_else(|x| match x.into_caught() {
-                    Err(interrupt) if interrupt.kind() == crate::meta::RuntimeLimit::Interrupt => {
-                        interrupt.report();
-                        Ok(())
-                    }
-                    x => Err(x.map_or_else(crate::meta::Runtime::raise, crate::meta::Caught::raise)),
-                }) {
+                if let Err(x) = r {
                     if crate::stack::take_exceeded() {
                         extra_diags.push(fatal_header_diagnostic(
                             file_map,

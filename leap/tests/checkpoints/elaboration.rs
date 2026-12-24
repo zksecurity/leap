@@ -1540,6 +1540,17 @@ fn inductive_aux_rec_name_collision() {
     assert_eq!(extract_errors(&l_mod_out, &ws_leap), s_mod_errors, "leap Test.ModUse:\n{l_mod_out}");
 }
 
+/// Throwing deriving handlers stop subsequent clauses, `mkElimApp` checks targets with `ensureHasType`,
+/// `unifyEq?` recognizes `Fin` literals via `litToCtor`, `applyCoe` calls `mkCoe` directly, and batched
+/// `do` `let`/`let mut`/reassignment chains match stock elaboration.
+#[test]
+fn elab_general_compat_matches_stock() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/elab_general_compat_handler.lean")),
+        ("CompPoly", include_str!("../fixtures/elab_general_compat.lean")),
+    ]);
+}
+
 /// Restoring after a postponed synthetic metavariable re-postpones (`resumePostponed`,
 /// `SavedState.restore (restoreInfo := true)`) drops the partial info written by `withInfoHole`,
 /// so enclosing `withSaveParentDeclInfoContext` (`let rec` / `where`) does not substitute a stale
