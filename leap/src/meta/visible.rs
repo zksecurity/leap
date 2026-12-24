@@ -1008,6 +1008,23 @@ impl Meta {
         }
     }
 
+    /// The constants named `n` module `m` can have in place of its own: the one it adopted, else those its imports, all of
+    /// them, installed.
+    pub(crate) fn imported_constants(&self, m: u32, n: Name) -> Vec<&Const> {
+        let modules = self.modules.as_ref().expect("the build's modules");
+        let Some(i) = self.env.index_of(n) else { return Vec::new() };
+        let one = [i as u32];
+        let slots = self.env.copies(n).unwrap_or(&one).iter().map(|&i| i as usize);
+        let adopted: Vec<usize> = slots.clone().filter(|&i| modules.has_adopted_by(m, i)).collect();
+        let found = if adopted.is_empty() {
+            let loaded = modules.loaded(m);
+            slots.filter(|&i| modules.of_const(i) != m && loaded.contains(modules.of_const(i))).collect()
+        } else {
+            adopted
+        };
+        found.into_iter().map(|i| self.env.at(&self.st, i)).collect()
+    }
+
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the
     /// module itself (Lean's import loads them all, its realizations found there), chosen deterministically by
     /// visibility tier, import rank, and module name regardless of parallel build order.

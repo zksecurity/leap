@@ -14,6 +14,7 @@ use leap_kernel::parse::Input;
 use leap_kernel::term::{self as kt, Node, Univ};
 use rustc_hash::FxHashMap;
 
+pub(crate) mod recorded;
 pub mod report;
 pub mod worker;
 
@@ -551,8 +552,9 @@ impl ToKernel {
         let Some(count) = mutual else { return self.declare(st, k, cs) };
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
-        let block = self.mutual_definitions(st, k, block)?;
-        k.declare(block).map_err(|e| self.check_error(st, k, e))
+        let declaration = self.mutual_definitions(st, k, block)?;
+        k.declare(declaration).map_err(|e| self.check_error(st, k, e))?;
+        block.iter().try_for_each(|c| self.confirm(st, k, c))
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -569,10 +571,15 @@ impl ToKernel {
         }
         let by_name: FxHashMap<Name, &Const> = cs.iter().map(|c| (c.name, *c)).collect();
         let mut done = rustc_hash::FxHashSet::default();
+        // The constructors come with their types, wherever they are among `cs`.
+        let mut apart = Vec::new();
+        let mut with_types = rustc_hash::FxHashSet::default();
         for c in cs {
             if !done.insert(c.name) {
                 continue;
             }
+            // The constants the declaration `d` adds, each of which the kernel must then have as what it is here.
+            let mut added = vec![*c];
             let d = match &c.kind {
                 Kind::Axiom => Declaration::Axiom { signature: self.signature(st, k, c), unsafe_: c.unsafe_ },
                 Kind::Def { value, hints, partial, .. } => {
@@ -588,7 +595,9 @@ impl ToKernel {
                         for m in &members {
                             done.insert(m.name);
                         }
-                        self.mutual_definitions(st, k, &members)?
+                        let block = self.mutual_definitions(st, k, &members)?;
+                        added = members;
+                        block
                     } else {
                         let signature = self.signature(st, k, c);
                         let safety = if c.unsafe_ { Safety::Unsafe } else { Safety::Safe };
@@ -604,40 +613,96 @@ impl ToKernel {
                     Declaration::Quotient { signature: self.signature(st, k, c), kind }
                 }
                 Kind::Induct { all, .. } | Kind::Rec { all, .. } => {
+                    added.clear();
+                    let missing = |x: &Name| format!("{}: its inductive block has no {}", st.names.display(c.name), st.names.display(*x));
                     let mut params = 0;
                     let mut types = Vec::new();
                     // The types first: the view names them before the constructors' types refer to them.
-                    let signatures: Vec<Signature> = all.iter().map(|x| self.signature(st, k, by_name[x])).collect();
-                    for (x, signature) in all.iter().zip(signatures) {
-                        let t = by_name[x];
-                        let Kind::Induct { nparams, nindices, ctors, .. } = &t.kind else { unreachable!() };
+                    let mut formers = Vec::new();
+                    for x in all {
+                        let t = *by_name.get(x).ok_or_else(|| missing(x))?;
+                        let Kind::Induct { nparams, nindices, ctors, .. } = &t.kind else { return Err(missing(x)) };
                         params = *nparams;
-                        let constructors = (ctors.iter())
-                            .map(|x| {
-                                let k_ = by_name[x];
-                                let Kind::Ctor { nfields, .. } = k_.kind else { unreachable!() };
-                                done.insert(*x);
-                                Constructor { signature: self.signature(st, k, k_), fields: nfields, unsafe_: k_.unsafe_ }
-                            })
-                            .collect();
-                        done.insert(*x);
-                        types.push(Inductive { signature, indices: *nindices, constructors, unsafe_: t.unsafe_ });
+                        formers.push((t, *nindices, ctors, self.signature(st, k, t)));
                     }
-                    // The block's recursors are the kernel's.
-                    for r in cs.iter().filter(|r| matches!(&r.kind, Kind::Rec { all: a, .. } if a == all)) {
-                        done.insert(r.name);
+                    for (t, indices, ctors, signature) in formers {
+                        added.push(t);
+                        let mut constructors = Vec::new();
+                        for x in ctors {
+                            let ctor = *by_name.get(x).ok_or_else(|| missing(x))?;
+                            let Kind::Ctor { nfields, .. } = ctor.kind else { return Err(missing(x)) };
+                            constructors.push(Constructor { signature: self.signature(st, k, ctor), fields: nfields, unsafe_: ctor.unsafe_ });
+                            added.push(ctor);
+                            with_types.insert(*x);
+                        }
+                        types.push(Inductive { signature, indices, constructors, unsafe_: t.unsafe_ });
                     }
+                    // The kernel makes the block's recursors itself.
+                    added.extend(cs.iter().copied().filter(|r| matches!(&r.kind, Kind::Rec { all: a, .. } if a == all)));
+                    done.extend(added.iter().map(|c| c.name));
                     Declaration::Inductive(InductiveBlock { params, types })
                 }
-                Kind::Ctor { .. } => continue,
+                Kind::Ctor { .. } => {
+                    apart.push(*c);
+                    continue;
+                }
             };
             if let Err(e) = k.declare(d) {
                 let message = self.check_error(st, k, e);
                 if matches!(self.diagnostic, Some(Diagnostic::Internal)) { return Err(message); }
                 return Err(format!("{}: {message}", st.names.display(c.name)));
             }
+            added.into_iter().try_for_each(|c| self.confirm(st, k, c))?;
         }
-        Ok(())
+        match apart.into_iter().find(|c| !with_types.contains(&c.name)) {
+            Some(c) => Err(format!("{}: a constructor without its inductive type", st.names.display(c.name))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the kernel has the constant `c`, just declared, as what it is here. It takes the kind and safety of a
+    /// declaration as given: others are a failure of ours, which gives no verdict. What it makes itself must be what `c`
+    /// says of it: a constructor's parameters, and a recursor with its type and rules.
+    fn confirm(&mut self, st: &Store, k: &mut Input, c: &Const) -> Result<(), String> {
+        use leap_kernel::env::Kind as K;
+        let name = self.constant(st, k, c.name).0;
+        let partial = matches!(c.kind, Kind::Def { partial: true, .. });
+        let made = match k.get_decl(name) {
+            Ok(d) if d.unsafe_ == c.unsafe_ && d.partial == partial => match (&c.kind, &d.kind) {
+                (Kind::Axiom, K::Axiom) | (Kind::Def { .. }, K::Definition { .. }) | (Kind::Thm { .. } | Kind::Opaque { .. }, K::Opaque)
+                    | (Kind::Quot(_), K::Quot(_)) => return Ok(()),
+                (Kind::Induct { nparams, nindices, .. }, K::Inductive { params, indices, .. }) =>
+                    Some((*nparams as usize, *nindices as usize) == (*params, *indices)),
+                (Kind::Ctor { nparams, nfields, .. }, K::Constructor { params, fields, .. }) =>
+                    Some((*nparams as usize, *nfields as usize) == (*params, *fields)),
+                (Kind::Rec { nparams, nindices, nmotives, nminors, rules, k: k_, .. }, K::Recursor { params, indices, motives, minors, rules: made, k: made_k, .. }) => {
+                    let counts = [*nparams, *nindices, *nmotives, *nminors].map(|n| n as usize) == [*params, *indices, *motives, *minors];
+                    let mut same = counts && k_ == made_k && rules.len() == made.len() && c.lparams.len() == d.params.len();
+                    if same {
+                        let (params, ty) = (d.params.clone(), d.ty);
+                        let made: Vec<_> = made.iter().map(|r| (r.ctor, r.nfields, r.rhs)).collect();
+                        same = c.lparams.iter().zip(params).all(|(&p, made)| self.name(st, k, p) == made);
+                        let mut terms = vec![(self.expr(st, k, c.ty), ty)];
+                        for (rule, (ctor, nfields, rhs)) in rules.iter().zip(made) {
+                            same &= self.constant(st, k, rule.ctor).0 == ctor && rule.nfields as usize == nfields;
+                            terms.push((self.expr(st, k, rule.rhs), rhs));
+                        }
+                        same = same && same_terms(k, terms);
+                    }
+                    Some(same)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        match made {
+            Some(true) => Ok(()),
+            Some(false) => Err(format!("{}: the kernel makes another one of its inductive type", st.names.display(c.name))),
+            None => {
+                self.diagnostic = Some(Diagnostic::Internal);
+                Err(format!("unexpected internal error: the kernel has {} as another declaration than it was given", st.names.display(c.name)))
+            }
+        }
     }
 
     /// An internal failure gives no verdict on the input. Preserve that distinction
@@ -713,6 +778,40 @@ impl ToKernel {
             _ => None,
         }
     }
+}
+
+/// Whether the kernel's terms of each pair are the same one. Those of one input are mostly one handle, but an imported
+/// term need not be the one the same nodes make here.
+fn same_terms(k: &Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut levels = Vec::new();
+    while let Some((a, b)) = pairs.pop() {
+        if a == b || !seen.insert((a, b)) { continue; }
+        match (k.get_node(a), k.get_node(b)) {
+            (Node::Bound(a), Node::Bound(b)) if a == b => {}
+            (Node::Sort(a), Node::Sort(b)) => levels.push((a, b)),
+            (Node::Const(a, us), Node::Const(b, vs)) if a == b && us.len() == vs.len() =>
+                levels.extend(us.as_slice().iter().copied().zip(vs.as_slice().iter().copied())),
+            (Node::App(a, b), Node::App(c, d)) | (Node::Lam(a, b), Node::Lam(c, d)) | (Node::Pi(a, b), Node::Pi(c, d)) => pairs.extend([(a, c), (b, d)]),
+            (Node::Let(a, b, c), Node::Let(x, y, z)) => pairs.extend([(a, x), (b, y), (c, z)]),
+            (Node::Proj(n, i, a), Node::Proj(m, j, b)) if (n, i) == (m, j) => pairs.push((a, b)),
+            (Node::Nat(a), Node::Nat(b)) if a == b => {}
+            (Node::Str(a), Node::Str(b)) if a == b => {}
+            _ => return false,
+        }
+    }
+    let mut seen = rustc_hash::FxHashSet::default();
+    while let Some((a, b)) = levels.pop() {
+        if a == b || !seen.insert((a, b)) { continue; }
+        match (k.get_level(a), k.get_level(b)) {
+            (Univ::Zero, Univ::Zero) => {}
+            (Univ::Param(a), Univ::Param(b)) if a == b => {}
+            (Univ::Succ(a), Univ::Succ(b)) => levels.push((a, b)),
+            (Univ::Max(a, b), Univ::Max(c, d)) | (Univ::IMax(a, b), Univ::IMax(c, d)) => levels.extend([(a, c), (b, d)]),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn kernel_hints(h: &Hints) -> leap_kernel::env::Hints {

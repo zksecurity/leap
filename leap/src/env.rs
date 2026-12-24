@@ -3981,7 +3981,7 @@ mod structural_source_tests {
                 module: module.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
             };
             let section = crate::artifact::Section::Constants;
-            let hash = crate::artifact::store(&store, &header, &[], &[(section, &bytes)]).unwrap();
+            let hash = crate::artifact::store_for_test(&store, &header, &[], &[(section, &bytes)]).unwrap();
             let art = crate::artifact::Artifact::open(&store, &hash).unwrap();
             let (off, len, _) = art.place(section).unwrap();
             modules.push((hash, off as u64, len as u64));
@@ -4057,7 +4057,7 @@ mod structural_source_tests {
         let header = crate::artifact::Header {
             module: "LazyDeps".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
         };
-        let hash = crate::artifact::store(&store_dir, &header, &[], &[(crate::artifact::Section::Constants, &const_bytes)]).unwrap();
+        let hash = crate::artifact::store_for_test(&store_dir, &header, &[], &[(crate::artifact::Section::Constants, &const_bytes)]).unwrap();
         let art = crate::artifact::Artifact::open(&store_dir, &hash).unwrap();
         let (off, len, _) = art.place(crate::artifact::Section::Constants).unwrap();
         drop(art);

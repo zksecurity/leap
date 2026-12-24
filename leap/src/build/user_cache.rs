@@ -2438,7 +2438,7 @@ mod tests {
 
         let mk_art = |origin: Origin, body: &[u8]| {
             let hdr = Header { module: "M".into(), origin, base: [1; 32], direct: Vec::new() };
-            crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
+            crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
         };
         let standin_a = mk_art(Origin::StandIn, b"standin-a");
         let standin_b = mk_art(Origin::StandIn, b"standin-b");
@@ -2547,7 +2547,7 @@ mod tests {
 
         let mk_art = |origin: Origin, body: &[u8]| {
             let hdr = Header { module: "Pkg.M".into(), origin, base: [1; 32], direct: Vec::new() };
-            crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
+            crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
         };
         let art1 = mk_art(Origin::Built, b"built-ws1");
         let art2 = mk_art(Origin::Built, b"built-ws2");
@@ -2656,7 +2656,7 @@ mod tests {
 
         let mk_art = |body: &[u8]| {
             let hdr = Header { module: "Pkg.M".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
-            crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
+            crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
         };
         let art = mk_art(b"art-body");
 
@@ -3115,7 +3115,7 @@ mod tests {
         }
         let mk_art = |body: &[u8]| {
             let hdr = Header { module: "Mathlib.Data.Foo".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
-            crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
+            crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
         };
         let art = mk_art(b"mathlib-foo");
 
@@ -3294,7 +3294,7 @@ mod tests {
 
         let mk_art = |origin: Origin, body: &[u8]| {
             let hdr = Header { module: "M".into(), origin, base: [1; 32], direct: Vec::new() };
-            crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
+            crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
         };
         let built_art = mk_art(Origin::Built, b"built");
         let standin_art = mk_art(Origin::StandIn, b"standin");
@@ -3352,7 +3352,7 @@ mod tests {
 
         let mk_art = |origin: Origin, body: &[u8]| {
             let hdr = Header { module: "Header".into(), origin, base: [1; 32], direct: Vec::new() };
-            crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
+            crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, body)]).unwrap()
         };
         let standin_a = mk_art(Origin::StandIn, b"standin-a");
         let built_b = mk_art(Origin::Built, b"built-b");
@@ -3500,7 +3500,7 @@ mod tests {
 
         let cache = UserCache::open_in(root.join("cache"), None);
         let hdr = Header { module: "A".into(), origin: Origin::Built, base: [2; 32], direct: Vec::new() };
-        let art = crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, b"body")]).unwrap();
+        let art = crate::artifact::store_for_test(&build, &hdr, &[], &[(Section::Constants, b"body")]).unwrap();
         let data_hash = blake3::hash(b"payload").to_hex().to_string();
         let canon_ws = super::canonical_path(&ws);
         let norm_src = super::normalize_source(&src);

@@ -13567,7 +13567,7 @@ package dep
             base: [0; 32],
             direct: Vec::new(),
         };
-        let hash = crate::artifact::store(&store, &header, &[], &[(crate::artifact::Section::Module, b"v1")]).unwrap();
+        let hash = crate::artifact::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Module, b"v1")]).unwrap();
         let hex = crate::artifact::hex(&hash);
 
         let manifest = super::BundledProgramManifest {
@@ -14773,7 +14773,7 @@ package dep
 
         let make_art = |module: &str, payload: &[u8], origin: Origin| -> crate::artifact::Hash {
             let header = Header { module: module.into(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let mk_entry = |artifact: crate::artifact::Hash, sd: Option<SelfDigests>| Entry {
             artifact,
@@ -14954,7 +14954,7 @@ package dep
                 (Section::Records, &[][..]),
                 (Section::Module, &b"{\"renames\":[],\"recursion\":{},\"visibility\":{\"module\":false}}"[..]),
             ];
-            crate::artifact::store(&store, &header, &[], &secs).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &secs).unwrap()
         };
         let mk_entry = |artifact: crate::artifact::Hash, msg: &str| crate::build::user_cache::Entry {
             artifact,
@@ -15364,7 +15364,7 @@ package dep
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(
+            crate::artifact::store_for_test(
                 cache.store(),
                 &hdr,
                 &[],
@@ -15519,7 +15519,7 @@ package dep
                     .map(|m| DirectImport { module: (*m).into(), public: true, all: false, meta: false })
                     .collect(),
             };
-            crate::artifact::store(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
+            crate::artifact::store_for_test(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
         };
 
         // Toolchain set (unlayered, layers == None): even an Origin::StandIn module in the toolchain must not
@@ -15887,7 +15887,7 @@ package dep
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(cache.store(), &hdr, &[], &[(crate::artifact::Section::Constants, payload)])
+            crate::artifact::store_for_test(cache.store(), &hdr, &[], &[(crate::artifact::Section::Constants, payload)])
                 .expect("store artifact")
         };
         let mk_mod = |name: &str, warnings: &[&str]| crate::build::plan::Module {

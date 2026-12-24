@@ -2607,6 +2607,11 @@ impl Modules {
         self.adopted_bits.get(i >> 6).is_some_and(|&w| (w & (1u64 << (i & 63))) != 0)
     }
 
+    /// Whether module `m` adopted constant `i` of another module.
+    pub(crate) fn has_adopted_by(&self, m: u32, i: usize) -> bool {
+        self.has_adopted(i) && self.adopted.get(&(i as u32)).is_some_and(|owners| owners.iter().any(|&(owner, _)| owner == m))
+    }
+
     pub(crate) fn public_form(&self, i: usize, view: Option<&ModuleSet>) -> Exported {
         let public = |m: u32, f: Exported| {
             if m == crate::info::ALWAYS || view.is_some_and(|v| !has(&v.exported, m)) {

@@ -2,7 +2,7 @@
 //! encoding, so that a change to the bytes any of them writes is a change to the format. The kernel section's are the
 //! kernel worker's (`kernel::worker`'s tests).
 #![forbid(unsafe_code)]
-use crate::artifact::{DirectImport, Header, Import, Origin, Section, assert_format, path, store};
+use crate::artifact::{DirectImport, Header, Import, Origin, Section, assert_format, path, store_for_test as store};
 use crate::env::{Block, Const, Env, Hints, Kind, RecRule, Store};
 use crate::expr::{BI, E, KVal};
 use crate::name::Name;

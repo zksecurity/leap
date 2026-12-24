@@ -1604,7 +1604,7 @@ fn hash_public_records(names: &Names, records: &[Record], exported_names: &FxHas
 }
 
 /// Raw BLAKE3 hashes of the artifact sections computed while hashing `SelfDigests`, so
-/// `artifact::store_refs_prehashed` does not hash the same payload buffers a second time.
+/// `artifact::store_module` does not hash the same payload buffers a second time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SectionHashes {
     pub(crate) constants: Hash,
@@ -2664,7 +2664,7 @@ mod tests {
                 (Section::Module, b"{\"renames\":[],\"recursion\":{},\"visibility\":{\"module\":true}}".to_vec()),
             ];
             let sec_refs: Vec<(Section, &[u8])> = secs.iter().map(|(s, b)| (*s, b.as_slice())).collect();
-            let h = crate::artifact::store(&store, &header, &[], &sec_refs).unwrap();
+            let h = crate::artifact::store_for_test(&store, &header, &[], &sec_refs).unwrap();
             made.push((name, h));
         }
 

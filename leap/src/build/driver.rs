@@ -1697,6 +1697,10 @@ fn build_with(
         if let Some(d) = cx.artifacts.self_digests(k) {
             line["selfDigests"] = serde_json::to_value(d).expect("selfDigests json");
         }
+        // The constants it lists that were compared with its kernel section's, and with an import's.
+        if let Some(c) = cx.artifacts.compared(k) {
+            line["compared"] = json!({"recorded": c.recorded, "imported": c.imported});
+        }
         held.on_stand_ins[k] = upstream || matches!(stood_in, Some(None)) || from_olean_module;
         held.stand_in[k] = matches!(stood_in, Some(None)) || from_olean_module;
         if let Some(r) = stood_in {
@@ -6699,11 +6703,10 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let is_module = data.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
     let module_data = ModuleData::splice_self_digests(module_data_raw, &self_digests);
     let manifest = cx.artifacts.manifest_refs(k);
+    let checked = crate::kernel::recorded::check(&constants, &kernel.1, &cx.e.m.st, |n| cx.e.m.imported_constants(cur_mod.expect("the built module"), n))?;
     let mut sections = vec![
-        (Section::Constants, &constants[..], Some(section_hashes.constants)),
         (Section::Records, &records_bytes[..], Some(section_hashes.records)),
         (Section::Module, &module_data[..], None),
-        (Section::Kernel, &kernel.1[..], None),
     ];
     if let Some(regions) = regions {
         sections.push((Section::Entries, &regions.entries.bytes, section_hashes.entries));
@@ -6712,10 +6715,12 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
         }
         sections.push((Section::Ir, &regions.ir.bytes, section_hashes.ir));
     }
-    let hash = crate::artifact::store_refs_prehashed(&cx.artifacts.dir, &header, &manifest, &sections)
+    let hash = crate::artifact::store_module(&cx.artifacts.dir, &header, &manifest, &checked, Some(section_hashes.constants), &sections)
         .unwrap_or_else(|e| output::fatal(format_args!("store artifact for {} in {}", header.module, cx.artifacts.dir.display()), e));
     cx.artifacts.set(k, hash, origin);
+    let compared = checked.compared;
     cx.artifacts.set_digests(k, is_module, self_digests);
+    cx.artifacts.set_compared(k, compared);
     if !install_for_next {
         return Ok(None);
     }
@@ -7136,7 +7141,7 @@ mod tests {
         assert_eq!(scope(Some(Full { named: true }), &missing_hash, ""), None);
 
         let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
-        let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
+        let pure_hash = crate::artifact::store_for_test(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
         assert_eq!(scope(None, &pure_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
         for named in [true, false] {
@@ -7146,11 +7151,11 @@ mod tests {
         assert_eq!(scope(Some(Unobserved), &pure_hash, &format!("1:0: info: {}\n", canon.display())), Some(Scope::PathDependent));
 
         let embedded = format!("prefix {} suffix", canon.display());
-        let embed_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
+        let embed_hash = crate::artifact::store_for_test(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &embed_hash, ""), Some(Scope::PathDependent));
         assert_eq!(scope(Some(Full { named: true }), &embed_hash, ""), Some(Scope::PathDependent));
         let ws_embedded = format!("ws {}", root.canonicalize().unwrap().display());
-        let ws_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
+        let ws_hash = crate::artifact::store_for_test(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));
 
         let _ = std::fs::remove_dir_all(&root);
@@ -7223,7 +7228,7 @@ mod tests {
             });
             let mod_bytes = serde_json::to_vec(&mod_json).unwrap();
             let hdr = Header { module: mod_name.into(), origin: Origin::Built, base: unique_base, direct };
-            crate::artifact::store(
+            crate::artifact::store_for_test(
                 &store,
                 &hdr,
                 &[],
@@ -7278,7 +7283,7 @@ mod tests {
                 ],
             })).unwrap();
             let hdr = Header { module: "M0".into(), origin: Origin::Built, base: unique_base, direct: vec![] };
-            crate::artifact::store(&store, &hdr, &[], &[
+            crate::artifact::store_for_test(&store, &hdr, &[], &[
                 (Section::Constants, &const_bytes),
                 (Section::Records, &rec_bytes),
                 (Section::Module, &mod_bytes),
@@ -7323,7 +7328,7 @@ mod tests {
                 base: unique_base,
                 direct: vec![DirectImport { module: "M0".into(), public: true, all: false, meta: false }],
             };
-            crate::artifact::store(&store, &hdr, &[], &[
+            crate::artifact::store_for_test(&store, &hdr, &[], &[
                 (Section::Constants, &const_bytes),
                 (Section::Records, &rec_bytes),
                 (Section::Module, &mod_bytes),

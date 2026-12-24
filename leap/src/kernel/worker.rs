@@ -6569,6 +6569,89 @@ mod tests {
         assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &partials[1]], Some(2)).is_ok());
     }
 
+    /// The kernel makes a block's recursors itself: a submitted one must be the same, in its type and each of its rules.
+    #[test]
+    fn a_submitted_recursor_must_be_the_kernels() {
+        let mut st = Store::empty();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let t = st.names.of("Rec.T");
+        let [leaf, node] = ["leaf", "node"].map(|n| st.names.str(t, n));
+        let tree = st.cnst(t, &[]);
+        let to_tree = st.pi(Name::ANON, crate::expr::BI::Default, tree, tree);
+        let constant = |name, ty, kind| Const { name, lparams: vec![], ty, kind, unsafe_: false };
+        let block = [
+            constant(t, ty, Kind::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, reflexive: false, nnested: 0 }),
+            constant(leaf, tree, Kind::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }),
+            constant(node, to_tree, Kind::Ctor { induct: t, cidx: 1, nparams: 0, nfields: 1 }),
+        ];
+        let made = module_kernel().inductive(&mut st, &block).unwrap();
+        let check = |st: &Store, cs: &[Const]| h(0).check(&mut module_kernel(), st, &cs.iter().collect::<Vec<_>>(), None);
+        assert_eq!(check(&st, &made), Ok(()));
+        let rec = made.iter().position(|c| matches!(c.kind, Kind::Rec { .. })).unwrap();
+        let prop = st.prop();
+        let v = st.names.of("v");
+        let changes: [&dyn Fn(&mut Const); 7] = [
+            &|c| c.ty = prop,
+            &|c| c.lparams = vec![v],
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[0].rhs = prop },
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[1].rhs = rules[0].rhs },
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[1].nfields = 0 },
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[1].ctor = rules[0].ctor },
+            &|c| c.name = v,
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut cs = made.clone();
+            change(&mut cs[rec]);
+            assert!(check(&st, &cs).is_err(), "change {i}");
+        }
+        // A constructor or recursor comes with its inductive type.
+        assert_eq!(check(&st, &made[1..2]), Err("Rec.T.leaf: a constructor without its inductive type".into()));
+        assert_eq!(check(&st, &made[rec..]), Err("Rec.T.rec: its inductive block has no Rec.T".into()));
+        assert_eq!(check(&st, &[made[0].clone(), made[1].clone()]), Err("Rec.T: its inductive block has no Rec.T.node".into()));
+        let order = [made[1].clone(), made[rec].clone(), made[2].clone(), made[0].clone()];
+        assert_eq!(check(&st, &order), Ok(()));
+    }
+
+    /// A declaration the kernel took as something else than what was submitted is an internal error, which gives no
+    /// verdict on it: a wrong definition in a partial block, whose bodies the kernel doesn't check, is no checked one.
+    #[test]
+    fn the_kernel_must_have_what_was_submitted() {
+        use leap_kernel::declaration::{Declaration, MutualDefinition, Safety, Signature};
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let names = ["Had.partial", "Had.wild", "Had.safe"].map(|n| st.names.of(n));
+        let mut kernel = module_kernel();
+        for (name, safety) in names.into_iter().zip([Safety::Partial, Safety::Unsafe, Safety::Safe]) {
+            let to = &mut kernel.to;
+            let signature = Signature { name: to.name(&st, &mut kernel.input, name), params: vec![], ty: to.expr(&st, &mut kernel.input, ty) };
+            let value = to.expr(&st, &mut kernel.input, prop);
+            let hints = leap_kernel::env::Hints::Opaque;
+            kernel.input.declare(match safety {
+                Safety::Safe => Declaration::Definition { signature, value, hints, safety },
+                _ => Declaration::MutualDefinitions { defs: vec![MutualDefinition { signature, value, hints }], safety },
+            }).unwrap();
+        }
+        let def = |name, partial, unsafe_| Const { name, lparams: vec![], ty, unsafe_,
+            kind: Kind::Def { value: prop, hints: Hints::Opaque, all: Block::Alone, partial } };
+        for (i, &name) in names.iter().enumerate() {
+            for (j, (partial, unsafe_)) in [(true, false), (false, true), (false, false)].into_iter().enumerate() {
+                let c = def(name, partial, unsafe_);
+                let result = kernel.to.confirm(&st, &mut kernel.input, &c);
+                assert_eq!(result.is_ok(), i == j);
+                assert_eq!(matches!(kernel.to.diagnostic.take(), Some(Diagnostic::Internal)), i != j);
+            }
+            for kind in [Kind::Axiom, Kind::Thm { value: prop.into(), all: Block::Alone }, Kind::Opaque { value: prop, all: Block::Alone }, Kind::Quot(0)] {
+                let c = Const { kind, ..def(name, false, i == 1) };
+                assert!(kernel.to.confirm(&st, &mut kernel.input, &c).is_err());
+            }
+        }
+        let none = def(st.names.of("Had.none"), false, false);
+        assert!(kernel.to.confirm(&st, &mut kernel.input, &none).is_err());
+    }
+
     /// A kernel with an entered module.
     fn module_kernel() -> Kernel {
         let mut kernel = test_kernel();
@@ -6973,7 +7056,7 @@ mod tests {
         let header = crate::artifact::Header {
             module: "LazyKernel".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
         };
-        let hash = crate::artifact::store(&store_dir, &header, &[], &[(crate::artifact::Section::Constants, &const_bytes)]).unwrap();
+        let hash = crate::artifact::store_for_test(&store_dir, &header, &[], &[(crate::artifact::Section::Constants, &const_bytes)]).unwrap();
         let art = crate::artifact::Artifact::open(&store_dir, &hash).unwrap();
         let (off, len, _) = art.place(crate::artifact::Section::Constants).unwrap();
         drop(art);

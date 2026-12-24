@@ -2191,7 +2191,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let h1 = make_art("Mod.Shared", b"v1");
         let h2 = make_art("Mod.Shared", b"v2");
@@ -2251,7 +2251,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            let h = crate::artifact::store(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap();
+            let h = crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap();
             mods.push((name, h));
         }
 
@@ -2362,7 +2362,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let mk = |name: &str, origin: Origin| {
             let header = Header { module: name.to_string(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap()
         };
         let h_built = mk("BuiltMod", Origin::Built);
         let h_olean = mk("OleanMod", Origin::StandIn);
@@ -2386,7 +2386,7 @@ mod tests {
         let extra_store = dir.join("extra-store");
         std::fs::create_dir_all(&extra_store).unwrap();
         let extra_hdr = Header { module: "ExtraBuilt".into(), origin: Origin::Built, base: [0; 32], direct: Vec::new() };
-        let h_extra = crate::artifact::store(&extra_store, &extra_hdr, &[], &[(Section::Module, b"ExtraBuilt")]).unwrap();
+        let h_extra = crate::artifact::store_for_test(&extra_store, &extra_hdr, &[], &[(Section::Module, b"ExtraBuilt")]).unwrap();
         let set2 = dir.join("set2");
         DependencySet::update(&set2, &loaded1, &[&extra_store], &[("ExtraBuilt".into(), h_extra)], &head);
         let loaded2 = DependencySet::load(&set2);
@@ -2434,7 +2434,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let mk = |name: &str, origin: Origin, body: &[u8]| -> Hash {
             let header = Header { module: name.to_string(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, body)]).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, body)]).unwrap()
         };
         let h_si = mk("Mod.StandIn", Origin::StandIn, b"si");
         let h_si_built = mk("Mod.StandIn", Origin::Built, b"built-replacement");
@@ -2756,7 +2756,7 @@ mod tests {
                     .map(|m| crate::artifact::DirectImport { module: m.into(), all: false, public: true, meta: false })
                     .collect(),
             };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
 
         let tc_dir = dir.join("tc");
@@ -2910,7 +2910,7 @@ mod tests {
             base: [0x44u8; 32],
             direct: vec![],
         };
-        let hash1 = crate::artifact::store(&store, &h1, &[], &[(Section::Constants, b"c1")]).unwrap();
+        let hash1 = crate::artifact::store_for_test(&store, &h1, &[], &[(Section::Constants, b"c1")]).unwrap();
         let (_, dir1) = crate::artifact::Artifact::header(&crate::artifact::path(&store, &hash1), &hash1).unwrap();
 
         let h2 = Header {
@@ -2932,7 +2932,7 @@ mod tests {
                 },
             ],
         };
-        let hash2 = crate::artifact::store(
+        let hash2 = crate::artifact::store_for_test(
             &store,
             &h2,
             &[],
@@ -3024,7 +3024,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::artifact::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let h1 = write_art("Init.A", b"a");
         let h2 = write_art("Dep.B", b"b");

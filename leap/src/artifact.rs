@@ -365,21 +365,48 @@ pub fn of_hex(s: &str) -> Result<Hash, String> {
     Ok(out)
 }
 
-/// Store the artifact of `header` and `manifest` with `sections` in `dir` under its hash, which it returns. An
-/// artifact of that hash already there has these bytes and stays.
-pub fn store(dir: &Path, header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
+/// A module's Constants section with the Kernel section that records the same constants, as a comparison found them.
+pub struct Checked<'a> {
+    constants: &'a [u8],
+    kernel: &'a [u8],
+    /// What the comparison compared.
+    pub compared: Compared,
+}
+
+/// How many constants a module lists that its kernel section records, and that an import has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compared {
+    pub recorded: usize,
+    pub imported: usize,
+}
+
+impl<'a> Checked<'a> {
+    /// The sections `constants` and `kernel`, once `compare` finds that they agree.
+    pub fn by(constants: &'a [u8], kernel: &'a [u8], compare: impl FnOnce(&[u8], &[u8]) -> Result<Compared, String>) -> Result<Self, String> {
+        Ok(Self { constants, kernel, compared: compare(constants, kernel)? })
+    }
+}
+
+/// Store a module's artifact of `header` and `manifest` in `dir` under its hash, which it returns: its Constants and Kernel
+/// sections `checked`, the first with its BLAKE3 when the caller has it, and its other sections with theirs. An artifact
+/// of that hash already there has these bytes and stays.
+pub fn store_module(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], checked: &Checked<'_>, constants_hash: Option<Hash>,
+    others: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
+    assert!(others.iter().all(|&(section, _, _)| !matches!(section, Section::Constants | Section::Kernel)), "a module's checked sections come as a pair");
+    let mut sections = vec![(Section::Constants, checked.constants, constants_hash), (Section::Kernel, checked.kernel, None)];
+    sections.extend_from_slice(others);
+    store_sections(dir, header, manifest, &sections)
+}
+
+/// Store an artifact of any sections, for the tests of its readers: nothing compares its listing with its kernel section, as
+/// [`store_module`] asks.
+pub fn store_for_test(dir: &Path, header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
     let refs: Vec<ImportRef<'_>> = manifest.iter().map(|i| ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
-    store_refs(dir, header, &refs, sections)
-}
-
-/// Like [`store`], borrowing manifest module names instead of requiring owned `String`s.
-pub fn store_refs(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
     let sections: Vec<(Section, &[u8], Option<Hash>)> = sections.iter().map(|&(s, b)| (s, b, None)).collect();
-    store_refs_prehashed(dir, header, manifest, &sections)
+    store_sections(dir, header, &refs, &sections)
 }
 
-/// Like [`store_refs`], reusing caller-computed BLAKE3 hashes for sections that were already hashed.
-pub fn store_refs_prehashed(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
+fn store_sections(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
     let mut ordered = sections.to_vec();
     ordered.sort_by_key(|&(section, _, _)| file_position(section));
     let (header, entries) = directory_refs_prehashed(header, manifest, &ordered);
@@ -1137,8 +1164,8 @@ mod tests {
             (Section::Constants, b"consts"), (Section::Entries, &region), (Section::Records, b""),
             (Section::Ir, &ir), (Section::States, &states), (Section::ColdEntries, &cold),
         ];
-        let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
-        assert_eq!(store(&dir, &header(), &manifest(), &sections).unwrap(), hash);
+        let hash = store_for_test(&dir, &header(), &manifest(), &sections).unwrap();
+        assert_eq!(store_for_test(&dir, &header(), &manifest(), &sections).unwrap(), hash);
         assert!(path(&dir, &hash).extension().is_some_and(|e| e == "oleap"));
         let a = Artifact::open(&dir, &hash).unwrap();
         a.verify().unwrap();
@@ -1178,7 +1205,7 @@ mod tests {
         let (bytes, hash) = encode(&header(), &manifest(), &sections);
         assert_eq!(encode(&header(), &manifest(), &reversed), (bytes.clone(), hash));
         let dir = std::env::temp_dir().join(format!("leap-artifact-order-{}", std::process::id()));
-        let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
+        let hash = store_for_test(&dir, &header(), &manifest(), &sections).unwrap();
         let a = Artifact::open(&dir, &hash).unwrap();
         let at = |s| a.place(s).unwrap().0;
         assert!(at(Section::Records) < at(Section::Constants) && at(Section::Constants) < at(Section::Kernel) && at(Section::Kernel) < at(Section::ColdEntries));
@@ -1244,7 +1271,7 @@ mod tests {
         wide.direct = (0..200u8).map(|i| DirectImport { module: format!("Some.Long.Module.Name.{i}"), public: i % 2 == 0, all: false, meta: i % 3 == 0 }).collect();
         for (header, manifest) in [(header(), manifest()), (header(), long.clone()), (wide, long)] {
             let sections: [(Section, &[u8]); 2] = [(Section::Constants, b"consts"), (Section::Entries, &[3; 5000])];
-            let hash = store(&dir, &header, &manifest, &sections).unwrap();
+            let hash = store_for_test(&dir, &header, &manifest, &sections).unwrap();
             let a = Artifact::open(&dir, &hash).unwrap();
             let (h, d) = Artifact::header(&path(&dir, &hash), &hash).unwrap();
             assert_eq!(h, a.header);
@@ -1259,7 +1286,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leap-artifact-corrupt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sections: [(Section, &[u8]); 1] = [(Section::Entries, b"entries")];
-        let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
+        let hash = store_for_test(&dir, &header(), &manifest(), &sections).unwrap();
         let path = path(&dir, &hash);
         let mut bytes = std::fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
@@ -1292,7 +1319,7 @@ mod tests {
             (Section::Ir, &ir_bytes),
             (Section::States, &states_bytes),
         ];
-        let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
+        let hash = store_for_test(&dir, &header(), &manifest(), &sections).unwrap();
         let art_path = path(&dir, &hash);
         let orig = std::fs::read(&art_path).unwrap();
         let mut buf = vec![0u8; VERIFY_BUF];
@@ -1366,7 +1393,7 @@ mod tests {
             (Section::Module, b"{\"module\":\"A.B\"}"),
             (Section::Constants, b"prefix /checkout-a/Src/Foo.lean suffix"),
         ];
-        let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
+        let hash = store_for_test(&dir, &header(), &manifest(), &sections).unwrap();
         let a = Artifact::open(&dir, &hash).unwrap();
         assert!(a.contains_bytes(b"/checkout-a/Src/Foo.lean").unwrap());
         assert!(!a.contains_bytes(b"/checkout-b/Src/Foo.lean").unwrap());
@@ -1452,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn store_refs_prehashed_matches_store_refs() {
+    fn a_given_section_hash_gives_the_same_artifact() {
         let base = std::env::temp_dir().join(format!("leap-artifact-prehashed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir1 = base.join("a");
@@ -1463,12 +1490,13 @@ mod tests {
             module: "Test.Prehashed".to_owned(),
             direct: vec![DirectImport { module: "Init".to_owned(), public: true, all: false, meta: false }],
         };
-        let manifest = [ImportRef { module: "Init", hash: [9u8; 32], stand_in: false }];
+        let manifest = [Import { module: "Init".into(), hash: [9u8; 32], stand_in: false }];
+        let refs = [ImportRef { module: "Init", hash: [9u8; 32], stand_in: false }];
         let c_bytes = b"constants-payload";
         let r_bytes = b"records-payload";
         let m_bytes = b"{\"module\":false}";
         let k_bytes = b"kernel-payload";
-        let h1 = store_refs(
+        let h1 = store_for_test(
             &dir1,
             &header,
             &manifest,
@@ -1480,10 +1508,10 @@ mod tests {
             ],
         )
         .unwrap();
-        let h2 = store_refs_prehashed(
+        let h2 = store_sections(
             &dir2,
             &header,
-            &manifest,
+            &refs,
             &[
                 (Section::Constants, c_bytes, Some(*blake3::hash(c_bytes).as_bytes())),
                 (Section::Records, r_bytes, Some(*blake3::hash(r_bytes).as_bytes())),
