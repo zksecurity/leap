@@ -4553,19 +4553,18 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
   runCommandWith s cmd .missing Prod.mk
 
 /-- Resume declarations postponed by `compiler.postponeCompile` in the current module, matching
-`LeanIR.lean`'s compilation loop with `compiler.inLeanIR := true` and `maxHeartbeats := 0`. -/
+`LeanIR.lean`'s compilation loop under `baseOpts` (`compiler.inLeanIR := true`,
+`maxHeartbeats := 0`). -/
 def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ => do
   let env ← getEnv
   if (Compiler.LCNF.postponedCompileDeclsExt.getState env).isEmpty then
     return
   let decls := (Compiler.LCNF.postponedCompileDeclsExt.getEntries env).reverse
-  let opts := Compiler.compiler.inLeanIR.set baseOpts true
-  let opts := maxHeartbeats.set opts 0
   Command.liftCoreM do
     for entry in decls do
       for decl in entry.declNames do
         try
-          Compiler.LCNF.resumeCompilation decl opts
+          Compiler.LCNF.resumeCompilation decl baseOpts
         finally
           addTraceAsMessages
 
