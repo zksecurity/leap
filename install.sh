@@ -31,7 +31,7 @@ case $arch in
   aarch64) ;;
   *) fail "leap runs on x86_64 and aarch64 only, not on $arch" ;;
 esac
-for tool in curl tar sha256sum git cc nm; do
+for tool in curl tar sha256sum git cc nm flock; do
   command -v "$tool" > /dev/null || fail "leap needs $tool; install it first"
 done
 
@@ -75,7 +75,9 @@ name=leap-$tag-linux-$arch
 # executable even with a noexec /tmp, and invisible to the toolchain selector.
 mkdir -p "$home"
 tmp=$(mktemp -d "$home/.install.XXXXXXXX")
+link_stage=
 cleanup() {
+  if [ -n "$link_stage" ]; then rm -rf "$link_stage"; fi
   if [ -d "$tmp/old" ] && [ ! -e "$dir" ]; then
     mv -T "$tmp/old" "$dir" || { echo "install.sh: previous release saved in $tmp/old" >&2; return 1; }
   fi
@@ -120,6 +122,19 @@ staged=$tmp/stage/$name
 [ -x "$staged/bin/leap" ] && [ -x "$staged/bin/leap-launch" ] && [ -d "$staged/toolchain" ] ||
   fail "incomplete toolchain in $archive"
 
+# Stage the toolchain link on the cache filesystem, which may be separate
+# from LEAP_HOME. An unwritable cache must fail before any release changes.
+dir=$home/toolchains/$lean/$tag
+links=$HOME/.cache/leap/toolchains
+mkdir -p "$links"
+link_stage=$(mktemp -d "$links/.install.XXXXXXXX")
+ln -s "$dir/toolchain" "$link_stage/toolchain"
+
+# Serialize the release choice, replacement and elan registration. The front
+# may hold .toolchain-install.lock while it invokes this installer.
+exec 8>"$home/.install-lock"
+flock -x 8
+
 # An earlier install's releases (releases/TAG, before the layout named the Lean version: all Lean 4.35.0) move to
 # toolchains/4.35.0/TAG, with current and the toolchain link following them. Only a whole release moves, and never over
 # one there already: an older leap left running by `leap update` may write a stub releases/TAG back after the move.
@@ -140,7 +155,6 @@ if [ -d "$home/releases" ]; then
   rm -rf "$home/releases"
 fi
 
-dir=$home/toolchains/$lean/$tag
 mkdir -p "$home/toolchains/$lean" "$home/bin"
 # Prepare the launcher and links before changing the installed release.
 # current follows the newest Lean line, even when installing an older one.
@@ -152,8 +166,6 @@ if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | so
 fi
 cp "$front" "$tmp/leap"
 chmod 755 "$tmp/leap"
-mkdir -p "$HOME/.cache/leap/toolchains"
-ln -s "$dir/toolchain" "$tmp/toolchain"
 
 # A reinstall holds the old directory's lock until the replacement is in place.
 if [ -d "$dir" ]; then
@@ -168,7 +180,7 @@ fi
 if [ -L "$tmp/current" ]; then
   mv -fT "$tmp/current" "$home/current"
 fi
-mv -fT "$tmp/toolchain" "$HOME/.cache/leap/toolchains/$toolchain"
+mv -fT "$link_stage/toolchain" "$links/$toolchain"
 mv -fT "$tmp/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
 for command in leap lean lake; do
@@ -213,5 +225,6 @@ if [ -n "$elan" ]; then
   "$elan" toolchain link leap "$home/front" > /dev/null
   echo "Linked it as the elan toolchain \`leap\`: \`elan override set leap\` in a project makes its editor use leap."
 fi
+exec 8>&-
 echo "Installed leap $tag in $dir: \`leap build\` in a Lean $lean project builds it."
 echo "Added leap to PATH for new shells in$changed; for this shell, run: $now"
