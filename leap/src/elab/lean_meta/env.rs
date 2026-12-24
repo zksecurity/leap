@@ -19950,8 +19950,9 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
         let module = Name(1);
         let splitter = Name(2);
         let base_epoch = exts.current_epoch;
+        let header = Obj::ctor(0, std::array::from_fn::<_, 8, _>(|_| Obj::scalar(0)), 0);
         let mk_consts = |exts: &Exts, epoch: usize| {
-            constants_object_with_extra(exts, epoch, &exts.added_at, State::of(Ref::scalar(0)), None)
+            constants_object(exts, epoch, &exts.added_at, header.borrow())
         };
         let c_base = mk_consts(&exts, base_epoch);
         assert!(exts.binding_identity(c_base.borrow(), splitter).is_none());
