@@ -3761,3 +3761,393 @@ end RenameNs
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// `Environment.addDeclCore` on a saved environment returned by `importModules` must preserve the
+/// pre-addition `asyncConstsMap` across `add_to_saved` so Lean's `AsyncConsts.add` does not panic
+/// on duplicate declaration names (neither on the first addition, nor on subsequent additions,
+/// multi-name inductive declarations, or `doCheck := false`).
+#[test]
+fn import_modules_add_decl_core_matches_stock_without_async_consts_panic() {
+    use std::fs;
+    let fixture = Project::temporary("import_modules_add_decl_core");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = concat!(
+        "name = \"impadd\"\n",
+        "defaultTargets = [\"Check\"]\n\n",
+        "[[lean_lib]]\nname = \"Check\"\n",
+    );
+    let check_src = concat!(
+        "import Lean\n",
+        "open Lean\n",
+        "#eval show IO Unit from do\n",
+        "  let env ← importModules #[{ module := `Init.Core }] {}\n",
+        "  let decl1 := Declaration.thmDecl {\n",
+        "    name := `rootCheck\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``True.intro\n",
+        "  }\n",
+        "  let env1 ← match env.addDeclCore 0 0 decl1 none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl1 failed\"\n",
+        "  if (env1.find? `rootCheck).isNone then throw <| IO.userError \"missing rootCheck\"\n",
+        "  let decl2 := Declaration.thmDecl {\n",
+        "    name := `rootCheck2\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``True.intro\n",
+        "  }\n",
+        "  let env2 ← match env1.addDeclCore 0 0 decl2 none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl2 failed\"\n",
+        "  let indDecl := Declaration.inductDecl [] 0\n",
+        "    [⟨`RootInd, mkSort .one, [⟨`RootInd.mk, mkConst `RootInd⟩]⟩] false\n",
+        "  let env3 ← match env2.addDeclCore 0 0 indDecl none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"indDecl failed\"\n",
+        "  let decl4 := Declaration.axiomDecl {\n",
+        "    name := `rootAx\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    isUnsafe := false\n",
+        "  }\n",
+        "  let env4 ← match env3.addDeclCore 0 0 decl4 none (doCheck := false) with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl4 failed\"\n",
+        "  for n in #[`rootCheck, `rootCheck2, `RootInd, `RootInd.mk, `RootInd.rec, `rootAx] do\n",
+        "    if (env4.find? n).isNone then throw <| IO.userError s!\"missing {n} in find?\"\n",
+        "  let locals := (← env4.getLocalConstantInfos).map (·.name)\n",
+        "  for n in #[`rootCheck, `rootCheck2, `RootInd, `RootInd.mk, `RootInd.rec, `rootAx] do\n",
+        "    unless locals.contains n do throw <| IO.userError s!\"missing {n} in getLocalConstantInfos\"\n",
+    );
+
+    for (label, is_leap) in [("stock", false), ("leap", true)] {
+        let ws = root.join(label);
+        fs::create_dir_all(&ws).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Check.lean", check_src),
+        ] {
+            fs::write(ws.join(rel), src).unwrap();
+        }
+        let mut cmd = if is_leap { Command::new(&leap) } else { Command::new(&stock_lake) };
+        cmd.current_dir(&ws)
+            .args(["build", "Check"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAP_BUILD_CACHE");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{label} build Check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(
+            !stdout.contains("PANIC") && !stderr.contains("PANIC"),
+            "{label} printed PANIC:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+}
+
+/// Kernel error messages preserve user binder names and `BinderInfo` across all exception variants
+/// (`DeclTypeMismatch`, `ThmTypeIsNotProp`, `AppTypeMismatch`, `LetTypeMismatch`, `FunExpected`,
+/// `TypeExpected`, `InvalidProj`, inductive refusals, async/sync `addDecl`, and `Kernel.check`
+/// queries), matching stock Lean 4.37 even on kernel-synthesized binders and hash-cons collisions.
+#[test]
+fn kernel_exception_binders_match_stock() {
+    let fixture = Project::temporary("kernel_ex_binders");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let src = r#"import Lean
+open Lean
+set_option linter.unusedVariables false
+
+def mkPoly {α : Type} {elem : α} (x : α) : α := x
+@[irreducible] def IrrFn := {secret : Nat} → Bool → Nat
+axiom irrVal : IrrFn
+def alreadyPi : {firstName : Nat} → Bool := fun {_} => true
+
+run_cmd do
+  let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
+  let piDef := Expr.forallE `defB (mkConst ``Nat) (mkConst ``Bool) .default
+  let cases : List (String × Declaration) := [
+    ("decl_lam", Declaration.defnDecl {
+      name := `badDef1, levelParams := [], type := mkConst ``Nat,
+      value := Expr.lam `myVal (mkConst ``Nat) (mkLit (.natVal 0)) .implicit,
+      hints := .abbrev, safety := .safe
+    }),
+    ("decl_thm", Declaration.thmDecl {
+      name := `badThm1, levelParams := [], type := mkConst ``True,
+      value := Expr.lam `f (Expr.forallE `arg (mkConst ``Nat) (mkConst ``Nat) .default)
+        (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) (mkLit (.natVal 0))) .default
+    }),
+    ("decl_inst", Declaration.defnDecl {
+      name := `badInst, levelParams := [], type := mkConst ``Nat,
+      value := mkApp (mkConst ``mkPoly) (mkConst ``Nat),
+      hints := .abbrev, safety := .safe
+    }),
+    ("decl_letlam", Declaration.defnDecl {
+      name := `badLetLam, levelParams := [], type := mkConst ``Nat,
+      value := Expr.letE `myLet (mkConst ``Nat) (mkLit (.natVal 0))
+        (Expr.lam `myLam (mkConst ``Nat) (mkBVar 0) .implicit) false,
+      hints := .abbrev, safety := .safe
+    }),
+    ("decl_deplet", Declaration.defnDecl {
+      name := `badDepLet, levelParams := [], type := mkConst ``Nat,
+      value := Expr.letE `myType (mkSort 1) (mkConst ``Nat)
+        (Expr.lam `myVal (mkBVar 0) (mkBVar 0) .implicit) false,
+      hints := .abbrev, safety := .safe
+    }),
+    ("decl_coll", Declaration.defnDecl {
+      name := `badColl, levelParams := [],
+      type := Expr.forallE `myArg (mkConst ``Nat) (mkConst ``Bool) .implicit,
+      value := Expr.lam `h (Expr.forallE `otherArg (mkConst ``Nat) (mkConst ``Bool) .default)
+        (mkLit (.natVal 0)) .default,
+      hints := .abbrev, safety := .safe
+    }),
+    ("decl_beta", Declaration.defnDecl {
+      name := `badBeta, levelParams := [], type := mkConst ``Nat,
+      value := mkApp (Expr.lam `x (mkSort 1) (Expr.lam `y (mkBVar 0) (mkBVar 0) .implicit) .default) (mkConst ``Nat),
+      hints := .abbrev, safety := .safe
+    }),
+    ("thm_not_prop_coll", Declaration.thmDecl {
+      name := `badThmProp, levelParams := [],
+      type := Expr.forallE `x piImp piDef .default,
+      value := mkLit (.natVal 0)
+    }),
+    ("app_in_lam", Declaration.defnDecl {
+      name := `badAppLam, levelParams := [], type := mkConst ``Nat,
+      value := Expr.lam `outerParam (mkConst ``Nat)
+        (mkApp (mkConst ``mkPoly) (mkBVar 0)) .implicit,
+      hints := .abbrev, safety := .safe
+    }),
+    ("app_irr", Declaration.defnDecl {
+      name := `badIrr, levelParams := [], type := mkConst ``Nat,
+      value := mkApp (mkConst ``irrVal) (mkConst ``Bool.true),
+      hints := .abbrev, safety := .safe
+    }),
+    ("app_lam_arg", Declaration.defnDecl {
+      name := `badAppLamArg, levelParams := [], type := mkConst ``Nat,
+      value := mkApp (mkConst ``alreadyPi) (Expr.lam `argName (mkConst ``Nat) (mkBVar 0) .implicit),
+      hints := .abbrev, safety := .safe
+    }),
+    ("app_coll", Declaration.defnDecl {
+      name := `badAppColl, levelParams := [],
+      type := Expr.forallE `collImp (mkConst ``Nat) (mkConst ``Nat) .implicit,
+      value := Expr.lam `f (Expr.forallE `x piImp (mkConst ``Nat) .default)
+        (mkApp (mkBVar 0) (Expr.lam `y (mkConst ``Nat) (mkLit (.natVal 0)) .default)) .default,
+      hints := .abbrev, safety := .safe
+    }),
+    ("let_mismatch_types", Declaration.defnDecl {
+      name := `badLet2, levelParams := [], type := mkConst ``Nat,
+      value := Expr.letE `firstLet (mkConst ``Nat) (mkLit (.natVal 0))
+        (Expr.letE `secondLet piImp (Expr.lam `argL (mkConst ``Nat) (mkLit (.natVal 0)) .implicit) (mkLit (.natVal 0)) false) false,
+      hints := .abbrev, safety := .safe
+    }),
+    ("fun_expected_coll", Declaration.defnDecl {
+      name := `badFun2, levelParams := [], type := mkConst ``Nat,
+      value := Expr.lam `f (Expr.forallE `x piImp (mkConst ``Nat) .default)
+        (mkApp (mkApp (mkBVar 0) (Expr.lam `y (mkConst ``Nat) (mkConst ``Bool.true) .implicit))
+               (Expr.lam `z (mkConst ``Nat) (mkConst ``Bool.true) .default)) .default,
+      hints := .abbrev, safety := .safe
+    }),
+    ("type_expected_coll", Declaration.defnDecl {
+      name := `badType2, levelParams := [],
+      type := Expr.forallE `x piImp (Expr.lam `y (mkConst ``Nat) (mkConst ``Bool.true) .default) .default,
+      value := mkLit (.natVal 0),
+      hints := .abbrev, safety := .safe
+    }),
+    ("invalid_proj", Declaration.defnDecl {
+      name := `badProj, levelParams := [], type := mkConst ``Nat,
+      value := Expr.lam `outerX (mkConst ``Nat)
+        (Expr.proj ``Prod 0 (mkBVar 0)) .default,
+      hints := .abbrev, safety := .safe
+    }),
+    ("induct_fun_expected", Declaration.inductDecl [] 0
+      [⟨`BadInd, mkSort .one,
+        [⟨`BadInd.mk, Expr.forallE `indArg piImp
+          (mkApp (mkApp (mkBVar 0) (mkLit (.natVal 0))) (mkLit (.natVal 0))) .default⟩]⟩] false),
+    ("sibling_lam_same_domain", Declaration.defnDecl {
+      name := `badSiblingLam, levelParams := [], type := mkConst ``Nat,
+      value := mkApp2 (mkConst ``Nat.add)
+        (mkApp (Expr.lam `firstLam (mkConst ``Nat) (mkBVar 0) .default) (mkLit (.natVal 0)))
+        (mkApp (Expr.lam `secondLam (mkConst ``Nat)
+          (mkApp (mkBVar 0) (mkLit (.natVal 0))) .default) (mkLit (.natVal 1))),
+      hints := .abbrev, safety := .safe
+    }),
+    ("fun_in_let", Declaration.defnDecl {
+      name := `badFunInLet, levelParams := [], type := mkConst ``Nat,
+      value := Expr.letE `outerLet (mkConst ``Nat) (mkLit (.natVal 0))
+        (Expr.lam `innerArg (mkConst ``Nat) (mkApp (mkBVar 0) (mkLit (.natVal 0))) .default) false,
+      hints := .abbrev, safety := .safe
+    }),
+    ("arg_lam_same_domain", Declaration.defnDecl {
+      name := `badArgLam, levelParams := [],
+      type := Expr.forallE `outerParam (mkConst ``Nat) (mkConst ``Nat) .default,
+      value := mkApp (mkConst ``Nat.add)
+        (Expr.lam `innerParam (mkConst ``Nat)
+          (mkApp (mkBVar 0) (mkLit (.natVal 0))) .default),
+      hints := .abbrev, safety := .safe
+    }),
+  ]
+  for (label, d) in cases do
+    let env ← getEnv
+    match env.toKernelEnv.addDeclCore 0 1000 d none with
+    | .ok _ => throwError s!"{label}: unexpectedly accepted"
+    | .error ex =>
+      let msg ← (ex.toMessageData (← getOptions)).toString
+      let mut out := s!"CASE:{label}\n{msg}"
+      if let .letTypeMismatch kenv lctx2 n gt et := ex then
+        let gStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData gt)).toString
+        let eStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData et)).toString
+        out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
+      logInfo (out ++ "\nEND_CASE")
+
+  let env ← getEnv
+  let mut lctx : LocalContext := {}
+  let fId : FVarId := { name := `fvar1 }
+  lctx := lctx.mkLocalDecl fId `userLocal (Expr.forallE `localBinder (mkConst ``Nat) (mkConst ``Bool) .default) .default
+  let badFun := mkApp (mkApp (mkFVar fId) (mkLit (.natVal 0))) (mkLit (.natVal 0))
+  match Kernel.check env lctx badFun with
+  | .ok _ => throwError "q_fun: unexpectedly accepted"
+  | .error ex =>
+    let msg ← (ex.toMessageData (← getOptions)).toString
+    logInfo s!"CASE:q_fun\n{msg}\nEND_CASE"
+  let badApp := mkApp (mkConst ``irrVal) (Expr.lam `qArg (mkConst ``Nat) (mkBVar 0) .implicit)
+  match Kernel.check env lctx badApp with
+  | .ok _ => throwError "q_app: unexpectedly accepted"
+  | .error ex =>
+    let msg ← (ex.toMessageData (← getOptions)).toString
+    logInfo s!"CASE:q_app\n{msg}\nEND_CASE"
+  let badLet := Expr.letE `qLet (Expr.forallE `qImp (mkConst ``Nat) (mkConst ``Bool) .implicit)
+    (Expr.lam `qVal (mkConst ``Nat) (mkLit (.natVal 0)) .implicit) (mkLit (.natVal 0)) false
+  match Kernel.check env lctx badLet with
+  | .ok _ => throwError "q_let: unexpectedly accepted"
+  | .error ex =>
+    let msg ← (ex.toMessageData (← getOptions)).toString
+    let mut out := s!"CASE:q_let\n{msg}"
+    if let .letTypeMismatch kenv lctx2 n gt et := ex then
+      let gStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData gt)).toString
+      let eStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData et)).toString
+      out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
+    logInfo (out ++ "\nEND_CASE")
+  let badLetLocal := Expr.letE `qLetLocal (Expr.forallE `qImp2 (mkConst ``Nat) (mkConst ``Nat) .implicit)
+    (Expr.lam `qVal2 (mkConst ``Nat) (mkApp (mkFVar fId) (mkBVar 0)) .implicit) (mkLit (.natVal 0)) false
+  match Kernel.check env lctx badLetLocal with
+  | .ok _ => throwError "q_let_local: unexpectedly accepted"
+  | .error ex =>
+    let msg ← (ex.toMessageData (← getOptions)).toString
+    let mut out := s!"CASE:q_let_local\n{msg}"
+    if let .letTypeMismatch kenv lctx2 n gt et := ex then
+      let gStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData gt)).toString
+      let eStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData et)).toString
+      out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
+    logInfo (out ++ "\nEND_CASE")
+
+/--
+error: (kernel) declaration type mismatch, 'asyncBadThm' has type
+  ∀ (f : Nat → Nat), 0 = 0
+but it is expected to have type
+  True
+-/
+#guard_msgs in
+run_cmd do
+  Elab.Command.liftCoreM <| addDecl <| Declaration.thmDecl {
+    name := `asyncBadThm, levelParams := [], type := mkConst ``True,
+    value := Expr.lam `f (Expr.forallE `arg (mkConst ``Nat) (mkConst ``Nat) .default)
+      (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) (mkLit (.natVal 0))) .default
+  }
+
+/--
+error: (kernel) function expected
+  @f (fun {y} => true) fun z => true
+-/
+#guard_msgs in
+run_cmd do
+  let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
+  Elab.Command.liftCoreM <| addDecl <| Declaration.defnDecl {
+    name := `asyncBadFun, levelParams := [], type := mkConst ``Nat,
+    value := Expr.lam `f (Expr.forallE `x piImp (mkConst ``Nat) .default)
+      (mkApp (mkApp (mkBVar 0) (Expr.lam `y (mkConst ``Nat) (mkConst ``Bool.true) .implicit))
+             (Expr.lam `z (mkConst ``Nat) (mkConst ``Bool.true) .default)) .default,
+    hints := .abbrev, safety := .safe
+  }
+
+/--
+error: (kernel) declaration type mismatch, 'syncBadDef' has type
+  {myVal : Nat} → Nat
+but it is expected to have type
+  Nat
+-/
+#guard_msgs in
+set_option Elab.async false in
+run_cmd do
+  Elab.Command.liftCoreM <| addDecl <| Declaration.defnDecl {
+    name := `syncBadDef, levelParams := [], type := mkConst ``Nat,
+    value := Expr.lam `myVal (mkConst ``Nat) (mkLit (.natVal 0)) .implicit,
+    hints := .abbrev, safety := .safe
+  }
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"exbinders\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"Check\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("Check.lean"), src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let extract_cases = |output: &str| -> Vec<String> {
+        let mut cases = Vec::new();
+        let mut cur: Option<Vec<&str>> = None;
+        for line in output.lines() {
+            if let Some(rest) = line.find("CASE:").map(|i| &line[i..]) {
+                cur = Some(vec![rest]);
+            } else if let Some(lines) = cur.as_mut() {
+                if line.trim() == "END_CASE" {
+                    cases.push(lines.join("\n"));
+                    cur = None;
+                } else {
+                    lines.push(line);
+                }
+            }
+        }
+        cases
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
+    let stock_cases = extract_cases(&stock_out);
+    let leap_cases = extract_cases(&leap_out);
+    assert_eq!(stock_cases.len(), 24, "expected 24 cases from stock:\n{stock_out}");
+    assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
+}
