@@ -857,11 +857,12 @@ impl DependencySet {
 
     /// Read `Section::Module` (and `Section::Constants` headers when `visibility["axioms"]` is non-empty) once in
     /// parallel for [`super::driver::deps_snapshot`]: skips `parser` while returning `SetModuleData`, the raw
-    /// `visibility` JSON line, `partial_axioms`, and unexposed non-partial definitions for each module in build order.
+    /// `visibility` JSON line, `partial_axioms`, unexposed non-partial definitions, and kernel special names for each
+    /// module in build order.
     #[allow(clippy::type_complexity)]
     pub(crate) fn snapshot_module_data(
         &self,
-    ) -> (Vec<SetModuleData>, Vec<String>, Vec<Vec<serde_json::Value>>, Vec<Vec<crate::kernel::worker::WireName>>) {
+    ) -> (Vec<SetModuleData>, Vec<String>, Vec<Vec<serde_json::Value>>, Vec<Vec<crate::kernel::worker::WireName>>, Vec<Vec<String>>) {
         self.snapshot_module_data_range(0)
     }
 
@@ -870,7 +871,7 @@ impl DependencySet {
     pub(crate) fn snapshot_module_data_range(
         &self,
         start: usize,
-    ) -> (Vec<SetModuleData>, Vec<String>, Vec<Vec<serde_json::Value>>, Vec<Vec<crate::kernel::worker::WireName>>) {
+    ) -> (Vec<SetModuleData>, Vec<String>, Vec<Vec<serde_json::Value>>, Vec<Vec<crate::kernel::worker::WireName>>, Vec<Vec<String>>) {
         #[derive(serde::Deserialize)]
         struct Raw {
             renames: Vec<(serde_json::Value, serde_json::Value)>,
@@ -878,6 +879,8 @@ impl DependencySet {
             visibility: serde_json::Value,
             #[serde(default)]
             partial_axioms: Vec<serde_json::Value>,
+            #[serde(default)]
+            special_names: Vec<String>,
         }
         let rows = super::par::map(&self.modules[start..], |module| {
             let a = module.open();
@@ -888,19 +891,21 @@ impl DependencySet {
                 .unwrap_or_else(|e| panic!("{}: {e}", a.header.module));
             let vis_line = raw.visibility.to_string();
             let set_data = SetModuleData { renames: raw.renames, recursion: raw.recursion, visibility: SetVisibility { module: is_module } };
-            (set_data, vis_line, raw.partial_axioms, unexposed)
+            (set_data, vis_line, raw.partial_axioms, unexposed, raw.special_names)
         });
         let mut set_data = Vec::with_capacity(rows.len());
         let mut visibility = Vec::with_capacity(rows.len());
         let mut partial_axioms = Vec::with_capacity(rows.len());
         let mut unexposed_defs = Vec::with_capacity(rows.len());
-        for (d, v, p, u) in rows {
+        let mut special_names = Vec::with_capacity(rows.len());
+        for (d, v, p, u, s) in rows {
             set_data.push(d);
             visibility.push(v);
             partial_axioms.push(p);
             unexposed_defs.push(u);
+            special_names.push(s);
         }
-        (set_data, visibility, partial_axioms, unexposed_defs)
+        (set_data, visibility, partial_axioms, unexposed_defs, special_names)
     }
 
     /// The renaming of stock's auxiliary declarations to the set's modules' own ([`renames`]).

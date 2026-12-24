@@ -8,7 +8,7 @@ use leap_kernel::term::{self as kt, Node, Univ};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     Str(String),
     Num(u64),
@@ -122,7 +122,8 @@ pub type Binders<'a> = &'a dyn Fn(kt::Expr) -> Option<(Vec<Part>, u8)>;
 struct Builder<'a> {
     k: &'a Input,
     binders: Binders<'a>,
-    names: FxHashMap<kt::Name, u32>,
+    raw_names: FxHashMap<kt::Name, u32>,
+    display_names: FxHashMap<kt::Name, u32>,
     levels: FxHashMap<kt::Level, u32>,
     terms: FxHashMap<kt::Expr, u32>,
     out: Report,
@@ -140,29 +141,65 @@ impl Builder<'_> {
         }
     }
 
-    fn name(&mut self, n: kt::Name) -> u32 {
-        if let Some(&i) = self.names.get(&n) {
-            return i;
-        }
-        let mut parts = Vec::new();
+    fn expand_raw(&self, n: kt::Name, out: &mut Vec<Part>) {
+        let start = out.len();
         let mut x = n;
         loop {
             match self.k.name_key(x).clone() {
                 leap_kernel::env::NameKey::Root => break,
                 leap_kernel::env::NameKey::Str(p, s) => {
-                    parts.push(Part::Str(s.to_string()));
+                    out.push(Part::Str(s.to_string()));
                     x = p;
                 }
                 leap_kernel::env::NameKey::Num(p, i) => {
-                    parts.push(Part::Num(num_traits::ToPrimitive::to_u64(&i).expect("a name component within u64")));
+                    out.push(Part::Num(num_traits::ToPrimitive::to_u64(&i).expect("a name component within u64")));
                     x = p;
                 }
             }
         }
-        parts.reverse();
+        out[start..].reverse();
+    }
+
+    fn expand_display(&self, n: kt::Name, out: &mut Vec<Part>) {
+        let d = self.k.declaration_display(n);
+        if d != n {
+            self.expand_raw(d, out);
+            return;
+        }
+        match self.k.name_key(n).clone() {
+            leap_kernel::env::NameKey::Root => {}
+            leap_kernel::env::NameKey::Str(p, s) => {
+                self.expand_display(p, out);
+                out.push(Part::Str(s.to_string()));
+            }
+            leap_kernel::env::NameKey::Num(p, i) => {
+                self.expand_display(p, out);
+                out.push(Part::Num(num_traits::ToPrimitive::to_u64(&i).expect("a name component within u64")));
+            }
+        }
+    }
+
+    fn raw_name(&mut self, n: kt::Name) -> u32 {
+        if let Some(&i) = self.raw_names.get(&n) {
+            return i;
+        }
+        let mut parts = Vec::new();
+        self.expand_raw(n, &mut parts);
         let i = self.out.names.len() as u32;
         self.out.names.push(parts);
-        self.names.insert(n, i);
+        self.raw_names.insert(n, i);
+        i
+    }
+
+    fn display_name(&mut self, n: kt::Name) -> u32 {
+        if let Some(&i) = self.display_names.get(&n) {
+            return i;
+        }
+        let mut parts = Vec::new();
+        self.expand_display(n, &mut parts);
+        let i = self.out.names.len() as u32;
+        self.out.names.push(parts);
+        self.display_names.insert(n, i);
         i
     }
 
@@ -175,7 +212,7 @@ impl Builder<'_> {
             Univ::Succ(a) => Level::Succ(self.level(a)),
             Univ::Max(a, b) => Level::Max(self.level(a), self.level(b)),
             Univ::IMax(a, b) => Level::IMax(self.level(a), self.level(b)),
-            Univ::Param(n) => Level::Param(self.name(n)),
+            Univ::Param(n) => Level::Param(self.raw_name(n)),
         };
         let i = self.out.levels.len() as u32;
         self.out.levels.push(x);
@@ -208,7 +245,7 @@ impl Builder<'_> {
                 Node::Free(i) => Term::Free(i),
                 Node::Sort(l) => Term::Sort(self.level(l)),
                 Node::Const(n, us) => {
-                    let n = self.name(n);
+                    let n = self.display_name(n);
                     let us = us.as_slice().iter().map(|&l| self.level(l)).collect();
                     Term::Const(n, us)
                 }
@@ -216,7 +253,7 @@ impl Builder<'_> {
                 Node::Lam(t, b) => Term::Lam(self.binder(x), at(self, t), at(self, b)),
                 Node::Pi(t, b) => Term::Pi(self.binder(x), at(self, t), at(self, b)),
                 Node::Let(t, v, b) => Term::Let(self.binder(x), at(self, t), at(self, v), at(self, b)),
-                Node::Proj(s, i, y) => Term::Proj(self.name(s), i, at(self, y)),
+                Node::Proj(s, i, y) => Term::Proj(self.display_name(s), i, at(self, y)),
                 Node::Nat(n) => Term::Nat(n.to_string()),
                 Node::Str(s) => Term::Str(s.as_str().to_string()),
             };
@@ -235,7 +272,7 @@ impl Builder<'_> {
         // A field of an earlier declaration's constructor (the nested-inductive translation's): that constructor and
         // the binder's position.
         if binder.name.is_none() {
-            binder.origin = d.binder_origin.map(|(c, i)| (self.name(c), i));
+            binder.origin = d.binder_origin.map(|(c, i)| (self.display_name(c), i));
         }
         Local { binder, ty: self.term(d.ty), value: d.value.map(|v| self.term(v)) }
     }
@@ -244,9 +281,17 @@ impl Builder<'_> {
 /// The report of the refusal `e`, whose handles are `k`'s, the elaborator's binders read back by `binders`.
 pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) -> Report {
     let out = Report::without_terms(Exception::Interrupted);
-    let mut b = Builder { k, binders, names: FxHashMap::default(), levels: FxHashMap::default(), terms: FxHashMap::default(), out };
+    let mut b = Builder {
+        k,
+        binders,
+        raw_names: FxHashMap::default(),
+        display_names: FxHashMap::default(),
+        levels: FxHashMap::default(),
+        terms: FxHashMap::default(),
+        out,
+    };
     for s in e.provisional_constants() {
-        let c = (b.name(s.name), s.params.iter().map(|&p| b.name(p)).collect(), b.term(s.ty));
+        let c = (b.display_name(s.name), s.params.iter().map(|&p| b.raw_name(p)).collect(), b.term(s.ty));
         b.out.provisional.push(c);
     }
     let ex = e.exception();
@@ -274,25 +319,25 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
         b.out.bound = lctx.bound.len() as u32;
     }
     let exception = match ex {
-        KernelException::UnknownConstant { name } => Exception::UnknownConstant { name: b.name(*name) },
-        KernelException::AlreadyDeclared { name } => Exception::AlreadyDeclared { name: b.name(*name) },
+        KernelException::UnknownConstant { name } => Exception::UnknownConstant { name: b.display_name(*name) },
+        KernelException::AlreadyDeclared { name } => Exception::AlreadyDeclared { name: b.display_name(*name) },
         KernelException::DeclTypeMismatch { declaration, given_type } => {
             use leap_kernel::declaration::Declaration;
             let signature = match declaration {
                 Declaration::Definition { signature, .. } | Declaration::Theorem { signature, .. } | Declaration::Opaque { signature, .. } => signature,
                 _ => unreachable!("type mismatch of a declaration without a value"),
             };
-            Exception::DeclTypeMismatch { name: b.name(signature.name), expected_type: b.term(signature.ty), given_type: b.term(*given_type) }
+            Exception::DeclTypeMismatch { name: b.display_name(signature.name), expected_type: b.term(signature.ty), given_type: b.term(*given_type) }
         }
-        KernelException::DeclHasMVars { name, expr } => Exception::DeclHasMVars { name: b.name(*name), expr: b.term(*expr) },
-        KernelException::DeclHasFVars { name, expr } => Exception::DeclHasFVars { name: b.name(*name), expr: b.term(*expr) },
+        KernelException::DeclHasMVars { name, expr } => Exception::DeclHasMVars { name: b.display_name(*name), expr: b.term(*expr) },
+        KernelException::DeclHasFVars { name, expr } => Exception::DeclHasFVars { name: b.display_name(*name), expr: b.term(*expr) },
         KernelException::FunExpected { expr, .. } => Exception::FunExpected { expr: b.term(*expr) },
         KernelException::TypeExpected { expr, .. } => Exception::TypeExpected { expr: b.term(*expr) },
         KernelException::LetTypeMismatch { binder, given_type, expected_type, .. } => {
             // The let's binder name, anonymous for a let the kernel was not given by the elaborator.
             let name = match b.binder(*binder).name {
                 Some(name) => name,
-                None => b.name(0),
+                None => b.raw_name(0),
             };
             Exception::LetTypeMismatch { name, given_type: b.term(*given_type), expected_type: b.term(*expected_type) }
         }
@@ -301,7 +346,7 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
             Exception::AppTypeMismatch { app: b.term(*app), fn_type: b.term(*fn_type), arg_type: b.term(*arg_type) }
         }
         KernelException::InvalidProj { proj, .. } => Exception::InvalidProj { proj: b.term(*proj) },
-        KernelException::ThmTypeIsNotProp { name, ty } => Exception::ThmTypeIsNotProp { name: b.name(*name), ty: b.term(*ty) },
+        KernelException::ThmTypeIsNotProp { name, ty } => Exception::ThmTypeIsNotProp { name: b.display_name(*name), ty: b.term(*ty) },
         KernelException::Other(m) => Exception::Other(m.clone()),
         KernelException::DeterministicTimeout => Exception::DeterministicTimeout,
         KernelException::ExcessiveMemory => Exception::ExcessiveMemory,
@@ -310,4 +355,91 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
     };
     b.out.exception = exception;
     b.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leap_kernel::declaration::{Declaration, Safety, Signature};
+    use leap_kernel::parse::artifact::{Module as ArtifactModule, Provenance};
+    use std::num::NonZeroUsize;
+
+    #[test]
+    fn report_resolves_terminal_copies_and_copied_prefixes_but_keeps_universe_params_raw() {
+        let mut k = Input::new(NonZeroUsize::MIN);
+        k.name_native_module(0, "HiddenA").unwrap();
+        k.name_native_module(1, "TargetB").unwrap();
+        let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let cp_a = k.begin_module_artifact(&mod_a).unwrap();
+        let t_a = k.str_name(0, "T");
+        let z0 = k.level(Univ::Zero);
+        let prop0 = k.node(Node::Sort(z0));
+        k.declare(Declaration::Axiom { signature: Signature { name: t_a, params: Vec::new(), ty: prop0 }, unsafe_: false }).unwrap();
+        k.commit_module_artifact(cp_a, &mod_a, Provenance::Source).unwrap();
+
+        let mod_b = ArtifactModule { index: 1, name: "TargetB", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let cp_b = k.begin_module_artifact(&mod_b).unwrap();
+        // `T` is copied because HiddenA declared `T`; `X.rec` gets a terminal copy even when free.
+        let t_raw = k.str_name(0, "T");
+        let t_copy = k.declaration_name(t_raw);
+        assert_ne!(t_copy, t_raw);
+        let x_raw = k.str_name(0, "X");
+        let x_rec_raw = k.str_name(x_raw, "rec");
+        let x_rec_copy = k.declaration_name(x_rec_raw);
+        assert_ne!(x_rec_copy, x_rec_raw);
+        // Declare `X.rec` with a mismatched definition value so `DeclTypeMismatch` mentions both the terminal copy and
+        // a universe param (kept raw even if its name collides with a copied constant `T`).
+        let u_param = k.str_name(0, "T");
+        let lu = k.level(Univ::Param(u_param));
+        let sort_u = k.node(Node::Sort(lu));
+        let z = k.level(Univ::Zero);
+        let prop = k.node(Node::Sort(z));
+        let err = k.declare(Declaration::Definition {
+            signature: Signature { name: x_rec_copy, params: vec![u_param], ty: prop },
+            value: sort_u,
+            hints: leap_kernel::env::Hints::Opaque,
+            safety: Safety::Safe,
+        }).and_then(|()| k.flush()).unwrap_err();
+        let no_binders = |_: kt::Expr| None;
+        let rep = of_error(&k, &err, &no_binders);
+        let Exception::DeclTypeMismatch { name, given_type, .. } = rep.exception else { panic!("expected DeclTypeMismatch, got {:?}", rep.exception) };
+        assert_eq!(rep.names[name as usize], vec![Part::Str("X".into()), Part::Str("rec".into())]);
+        let Term::Sort(given_lv) = rep.terms[given_type as usize] else { panic!("expected Sort given_type, got {:?}", rep.terms[given_type as usize]) };
+        let Level::Succ(inner_lv) = rep.levels[given_lv as usize] else { panic!("expected Succ level, got {:?}", rep.levels[given_lv as usize]) };
+        let Level::Param(param_name) = rep.levels[inner_lv as usize] else { panic!("expected Param level, got {:?}", rep.levels[inner_lv as usize]) };
+        assert_eq!(rep.names[param_name as usize], vec![Part::Str("T".into())]);
+        k.rollback_module_artifact(cp_b).unwrap();
+
+        // Referencing an unregistered descendant under copied prefix `T` (`T._leap_copy.1.rec`) displays `T.rec`.
+        let cp_b2 = k.begin_module_artifact(&mod_b).unwrap();
+        let t_raw2 = k.str_name(0, "T");
+        let t_copy2 = k.declaration_name(t_raw2);
+        assert_ne!(t_copy2, t_raw2);
+        let unregistered_rec = k.str_name(t_copy2, "rec");
+        let unregistered_ty = k.node(Node::Const(unregistered_rec, kt::universe_args(&[])));
+        let use_unreg = k.str_name(0, "use_unreg");
+        let rec_err = k.declare(Declaration::Axiom {
+            signature: Signature { name: use_unreg, params: Vec::new(), ty: unregistered_ty },
+            unsafe_: false,
+        }).and_then(|()| k.flush()).unwrap_err();
+        let rec_rep = of_error(&k, &rec_err, &no_binders);
+        let Exception::UnknownConstant { name: rec_name } = rec_rep.exception else { panic!("expected UnknownConstant, got {:?}", rec_rep.exception) };
+        assert_eq!(rec_rep.names[rec_name as usize], vec![Part::Str("T".into()), Part::Str("rec".into())]);
+        k.rollback_module_artifact(cp_b2).unwrap();
+
+        // Numeric `_nested.1` stays numeric in error terms.
+        let cp_b3 = k.begin_module_artifact(&mod_b).unwrap();
+        let nested_root = k.str_name(0, "_nested");
+        let nested_1 = k.num_name(nested_root, 1u32.into());
+        let nested_ty = k.node(Node::Const(nested_1, kt::universe_args(&[])));
+        let use_nested = k.str_name(0, "use_nested");
+        let nested_err = k.declare(Declaration::Axiom {
+            signature: Signature { name: use_nested, params: Vec::new(), ty: nested_ty },
+            unsafe_: false,
+        }).and_then(|()| k.flush()).unwrap_err();
+        let nested_rep = of_error(&k, &nested_err, &no_binders);
+        let Exception::UnknownConstant { name: nested_name } = nested_rep.exception else { panic!("expected UnknownConstant, got {:?}", nested_rep.exception) };
+        assert_eq!(nested_rep.names[nested_name as usize], vec![Part::Str("_nested".into()), Part::Num(1)]);
+        k.rollback_module_artifact(cp_b3).unwrap();
+    }
 }

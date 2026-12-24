@@ -1231,3 +1231,222 @@ fn sibling_isolation_simproc() {
         precompile: false,
     });
 }
+
+/// Two unrelated `prelude` modules declaring protected kernel names (`Nat`, `Nat.zero`, `Nat.succ`,
+/// `Eq`, `Eq.refl`, `Iff`, `propext`, `autoParam`) alongside a normal `Init`-importing module must
+/// build identically to stock in cold `-j 1`, cold `-j 4`, and warm cached incremental rebuilds,
+/// keeping incompatible protected-name modules isolated and out of shared `ws-kernels/` images.
+#[test]
+fn sibling_isolation_protected_names_cold_and_cached() {
+    let fixture = Project::temporary("sib_protected_names");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let prelude_a = concat!(
+        "prelude\n",
+        "inductive Nat where\n",
+        "  | zero : Nat\n",
+        "  | succ (n : Nat) : Nat\n",
+        "inductive Eq {α : Sort u} (a : α) : α → Prop where\n",
+        "  | refl : Eq a a\n",
+        "inductive Iff (a b : Prop) : Prop where\n",
+        "  | intro (mp : a → b) (mpr : b → a) : Iff a b\n",
+        "axiom propext {a b : Prop} : Iff a b → Eq a b\n",
+        "def autoParam (α : Sort u) (_ : Nat) : Sort u := α\n",
+        "def tagA : Nat := Nat.succ Nat.zero\n",
+    );
+    let use_a = concat!(
+        "prelude\n",
+        "import S.DefA\n",
+        "def useA : Eq tagA (Nat.succ Nat.zero) := Eq.refl\n",
+    );
+    let prelude_b = concat!(
+        "prelude\n",
+        "inductive Nat where\n",
+        "  | zero : Nat\n",
+        "  | succ (n : Nat) : Nat\n",
+        "inductive Eq {α : Sort u} (a : α) : α → Prop where\n",
+        "  | refl : Eq a a\n",
+        "inductive Iff (a b : Prop) : Prop where\n",
+        "  | intro (mp : a → b) (mpr : b → a) : Iff a b\n",
+        "axiom propext {a b : Prop} : Iff a b → Eq a b\n",
+        "def autoParam (α : Sort u) (_ : Nat) : Sort u := α\n",
+        "def tagB : Nat := Nat.succ (Nat.succ Nat.zero)\n",
+    );
+    let use_b = concat!(
+        "prelude\n",
+        "import S.DefB\n",
+        "def useB : Eq tagB (Nat.succ (Nat.succ Nat.zero)) := Eq.refl\n",
+    );
+    let normal = "def normalVal : Nat := 42\nexample : normalVal = 42 := rfl\n";
+
+    let files: &[(&str, &str)] = &[
+        ("S/DefA.lean", prelude_a),
+        ("S/UseA.lean", use_a),
+        ("S/DefB.lean", prelude_b),
+        ("S/UseB.lean", use_b),
+        ("S/Normal.lean", normal),
+    ];
+
+    // 1. Stock Lean sanity check.
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, files, false);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_protected_names: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let fresh_home = |tag: &str| {
+        let h = root.join(format!("home-{tag}"));
+        let cache = h.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        std::os::unix::fs::symlink(
+            leap_home.join(".cache/leap/toolchains").join(toolchain),
+            cache.join("toolchains").join(toolchain),
+        ).unwrap();
+        std::os::unix::fs::symlink(
+            leap_home.join(".cache/leap/native"),
+            cache.join("native"),
+        ).unwrap();
+        h
+    };
+
+    // 2. Cold Leap builds at -j 1 and -j 4, plus warm cached incremental rebuild on -j 4.
+    let mut j1_artifacts = None;
+    for lanes in ["1", "4"] {
+        let ws = root.join(format!("leap-j{lanes}"));
+        let home = fresh_home(&format!("j{lanes}"));
+        write_sibling_workspace(&ws, files, false);
+        let got = run_sibling_leap_build(&leap, &home, &elan, &ws, lanes, &format!("sib_protected_names/j{lanes}"));
+        for m in ["S.DefA", "S.UseA", "S.DefB", "S.UseB", "S.Normal"] {
+            assert!(got.artifacts.contains_key(m), "j{lanes}: missing artifact for {m}");
+        }
+        if let Some(ref prev) = j1_artifacts {
+            assert_eq!(&got.artifacts, prev, "j{lanes}: artifacts differ from j1");
+        } else {
+            j1_artifacts = Some(got.artifacts.clone());
+        }
+
+        if lanes == "4" {
+            // Confirm no ws-kernels image was written with protected-name workspace modules.
+            let ws_kernels = home.join(".cache/leap/ws-kernels");
+            if ws_kernels.exists() {
+                let entries: Vec<_> = std::fs::read_dir(&ws_kernels).unwrap().flatten().collect();
+                assert!(entries.is_empty(), "ws-kernels must stay empty when workspace declares protected names: {entries:?}");
+            }
+            // Warm incremental edit of S.UseB (restoring DefA/DefB/UseA/Normal from UserCache).
+            std::fs::write(
+                ws.join("S/UseB.lean"),
+                format!("{use_b}def useB2 : Eq tagB (Nat.succ (Nat.succ Nat.zero)) := Eq.refl\n"),
+            ).unwrap();
+            let warm = run_sibling_leap_build(&leap, &home, &elan, &ws, "4", "sib_protected_names/warm-j4");
+            for m in ["S.DefA", "S.UseA", "S.DefB", "S.UseB", "S.Normal"] {
+                assert!(warm.artifacts.contains_key(m), "warm-j4: missing artifact for {m}");
+            }
+        }
+    }
+
+    // 3. Pure-prelude workspace (no `Init` in the build): S.DefA installs into the shared kernel,
+    //    and sibling S.DefB collides with S.DefA's protected names on both cold and warm builds.
+    let pure_files: &[(&str, &str)] = &[
+        ("S/DefA.lean", prelude_a),
+        ("S/UseA.lean", use_a),
+        ("S/DefB.lean", prelude_b),
+        ("S/UseB.lean", use_b),
+    ];
+    let mut pure_j1 = None;
+    for lanes in ["1", "4"] {
+        let ws = root.join(format!("pure-j{lanes}"));
+        let home = fresh_home(&format!("pure-j{lanes}"));
+        write_sibling_workspace(&ws, pure_files, false);
+        let got = run_sibling_leap_build(&leap, &home, &elan, &ws, lanes, &format!("sib_protected_names/pure-j{lanes}"));
+        for m in ["S.DefA", "S.UseA", "S.DefB", "S.UseB"] {
+            assert!(got.artifacts.contains_key(m), "pure-j{lanes}: missing artifact for {m}");
+        }
+        if let Some(ref prev) = pure_j1 {
+            assert_eq!(&got.artifacts, prev, "pure-j{lanes}: artifacts differ from pure-j1");
+        } else {
+            pure_j1 = Some(got.artifacts.clone());
+        }
+        if lanes == "4" {
+            std::fs::write(
+                ws.join("S/UseB.lean"),
+                format!("{use_b}def useB2 : Eq tagB (Nat.succ (Nat.succ Nat.zero)) := Eq.refl\n"),
+            ).unwrap();
+            let warm = run_sibling_leap_build(&leap, &home, &elan, &ws, "4", "sib_protected_names/pure-warm-j4");
+            for m in ["S.DefA", "S.UseA", "S.DefB", "S.UseB"] {
+                assert!(warm.artifacts.contains_key(m), "pure-warm-j4: missing artifact for {m}");
+            }
+        }
+    }
+}
+
+/// Kernel error diagnostics for ordinary `T.rec` declarations and sibling-copied declarations must display
+/// their user-facing names (`T.rec`, `T`) rather than internal `_leap_copy` names.
+#[test]
+fn report_display_names_for_recursor_and_sibling_copy_errors() {
+    let fixture = Project::temporary("report_copy_display");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+
+    let ws = root.join("ws");
+    let files: &[(&str, &str)] = &[
+        ("S/A.lean", "axiom Sib : Prop\n"),
+        (
+            "S/B.lean",
+            concat!(
+                "import Lean\n",
+                "axiom Sib : Type\n",
+                "axiom X.rec : Type\n",
+                "open Lean in\n",
+                "run_meta do\n",
+                "  let env ← getEnv\n",
+                "  let d := Declaration.defnDecl {\n",
+                "    name := `Bad.rec\n",
+                "    levelParams := []\n",
+                "    type := mkConst ``Nat\n",
+                "    value := mkConst `Sib\n",
+                "    hints := .opaque\n",
+                "    safety := .safe\n",
+                "  }\n",
+                "  let _ ← match env.addDeclCore 0 d none with\n",
+                "    | .ok _ => throwError \"unexpected ok\"\n",
+                "    | .error ex => throwError \"{← ex.toMessageData (← getOptions)}\"\n",
+            ),
+        ),
+    ];
+    write_sibling_workspace(&ws, files, false);
+    let mut cmd = Command::new(&leap);
+    cmd.current_dir(&ws)
+        .args(["build"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut cmd);
+    assert!(!out.status.success(), "expected S.B to fail with kernel type mismatch");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(combined.contains("Bad.rec"), "diagnostic must name Bad.rec:\n{combined}");
+    assert!(combined.contains("Sib"), "diagnostic must name Sib:\n{combined}");
+    assert!(!combined.contains("_leap_copy"), "diagnostic leaked internal _leap_copy:\n{combined}");
+}

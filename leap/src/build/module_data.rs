@@ -30,6 +30,9 @@ pub(crate) struct ModuleData {
     /// Extension names present in `Section::ColdEntries` (empty for modules with no cold entries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cold_entries_exts: Option<Vec<String>>,
+    /// Sorted distinct kernel special names (`leap_kernel::is_special_name`) declared by this module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) special_names: Vec<String>,
     /// Per-level interface digests (`pub`, `meta`, `all`) for interface-only incremental caching.
     /// Must remain the final field with `skip_serializing_if = "Option::is_none"` so
     /// [`Self::splice_self_digests`] produces byte-for-byte identical JSON to serializing with `Some`.
@@ -76,6 +79,7 @@ mod tests {
                 ir_decls: populated.then(|| vec!["Foo.bar".to_owned()]),
                 cold_entries_immutable: populated.then_some(true),
                 cold_entries_exts: populated.then(|| vec!["Lean.docStringExt".to_owned()]),
+                special_names: if populated { vec!["Nat".to_owned()] } else { Vec::new() },
                 self_digests: None,
             };
             let raw = serde_json::to_vec(&data).expect("raw json");

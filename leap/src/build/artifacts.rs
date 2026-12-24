@@ -6,6 +6,62 @@ use crate::artifact::{DirectImport, Hash, Header, Import, Manifest, Origin};
 use crate::kernel::worker::{BootstrapSections, HiddenByModule, HiddenNames, NativeModule, SectionAt, WireName, wire_name};
 use std::path::PathBuf;
 
+/// If `n` is a kernel special name (`leap_kernel::is_special_name`), return its dotted display string.
+/// Rejects names with numeric components or length > 18 without allocating.
+pub(crate) fn special_name_of(names: &crate::name::Names, n: crate::name::Name) -> Option<String> {
+    use crate::name::Part;
+    if n.is_anon() {
+        return None;
+    }
+    let mut comps: [&str; 4] = [""; 4];
+    let mut count = 0usize;
+    let mut len = 0usize;
+    let mut cur = n;
+    while !cur.is_anon() {
+        let Part::Str(sym) = names.part(cur) else { return None };
+        let s = names.sym_str(sym);
+        if count >= comps.len() {
+            return None;
+        }
+        len += s.len() + usize::from(count > 0);
+        if len > 18 {
+            return None;
+        }
+        comps[count] = s;
+        count += 1;
+        cur = names.prefix(cur);
+    }
+    let mut buf = [0u8; 18];
+    let mut pos = 0usize;
+    for i in (0..count).rev() {
+        if pos > 0 {
+            buf[pos] = b'.';
+            pos += 1;
+        }
+        let bytes = comps[i].as_bytes();
+        buf[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    }
+    let text = std::str::from_utf8(&buf[..pos]).ok()?;
+    leap_kernel::is_special_name(text).then(|| text.to_owned())
+}
+
+/// Sorted distinct kernel special names (`leap_kernel::is_special_name`) declared by `consts`.
+pub(crate) fn special_names_of<'a>(
+    names: &crate::name::Names,
+    consts: impl IntoIterator<Item = &'a crate::env::Const>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in consts {
+        if let Some(s) = special_name_of(names, c.name) {
+            out.push(s);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 const DIRECT_PUBLIC: u8 = 1 << 0;
 const DIRECT_ALL: u8 = 1 << 1;
 const DIRECT_META: u8 = 1 << 2;
@@ -61,6 +117,8 @@ pub(super) struct Artifacts {
     partial_axioms_gen: u64,
     /// Non-partial definitions exported as axioms, grouped by owning module index.
     unexposed_defs: HiddenByModule,
+    /// Kernel special names (`leap_kernel::is_special_name`) declared by each module `0..n`.
+    special_names: Vec<Vec<String>>,
     /// Lazily computed topological visibility projection keyed by `(Modules::graph_gen(), partial_axioms_gen)`
     /// for fast bulk partial-axiom filtering; built only once a wave issues enough `module` queries at the same
     /// `graph_gen` (so small 1..15-module waves avoid paying a topological pass) and cleared before forking lanes.
@@ -109,6 +167,7 @@ impl Artifacts {
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
             baseline_override: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
+            special_names: vec![Vec::new(); n],
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)) }
     }
@@ -151,6 +210,7 @@ impl Artifacts {
         a.digests[..self.deps].clone_from_slice(&self.digests[..self.deps]);
         a.own_self_digests[..self.deps].clone_from_slice(&self.own_self_digests[..self.deps]);
         a.baseline_override[..self.deps].clone_from_slice(&self.baseline_override[..self.deps]);
+        a.special_names[..self.deps].clone_from_slice(&self.special_names[..self.deps]);
         a
     }
 
@@ -222,6 +282,53 @@ impl Artifacts {
 
     pub(super) fn kernel_hash(&self, k: usize) -> Option<Hash> {
         self.kernel[k]
+    }
+
+    pub(super) fn set_dep_special_names(&mut self, map: &rustc_hash::FxHashMap<u32, Vec<String>>) {
+        for (&k, names) in map {
+            if (k as usize) < self.deps {
+                self.special_names[k as usize] = names.clone();
+            }
+        }
+    }
+
+    pub(super) fn set_special_names(&mut self, k: usize, names: Vec<String>) {
+        self.special_names[k] = names;
+    }
+
+    pub(super) fn special_names(&self, k: usize) -> &[String] {
+        &self.special_names[k]
+    }
+
+    pub(super) fn has_special_names_in(&self, range: std::ops::Range<usize>) -> bool {
+        self.special_names[range].iter().any(|names| !names.is_empty())
+    }
+
+    pub(super) fn deps_len(&self) -> usize {
+        self.deps
+    }
+
+    pub(super) fn direct_imports(&self, k: usize) -> Vec<usize> {
+        self.direct[k].iter().map(|&(j, _)| j).collect()
+    }
+
+    /// Transitive import closure of `k`, sorted in topological (layout) order.
+    pub(super) fn transitive_imports(&self, k: usize) -> Vec<usize> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut out = Vec::new();
+        let mut stack: Vec<usize> = self.direct[k].iter().map(|&(j, _)| j).collect();
+        while let Some(j) = stack.pop() {
+            if seen.insert(j) {
+                out.push(j);
+                for &(dep, _) in &self.direct[j] {
+                    if !seen.contains(&dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     pub(super) fn record_partial_axioms<'a>(&mut self, k: usize, st: &crate::env::Store,
@@ -878,6 +985,7 @@ mod tests {
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
+            special_names: vec![Vec::new(); names.len()],
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)),
         };
@@ -929,6 +1037,7 @@ mod tests {
             partial_axioms: vec![(m0, ax0.clone()), (m1, ax1.clone())],
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
+            special_names: vec![Vec::new(); n],
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)),
         };
@@ -1081,6 +1190,7 @@ mod tests {
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
+            special_names: vec![Vec::new(); n],
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)),
         };

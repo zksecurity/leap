@@ -10,7 +10,7 @@ use super::artifacts::Artifacts;
 use super::checkpoint;
 use super::deps::DependencySet;
 use super::driver::{
-    self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, SET_UNEXPOSED_DEFS, Stages, apply_parser_effects,
+    self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, SET_SPECIAL_NAMES, SET_UNEXPOSED_DEFS, Stages, apply_parser_effects,
     deps_snapshot_with_progress, enter_module, install_dependencies, lean_exception, message,
     prepare_dependencies, submit_declarations, visible_renames,
 };
@@ -562,16 +562,21 @@ impl LspBase {
             &std::fs::read(deps_lease.path.join(SET_UNEXPOSED_DEFS)).map_err(|e| (0, e.to_string()))?,
         )
         .map_err(|e| (0, e.to_string()))?;
+        let special_names: rustc_hash::FxHashMap<u32, Vec<String>> = bincode::deserialize(
+            &std::fs::read(deps_lease.path.join(SET_SPECIAL_NAMES)).map_err(|e| (0, e.to_string()))?,
+        )
+        .map_err(|e| (0, e.to_string()))?;
 
         // Point `Artifacts::dir` at `set_dir/artifacts` so `checkpoint::restore_artifact` reads
         // root-package artifacts directly without copying them.
-        let artifacts = Artifacts::new(
+        let mut artifacts = Artifacts::new(
             set_dir.join("artifacts"),
             &base,
             &base_layout(&base),
             partial_axioms,
             unexposed_defs,
         );
+        artifacts.set_dep_special_names(&special_names);
         let set_data = super::deps::SetDataBin::read(&deps_lease.path.join(SET_DATA))
             .map_err(|e| (0, e))?;
 

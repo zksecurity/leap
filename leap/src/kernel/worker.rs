@@ -222,6 +222,19 @@ pub struct KernelSources {
     pub(crate) unexposed_defs: HiddenByModule,
     /// Append-only kernel-written trust journal shared across kernel restarts and isolated workers in this build.
     pub trust_log: Option<std::path::PathBuf>,
+    /// Protected names (`leap_kernel::is_special_name`) currently owned by modules installed in the shared kernel,
+    /// mapping display spelling to owning module index (elaborator index).
+    pub special_owners: FxHashMap<String, u32>,
+    /// Protected names owned by modules present in `image` (dependencies / preinstalled base).
+    pub dep_special_owners: FxHashMap<String, u32>,
+    /// Workspace modules excluded from the shared kernel because their protected names (or an excluded import)
+    /// conflict with modules already installed in the shared kernel.
+    pub excluded: FxHashSet<u32>,
+    /// Sections of excluded workspace modules, in installation order (without partial axioms), so isolated kernels
+    /// and import roots can replay them over their own import closures.
+    pub excluded_sections: Vec<(NativeModule, SectionAt, bool)>,
+    /// Artifact store of the dependency set, used when an isolated kernel replays dependencies without `image`.
+    pub dep_store: Option<std::path::PathBuf>,
 }
 
 impl KernelSources {
@@ -252,14 +265,74 @@ impl KernelSources {
     /// The imported sections in the closure of `imports`, in installation order.
     pub(crate) fn closure(&self, imports: &[u32]) -> Vec<&(NativeModule, SectionAt, bool)> {
         let mut wanted: rustc_hash::FxHashSet<u32> = imports.iter().copied().collect();
-        let mut taken = vec![false; self.imported.len()];
-        for (i, (module, _, _)) in self.imported.iter().enumerate().rev() {
-            if wanted.contains(&module.index) {
-                taken[i] = true;
-                wanted.extend(module.imports.iter().map(|&(index, _)| index));
+        let all: Vec<&(NativeModule, SectionAt, bool)> = self.imported.iter().chain(self.excluded_sections.iter()).collect();
+        let mut taken = vec![false; all.len()];
+        // Iterate until fixpoint because excluded sections may interleave with imported sections in topological order.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, (module, _, _)) in all.iter().enumerate().rev() {
+                if !taken[i] && wanted.contains(&module.index) {
+                    taken[i] = true;
+                    changed = true;
+                    wanted.extend(module.imports.iter().map(|&(index, _)| index));
+                }
             }
         }
-        self.imported.iter().zip(taken).filter_map(|(m, t)| t.then_some(m)).collect()
+        all.into_iter().zip(taken).filter_map(|(m, t)| t.then_some(m)).collect()
+    }
+
+    /// Whether module `k` with direct imports `imports` and declared special names `special_names` can be installed
+    /// into the shared kernel without colliding on protected names or missing an excluded import.
+    pub(crate) fn can_install(&self, k: u32, imports: &[usize], special_names: &[String]) -> bool {
+        if imports.iter().any(|&j| self.excluded.contains(&(j as u32))) {
+            return false;
+        }
+        for name in special_names {
+            if let Some(&owner) = self.special_owners.get(name)
+                && owner != k
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Record that module `k` was installed in the shared kernel and owns `special_names`.
+    pub(crate) fn record_installed_special(&mut self, k: u32, special_names: &[String]) {
+        for name in special_names {
+            self.special_owners.insert(name.clone(), k);
+        }
+    }
+
+    /// Record that module `module.index` is excluded from the shared kernel, keeping its section for isolated kernels.
+    pub(crate) fn record_excluded(&mut self, mut module: NativeModule, at: SectionAt, from_user_cache: bool) {
+        self.excluded.insert(module.index);
+        module.partial_axioms.clear();
+        if !self.excluded_sections.iter().any(|(m, _, _)| m.index == module.index) {
+            self.excluded_sections.push((module, at, from_user_cache));
+        }
+    }
+
+    /// Protected names owned by modules installed in the shared kernel outside the current module's import closure.
+    pub(crate) fn hidden_special_for(&self, loaded: impl Fn(u32) -> bool) -> FxHashSet<String> {
+        let mut out = FxHashSet::default();
+        for (name, &owner) in &self.special_owners {
+            if !loaded(owner) {
+                out.insert(name.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether `self.image` contains any protected-name owner outside `closure`.
+    pub(crate) fn image_conflicts_with(&self, closure: &FxHashSet<u32>) -> bool {
+        self.dep_special_owners.values().any(|owner| !closure.contains(owner))
+    }
+
+    /// Find the recorded section (imported or excluded) of workspace module `index`.
+    pub(crate) fn section_for(&self, index: u32) -> Option<&(NativeModule, SectionAt, bool)> {
+        self.imported.iter().chain(self.excluded_sections.iter()).find(|(m, _, _)| m.index == index)
     }
 }
 
@@ -586,7 +659,10 @@ impl BuildKernel {
         Self::start_bin_with_trust(std::path::Path::new("/proc/self/exe"), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
-    fn start_with_trust_log(trust_log: Option<&std::path::Path>) -> Result<Self, String> {
+    fn start_with_trust_log_and_store(
+        trust_log: Option<&std::path::Path>,
+        trusted_store: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         #[cfg(test)]
         let exe = std::env::current_exe()
             .ok()
@@ -594,7 +670,11 @@ impl BuildKernel {
             .unwrap_or_else(|| std::path::PathBuf::from("/proc/self/exe"));
         #[cfg(not(test))]
         let exe = std::path::PathBuf::from("/proc/self/exe");
-        Self::start_bin_with_trust(&exe, None, trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_bin_with_trust(&exe, None, trust_log.map(std::path::Path::to_path_buf), false, trusted_store)
+    }
+
+    fn start_with_trust_log(trust_log: Option<&std::path::Path>) -> Result<Self, String> {
+        Self::start_with_trust_log_and_store(trust_log, None)
     }
 
     #[cfg(test)]
@@ -841,6 +921,28 @@ impl BuildKernel {
         Ok(RepackSession { worker, provenance, has_check })
     }
 
+    /// Start an isolated repack session on a fresh `BuildKernel` already loaded with only `native`'s import closure.
+    pub fn start_isolated_repack_session(
+        kernel: BuildKernel,
+        native: NativeModule,
+        packet: Option<Vec<u8>>,
+        provenance: Provenance,
+    ) -> Result<RepackSession, String> {
+        let Self::Background(mut worker) = kernel else {
+            unreachable!("isolated repack uses a background kernel worker");
+        };
+        worker.finish_pending()?;
+        worker.request(&Request::BeginModule(native));
+        worker.answer()??;
+        let has_check = if let Some(bytes) = packet {
+            worker.request(&Request::CheckStrict(bytes, Limits::NONE.check_limit()));
+            true
+        } else {
+            false
+        };
+        Ok(RepackSession { worker, provenance, has_check })
+    }
+
     pub fn check(&mut self, st: &Store, env: &Env, cs: &[&Const]) -> Result<(), String> {
         match self {
             Self::Background(w) => {
@@ -859,6 +961,7 @@ impl BuildKernel {
     pub fn check_stand_in(&mut self, st: &Store, env: &Env, cs: &[&Const], limits: &Limits) -> Result<(), StandInCheckError> {
         match self {
             Self::Background(w) => {
+                w.check_hidden_special(st, cs).map_err(|message| StandInCheckError { kind: "kernel", message, report: None })?;
                 w.finish().map_err(|message| {
                     let report = w.report.take();
                     let kind = report_kind(report.as_ref(), &message);
@@ -1005,6 +1108,8 @@ impl BuildKernel {
         let mutual = mutual.then_some(candidates.len());
         match self {
             Self::Background(w) => {
+                w.check_hidden_special(st, pending)?;
+                w.check_hidden_special(st, candidates)?;
                 w.finish()?;
                 if (limits.cancelled)() {
                     w.report = Some(super::report::Report::without_terms(super::report::Exception::Interrupted));
@@ -1089,6 +1194,10 @@ impl BuildKernel {
     ) -> Result<Vec<Refusal>, String> {
         match self {
             Self::Background(w) => {
+                w.check_hidden_special(st, pending)?;
+                let staged_refs: Vec<&Const> = staged.iter().map(|(c, _)| c).collect();
+                w.check_hidden_special(st, &staged_refs)?;
+                w.check_hidden_special(st, candidates)?;
                 w.finish()?;
                 // Retract any unconsumed pending decide layer so a dependent staged prefix never submits a duplicate name.
                 w.retract_pending_decide(env);
@@ -2032,6 +2141,9 @@ impl BuildKernel {
         kernel.register_modules(&pending)?;
         for (module, at, from_user_cache) in imported {
             let mut mapped = sources.image_module(module.clone());
+            if in_image.contains(&mapped.index) {
+                continue;
+            }
             if let Some(names) = sources.unexposed_defs.get(&module.index) {
                 mapped.unexposed_defs = names.clone();
             }
@@ -2043,6 +2155,82 @@ impl BuildKernel {
         }
         kernel.publish_frozen()?;
         Ok(kernel)
+    }
+
+    /// An isolated kernel worker for a module whose protected names (or an excluded import) are incompatible with
+    /// the shared kernel: starts either over `sources.image` (when `use_image` is true and `sources.image` has no
+    /// conflicting protected-name owners) or completely empty, registers `register`, and replays only `imported`.
+    pub fn open_isolated(
+        sources: &KernelSources,
+        use_image: bool,
+        register: &[(u32, String)],
+        imported: Vec<(NativeModule, SectionAt, bool)>,
+    ) -> Result<Self, String> {
+        let trust_log = sources.trust_log.as_deref();
+        let trusted_store = (!use_image).then(|| sources.dep_store.as_deref()).flatten();
+        let mut kernel = Self::start_with_trust_log_and_store(trust_log, trusted_store)?;
+        let mut in_image = rustc_hash::FxHashSet::default();
+        if use_image && let Some((path, sections)) = sources.image.as_ref() {
+            let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
+            kernel.load_bootstrap_image(path, sections.clone(), img_unexposed)?;
+            in_image.extend(sections.iter().map(|&(k, _)| k));
+        }
+        let pending: Vec<(u32, String)> = register.iter()
+            .filter(|(index, _)| !in_image.contains(index))
+            .cloned()
+            .collect();
+        if !pending.is_empty() {
+            kernel.register_modules(&pending)?;
+        }
+        for (module, at, from_user_cache) in imported {
+            let mut mapped = sources.image_module(module.clone());
+            if in_image.contains(&mapped.index) {
+                continue;
+            }
+            if let Some(names) = sources.unexposed_defs.get(&module.index) {
+                mapped.unexposed_defs = names.clone();
+            }
+            if from_user_cache {
+                kernel.import_cached_section_async(mapped, at)?;
+            } else {
+                kernel.import_section_async(mapped, at)?;
+            }
+        }
+        kernel.flush_imports()?;
+        Ok(kernel)
+    }
+
+    /// Record protected names owned by invisible modules installed in this kernel so declaring one triggers an
+    /// isolated-kernel retry before the kernel sees it.
+    pub fn set_hidden_special(&mut self, names: FxHashSet<String>) {
+        if let Self::Background(w) = self {
+            w.hidden_special = names;
+            w.isolated_retry = None;
+        }
+    }
+
+    pub fn has_hidden_special(&self) -> bool {
+        match self {
+            Self::Background(w) => !w.hidden_special.is_empty(),
+            #[cfg(test)]
+            Self::Local(_) => false,
+        }
+    }
+
+    pub fn needs_isolated_retry(&self) -> bool {
+        match self {
+            Self::Background(w) => w.isolated_retry.is_some(),
+            #[cfg(test)]
+            Self::Local(_) => false,
+        }
+    }
+
+    pub fn take_isolated_retry(&mut self) -> Option<String> {
+        match self {
+            Self::Background(w) => w.isolated_retry.take(),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
     }
 
     /// Take `new` (a kernel [`Self::from_sources`]) in place of this one, whose process ended: the counters carry on.
@@ -2119,12 +2307,23 @@ impl BuildKernel {
             w.done()?;
             return Ok(kernel);
         }
-        let (path, sections) = sources.image.as_ref().ok_or("an import root's kernel needs the dependencies' image")?;
-        w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
-        w.done()?;
-        let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
-        if !img_unexposed.is_empty() {
-            w.request(&Request::RegisterUnexposedDefs(img_unexposed));
+        let mut closure_indices: FxHashSet<u32> = imports.iter().copied().collect();
+        for (m, _, _) in imported {
+            closure_indices.insert(m.index);
+            closure_indices.extend(m.imports.iter().map(|&(idx, _)| idx));
+        }
+        let use_image = sources.image.is_some() && !sources.image_conflicts_with(&closure_indices);
+        if use_image {
+            let (path, sections) = sources.image.as_ref().expect("image checked above");
+            w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
+            w.done()?;
+            let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
+            if !img_unexposed.is_empty() {
+                w.request(&Request::RegisterUnexposedDefs(img_unexposed));
+                w.done()?;
+            }
+        } else {
+            w.request(&Request::NewRoot);
             w.done()?;
         }
         if !sources.registered.is_empty() {
@@ -2171,6 +2370,7 @@ impl BuildKernel {
         match self {
             Self::Background(w) => {
                 w.settled_begin_module = None;
+                w.isolated_retry = None;
                 w.settle_transaction()?;
                 let idx = module.index;
                 w.request(&Request::BeginModule(module));
@@ -2193,6 +2393,7 @@ impl BuildKernel {
         match self {
             Self::Background(w) => {
                 w.settled_begin_module = None;
+                w.isolated_retry = None;
                 w.settle_transaction()?;
                 let idx = module.index;
                 w.request(&Request::BeginModule(module));
@@ -2233,6 +2434,7 @@ impl BuildKernel {
         match self {
             Self::Background(w) => {
                 w.settled_begin_module = None;
+                w.isolated_retry = None;
                 w.settle_before_pipelined()?;
                 w.drain_ready()?;
                 let idx = module.index;
@@ -2432,10 +2634,12 @@ impl BuildKernel {
     pub fn inductive(&mut self, st: &mut Store, env: &Env, block: &[Const]) -> Result<Vec<Const>, String> {
         match self {
             Self::Background(w) => {
+                let block_refs: Vec<&Const> = block.iter().collect();
+                w.check_hidden_special(st, &block_refs)?;
                 w.finish()?;
                 w.clear_pending_decide_and_replay(st, env)?;
-                w.settle_absent(st, env, &block.iter().collect::<Vec<_>>(), &[]);
-                w.request(&Request::Inductive(Writer::transport(st, &block.iter().collect::<Vec<_>>())));
+                w.settle_absent(st, env, &block_refs, &[]);
+                w.request(&Request::Inductive(Writer::transport(st, &block_refs)));
                 let bytes = w.done()?;
                 let old = std::mem::replace(st, Store::empty());
                 let (new, mut out) = crate::ingest::read_module(old, &bytes);
@@ -2539,6 +2743,10 @@ pub struct Worker {
     refused_before: rustc_hash::FxHashMap<Name, (String, Fallback, Option<Const>)>,
     /// Bounded checks of asynchronously published declarations, by their installation index.
     limits: rustc_hash::FxHashMap<usize, CheckLimit>,
+    /// Protected names owned by invisible modules installed in this kernel (`KernelSources::hidden_special_for`).
+    hidden_special: FxHashSet<String>,
+    /// Set when the current module attempts to declare a name in `hidden_special`, triggering an isolated-kernel retry.
+    isolated_retry: Option<String>,
     /// The sections the worker installed, `(index, hash)` in replay order, which an image of it records
     /// ([`BuildKernel::restage`]), and the bytes of those it replayed since it loaded its image.
     installed: Vec<(u32, crate::artifact::Hash)>,
@@ -2921,7 +3129,23 @@ impl Worker {
             && cs.iter().all(|c| env.index_of(c.name).is_some_and(|i| i >= end))
     }
 
+    fn check_hidden_special(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
+        if self.hidden_special.is_empty() {
+            return Ok(());
+        }
+        for c in cs {
+            if let Some(name) = crate::build::artifacts::special_name_of(&st.names, c.name)
+                && self.hidden_special.contains(&name)
+            {
+                self.isolated_retry.get_or_insert_with(|| name.clone());
+                return Err(format!("module declares protected name '{name}' owned by an unimported module in the shared kernel"));
+            }
+        }
+        Ok(())
+    }
+
     fn submit(&mut self, st: &Store, env: &Env, cs: &[&Const]) -> Result<(), String> {
+        self.check_hidden_special(st, cs)?;
         if !self.appends_to_pending(env, cs) { self.finish()?; }
         let branch = self.branch.clone();
         let env_view = Declarations::branch(env, branch.as_ref(), self.own_from);
@@ -2987,6 +3211,7 @@ impl Worker {
         let mut worker = Worker {
             output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
+            hidden_special: FxHashSet::default(), isolated_retry: None,
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
             reported: Totals::default(),
@@ -6481,6 +6706,7 @@ mod tests {
         let h_ref = st.cnst(h.name, &[]);
         let thm = Const { name: st.names.of("Format.thm"), lparams: vec![], ty: p_ref, kind: Kind::Thm { value: h_ref.into(), all: Block::Alone }, unsafe_: false };
         let opaque = Const { name: st.names.of("Format.opaque"), lparams: vec![u], ty: sort, kind: Kind::Opaque { value: ax_ref, all: Block::Alone }, unsafe_: false };
+        let rec_ax = Const { name: st.names.of("Format.rec"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         let one = st.lv.succ(crate::level::LevelStore::ZERO);
         let type0 = st.sort(one);
         let block = Const { name: root, lparams: vec![], ty: type0,
@@ -6491,7 +6717,7 @@ mod tests {
         kernel.input.name_native_module(0, "Module0").unwrap();
         let module = leap_kernel::parse::artifact::Module { index: 0, name: "Module0", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         let checkpoint = kernel.input.begin_module_artifact(&module).unwrap();
-        assert!(check_recovering(&mut kernel, &mut st, &[&ax, &def, &p, &h, &thm, &opaque], &[]).unwrap().is_empty());
+        assert!(check_recovering(&mut kernel, &mut st, &[&ax, &def, &p, &h, &thm, &opaque, &rec_ax], &[]).unwrap().is_empty());
         kernel.inductive(&mut st, &[block, constructor]).unwrap();
         let section = kernel.input.commit_module_artifact(checkpoint, &module, Provenance::Source.kernel()).unwrap();
         crate::artifact::assert_format("kernel", &section.bytes);
@@ -10109,6 +10335,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            ..Default::default()
         };
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
@@ -10645,6 +10872,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            ..Default::default()
         };
 
         // 1. Restarting from sources with `from_user_cache = true` on M2 must succeed via ImportCachedSection.
@@ -10749,6 +10977,99 @@ mod tests {
         kernel.begin_module_start(native(0)).unwrap();
         kernel.begin_module_finish().unwrap();
         kernel.commit_module(Provenance::Source).unwrap();
+        drop(kernel);
+        assert_eq!(thread.join().unwrap(), Stop::Quit);
+    }
+
+    #[test]
+    fn hidden_special_triggers_isolated_retry_before_sending_to_kernel() {
+        use std::os::fd::AsRawFd;
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let reader = client.try_clone().unwrap();
+        let fd = reader.as_raw_fd();
+        let thread = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut inp = BufReader::new(server.try_clone().unwrap());
+            let mut out = BufWriter::new(server);
+            send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+            let trust = std::sync::Mutex::new(TrustState::new());
+            requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap()
+        });
+        let mut kernel = Worker::ready(None, Box::new(client), Box::new(reader), fd).unwrap();
+        kernel.register_module(0, "Module0").unwrap();
+        kernel.register_module(1, "Module1").unwrap();
+
+        // Install M0 declaring `propext` into the shared kernel.
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let propext = Const { name: st.names.of("propext"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let env = crate::env::Env::new(Vec::new());
+        let mut sources = KernelSources::default();
+        assert!(sources.can_install(0, &[], &["propext".to_owned()]));
+        sources.record_installed_special(0, &["propext".to_owned()]);
+        assert!(!sources.can_install(1, &[], &["propext".to_owned()]));
+        let hidden = sources.hidden_special_for(|o| o == 1);
+        assert!(hidden.contains("propext"));
+
+        // Attempting to check `propext` in M1 triggers isolated retry BEFORE contacting the kernel worker,
+        // leaving M1's transaction cleanly rollback-able.
+        kernel.set_hidden_special(hidden);
+        kernel.begin_module(native(1)).unwrap();
+        let err = kernel.check(&st, &env, &[&propext]).unwrap_err();
+        assert!(err.contains("protected name 'propext'"), "{err}");
+        assert!(kernel.needs_isolated_retry());
+        assert_eq!(kernel.take_isolated_retry().as_deref(), Some("propext"));
+        kernel.rollback_module().unwrap();
+        assert!(!kernel.needs_isolated_retry());
+        drop(kernel);
+        assert_eq!(thread.join().unwrap(), Stop::Quit);
+    }
+
+    #[test]
+    fn tentative_rollback_rechecks_moved_recursor_and_sibling_names() {
+        use std::os::fd::AsRawFd;
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let reader = client.try_clone().unwrap();
+        let fd = reader.as_raw_fd();
+        let thread = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut inp = BufReader::new(server.try_clone().unwrap());
+            let mut out = BufWriter::new(server);
+            send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+            let trust = std::sync::Mutex::new(TrustState::new());
+            requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap()
+        });
+        let mut kernel = Worker::ready(None, Box::new(client), Box::new(reader), fd).unwrap();
+        kernel.register_module(0, "Module0").unwrap();
+        kernel.register_module(1, "Module1").unwrap();
+
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let type0 = st.sort(one);
+        let env = crate::env::Env::new(Vec::new());
+
+        // HiddenA commits `Sib` and `Sib.rec` (ordinary axiom).
+        let sib_a = Const { name: st.names.of("Sib"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let rec_a = Const { name: st.names.of("Sib.rec"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        kernel.begin_module(native(0)).unwrap();
+        kernel.check(&st, &env, &[&sib_a, &rec_a]).unwrap();
+        kernel.commit_module(Provenance::Source).unwrap();
+
+        // TargetB (does not import HiddenA) tentatively checks `Sib` and `Sib.rec` (both moved to copies),
+        // retracts both, then checks replacements with different types and commits cleanly.
+        kernel.begin_module(native(1)).unwrap();
+        let sib_v1 = Const { name: st.names.of("Sib"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let rec_v1 = Const { name: st.names.of("Sib.rec"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        kernel.check_tentative(&mut st, &env, &[], &[&sib_v1, &rec_v1], false, &Limits::NONE).unwrap();
+        let _ = kernel.retract(&env, &[sib_v1.name]);
+
+        let sib_v2 = Const { name: st.names.of("Sib"), lparams: vec![], ty: type0, kind: Kind::Axiom, unsafe_: false };
+        let sib_ref = st.cnst(sib_v2.name, &[]);
+        let rec_v2 = Const { name: st.names.of("Sib.rec"), lparams: vec![], ty: sib_ref, kind: Kind::Axiom, unsafe_: false };
+        kernel.check_tentative(&mut st, &env, &[], &[&sib_v2, &rec_v2], false, &Limits::NONE).unwrap();
+        kernel.commit_module(Provenance::Source).unwrap();
+
         drop(kernel);
         assert_eq!(thread.join().unwrap(), Stop::Quit);
     }

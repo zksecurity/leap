@@ -5452,6 +5452,15 @@ pub fn undo_prefix_refs<C: Core>(e: &mut Elab<C>) -> bool {
     meta.rt.rollback_ref_undo(&log).is_ok() && !log.non_undoable
 }
 
+/// Keep the reference cell mutations recorded since [`begin_prefix_refs`] and close its undo log.
+pub fn commit_prefix_refs<C: Core>(e: &mut Elab<C>) {
+    let Some(mut meta) = Meta::enter(e) else { return };
+    if let Some(saved) = meta.rt.host.prefix_refs.take() {
+        let _ = meta.rt.end_ref_undo();
+        env::leave_cell_invocation(&mut meta.rt, saved);
+    }
+}
+
 /// How the current module's elaboration depended on its `fileName`, clearing the tracker. Returns `None` if the meta
 /// runtime is unavailable so callers fail closed rather than assuming portability.
 pub fn take_file_name_verdict<C: Core>(e: &mut Elab<C>) -> Option<FileNameVerdict> {

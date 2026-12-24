@@ -56,6 +56,8 @@ fn load_preferred_stand_ins(leap_only: bool) -> FxHashMap<String, crate::artifac
 /// How far a module got.
 enum Status {
     Probed,
+    /// Module declared a protected name owned by an invisible module in the shared kernel: retry on an isolated kernel.
+    RetryIsolated,
     /// Built, and compared with stock's build when the build has a stock reference.
     Built { compared: Option<Compared> },
     /// Built, but its output differs from stock's (`first_difference`): the build stands stock's version in for it, so
@@ -601,6 +603,8 @@ fn build_with(
         .expect("the set's partial axiom exports");
     let unexposed_defs = bincode::deserialize(&std::fs::read(cache_lease.path.join(SET_UNEXPOSED_DEFS)).expect("the set's unexposed definitions"))
         .expect("the set's unexposed definitions");
+    let dep_special_names: FxHashMap<u32, Vec<String>> = bincode::deserialize(&std::fs::read(cache_lease.path.join(SET_SPECIAL_NAMES)).expect("the set's special names"))
+        .expect("the set's special names");
     let mut artifacts = super::artifacts::Artifacts::new_with_digests(
         stripe.as_ref().map_or_else(|| out.join("artifacts"), Stripe::artifacts),
         &set,
@@ -609,6 +613,7 @@ fn build_with(
         unexposed_defs,
         Some(&set_digests),
     );
+    artifacts.set_dep_special_names(&dep_special_names);
     artifacts.cached = cache.as_ref().map(|c| c.store().to_path_buf());
     if let Some(hashes) = early_kernel_hashes.take() {
         for (k, hash) in hashes {
@@ -682,6 +687,13 @@ fn build_with(
     let mut m = crate::load_with_artifacts(snap.to_str().expect("a path in UTF-8"), &set.dir.join("artifacts"));
     if let Some(slots) = early_sources.image_slots {
         m.root_kernels.sources.image_slots = Some(slots);
+    }
+    m.root_kernels.sources.dep_store = Some(set.dir.join("artifacts"));
+    for (&dep_idx, names) in &dep_special_names {
+        m.root_kernels.sources.record_installed_special(dep_idx, names);
+        for name in names {
+            m.root_kernels.sources.dep_special_owners.insert(name.clone(), dep_idx);
+        }
     }
     startup_phase("native environment", &mut phase);
     // The set's modules' renames, agreed across them once ([`visible_renames`]): every module of the build sees its set.
@@ -1233,31 +1245,51 @@ fn build_with(
         cx.supervised = recovery.active();
         let track_lane_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
         memory = track_lane_mem.then(|| super::memory::Tracker::start_after_fork(&lane_out));
-        // The zygote's kernel worker stays the zygote's: the lane takes the one it forked for this process.
+        // The zygote's kernel worker stays the zygote's: the lane takes the one it forked for this process
+        // (or opens an isolated kernel when its module's imports exclude the shared kernel).
         if let Some(zygote_kernel) = cx.e.m.kernel.take() {
             std::mem::forget(zygote_kernel);
             let kernel_start = crate::instr::count_with_workers();
-            let name = std::env::var("LEAP_BUILD_KERNEL").expect("the lane's kernel worker");
-            match crate::kernel::worker::BuildKernel::connect(&name) {
-                Ok(mut kernel) => {
-                    let extra = std::mem::take(&mut cx.e.m.kernel_lane_extra);
-                    for (native, at, from_cache) in extra {
-                        let mapped = cx.e.m.root_kernels.sources.image_module(native);
-                        let res = if from_cache {
-                            kernel.import_cached_section_async(mapped, at)
-                        } else {
-                            kernel.import_section_async(mapped, at)
-                        };
-                        res.unwrap_or_else(|reason| {
+            if cx.e.m.kernel_lane_isolated {
+                cx.e.m.kernel_lane_isolated = false;
+                let isolated_k: usize = std::env::var("LEAP_BUILD_MODULE")
+                    .or_else(|_| std::env::var("LEAP_BUILD_MODULES"))
+                    .expect("the isolated lane's module")
+                    .split(',')
+                    .next()
+                    .expect("an isolated module index")
+                    .parse()
+                    .expect("a module index");
+                match build_isolated_kernel_for(&cx, isolated_k) {
+                    Ok(kernel) => {
+                        cx.e.m.kernel = Some(kernel);
+                        cx.e.m.kernel_in_isolated = true;
+                    }
+                    Err(reason) => panic!("{}: opening isolated kernel: {reason}", crate::kernel::worker::LOST_IDLE),
+                }
+            } else {
+                let name = std::env::var("LEAP_BUILD_KERNEL").expect("the lane's kernel worker");
+                match crate::kernel::worker::BuildKernel::connect(&name) {
+                    Ok(mut kernel) => {
+                        let extra = std::mem::take(&mut cx.e.m.kernel_lane_extra);
+                        for (native, at, from_cache) in extra {
+                            let mapped = cx.e.m.root_kernels.sources.image_module(native);
+                            let res = if from_cache {
+                                kernel.import_cached_section_async(mapped, at)
+                            } else {
+                                kernel.import_section_async(mapped, at)
+                            };
+                            res.unwrap_or_else(|reason| {
+                                panic!("{}: replaying pending kernel import: {reason}", crate::kernel::worker::LOST_IDLE);
+                            });
+                        }
+                        kernel.flush_imports().unwrap_or_else(|reason| {
                             panic!("{}: replaying pending kernel import: {reason}", crate::kernel::worker::LOST_IDLE);
                         });
+                        cx.e.m.kernel = Some(kernel);
                     }
-                    kernel.flush_imports().unwrap_or_else(|reason| {
-                        panic!("{}: replaying pending kernel import: {reason}", crate::kernel::worker::LOST_IDLE);
-                    });
-                    cx.e.m.kernel = Some(kernel);
+                    Err(reason) => panic!("{}: {reason}", crate::kernel::worker::LOST_IDLE),
                 }
-                Err(reason) => panic!("{}: {reason}", crate::kernel::worker::LOST_IDLE),
             }
             kernel_setup = delta(crate::instr::count_with_workers(), kernel_start);
         }
@@ -1579,7 +1611,60 @@ fn build_with(
                     && !batch_has_more
                     && run_main.is_none()
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
+                let mut saved_shared_kernel: Option<crate::kernel::worker::BuildKernel> = None;
+                let mut used_prefix_refs = false;
+                if !cx.e.m.kernel_in_isolated && cx.e.m.kernel.is_some() {
+                    let closure = cx.artifacts.transitive_imports(k);
+                    let imports_excluded = closure.iter().any(|&j| cx.e.m.root_kernels.sources.excluded.contains(&(j as u32)));
+                    if imports_excluded {
+                        match build_isolated_kernel_for(&cx, k) {
+                            Ok(isolated) => {
+                                saved_shared_kernel = cx.e.m.kernel.replace(isolated);
+                                cx.e.m.kernel_in_isolated = true;
+                            }
+                            Err(reason) => panic!("{m}: opening isolated kernel: {reason}"),
+                        }
+                    } else {
+                        let closure_set: FxHashSet<u32> = closure.iter().map(|&j| j as u32).collect();
+                        let hidden = cx.e.m.root_kernels.sources.hidden_special_for(|o| closure_set.contains(&o));
+                        if !hidden.is_empty() {
+                            used_prefix_refs = true;
+                            cx.e.m.kernel.as_mut().unwrap().set_hidden_special(hidden);
+                        }
+                    }
+                }
+                let mut s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start && !used_prefix_refs, forget_lane_state && !used_prefix_refs, &mut stages, None);
+                if matches!(s, Status::RetryIsolated)
+                    || cx.e.m.kernel.as_ref().is_some_and(|kernel| kernel.needs_isolated_retry())
+                {
+                    if let Some(kernel) = cx.e.m.kernel.as_mut() {
+                        let _ = kernel.take_isolated_retry();
+                        kernel.set_hidden_special(FxHashSet::default());
+                    }
+                    if cache.is_some() {
+                        let _ = crate::elab::lean_meta::take_file_reads(&mut cx.e);
+                        let _ = crate::elab::lean_meta::take_file_name_verdict(&mut cx.e);
+                    }
+                    drop(cx.e.take_module_messages());
+                    let _ = discard_prefix(&mut cx, m, start);
+                    start = cx.e.m.env.len();
+                    match build_isolated_kernel_for(&cx, k) {
+                        Ok(isolated) => {
+                            saved_shared_kernel = cx.e.m.kernel.replace(isolated);
+                            cx.e.m.kernel_in_isolated = true;
+                        }
+                        Err(reason) => panic!("{m}: opening isolated kernel on retry: {reason}"),
+                    }
+                    if cache.is_some() { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
+                    s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
+                } else {
+                    if let Some(kernel) = cx.e.m.kernel.as_mut() {
+                        kernel.set_hidden_special(FxHashSet::default());
+                    }
+                    if used_prefix_refs {
+                        crate::elab::lean_meta::commit_prefix_refs(&mut cx.e);
+                    }
+                }
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
@@ -1614,6 +1699,15 @@ fn build_with(
                     && matches!(s, Status::Built { .. } | Status::Incompatible { .. })
                 {
                     run_module_main(&mut cx, m, args, &app);
+                }
+                if let Some(shared_kernel) = saved_shared_kernel {
+                    if matches!(s, Status::Failed { .. }) && cx.reference.is_none() {
+                        if let Some(iso) = cx.e.m.kernel.as_mut() {
+                            let _ = iso.rollback_module();
+                        }
+                    }
+                    cx.e.m.kernel = Some(shared_kernel);
+                    cx.e.m.kernel_in_isolated = false;
                 }
                 s
                 }
@@ -1675,7 +1769,7 @@ fn build_with(
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
         }
         let line = match s {
-            Status::Probed => json!({"module": m, "status": "probed"}),
+            Status::Probed | Status::RetryIsolated => json!({"module": m, "status": "probed"}),
             Status::Built { compared: Some(Compared { compatible, first_difference, ir_compatible, ir_difference }) } => {
                 json!({"module": m, "status": "built", "compatible": compatible, "firstDifference": first_difference, "irCompatible": ir_compatible, "irDifference": ir_difference,
                     "artifact": crate::artifact::hex(&cx.artifacts.hash(k))})
@@ -2002,16 +2096,18 @@ pub(super) const SET_DATA: &str = "set-data.bin";
 pub(super) const SET_PARTIAL_AXIOMS: &str = "partial-axioms.bin";
 /// Non-partial definitions exported as axioms from the dependency set, grouped by module index.
 pub(super) const SET_UNEXPOSED_DEFS: &str = "unexposed-defs.bin";
+/// Kernel special names (`leap_kernel::is_special_name`) declared by dependency modules, keyed by module index.
+pub(super) const SET_SPECIAL_NAMES: &str = "special-names.bin";
 /// Metadata recorded when a snapshot was extended directly from an earlier published base prefix snapshot.
 pub(super) const BASE_PREFIX_META: &str = "base-prefix.bin";
 
 /// The files of a dependency snapshot as a build writes and seals it ([`deps_snapshot_with_hook`]), but for
 /// [`BASE_PREFIX_META`], which one extending a snapshot of a prefix of its set has: what a downloaded snapshot holds alone
 /// (`super::dependency_cache`). The caches a process adds to a snapshot after its seal are not of it.
-pub(super) const SNAPSHOT_FILES: [&str; 27] = [
+pub(super) const SNAPSHOT_FILES: [&str; 28] = [
     "const_index.bin", "dups.bin", "elab.bin", "env.bin", "export-format", "imports.txt", "info.bin", "inst.bin",
     "lazy_deps.bin", "modules.bin", "modules.txt", "name_depth.bin", "name_nodes.bin", "name_table.bin", "nodes.bin",
-    SET_PARTIAL_AXIOMS, SET_DATA, "simp.bin", "stamp.bin", "structural.bin", "sym_bytes.bin", "sym_end.bin",
+    SET_PARTIAL_AXIOMS, SET_DATA, "simp.bin", SET_SPECIAL_NAMES, "stamp.bin", "structural.bin", "sym_bytes.bin", "sym_end.bin",
     "sym_table.bin", "table.bin", SET_UNEXPOSED_DEFS, "visibility.jsonl", "wf.bin",
 ];
 
@@ -2049,6 +2145,7 @@ struct LoadedBaseSnapshot {
     visibility_lines: Vec<String>,
     partial_axioms: Vec<(u32, crate::kernel::worker::WireName)>,
     unexposed_defs: crate::kernel::worker::HiddenByModule,
+    special_names: FxHashMap<u32, Vec<String>>,
     names: crate::name::Names,
     base_names_fp: [u8; 32],
     info: crate::info::Info,
@@ -2179,13 +2276,18 @@ fn load_snapshot(base_dir: &Path, prefix: &[SnapshotModule]) -> Option<LoadedBas
     if unexposed_defs.iter().any(|(owner, _)| (*owner as usize) >= prefix.len()) {
         return None;
     }
+    let special_names: FxHashMap<u32, Vec<String>> =
+        bincode::deserialize(&std::fs::read(base_dir.join(SET_SPECIAL_NAMES)).ok()?).ok()?;
+    if special_names.keys().any(|&owner| (owner as usize) >= prefix.len()) {
+        return None;
+    }
     let names = crate::name::Names::try_open_base(base_dir)?;
     if names.len() != raw.env_names as usize {
         return None;
     }
     let base_names_fp = names.prefix_fingerprint(raw.env_names as usize)?;
     let info = crate::info::Info::try_read(base_dir, raw.stamp)?;
-    Some(LoadedBaseSnapshot { raw, set_data, visibility_lines, partial_axioms, unexposed_defs, names, base_names_fp, info })
+    Some(LoadedBaseSnapshot { raw, set_data, visibility_lines, partial_axioms, unexposed_defs, special_names, names, base_names_fp, info })
 }
 
 fn try_extend_parser_export(
@@ -2317,6 +2419,7 @@ fn deps_snapshot_with_hook(
             Vec<String>,
             Vec<Vec<serde_json::Value>>,
             Vec<Vec<crate::kernel::worker::WireName>>,
+            Vec<Vec<String>>,
         )> = None;
         if let Some(layers) = set.layers {
             let mut candidates = Vec::new();
@@ -2329,7 +2432,7 @@ fn deps_snapshot_with_hook(
                 let base_set_key = super::deps::DependencySet::key_of(set.modules[..n].iter().map(|m| &m.hash));
                 let base_snap_key = super::cache::dependency_set(&base_set_key);
                 let Some(b_lease) = try_acquire_base_snapshot_lease(source, &base_snap_key) else { continue };
-                let (suffix_data, suffix_vis, suffix_axioms, suffix_unexposed) = set.snapshot_module_data_range(n);
+                let (suffix_data, suffix_vis, suffix_axioms, suffix_unexposed, suffix_special) = set.snapshot_module_data_range(n);
                 if suffix_data.iter().any(|d| !d.renames.is_empty()) {
                     continue;
                 }
@@ -2343,7 +2446,7 @@ fn deps_snapshot_with_hook(
                         layers_base: n as u32,
                     });
                     base_lease_guard = Some(b_lease);
-                    extended_state = Some((n, loaded, suffix_data, suffix_vis, suffix_axioms, suffix_unexposed));
+                    extended_state = Some((n, loaded, suffix_data, suffix_vis, suffix_axioms, suffix_unexposed, suffix_special));
                     break;
                 }
             }
@@ -2364,7 +2467,7 @@ fn deps_snapshot_with_hook(
             mut module_recs,
             mut wf_map,
             mut structural_map,
-        ) = if let Some((n, loaded, suffix_data, suffix_vis, suffix_axioms, suffix_unexposed)) = extended_state {
+        ) = if let Some((n, loaded, suffix_data, suffix_vis, suffix_axioms, suffix_unexposed, suffix_special)) = extended_state {
             startup_phase("cache module data", &mut phase);
             if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
                 eprintln!("  deps_snapshot: extended base prefix {n}/{} modules", set.modules.len());
@@ -2389,6 +2492,12 @@ fn deps_snapshot_with_hook(
                     unexposed_defs.insert((n + offset) as u32, defs.into());
                 }
             }
+            let mut special_names = loaded.special_names;
+            for (offset, names) in suffix_special.into_iter().enumerate() {
+                if !names.is_empty() {
+                    special_names.insert((n + offset) as u32, names);
+                }
+            }
             on_module_data(&partial_axioms, &unexposed_defs, set_data.is_module_flags());
             write_snapshot_file(
                 temp.join(SET_PARTIAL_AXIOMS),
@@ -2398,8 +2507,13 @@ fn deps_snapshot_with_hook(
                 temp.join(SET_UNEXPOSED_DEFS),
                 bincode::serialize(&unexposed_defs).expect("the set's unexposed definitions"),
             )?;
+            write_snapshot_file(
+                temp.join(SET_SPECIAL_NAMES),
+                bincode::serialize(&special_names).expect("the set's special names"),
+            )?;
             drop(partial_axioms);
             drop(unexposed_defs);
+            drop(special_names);
             let mut st = crate::env::Store::empty();
             st.names = loaded.names;
             let info = loaded.info;
@@ -2426,7 +2540,7 @@ fn deps_snapshot_with_hook(
                 loaded.raw.structural_map,
             )
         } else {
-            let (raw_set_data, visibility_lines, raw_partial_axioms, raw_unexposed_defs) = set.snapshot_module_data();
+            let (raw_set_data, visibility_lines, raw_partial_axioms, raw_unexposed_defs, raw_special_names) = set.snapshot_module_data();
             let set_data = super::deps::SetDataBin::from_slice(&raw_set_data);
             drop(raw_set_data);
             startup_phase("cache module data", &mut phase);
@@ -2447,6 +2561,11 @@ fn deps_snapshot_with_hook(
                 .enumerate()
                 .filter_map(|(k, defs)| (!defs.is_empty()).then(|| (k as u32, crate::kernel::worker::HiddenNames::from(defs))))
                 .collect();
+            let special_names: FxHashMap<u32, Vec<String>> = raw_special_names
+                .into_iter()
+                .enumerate()
+                .filter_map(|(k, names)| (!names.is_empty()).then_some((k as u32, names)))
+                .collect();
             on_module_data(&partial_axioms, &unexposed_defs, set_data.is_module_flags());
             write_snapshot_file(
                 temp.join(SET_PARTIAL_AXIOMS),
@@ -2456,8 +2575,13 @@ fn deps_snapshot_with_hook(
                 temp.join(SET_UNEXPOSED_DEFS),
                 bincode::serialize(&unexposed_defs).expect("the set's unexposed definitions"),
             )?;
+            write_snapshot_file(
+                temp.join(SET_SPECIAL_NAMES),
+                bincode::serialize(&special_names).expect("the set's special names"),
+            )?;
             drop(partial_axioms);
             drop(unexposed_defs);
+            drop(special_names);
             drop(raw_partial_axioms);
             // Apply `head.jsonl` (renamed for the set's auxiliary declarations) before module records.
             let mut info = crate::info::Info::default();
@@ -4060,7 +4184,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    if stop_after.is_some() {
+    if stop_after.is_some() || cx.e.m.kernel.as_ref().is_some_and(|k| k.has_hidden_special()) {
         crate::elab::lean_meta::begin_prefix_refs(&mut cx.e);
     }
     if drop_export_after_start {
@@ -4650,6 +4774,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 e.mark_kernel_batch();
             }
         }
+        if e.m.kernel.as_ref().is_some_and(|kernel| kernel.needs_isolated_retry()) {
+            flush_pending_lint!();
+            return Status::RetryIsolated;
+        }
         if stop_after == Some(k) {
             flush_pending_lint!();
             return first_error.unwrap_or(Status::Probed);
@@ -4657,6 +4785,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if terminal { break; }
     }
     flush_pending_lint!();
+    if e.m.kernel.as_ref().is_some_and(|kernel| kernel.needs_isolated_retry()) {
+        return Status::RetryIsolated;
+    }
     if stop_after.is_some() {
         return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
     }
@@ -6237,13 +6368,29 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
                 images.records(&mut cx.e, m).map_err(OleanError::retryable)?
             }
         };
+        let i0 = crate::instr::count_with_workers();
+        // For the kernel the stand-in is the module itself, entered again after the failed build's rollback.
+        let need_isolated = {
+            let meta = &cx.e.m;
+            let stand_in_special = super::artifacts::special_names_of(&meta.st.names, meta.env.since(&meta.st, first));
+            let direct_imports = cx.artifacts.direct_imports(k);
+            !meta.kernel_in_isolated
+                && meta.kernel.is_some()
+                && !meta.root_kernels.sources.can_install(k as u32, &direct_imports, &stand_in_special)
+        };
+        let saved_shared = if need_isolated {
+            let iso = build_isolated_kernel_for(cx, k).map_err(OleanError::retryable)?;
+            let prev = cx.e.m.kernel.replace(iso);
+            cx.e.m.kernel_in_isolated = true;
+            prev
+        } else {
+            None
+        };
         let meta = &mut cx.e.m;
         // A recursive unsafe block may refer to safe declarations exported between its members.
         // Install the safe part in export order before the kernel checks those blocks.
         let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = meta.env.since(&meta.st, first).partition(|c| !c.unsafe_);
         added.extend(unsafe_defs);
-        let i0 = crate::instr::count_with_workers();
-        // For the kernel the stand-in is the module itself, entered again after the failed build's rollback.
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
         let section = match (&mut meta.kernel, &cx.unloaded) {
             (Some(kernel), _) => {
@@ -6261,6 +6408,11 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
             }
             (None, e) => Err(OleanError::retryable(e.clone().unwrap_or_else(|| "no kernel".into()))),
         };
+        if section.is_err() && let Some(prev) = saved_shared {
+            meta.kernel = Some(prev);
+            meta.kernel_in_isolated = false;
+            return Err(section.unwrap_err());
+        }
         stages.stand_in_check += delta(crate::instr::count_with_workers(), i0);
         let section = section?;
         // Point of no return: the kernel worker has committed module `m`. Any failure from here on CANNOT be
@@ -6278,6 +6430,7 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
         let consts: Vec<crate::env::Const> = cx.e.m.env.since(&cx.e.m.st, first).cloned().chain(adopted).collect();
         let const_refs: Vec<&crate::env::Const> = consts.iter().collect();
         let partial_axioms = super::artifacts::Artifacts::partial_axioms_json(&cx.e.m.st, const_refs.iter().copied(), &v);
+        let special_names = super::artifacts::special_names_of(&cx.e.m.st.names, const_refs.iter().copied());
         let entries_immutable = regions.as_ref().map(|r| !r.entries.has_mutable_cells);
         let cold_entries_immutable = regions.as_ref().and_then(|r| r.cold_entries.as_ref().map(|c| !c.has_mutable_cells));
         let cold_entries_exts = regions.as_ref().map(|r| r.cold_entries_exts.clone());
@@ -6285,11 +6438,16 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
         let ir_exts = regions.as_ref().map(|r| r.ir_exts.clone());
         let ir_decls = regions.as_ref().map(|r| r.ir_decls.clone());
         let data = ModuleData { imports: parse.imports.clone(), parser: super::equiv::parser_entries(&cx.e.m.st.names, &parse),
-            visibility: v, renames: Vec::new(), recursion: cx.e.recursion_json(first), partial_axioms, entries_immutable, ir_immutable, ir_exts: ir_exts.clone(), ir_decls: ir_decls.clone(), cold_entries_immutable, cold_entries_exts: cold_entries_exts.clone(), self_digests: None };
+            visibility: v, renames: Vec::new(), recursion: cx.e.recursion_json(first), partial_axioms, entries_immutable, ir_immutable, ir_exts: ir_exts.clone(), ir_decls: ir_decls.clone(), cold_entries_immutable, cold_entries_exts: cold_entries_exts.clone(), special_names, self_digests: None };
         let need_open_artifact = keep_installed || is_precompile;
         let artifact = olean_error_fault("post-commit-store", m)
             .and_then(|()| store_artifact_opt(cx, k, crate::artifact::Origin::StandIn, &const_refs, &parsed_records, &parse, data, regions.as_ref(), section, need_open_artifact))
-            .map_err(|reason| OleanError::irreversible(None, reason))?;
+            .map_err(|reason| OleanError::irreversible(None, reason));
+        if let Some(prev) = saved_shared {
+            cx.e.m.kernel = Some(prev);
+            cx.e.m.kernel_in_isolated = false;
+        }
+        let artifact = artifact?;
         if regions.is_some() {
             olean_error_fault("post-commit-entries", m)
                 .and_then(|()| {
@@ -6637,6 +6795,7 @@ fn write_artifact(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate
     let name = |n| crate::record::name_json(names, n);
     let renames = cx.renamed.get(&(k as u32)).into_iter().flatten().map(|&(stock, ours)| (name(stock), name(ours))).collect();
     let partial_axioms = super::artifacts::Artifacts::partial_axioms_json(&cx.e.m.st, consts.iter().copied(), visibility);
+    let special_names = super::artifacts::special_names_of(&cx.e.m.st.names, consts.iter().copied());
     let entries_immutable = regions.as_ref().map(|r| !r.entries.has_mutable_cells);
     let cold_entries_immutable = regions.as_ref().and_then(|r| r.cold_entries.as_ref().map(|c| !c.has_mutable_cells));
     let cold_entries_exts = regions.as_ref().map(|r| r.cold_entries_exts.clone());
@@ -6644,7 +6803,7 @@ fn write_artifact(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate
     let ir_exts = regions.as_ref().map(|r| r.ir_exts.clone());
     let ir_decls = regions.as_ref().map(|r| r.ir_decls.clone());
     let data = ModuleData { imports: module.imports.clone(), parser: parser.clone(),
-        visibility: visibility.clone(), renames, recursion: cx.e.recursion_json(start), partial_axioms, entries_immutable, ir_immutable, ir_exts: ir_exts.clone(), ir_decls: ir_decls.clone(), cold_entries_immutable, cold_entries_exts: cold_entries_exts.clone(), self_digests: None };
+        visibility: visibility.clone(), renames, recursion: cx.e.recursion_json(start), partial_axioms, entries_immutable, ir_immutable, ir_exts: ir_exts.clone(), ir_decls: ir_decls.clone(), cold_entries_immutable, cold_entries_exts: cold_entries_exts.clone(), special_names, self_digests: None };
     // A terminal single-module build or forked lane without a stock comparison exits immediately; skip
     // re-opening the artifact, installing its entries, and updating root-kernel sources that die with the process.
     let terminal_lane = (recovery::in_lane() || terminal_single) && cx.reference.is_none();
@@ -6715,13 +6874,14 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
         .unwrap_or_else(|e| output::fatal(format_args!("store artifact for {} in {}", header.module, cx.artifacts.dir.display()), e));
     cx.artifacts.set(k, hash, origin);
     cx.artifacts.set_digests(k, is_module, self_digests);
+    cx.artifacts.set_special_names(k, data.special_names.clone());
     if !install_for_next {
         return Ok(None);
     }
     let artifact = crate::artifact::Artifact::open(&cx.artifacts.dir, &hash)?;
     cx.artifacts.record_partial_axioms(k, &cx.e.m.st, consts.iter().copied(), &data.visibility);
     let unexposed = cx.artifacts.record_unexposed_defs(k, &cx.e.m.st, consts.iter().copied(), &data.visibility);
-    if !unexposed.is_empty() {
+    if !unexposed.is_empty() && !cx.e.m.kernel_in_isolated {
         let mapped_k = cx.e.m.root_kernels.sources.image_index(k as u32);
         if let Some(kernel) = cx.e.m.kernel.as_mut() {
             kernel.register_unexposed_defs(mapped_k, unexposed)
@@ -6733,11 +6893,55 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let (offset, len, kernel_hash) = artifact.place(Section::Kernel)?;
     let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash: kernel_hash };
     let native = cx.artifacts.native(k, cx.e.m.modules.as_ref().expect("the build's modules"));
+    let in_isolated = cx.e.m.kernel_in_isolated;
     let sources = &mut cx.e.m.root_kernels.sources;
-    sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
+    if in_isolated {
+        sources.record_excluded(native, at, false);
+    } else {
+        sources.record_installed_special(k as u32, &data.special_names);
+        sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
+    }
     sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
     sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
     Ok(Some(artifact))
+}
+
+/// Open an isolated kernel worker containing strictly module `k`'s transitive import closure.
+/// Reuses `sources.image` when it contains no protected-name owner outside `k`'s import closure; otherwise starts
+/// empty and replays dependencies from `sources.dep_store` alongside workspace sections.
+pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize) -> Result<crate::kernel::worker::BuildKernel, String> {
+    let closure = cx.artifacts.transitive_imports(k);
+    let closure_set: FxHashSet<u32> = closure.iter().map(|&j| j as u32).collect();
+    let sources = &cx.e.m.root_kernels.sources;
+    let use_image = sources.image.is_some() && !sources.image_conflicts_with(&closure_set);
+    let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+    let deps = cx.artifacts.deps_len();
+    let mut register = Vec::new();
+    let mut imported = Vec::new();
+    for &j in &closure {
+        if j < deps {
+            if !use_image {
+                let dep_store = sources.dep_store.as_deref()
+                    .ok_or_else(|| format!("isolated kernel for {}: missing dependency store", cx.artifacts.name(k)))?;
+                let hash = cx.artifacts.artifact(j)
+                    .ok_or_else(|| format!("isolated kernel for {}: missing dependency artifact {}", cx.artifacts.name(k), cx.artifacts.name(j)))?;
+                let artifact = crate::artifact::Artifact::open(dep_store, &hash)?;
+                let (offset, len, k_hash) = artifact.place(crate::artifact::Section::Kernel)?;
+                let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash: k_hash };
+                let native = cx.artifacts.native(j, modules);
+                register.push((sources.image_index(j as u32), cx.artifacts.name(j).to_owned()));
+                imported.push((native, at, true));
+            }
+        } else {
+            register.push((sources.image_index(j as u32), cx.artifacts.name(j).to_owned()));
+            let (_, at, from_cache) = sources.section_for(j as u32)
+                .ok_or_else(|| format!("isolated kernel for {}: missing imported section for {}", cx.artifacts.name(k), cx.artifacts.name(j)))?;
+            let native = cx.artifacts.native(j, modules);
+            imported.push((native, at.clone(), *from_cache));
+        }
+    }
+    register.push((sources.image_index(k as u32), cx.artifacts.name(k).to_owned()));
+    crate::kernel::worker::BuildKernel::open_isolated(sources, use_image, &register, imported)
 }
 
 /// The constants the constants `cs` mention, in their types and values.

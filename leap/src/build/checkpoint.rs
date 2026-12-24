@@ -359,6 +359,8 @@ struct RepackModuleData {
     #[serde(default)]
     partial_axioms: Vec<Value>,
     #[serde(default)]
+    special_names: Vec<String>,
+    #[serde(default)]
     self_digests: Option<super::interface::SelfDigests>,
 }
 
@@ -387,6 +389,13 @@ impl PrefetchedForRepack {
         match self {
             Self::Full(p) => p.verified,
             Self::RepackOnly(p) => p.verified,
+        }
+    }
+
+    fn special_names(&self) -> &[String] {
+        match self {
+            Self::Full(p) => &p.output.special_names,
+            Self::RepackOnly(p) => &p.output.special_names,
         }
     }
 
@@ -485,7 +494,14 @@ fn flush_deferred_kernel_in(meta: &mut crate::meta::Meta, artifacts: &super::art
     // mid-flush `revive_kernel` skips them and `with_live_kernel` replays the current entry once.
     while let Some(&(index, ref at, from_cache)) = meta.kernel_deferred.front() {
         let at = at.clone();
-        let native = artifacts.native(index as usize, meta.modules.as_ref().expect("the build's modules"));
+        let k = index as usize;
+        let native = artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
+        let direct_imports = artifacts.direct_imports(k);
+        if !meta.root_kernels.sources.can_install(index, &direct_imports, artifacts.special_names(k)) {
+            meta.kernel_deferred.pop_front();
+            meta.root_kernels.sources.record_excluded(native, at, from_cache);
+            continue;
+        }
         let mapped = meta.root_kernels.sources.image_module(native.clone());
         let Some(res) = meta.with_live_kernel(|kernel| {
             if from_cache {
@@ -498,6 +514,7 @@ fn flush_deferred_kernel_in(meta: &mut crate::meta::Meta, artifacts: &super::art
             return;
         };
         res.unwrap_or_else(|e| panic!("{}: installing deferred kernel section: {e}", native.name));
+        meta.root_kernels.sources.record_installed_special(index, artifacts.special_names(k));
         meta.kernel_deferred.pop_front();
         meta.kernel_replayed.push((index, at, from_cache));
     }
@@ -693,17 +710,46 @@ fn install_prefetched_artifact_timed(
     let t1 = crate::instr::count_with_workers();
     let mut final_hash = *hash;
     let mut repacked_hash = None;
+    cx.artifacts.set_special_names(k, output.special_names.clone());
     // The kernel installs the module from its section, or re-checks its declarations over interface-identical
     // updated imports to produce a fresh kernel section when `needs_repack` is set.
     if needs_repack {
-        if is_zygote && !meta.kernel_deferred.is_empty() {
+        let direct_imports = cx.artifacts.direct_imports(k);
+        let isolated_repack = !meta.kernel_in_isolated
+            && meta.kernel.is_some()
+            && !meta.root_kernels.sources.can_install(k as u32, &direct_imports, &output.special_names);
+        if !isolated_repack && is_zygote && !meta.kernel_deferred.is_empty() {
             flush_deferred_kernel_in(meta, &cx.artifacts);
         }
-        if is_zygote {
+        if !isolated_repack && is_zygote {
             // Recover a lost import before starting the repack. A refusal stays
             // recorded on the worker and is returned by begin_module.
             let _ = meta.with_live_kernel(|kernel| kernel.flush_imports());
         }
+        let saved_shared = if isolated_repack {
+            match super::driver::build_isolated_kernel_for(cx, k) {
+                Ok(iso) => {
+                    let prev = cx.e.m.kernel.replace(iso);
+                    cx.e.m.kernel_in_isolated = true;
+                    prev
+                }
+                Err(reason) => {
+                    eprintln!("{module}: opening isolated kernel for repack failed, rebuilding from source: {reason}");
+                    cx.artifacts.truncate_partial_axioms(prev_partial_axioms);
+                    cx.artifacts.restore_unexposed_defs(prev_unexposed_defs);
+                    super::driver::forget_since(&mut cx.e.m, first_env);
+                    if let Some(modules) = cx.e.m.modules.as_mut() {
+                        modules.rollback_module_consts(index, first_env);
+                    }
+                    cx.e.m.entries_changed();
+                    cx.e.reset();
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let meta = &mut cx.e.m;
         let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = meta.env.since(&meta.st, first_env).partition(|c| !c.unsafe_);
         added.extend(unsafe_defs);
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
@@ -728,6 +774,10 @@ fn install_prefetched_artifact_timed(
                 other => other,
             }
         });
+        if let Some(prev) = saved_shared {
+            meta.kernel = Some(prev);
+            meta.kernel_in_isolated = false;
+        }
         let (new_kernel_hash, new_kernel_bytes) = match checked {
             Some(Ok(repacked)) => repacked,
             other => {
@@ -738,7 +788,9 @@ fn install_prefetched_artifact_timed(
                             // A lane must be replaced by its supervisor. The zygote can restore
                             // the accepted imports on a fresh kernel before retrying from source.
                             if !is_zygote { panic!("{module}: irreversible kernel repack failure: {reason}"); }
-                            let _ = meta.with_live_kernel(|_| Ok(()));
+                            if !isolated_repack {
+                                let _ = meta.with_live_kernel(|_| Ok(()));
+                            }
                             reason
                         }
                     };
@@ -784,16 +836,21 @@ fn install_prefetched_artifact_timed(
         let (new_k_off, new_k_len, new_k_hash) = new_artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{module}: {e}"));
         debug_assert_eq!(new_k_hash, new_kernel_hash);
         let at = crate::kernel::worker::SectionAt { path: new_artifact.path.clone(), offset: new_k_off as u64, len: new_k_len as u64, hash: new_k_hash };
-        if is_zygote {
-            meta.kernel_replayed.push((native.index, at.clone(), false));
-        }
-        if !restored_unexposed.is_empty() {
-            let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
-                res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
+        if isolated_repack {
+            meta.root_kernels.sources.record_excluded(native, at, false);
+        } else {
+            if is_zygote {
+                meta.kernel_replayed.push((native.index, at.clone(), false));
             }
+            if !restored_unexposed.is_empty() {
+                let mapped_k = meta.root_kernels.sources.image_index(k as u32);
+                if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
+                    res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
+                }
+            }
+            meta.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
+            meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
         }
-        meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
         if meta.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             meta.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {
@@ -830,8 +887,13 @@ fn install_prefetched_artifact_timed(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
-        if is_zygote && defer_kernel {
+        let direct_imports = cx.artifacts.direct_imports(k);
+        let can_install = meta.root_kernels.sources.can_install(k as u32, &direct_imports, &output.special_names);
+        if !can_install {
+            meta.root_kernels.sources.record_excluded(native, at, from_user_cache);
+        } else if is_zygote && defer_kernel {
             meta.kernel_deferred.push_back((native.index, at.clone(), from_user_cache));
+            cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         } else {
             let mapped = meta.root_kernels.sources.image_module(native.clone());
             let import_res = meta.with_live_kernel(|kernel| {
@@ -844,7 +906,7 @@ fn install_prefetched_artifact_timed(
             }).expect("checkpoint imports use the kernel");
             if let Err(err) = import_res {
                 let alive = cx.e.m.kernel.as_mut().is_some_and(|k| k.alive());
-                if !is_zygote && from_user_cache && alive {
+                if from_user_cache && alive {
                     eprintln!("{module}: cached kernel import refused, rebuilding: {err}");
                     cx.artifacts.truncate_partial_axioms(prev_partial_axioms);
                     cx.artifacts.restore_unexposed_defs(prev_unexposed_defs);
@@ -858,9 +920,11 @@ fn install_prefetched_artifact_timed(
                 }
                 panic!("{module}: installing its kernel section: {err}");
             }
+            cx.e.m.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
             if is_zygote {
                 cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
             }
+            cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         }
         if defer_commit_side_effects {
             for (wf_idx, name) in wf_names {
@@ -870,7 +934,6 @@ fn install_prefetched_artifact_timed(
                 cx.e.m.env.push_lazy_structural(name, mapped_mod, struct_idx, index);
             }
         }
-        cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         if cx.e.m.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             cx.e.m.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {
@@ -1053,6 +1116,7 @@ fn install_repack_only_artifact(
         }
     }
     let t1 = crate::instr::count_with_workers();
+    cx.artifacts.set_special_names(k, output.special_names.clone());
     if already_in_dep_kernel {
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled kernel section hash mismatch");
     } else if already_in_ws_kernel {
@@ -1072,23 +1136,29 @@ fn install_repack_only_artifact(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
-        if defer_kernel {
-            meta.kernel_deferred.push_back((native.index, at.clone(), from_user_cache));
+        let direct_imports = cx.artifacts.direct_imports(k);
+        if !meta.root_kernels.sources.can_install(k as u32, &direct_imports, &output.special_names) {
+            meta.root_kernels.sources.record_excluded(native, at, from_user_cache);
         } else {
-            let mapped = meta.root_kernels.sources.image_module(native.clone());
-            let import_res = meta.with_live_kernel(|kernel| {
-                if from_user_cache {
-                    kernel.import_cached_section_async(mapped.clone(), at.clone())
-                } else {
-                    kernel.import_section_async(mapped.clone(), at.clone())
+            if defer_kernel {
+                meta.kernel_deferred.push_back((native.index, at.clone(), from_user_cache));
+            } else {
+                let mapped = meta.root_kernels.sources.image_module(native.clone());
+                let import_res = meta.with_live_kernel(|kernel| {
+                    if from_user_cache {
+                        kernel.import_cached_section_async(mapped.clone(), at.clone())
+                    } else {
+                        kernel.import_section_async(mapped.clone(), at.clone())
+                    }
+                }).expect("checkpoint imports use the kernel");
+                if let Err(err) = import_res {
+                    panic!("{module}: installing its kernel section: {err}");
                 }
-            }).expect("checkpoint imports use the kernel");
-            if let Err(err) = import_res {
-                panic!("{module}: installing its kernel section: {err}");
+                cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
             }
-            cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
+            cx.e.m.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
+            cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         }
-        cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         if cx.e.m.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             cx.e.m.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {
@@ -3212,6 +3282,11 @@ impl<'a> Zygote<'a> {
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash };
         self.flush_deferred_workspace_kernel();
         let native = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules"));
+        let direct_imports = self.cx.artifacts.direct_imports(k);
+        if !self.cx.e.m.root_kernels.sources.can_install(k as u32, &direct_imports, prefetched.special_names()) {
+            *self.not_renewed.entry("incompatible protected names").or_insert(0) += 1;
+            return Err(prefetched);
+        }
         let mapped = self.cx.e.m.root_kernels.sources.image_module(native.clone());
         let imported = self.cx.e.m.with_live_kernel(|kernel| kernel.import_cached_section(mapped.clone(), at.clone())).expect("the build's kernel");
         if let Err(why) = imported {
@@ -3220,6 +3295,7 @@ impl<'a> Zygote<'a> {
             return Err(prefetched);
         }
         let meta = &mut self.cx.e.m;
+        meta.root_kernels.sources.record_installed_special(k as u32, prefetched.special_names());
         meta.kernel_replayed.push((native.index, at.clone(), true));
         meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, true));
         self.cx.artifacts.set_kernel(k, hash);
@@ -3285,9 +3361,15 @@ impl<'a> Zygote<'a> {
             1
         };
 
+        enum RepackTarget {
+            Forked {
+                sock_name: String,
+                extra_imports: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
+            },
+            Isolated(Result<crate::kernel::worker::BuildKernel, String>),
+        }
         struct Prepared {
-            sock_name: String,
-            extra_imports: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
+            target: RepackTarget,
             native: crate::kernel::worker::NativeModule,
             provenance: crate::kernel::worker::Provenance,
             skip_indices: rustc_hash::FxHashSet<u32>,
@@ -3305,46 +3387,64 @@ impl<'a> Zygote<'a> {
             } else {
                 crate::kernel::worker::Provenance::Source
             };
-            self.kernels += 1;
-            let sock_name = format!("leap-repack-{}-{k}-{}", std::process::id(), self.kernels);
-            let (_ep, frozen_count) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&sock_name, threads))
-                .expect("repack uses live kernel")
-                .unwrap_or_else(|e| panic!("{module}: open kernel repack session: {e}"));
-            let extra_imports = self.extra_imports_for(&[k], frozen_count);
-            prepared.push(Prepared { sock_name, extra_imports, native, provenance, skip_indices });
+            let direct_imports = self.cx.artifacts.direct_imports(k);
+            let need_isolated = !self.cx.e.m.root_kernels.sources.can_install(k as u32, &direct_imports, item.prefetched.special_names());
+            let target = if need_isolated {
+                RepackTarget::Isolated(super::driver::build_isolated_kernel_for(self.cx, k))
+            } else {
+                self.kernels += 1;
+                let sock_name = format!("leap-repack-{}-{k}-{}", std::process::id(), self.kernels);
+                let (_ep, frozen_count) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&sock_name, threads))
+                    .expect("repack uses live kernel")
+                    .unwrap_or_else(|e| panic!("{module}: open kernel repack session: {e}"));
+                let extra_imports = self.extra_imports_for(&[k], frozen_count);
+                RepackTarget::Forked { sock_name, extra_imports }
+            };
+            let mapped = self.cx.e.m.root_kernels.sources.image_module(native);
+            prepared.push(Prepared { target, native: mapped, provenance, skip_indices });
         }
+
+        let start_one = |p: Prepared, bytes: &[u8]| -> Result<crate::kernel::worker::RepackSession, String> {
+            let packet = encode_repack_packet(bytes, &p.skip_indices);
+            match p.target {
+                RepackTarget::Forked { sock_name, extra_imports } => {
+                    crate::kernel::worker::BuildKernel::start_repack_session(&sock_name, &extra_imports, p.native, packet, p.provenance)
+                }
+                RepackTarget::Isolated(kernel) => {
+                    crate::kernel::worker::BuildKernel::start_isolated_repack_session(kernel?, p.native, packet, p.provenance)
+                }
+            }
+        };
 
         let results: Vec<Result<crate::kernel::worker::RepackSession, String>> = if wave.len() == 1 {
             let p = prepared.into_iter().next().unwrap();
             let bytes = wave[0].prefetched.artifact().section_lazy(Section::Constants)
                 .unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[wave[0].k]));
-            let packet = encode_repack_packet(bytes, &p.skip_indices);
-            vec![crate::kernel::worker::BuildKernel::start_repack_session(&p.sock_name, &p.extra_imports, p.native, packet, p.provenance)]
+            vec![start_one(p, bytes)]
         } else {
             let workers = cores.min(8).min(wave.len());
+            let mut slots: Vec<Option<Prepared>> = prepared.into_iter().map(Some).collect();
+            let slots_mutex = std::sync::Mutex::new(&mut slots);
             let mut out: Vec<Option<Result<crate::kernel::worker::RepackSession, String>>> = (0..wave.len()).map(|_| None).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let out_mutex = std::sync::Mutex::new(&mut out);
             let wave_ref = &wave;
-            let prep_ref = &prepared;
             let names_ref = &self.layout.names;
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(workers);
                 for _ in 0..workers {
                     let next = &next;
+                    let slots_mutex = &slots_mutex;
                     let out_mutex = &out_mutex;
                     handles.push(s.spawn(move || loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= wave_ref.len() {
                             return;
                         }
-                        let p = &prep_ref[i];
+                        let p = slots_mutex.lock().unwrap()[i].take().expect("repack prepared slot");
                         let bytes = wave_ref[i].prefetched.artifact().section_lazy(Section::Constants)
                             .unwrap_or_else(|e| panic!("{}: {e}", names_ref[wave_ref[i].k]));
-                        let packet = encode_repack_packet(bytes, &p.skip_indices);
-                        let res = crate::kernel::worker::BuildKernel::start_repack_session(
-                            &p.sock_name, &p.extra_imports, p.native.clone(), packet, p.provenance,
-                        );
+                        let res = start_one(p, bytes);
                         out_mutex.lock().unwrap()[i] = Some(res);
                     }));
                 }
@@ -3448,6 +3548,7 @@ impl<'a> Zygote<'a> {
                                     output: RepackModuleData {
                                         visibility: p.output.visibility,
                                         partial_axioms: p.output.partial_axioms,
+                                        special_names: p.output.special_names,
                                         self_digests: p.output.self_digests,
                                     },
                                 },
@@ -4522,6 +4623,8 @@ impl<'a> Zygote<'a> {
             partial_axioms: Vec<serde_json::Value>,
             #[serde(default)]
             visibility: serde_json::Value,
+            #[serde(default)]
+            special_names: Vec<String>,
         }
         let missing: Vec<(usize, crate::artifact::Hash, PathBuf, bool, bool)> = (self.layout.deps..dep_end)
             .filter(|&k| !installed.contains(&(k as u32)))
@@ -4592,6 +4695,11 @@ impl<'a> Zygote<'a> {
             };
             let modules = this.cx.e.m.modules.as_ref().expect("the build's modules");
             let native = this.cx.artifacts.native(k, modules);
+            this.cx.artifacts.set_special_names(k, meta.special_names.clone());
+            let direct_imports = this.cx.artifacts.direct_imports(k);
+            if !this.cx.e.m.root_kernels.sources.can_install(k as u32, &direct_imports, &meta.special_names) {
+                return Err(format!("{m}: incompatible protected names in dependency set"));
+            }
             let mapped = this.cx.e.m.root_kernels.sources.image_module(native.clone());
             this.cx.e.m.with_live_kernel(|kernel| {
                 match (async_import, from_cache) {
@@ -4603,6 +4711,7 @@ impl<'a> Zygote<'a> {
             })
                 .expect("zygote kernel")
                 .map_err(|e| format!("{m}: {e}"))?;
+            this.cx.e.m.root_kernels.sources.record_installed_special(k as u32, &meta.special_names);
             this.cx.e.m.kernel_replayed.push((native.index, at.clone(), from_cache));
             this.cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_cache));
             if !this.is_kernel_settled(k) {
@@ -4861,6 +4970,14 @@ impl<'a> Zygote<'a> {
         }
         let Some(capture) = self.ws_kernel_capture.as_ref() else { return };
         if capture.started {
+            return;
+        }
+        // Keep workspace modules declaring protected names (and builds with excluded protected-name modules) out of
+        // shared `ws-kernels/` images so incompatible protected names never meet across builds.
+        if !self.cx.e.m.root_kernels.sources.excluded.is_empty()
+            || self.cx.artifacts.has_special_names_in(self.layout.dep_end..self.layout.names.len())
+        {
+            self.ws_kernel_capture.as_mut().unwrap().started = true;
             return;
         }
         if !at_shutdown && !needed_targets_ready && !capture.target_indices.iter().all(|&k| self.is_kernel_settled(k)) {
@@ -5357,7 +5474,7 @@ impl<'a> Zygote<'a> {
             return;
         }
         let first = self.lane_modules[lane][0];
-        if !self.has_olean(first) || skip(first) {
+        if !self.has_olean(first) || skip(first) || self.needs_isolated_kernel(first) {
             return;
         }
         let first_bytes = self.olean_size(first);
@@ -5376,12 +5493,16 @@ impl<'a> Zygote<'a> {
         };
         while self.lane_modules[lane].len() < max_count {
             let settled = &self.settled;
+            let excluded = &self.cx.e.m.root_kernels.sources.excluded;
             let cap = max_item_bytes.min(max_total_bytes.saturating_sub(total_bytes));
             if cap == 0 { break; }
             let Some(k) = self.lane.best_filtered(
                 &self.stripe,
                 |j| settled[j],
-                |k| skip(k) || oleans.get(k).is_none_or(Option::is_none) || sizes.get(k).copied().unwrap_or(u64::MAX) > cap,
+                |k| skip(k)
+                    || (!excluded.is_empty() && self.layout.imports[k].iter().any(|&(j, _)| excluded.contains(&(j as u32))))
+                    || oleans.get(k).is_none_or(Option::is_none)
+                    || sizes.get(k).copied().unwrap_or(u64::MAX) > cap,
                 prefer_dep_end,
             ).0 else {
                 break;
@@ -5423,7 +5544,18 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    fn needs_isolated_kernel(&self, k: usize) -> bool {
+        let excluded = &self.cx.e.m.root_kernels.sources.excluded;
+        !excluded.is_empty() && self.lane.imports[k].iter().any(|&j| excluded.contains(&(j as u32)))
+    }
+
     pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
+        self.cx.e.m.kernel_lane_extra.clear();
+        self.cx.e.m.kernel_lane_isolated = false;
+        if self.lane_modules[lane].len() == 1 && self.needs_isolated_kernel(self.lane_modules[lane][0]) {
+            self.cx.e.m.kernel_lane_isolated = true;
+            return Ok(None);
+        }
         // Each checker owns a separate term store. On short source files the batches
         // are small, so budget one store per 32 KiB of input, up to the idle cores.
         // Converting an olean checks whole batches independently of its source size.
@@ -5438,7 +5570,6 @@ impl<'a> Zygote<'a> {
             self.wait_pending_kernel_restage();
         }
         self.maybe_publish_frozen(16);
-        self.cx.e.m.kernel_lane_extra.clear();
         self.kernels += 1;
         let name = format!("leap-kernel-{}-{lane}-{}", std::process::id(), self.kernels);
         let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };
@@ -5449,6 +5580,7 @@ impl<'a> Zygote<'a> {
 
     pub(super) fn clear_kernel_lane_extra(&mut self) {
         self.cx.e.m.kernel_lane_extra.clear();
+        self.cx.e.m.kernel_lane_isolated = false;
     }
 
     /// Whether every module of the build is published (and, under `LEAP_EXACT_SET=1`, repacked to exact manifests).
@@ -8857,6 +8989,7 @@ mod stand_in_validation_tests {
                 ir_decls: None,
                 cold_entries_immutable: None,
                 cold_entries_exts: None,
+                special_names: Vec::new(),
                 self_digests: None,
             };
             let mod_bytes = serde_json::to_vec(&data).unwrap();
