@@ -84,9 +84,13 @@ structure SnapInput where
   endPos : Nat
   env : Environment
   infoTrees : Array Elab.InfoTree
+  messages : Array Message := #[]
+  reportMessages : Array Message := #[]
 
-def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment) (infoTrees : Array Elab.InfoTree) : SnapInput :=
-  { stx, endPos, env, infoTrees }
+def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment)
+    (infoTrees : Array Elab.InfoTree) (messages : Array Message)
+    (reportMessages : Array Message) : SnapInput :=
+  { stx, endPos, env, infoTrees, messages, reportMessages }
 
 def mkFileMap (src : String) : FileMap :=
   src.toFileMap
@@ -122,15 +126,19 @@ private def combineInfoTrees (fileMap : FileMap) (env : Environment) (stx : Synt
       (trees.foldl (init := .empty) (·.push ·))
     Elab.InfoTree.context (.commandCtx cc) inner
 
-private def mkCmdState (env : Environment) (tree : Elab.InfoTree) : Elab.Command.State :=
-  { Elab.Command.mkState env with
+private def mkCmdState (env : Environment) (tree : Elab.InfoTree) (messages : MessageLog := {}) : Elab.Command.State :=
+  { Elab.Command.mkState env messages with
     infoState := { enabled := true, trees := PersistentArray.empty.push tree } }
 
 private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     (next? : Option (Language.SnapshotTask Language.Lean.CommandParsedSnapshot)) :
-    Language.Lean.CommandParsedSnapshot :=
+    IO Language.Lean.CommandParsedSnapshot := do
   let tree := combineInfoTrees fileMap s.env s.stx s.infoTrees
-  let cmdState := mkCmdState s.env tree
+  let msgLog := s.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let cmdState := mkCmdState s.env tree msgLog
+  let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog msgLog
+  let reportMsgLog := s.reportMessages.foldl (init := MessageLog.empty) (·.add ·)
+  let reportDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog reportMsgLog
   let leaf : Language.SnapshotLeaf := {
     desc := "command infoTree"
     diagnostics := .empty
@@ -138,7 +146,7 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
   }
   let resSnap : Language.Lean.CommandResultSnapshot := {
     desc := "command result"
-    diagnostics := .empty
+    diagnostics
     cmdState
   }
   let elabSnap : Language.Lean.CommandElaboratingSnapshot := {
@@ -147,9 +155,9 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     elabSnap := .finished none (Language.DynamicSnapshot.ofTyped (default : Language.SnapshotLeaf))
     resultSnap := .finished (some s.stx) resSnap
     infoTreeSnap := .finished (some s.stx) leaf
-    reportSnap := .finished none { element := default, children := #[] }
+    reportSnap := .finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }
   }
-  {
+  return {
     desc := "command parsed"
     diagnostics := .empty
     stx := s.stx
@@ -175,17 +183,19 @@ def buildDocument
     dependencyBuildMode := .never
   }
   let headerTree := combineInfoTrees text header.env header.stx header.infoTrees
-  let headerCmdState := mkCmdState header.env headerTree
-  let terminalSnap : Language.Lean.CommandParsedSnapshot :=
-    mkCmdParsedSnap text {
-      stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
-      endPos := text.source.rawEndPos.byteIdx
-      env := (snaps.back?.map (·.env)).getD header.env
-      infoTrees := #[]
-    } none
-  let firstCmd : Language.Lean.CommandParsedSnapshot :=
-    snaps.foldr (init := terminalSnap) fun s next =>
-      mkCmdParsedSnap text s (some (.finished (some next.stx) next))
+  let headerMsgLog := header.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let headerCmdState := mkCmdState header.env headerTree headerMsgLog
+  let headerDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog headerMsgLog
+  let terminalSnap ← mkCmdParsedSnap text {
+    stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
+    endPos := text.source.rawEndPos.byteIdx
+    env := (snaps.back?.map (·.env)).getD header.env
+    infoTrees := #[]
+    messages := #[]
+    reportMessages := #[]
+  } none
+  let firstCmd ← snaps.foldrM (init := terminalSnap) fun s next =>
+    mkCmdParsedSnap text s (some (.finished (some next.stx) next))
   let headerMetaLeaf : Language.SnapshotLeaf := {
     desc := "header meta"
     diagnostics := .empty
@@ -193,7 +203,7 @@ def buildDocument
   }
   let headerProcessed : Language.Lean.HeaderProcessedSnapshot := {
     desc := "header processed"
-    diagnostics := .empty
+    diagnostics := headerDiagnostics
     metaSnap := .finished (some header.stx) headerMetaLeaf
     result? := some {
       cmdState := headerCmdState

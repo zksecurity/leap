@@ -3262,6 +3262,12 @@ fn lsp_tactic_binders_match_stock() {
 fn lsp_ilean_refs_match_stock() {
     use std::fs;
     let fixture = Project::temporary("lsp_ilean_refs_parity");
+/// Linter `Try this:` / hint code actions (unused variable rename), tactic `Try this:` (`simp?`),
+/// `#guard_msgs` update actions, and `snap.msgLog` code-action providers match stock Lean 4.37.
+#[test]
+fn lsp_code_actions_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_code_actions_parity");
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
@@ -3359,6 +3365,10 @@ end IleanTest
     let mut cmd = Command::new("python3");
     cmd.args(["-B", "tests/fixtures/lsp_tactic_binders_parity.py"])
     cmd.args(["-B", "tests/fixtures/lsp_ilean_refs_parity.py"])
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_code_actions_parity.py"])
         .arg(&leap)
         .arg(&stock_lake)
         .arg(&project)
@@ -3377,6 +3387,7 @@ end IleanTest
         "lsp_completion_parity:\n{}\n{}",
         "lsp_tactic_binders_parity:\n{}\n{}",
         "lsp_ilean_refs_parity:\n{}\n{}",
+        "lsp_code_actions_parity:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
