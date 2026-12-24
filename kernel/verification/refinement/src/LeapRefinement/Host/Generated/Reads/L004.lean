@@ -86,6 +86,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.screen_copy_names_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.view_declaration_name_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.ModuleViews.release_dependents
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.TheoremPairs.all_theorems
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.prop_cheap_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.prop_cheap_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.prop_cheap_loop2
@@ -188,6 +189,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.register_artifact_declaration
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.screen_copy_names
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.ModuleViews.canonical_ranks_loop1
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.TheoremPairs.compare_declaration
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.TheoremPairs.compare_expression
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.bootstrap.Input.finish_bootstrap_declarations
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.prop_cheap
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.scope_backend.Storage.find_hinted_loop0
@@ -254,7 +257,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.restore_partial_definitions
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.view_declaration_name
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.ModuleViews.canonical_ranks
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.subsumes
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.TheoremPairs.matches_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.quotient.prerequisite
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.scope_backend.Storage.find_hinted
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.scope_backend.Storage.meta_of.closure.Insts.CoreOpsFunctionFnTupleShared1U32Meta.call
@@ -318,7 +321,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.quotient_member
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.register_installed
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.replay_declaration_name
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.ModuleViews.select_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.TheoremPairs.matches
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.scope_backend.Storage.meta_of
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.snapshot.write_bootstrap
 derive_reads_within Generated LeapRefinement.Host.Generated.Bodies.L004
