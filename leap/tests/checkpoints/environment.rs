@@ -1092,7 +1092,7 @@ fn a_killed_kernel_process_costs_no_module() {
     }
 }
 
-/// The packed prefix extends one module past the halfway image. Its replay
+/// A module past the project's halfway image is replayed over it. The replay
 /// must survive a lost kernel so a later module can still use its theorem.
 #[test]
 fn a_killed_kernel_recovers_a_projected_workspace_root() {
@@ -1133,10 +1133,18 @@ fn a_killed_kernel_recovers_a_projected_workspace_root() {
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     };
     build("+CompPoly.Warm");
+    let mut images = std::fs::read_dir(dir.join(".cache/leap/ws-kernels")).unwrap().map(|e| e.unwrap().path())
+        .filter(|p| p.join("kernel.image").is_file());
+    let image = images.next().expect("a halfway image");
+    assert!(images.next().is_none());
+    let toolchain = std::fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    assert_eq!(std::fs::metadata(image.join("sections.bin")).unwrap().len() as usize / 36, toolchain + 16);
+    let lease = std::fs::File::open(image.with_extension("lease")).unwrap();
+    lease.set_modified(std::time::UNIX_EPOCH).unwrap();
     build("+CompPoly");
     let log = std::fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
     assert!(dir.join("killed").is_file(), "{log}");
-    assert!(log.lines().any(|line| line.contains("kernel.image: projected 16/16 ") && line.ends_with("replaying 1")), "{log}");
+    assert!(lease.metadata().unwrap().modified().unwrap() > std::time::UNIX_EPOCH, "{log}");
     assert!(log.contains("starting one from its sources"), "{log}");
 }
 
