@@ -30,7 +30,7 @@ for unit in "${units[@]}"; do
   esac
   log=$out/unit-$unit.log
   status=0
-  (cd "$repo" && cargo test --release --no-fail-fast --manifest-path "$crate/Cargo.toml" "${args[@]}") > "$log" 2>&1 || status=$?
+  (cd "$repo/$crate" && cargo test --release --no-fail-fast "${args[@]}") > "$log" 2>&1 || status=$?
   [ "$status" = 0 ] || failed=1
   python3 -B "$here/unit-results.py" "$unit" "$status" "$log" >> "$out/result.jsonl.tmp" || parsed=1
 done
