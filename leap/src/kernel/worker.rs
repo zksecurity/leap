@@ -11072,19 +11072,6 @@ mod tests {
             kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
             unsafe_: false,
         };
-        // `unsafe def p_to_prop : p -> Prop := fun x => x` checks ONLY when `p` reduces to `Prop`
-        // (i.e. NOT a partial axiom), and is refused when `p` is seen as an opaque partial axiom.
-        let x_name = st.names.of("x");
-        let b0 = st.bvar(0);
-        let p_to_prop_ty = st.pi(x_name, BI::Default, p_expr, prop);
-        let p_to_prop_val = st.lam(x_name, BI::Default, p_expr, b0);
-        let p_to_prop = Const {
-            name: st.names.of("pToProp"),
-            lparams: vec![],
-            ty: p_to_prop_ty,
-            kind: Kind::Def { value: p_to_prop_val, hints: Hints::Regular(0), all: Block::Alone, partial: false },
-            unsafe_: true,
-        };
 
         let env = crate::env::Env::new(Vec::new());
         let p_wire: WireName = vec![Component::Str("p".into())];
@@ -11209,14 +11196,14 @@ mod tests {
         // After Retract + RollbackModule, import with wire index 0 succeeds for M1 and refuses M3.
         ed.import_section(mod_with(1, "M1", true), at1.clone()).unwrap();
         assert_enforces_p(&mut ed, "editor-after-rollback");
-        // And BeginModule with wire index 0 treats `p` as opaque (`pToProp` refused), while empty
-        // `partial_axioms` lets `p` reduce to `Prop` (`pToProp` accepted).
+        // And BeginModule with wire index 0 exposes `p` as an unsafe partial axiom (`usesP` refused),
+        // while empty `partial_axioms` keeps `p` as a partial definition (`usesP` accepted).
         ed.begin_module(mod_with(2, "M2", true)).unwrap();
-        assert!(ed.check_tentative(&mut st, &env, &[], &[&p_to_prop], false, &Limits::NONE).is_err(),
-            "after rollback, BeginModule with partial axiom `p` must keep `p` opaque");
+        assert!(ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).is_err(),
+            "after rollback, BeginModule with partial axiom `p` must reject partial def referencing `p`");
         ed.rollback_module().unwrap();
         ed.begin_module(mod_with(2, "M2", false)).unwrap();
-        ed.check_tentative(&mut st, &env, &[], &[&p_to_prop], false, &Limits::NONE).unwrap();
+        ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).unwrap();
         ed.rollback_module().unwrap();
         drop(ed);
 
