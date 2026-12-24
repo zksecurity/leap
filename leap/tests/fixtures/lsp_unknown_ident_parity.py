@@ -29,9 +29,9 @@ def useUnopenedMod : Nat := extraSpecialValue 7
 """
 
 
-def range_of(text: str, needle: str) -> dict:
+def range_of(text: str, needle: str, target: str | None = None) -> dict:
     idx = text.index(needle)
-    end = idx + len(needle)
+    end = idx + len(target if target is not None else needle)
     def to_pos(i: int) -> dict:
         prefix = text[:i]
         line = prefix.count("\n")
@@ -72,7 +72,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
         client.wait_for_diagnostics(main_uri, 1)
         client.request("$/lean/waitForILeans", {"textDocument": {"uri": main_uri}, "version": 1})
         out = {
-            "change_to": request_actions(client, range_of(SRC, "myUniqueHelperFn 3")),
+            "change_to": request_actions(client, range_of(SRC, "myUniqueHelperFn 3", "myUniqueHelperFn")),
             "import_from": request_actions(client, range_of(SRC, "extraSpecialValue")),
             "organize_imports": request_actions(
                 client,
