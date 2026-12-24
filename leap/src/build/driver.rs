@@ -688,14 +688,7 @@ fn build_with(
     if let Some(slots) = early_sources.image_slots {
         m.root_kernels.sources.image_slots = Some(slots);
     }
-    m.root_kernels.sources.dep_store = Some(set.dir.join("artifacts"));
-    m.root_kernels.sources.dep_artifacts = std::sync::Arc::from(set_hashes.as_slice());
-    for (&dep_idx, names) in &dep_special_names {
-        m.root_kernels.sources.record_installed_special(dep_idx, names);
-        for name in names {
-            m.root_kernels.sources.dep_special_owners.insert(name.clone(), dep_idx);
-        }
-    }
+    m.root_kernels.sources.set_dependencies(set.dir.join("artifacts"), set_hashes.as_slice().into(), &dep_special_names);
     m.root_kernels.sources.workspace_start = Some(full_deps as u32);
     startup_phase("native environment", &mut phase);
     // The set's modules' renames, agreed across them once ([`visible_renames`]): every module of the build sees its set.
@@ -6937,14 +6930,11 @@ pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize) -> Result<crate::kern
     let mut imported = Vec::new();
     for index in isolated_replay_indices(sources, use_image, loaded.iter(), k as u32) {
         let j = index as usize;
-        let (at, from_cache) = if j < deps && !use_image {
-            let dep_store = sources.dep_store.as_deref()
-                .ok_or_else(|| format!("isolated kernel for {}: missing dependency store", cx.artifacts.name(k)))?;
-            let hash = sources.dep_artifacts.get(j).copied()
-                .ok_or_else(|| format!("isolated kernel for {}: missing dependency artifact {}", cx.artifacts.name(k), cx.artifacts.name(j)))?;
-            let artifact = crate::artifact::Artifact::open(dep_store, &hash)?;
-            let (offset, len, hash) = artifact.place(crate::artifact::Section::Kernel)?;
-            (crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash }, true)
+        let (at, from_cache) = if !use_image && (j < deps || sources.workspace_image.contains_key(&index)) {
+            let expected = cx.artifacts.kernel_hash(j)
+                .ok_or_else(|| format!("missing kernel hash for {}", cx.artifacts.name(j)))?;
+            sources.replay_section(index, expected)
+                .map_err(|e| format!("isolated kernel for {}: {e}", cx.artifacts.name(k)))?
         } else {
             let (_, at, from_cache) = sources.section_for(index)
                 .ok_or_else(|| format!("isolated kernel for {}: missing imported section for {}", cx.artifacts.name(k), cx.artifacts.name(j)))?;

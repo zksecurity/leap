@@ -659,6 +659,11 @@ impl LspBase {
         lean_meta::set_build_imports(&roots, startup, &build_modules, images);
 
         let mut m = crate::load_with_artifacts(snap.to_str().expect("UTF-8 snap path"), &base.dir.join("artifacts"));
+        m.root_kernels.sources.set_dependencies(
+            base.dir.join("artifacts"),
+            base.modules.iter().map(|m| m.hash).collect(),
+            &special_names,
+        );
         lsp_phase("open: load snapshot");
         let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = set_data.renames(&mut m.st.names);
         let base_recursion = set_data.into_base_recursion();

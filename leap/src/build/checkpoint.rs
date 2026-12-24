@@ -498,9 +498,8 @@ fn record_workspace_image_hit(
     at: crate::kernel::worker::SectionAt,
     from_user_cache: bool,
 ) {
-    let native = artifacts.native_for_replay(k, meta.modules.as_ref().expect("the build's modules"));
     let sources = &mut meta.root_kernels.sources;
-    sources.imported.push((native, at, from_user_cache));
+    sources.workspace_image.insert(k as u32, (at, from_user_cache));
     let names = artifacts.special_names(k);
     sources.record_installed_special(k as u32, names);
     for name in names {
@@ -2458,6 +2457,7 @@ impl<'a> Zygote<'a> {
             .collect();
         kernel.register_modules(&mods).expect("register the build's modules on fallback");
         self.cx.e.m.root_kernels.sources.registered = mods;
+        self.cx.e.m.root_kernels.sources.workspace_image.clear();
         self.cx.e.m.root_kernels.sources.imported.clear();
         let kernel_settled: Vec<bool> = (0..self.settled.len()).map(|j| self.is_kernel_settled(j)).collect();
         let (settled_prefix, unsettled_prefix) = partition_ws_fallback_prefix(&fb.prefix_order, &kernel_settled);
@@ -9759,7 +9759,7 @@ mod stand_in_validation_tests {
         let m0 = NativeModule { index: 0, name: "M0".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
         prod.begin_module(m0).unwrap();
         prod.check(&st, &env, &[&c_a]).unwrap();
-        let (h0, _sec0) = prod.commit_module(Provenance::Source).unwrap();
+        let (h0, sec0) = prod.commit_module(Provenance::Source).unwrap();
         let boot_img = dir.join("boot.image");
         prod.write_image(&boot_img).unwrap();
 
@@ -9836,6 +9836,10 @@ mod stand_in_validation_tests {
         let mut meta = crate::meta::Meta::new(st, env, crate::info::Info::default());
         meta.modules = Some(modules);
         meta.root_kernels.sources.image = Some((boot_img, vec![(0, h0)]));
+        let build_m0 = dir.join("m0.sec");
+        fs::write(&build_m0, &sec0).unwrap();
+        let at0 = SectionAt { path: build_m0, offset: 0, len: sec0.len() as u64, hash: h0 };
+        record_workspace_image_hit(&mut meta, &artifacts, 0, at0, false);
         meta.root_kernels.sources.registered = vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into())];
         meta.root_kernels.sources.trust_log = trust_log;
         meta.root_kernels.sources.imported.push((m1, at1.clone(), false));
@@ -9857,6 +9861,12 @@ mod stand_in_validation_tests {
         assert!(!meta.kernel.as_mut().unwrap().alive());
 
         flush_deferred_kernel_in(&mut meta, &artifacts);
+        // A restart reloads M0 from the image. Only a worker skipping the image replays its section.
+        let (saved, cached) = meta.root_kernels.sources.replay_section(0, h0).unwrap();
+        assert!(!cached);
+        assert_eq!(fs::read(saved.path).unwrap(), sec0);
+        assert!(meta.root_kernels.sources.replay_section(0, [0; 32]).is_err());
+        assert_eq!(meta.root_kernels.sources.closure(&[3]).iter().map(|e| e.0.index).collect::<Vec<_>>(), [1, 2, 3]);
         assert!(meta.kernel_deferred.is_empty());
         assert_eq!(meta.kernel_replayed.iter().map(|&(i, _, c)| (i, c)).collect::<Vec<_>>(), vec![(1, false), (2, true), (3, true)]);
         let k = meta.kernel.as_mut().unwrap();

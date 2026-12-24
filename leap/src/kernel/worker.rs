@@ -219,6 +219,9 @@ pub struct KernelSources {
     /// takes (`Core::import_root`). The boolean records whether the section was imported from the shared user cache
     /// (`ImportCachedSection`) rather than committed in this build (`ImportSection`).
     pub imported: Vec<(NativeModule, SectionAt, bool)>,
+    /// Workspace sections already in the image. Only a worker skipping the image needs these.
+    /// They are outside the shared worker's replay log, including after a restart.
+    pub(crate) workspace_image: FxHashMap<u32, (SectionAt, bool)>,
     /// The partial definitions the build's modules export as axioms, by module (`Artifacts::partial_axioms`).
     pub partial_axioms: Vec<(u32, WireName)>,
     /// The non-partial definitions the build's modules export as axioms, grouped by module.
@@ -246,6 +249,41 @@ pub struct KernelSources {
 }
 
 impl KernelSources {
+    /// The dependency set used by this build or editor session, indexed in elaborator order.
+    pub(crate) fn set_dependencies(
+        &mut self,
+        store: std::path::PathBuf,
+        artifacts: std::sync::Arc<[crate::artifact::Hash]>,
+        special_names: &FxHashMap<u32, Vec<String>>,
+    ) {
+        self.dep_store = Some(store);
+        self.dep_artifacts = artifacts;
+        for (&owner, names) in special_names {
+            self.record_installed_special(owner, names);
+            for name in names {
+                self.dep_special_owners.insert(name.clone(), owner);
+            }
+        }
+    }
+
+    /// Locate a section for replay without its image, retaining its original cache provenance.
+    pub(crate) fn replay_section(&self, index: u32, expected: crate::artifact::Hash) -> Result<(SectionAt, bool), String> {
+        let (at, cached) = if let Some(entry) = self.workspace_image.get(&index) {
+            entry.clone()
+        } else {
+            let hash = self.dep_artifacts.get(index as usize)
+                .ok_or_else(|| format!("no replay section for module {index}"))?;
+            let store = self.dep_store.as_deref().ok_or("missing dependency store")?;
+            let artifact = crate::artifact::Artifact::open(store, hash)?;
+            let (offset, len, hash) = artifact.place(crate::artifact::Section::Kernel)?;
+            (SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash }, true)
+        };
+        if at.hash != expected {
+            return Err(format!("kernel section hash mismatch for module {index}"));
+        }
+        Ok((at, cached))
+    }
+
     pub(crate) fn image_index(&self, index: u32) -> u32 {
         let Some((slots, end)) = &self.image_slots else { return index };
         slots.get(index as usize).copied().unwrap_or_else(|| end + (index - slots.len() as u32))
@@ -11294,14 +11332,18 @@ mod tests {
         let mut sources = KernelSources {
             image: Some((img_path, img_sections)),
             registered: vec![(3, "WsExcl".into())],
-            dep_store: Some(dep_store.clone()),
-            dep_artifacts: std::sync::Arc::from([art0_hash, art1_hash, art2_hash].as_slice()),
             trust_log: trust_log.clone(),
             ..Default::default()
         };
-        sources.dep_special_owners.insert("True".into(), 0);
-        sources.dep_special_owners.insert("True.intro".into(), 0);
-        sources.dep_special_owners.insert("False".into(), 2);
+        // Build and editor sessions both supply the base set's store, ordered hashes and protected owners.
+        let mut owners = FxHashMap::default();
+        owners.insert(0, vec!["True".into(), "True.intro".into()]);
+        owners.insert(2, vec!["False".into()]);
+        sources.set_dependencies(dep_store.clone(), [art0_hash, art1_hash, art2_hash].into(), &owners);
+        assert!(sources.replay_section(1, k0_hash).is_err());
+        let (at0, cache0) = sources.replay_section(0, k0_hash).unwrap();
+        let (at1, cache1) = sources.replay_section(1, k1_hash).unwrap();
+        assert!(cache0 && cache1);
         sources.record_excluded(m3.clone(), at3.clone(), false, &["False".into()]);
 
         // 1. Image-only dependency M1 (transitively imports protected M0) while unrelated M2 owns `False` in image:
@@ -11333,10 +11375,10 @@ mod tests {
         let m3_entry = (m3.clone(), at3.clone(), false);
         assert!(sources.root_image_conflicts_with(&[&m3_entry], |o| o == 0 || o == 1 || o == 3));
         let mut root_excl = BuildKernel::open_root_with(
-            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, Some(&dep_store)),
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, sources.dep_store.as_deref()),
             &sources,
             false,
-            &[(m0, at0, true), (m1, at1, true), m3_entry],
+            &[(m0, at0, cache0), (m1, at1, cache1), m3_entry],
             5,
             "RootExclWs",
             &[3],
