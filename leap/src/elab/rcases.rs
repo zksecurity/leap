@@ -539,7 +539,8 @@ impl<C: Core> Elab<C> {
                     });
                 }
                 "binder" => {
-                    let inner_pats = p.arg(1).args();
+                    let inner = p.arg(1);
+                    let inner_pats = inner.args();
                     let inner_ref = if inner_pats.len() == 1 { p.clone() } else { Syntax::missing() };
                     let inner_ty = (p.arg(2).nargs() > 0).then(|| p.arg(2).arg(1));
                     out.extend(self.expand_rintro_patterns(&inner_ref, inner_pats, inner_ty.as_ref().or(ty))?);
