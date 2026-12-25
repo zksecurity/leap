@@ -5466,9 +5466,9 @@ root = \"Tool\"
     );
 }
 
-/// Calling an `@[extern]` declaration whose C code is not loaded must report Lean's exact
-/// missing-implementation error (including mangled boxed/unboxed C symbol names and the
-/// `supportInterpreter` hint) rather than an internal interpreter trap (#871).
+/// A call of an `@[extern]` declaration whose C code is not loaded gives Lean's message, with the symbols Lean looks for:
+/// those of an imported declaration name its package. Where Lean ends with an uncaught exception, leap gives an error
+/// with the same message.
 #[test]
 fn missing_extern_message_matches_stock() {
     use std::fs;
@@ -5485,7 +5485,7 @@ fn missing_extern_message_matches_stock() {
         fs::write(
             dir.join("lakefile.toml"),
             "\
-name = \"root\"
+name = \"my-root\"
 defaultTargets = [\"Root\"]
 
 [[lean_lib]]
@@ -5516,6 +5516,13 @@ end A.«b-c».«0x»
 #eval foo_ 1
 #eval Foo_.bar 1
 #eval A.«b-c».«0x».«x_0» 1
+@[extern \"p\"] private opaque hidden (n : Nat) : Nat
+#eval hidden 1
+@[extern \"k\"] opaque constant : Nat
+#eval constant
+#eval [1, 2].map foo_
+@[extern \"d\"] def compiled (n : Nat) : Nat := n + 1
+example : compiled 3 = 4 := by native_decide
 ",
         )
         .unwrap();
@@ -5544,6 +5551,20 @@ open Lean Elab Command in
     };
     populate(&stock_proj);
     populate(&leap_proj);
+    fs::write(
+        leap_proj.join("Uncaught.lean"),
+        "\
+import Lean
+import Root
+@[extern \"i\"] opaque action (n : Nat) : IO Nat
+#eval action 4
+open Lean Elab Command in
+elab \"call\" : command => do logInfo m!\"{rootC (← getRef).getArgs.size.toUInt32}\"
+call
+#eval 1 + 1
+",
+    )
+    .unwrap();
 
     let mut stock_build = Command::new(&stock_lake);
     stock_build
@@ -5561,25 +5582,35 @@ open Lean Elab Command in
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let mut leap_build = Command::new(&leap);
-    leap_build
-        .current_dir(&leap_proj)
-        .args(["build", "--no-olean", "Root"])
-        .env("HOME", &leap_home)
-        .env("ELAN_HOME", &elan)
-        .env("LEAP_BUILD_CACHE", run_cache())
-        .env("LEAP_NATIVE", "off")
-        .env("LEAP_BUILD_LANES", "1")
-        .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAN_PATH")
-        .env_remove("LEAP_LEAN_PATH");
-    let out = run_fixture_command(&mut leap_build);
+    let leap_command = |args: &[&str]| {
+        let mut command = Command::new(&leap);
+        command
+            .current_dir(&leap_proj)
+            .args(args)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "1")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        run_fixture_command(&mut command)
+    };
+    let out = leap_command(&["build", "--no-olean", "Root"]);
     assert!(
         out.status.success(),
         "leap build Root:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+
+    let out = leap_command(&["env", "lean", "Uncaught.lean"]);
+    let message = |at: &str, name: &str, symbol: &str| format!("Uncaught.lean:{at}: error: Could not find native implementation of \
+        external declaration '{name}' (symbols '{symbol}___boxed' or '{symbol}').\nFor declarations from `Init`, `Std`, or `Lean`, you \
+        need to set `supportInterpreter := true` in the relevant `lean_exe` statement in your `lakefile.lean`.\n");
+    let expected = message("4:0", "action", "l_action") + &message("7:0", "rootC", "lp_my_x2droot_rootC") + "2\n";
+    assert_eq!((out.status.code(), &*String::from_utf8_lossy(&out.stdout)), (Some(1), &*expected), "{}", String::from_utf8_lossy(&out.stderr));
 
     for (file, args, expected_code) in [
         ("A.lean", &["env", "lean", "--run", "A.lean"][..], 1),
@@ -5597,19 +5628,7 @@ open Lean Elab Command in
             .env_remove("LEAP_LEAN_PATH");
         let s_out = run_fixture_command(&mut s_cmd);
 
-        let mut l_cmd = Command::new(&leap);
-        l_cmd
-            .current_dir(&leap_proj)
-            .args(args)
-            .env("HOME", &leap_home)
-            .env("ELAN_HOME", &elan)
-            .env("LEAP_BUILD_CACHE", run_cache())
-            .env("LEAP_NATIVE", "off")
-            .env("LEAP_BUILD_LANES", "1")
-            .env("LEAP_NO_INSTR", "1")
-            .env_remove("LEAN_PATH")
-            .env_remove("LEAP_LEAN_PATH");
-        let l_out = run_fixture_command(&mut l_cmd);
+        let l_out = leap_command(args);
 
         assert_eq!(
             s_out.status.code(),

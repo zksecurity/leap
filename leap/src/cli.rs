@@ -12128,7 +12128,7 @@ fn program_exit(out: &Path, root: &str, log: &Path) -> (i32, Vec<u8>) {
         // Lean's interpreter refused the program (missing `main` or unresolved `@[extern]`):
         // `lean --run` prints that message alone.
         if let Some(refusal) = reason.strip_prefix("trap: ").filter(|r| {
-            r.starts_with("(interpreter) ") || r.starts_with(lean_rt::interp::MISSING_EXTERN_PREFIX)
+            r.starts_with("(interpreter) ") || r.starts_with(lean_rt::interp::MISSING_EXTERN)
         }) {
             eprintln!("{refusal}");
             return 1;
