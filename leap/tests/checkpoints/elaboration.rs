@@ -1857,10 +1857,23 @@ fn range_index_without_slice_notation_matches_stock() {
         "#print useCustom\n",
     );
 
+    let init_candidates_src = concat!(
+        "import Lean.Elab.Util\n",
+        "open Lean Elab in\n",
+        "#eval show CoreM Unit from do\n",
+        "  let names := (macroAttribute.getEntries (← getEnv) `«term__[_]»).map (·.declName)\n",
+        "  IO.println s!\"INIT_GET_ELEM_MACROS:{names}\"\n",
+    );
+
     for (name, src, expected_fn) in [
         ("NoSlice.lean", no_slice_src, "getElem x"),
         ("WithSlice.lean", with_slice_src, "Std.Rci.Sliceable.mkSlice"),
         ("CustomMacro.lean", custom_macro_src, "customIndex"),
+        (
+            "InitCandidates.lean",
+            init_candidates_src,
+            "INIT_GET_ELEM_MACROS:[Std.«_aux_Init_Data_Slice_Notation___macroRules_term__[_]_1», «_aux_Init_GetElem___macroRules_term__[_]_1»]",
+        ),
     ] {
         let file = root.join(name);
         std::fs::write(&file, src).unwrap();

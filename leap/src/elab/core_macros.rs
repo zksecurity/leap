@@ -486,8 +486,8 @@ impl<C: Core> Elab<C> {
     /// `Init.Data.Slice.Notation`'s macro is among the candidates.
     fn get_elem_macro(&mut self, stx: &Syntax) -> Option<R<Option<Syntax>>> {
         let candidates = self.macro_candidates(stx.kind());
-        let slice_decl = self.m.st().names.of("Std._aux_Init_Data_Slice_Notation___macroRules_term__[_]_1");
-        let get_elem_decl = self.m.st().names.of("_aux_Init_GetElem___macroRules_term__[_]_1");
+        let slice_decl = self.k.slice_macro_decl;
+        let get_elem_decl = self.k.get_elem_macro_decl;
         if !candidates.iter().all(|&(_, _, decl)| decl == slice_decl || decl == get_elem_decl) {
             return None;
         }
