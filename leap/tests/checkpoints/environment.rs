@@ -1381,6 +1381,12 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     for bin in [&stock, &leap, &leap] {
         assert_eq!(run(bin, &["env", "lean", "Check.lean"]), (Some(0), "203\n".to_owned(), String::new()), "{}", bin.display());
     }
+    // Also when an import of it has been edited, which leap builds again.
+    write("Common.lean", "def common := 200\ndef another := 1\n");
+    for bin in [&stock, &leap] {
+        assert_eq!(run(bin, &["env", "lean", "Check.lean"]), (Some(0), "203\n".to_owned(), String::new()), "{}", bin.display());
+    }
+    write("Common.lean", "def common := 200\n");
     fs::rename(&aside, &source).unwrap();
     write("Second.lean", "import Common\ndef second := common + 4\n");
     build(&stock, &["build"]);

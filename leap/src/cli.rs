@@ -5588,7 +5588,10 @@ impl Workspace {
             }
             oleans.keys().filter(|m| old.contains(m.as_str()) || !cached.contains(*m)).cloned().collect()
         } else {
-            lake_fresh_for(&modules, &modules, |m| oleans.get(&m.name).is_some_and(|(_, current)| *current))
+            let mut fresh = lake_fresh_for(&modules, &modules, |m| oleans.get(&m.name).is_some_and(|(_, current)| *current));
+            // The build is all there is of a module whose source is gone, also over an import that is built again.
+            fresh.extend(modules.iter().filter(|m| oleans.get(&m.name).is_some_and(|(olean, _)| *olean == m.file)).map(|m| m.name.clone()));
+            fresh
         };
         if taken.is_empty() { return false; }
         for m in &mut plan.modules {
