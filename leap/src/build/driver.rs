@@ -496,13 +496,25 @@ fn build_with(
             (0..full_deps).filter(|&j| imported[j]).map(|j| layout.names[j].clone()).collect()
         }
     };
+    let header_roots = || -> Vec<String> {
+        let mut seen = vec![false; full_deps];
+        let mut out = Vec::new();
+        for &k in &order {
+            for &(j, _) in &layout.imports[k] {
+                if j < full_deps && !std::mem::replace(&mut seen[j], true) {
+                    out.push(layout.names[j].clone());
+                }
+            }
+        }
+        out
+    };
     let (roots, direct_fallback, startup_roots, program_roots) = if run_main.is_some() {
         crate::elab::lean_meta::set_running_program();
         (
             layout.names[..full_deps].to_vec(),
             None,
             crate::elab::lean_meta::STOCK_STARTUP_ROOTS.map(String::from).to_vec(),
-            Some(direct_roots()),
+            Some(header_roots()),
         )
     } else {
         let direct = direct_roots();
@@ -1688,7 +1700,7 @@ fn build_with(
                 json!({"module": m, "status": "built", "compatible": compatible, "firstDifference": first_difference, "irCompatible": ir_compatible, "irDifference": ir_difference,
                     "artifact": crate::artifact::hex(&cx.artifacts.hash(k))})
             }
-            Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": crate::artifact::hex(&cx.artifacts.hash(k))}),
+            Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": cx.artifacts.artifact(k).map(|h| crate::artifact::hex(&h))}),
             Status::Incompatible { first_difference } => {
                 json!({"module": m, "status": "built", "compatible": false, "firstDifference": first_difference, "irCompatible": null, "irDifference": null})
             }
@@ -4019,6 +4031,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if let Some(reason) = e.m.import_conflict() {
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
+    // Header-only `--run-main` wrappers (`RunMain.lean`: `import Main\n`, from `cli::run_program_core`)
+    // have no commands to elaborate: prepare header options without building the environment or running
+    // imported initializers in the parent, so both happen once inside the forked program process.
+    if defer_program_inits && cx.reference.is_none() && fe.file.pos as usize >= text.len() {
+        if let Err(reason) = crate::elab::lean_meta::prepare_program_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
+            return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
+        }
+        return Status::Built { compared: None };
+    }
     let i0 = crate::instr::count_with_workers();
     if let Some(kernel) = &mut cx.e.m.kernel {
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
@@ -4064,10 +4085,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    // Header-only `--run-main` wrappers (`RunMain.lean`: `import Main\n`) have no commands to elaborate;
-    // keep static-import initializers deferred until the forked program process runs `run_module_main`.
-    let defer_inits = defer_program_inits && fe.file.pos as usize >= text.len();
-    if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &file.to_string_lossy(), &text, settings, !defer_inits) {
+    if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }

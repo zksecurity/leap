@@ -16066,30 +16066,7 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
         return Ok(Some(1));
     }
     if ran_any {
-        if registered_extensions(rt)? != registered {
-            rt.host.record_exts = None;
-            rt.host.exts.decoded = None;
-            rt.host.exts.scoped_descrs = None;
-            rt.host.exts.summary_merge_fns = None;
-            rt.host.exts.record_takers.clear();
-        }
-        // Program `[builtin_init]` and `[init]` initializers can populate builtin tables read by any
-        // extension's `mkInitial` (e.g. `KeyedDeclsAttribute` tables and `parserExtension`). Drop every
-        // cached initial/imported extension state before constructing the program's environment.
-        rt.host.exts.scoped_imports.clear();
-        rt.host.exts.dependency_states.clear();
-        rt.host.exts.lane_dependency_states.clear();
-        rt.host.exts.lane_scoped_finalized.clear();
-        rt.host.exts.lane_published_layer.clear();
-        rt.host.exts.source_map_states.clear();
-        rt.host.exts.lane_source_map_states.clear();
-        rt.host.exts.imported_states.clear();
-        rt.host.exts.empty_import_states = Default::default();
-        rt.host.exts.registries.clear();
-        rt.host.exts.envs.clear();
-        rt.host.exts.resolve_env = None;
-        forget_states(rt);
-        rt.host.exts.realizations.finish_initializers(module);
+        invalidate_after_initializers(rt, registered, module, InitInvalidation::All)?;
     }
     Ok(None)
 }
@@ -16579,6 +16556,24 @@ pub fn run_initializers<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Result<()
         Ok(Ok(()))
     })();
     rt.initializing -= 1;
+    invalidate_after_initializers(rt, registered, module, InitInvalidation::Incremental(&parser_refs_before))?;
+    r
+}
+
+enum InitInvalidation<'a> {
+    /// Regular import initializers during elaboration: refresh attribute and parser caches.
+    Incremental(&'a [Option<Obj>; 4]),
+    /// Deferred program `[builtin_init]` and `[init]` initializers: drop every cached initial/imported
+    /// extension state so builtin tables (`KeyedDeclsAttribute`, `parserExtension`, etc.) are re-read.
+    All,
+}
+
+fn invalidate_after_initializers<C: Core>(
+    rt: &mut Rt<H<C>>,
+    registered: usize,
+    module: Name,
+    scope: InitInvalidation<'_>,
+) -> R<()> {
     // Extensions the initializers registered (`registerSimpleScopedEnvExtension`, `register_simp_attr`'s simp and
     // simproc sets) are recorded, decoded and layered as those registered at startup.
     if registered_extensions(rt)? != registered {
@@ -16588,40 +16583,58 @@ pub fn run_initializers<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Result<()
         rt.host.exts.summary_merge_fns = None;
         rt.host.exts.record_takers.clear();
     }
-    // `updateEnvAttributes`: the attributes they registered join `attributeExtension`'s state, which its
-    // `addImportedFn` takes from `attributeMapRef`.
-    let p = lean_rt::calls::attribute_extension(rt)?;
-    let i = ext_idx(p.borrow().erase().field(0));
-    // Lean 4.37: `ParserExtension.mkInitial` captures the 4 builtin/alias refs above. `ParserPrefix`
-    // depends only on the first 3 refs (`tokens`, `kinds`, `categories`); `aliases` is supplied at
-    // materialization time. Refresh `aliases` in place (preserving warmed `parser_prefixes`) when only
-    // `parserAliasesRef` changed, and drop `scoped_imports[&pi]` when any of the first 3 refs changed.
-    let parser_refs_after = parser_init_refs(rt);
-    let same_ref = |a: &Option<Obj>, b: &Option<Obj>| matches!((a, b), (Some(x), Some(y)) if x.borrow().same(y.borrow()));
-    let parser_base_changed = parser_refs_before[..3].iter().zip(&parser_refs_after[..3]).any(|(a, b)| !same_ref(a, b));
-    let parser_aliases_changed = !same_ref(&parser_refs_before[3], &parser_refs_after[3]);
-    let parser_refs_changed = parser_base_changed || parser_aliases_changed;
-    let parser_i = parser_refs_changed.then_some(rt.host.exts.parser_ext_idx).flatten();
-    if let Some(pi) = parser_i {
-        if parser_base_changed || !refresh_parser_aliases(rt, pi, parser_refs_after[3].clone())? {
-            rt.host.exts.scoped_imports.remove(&pi);
+    match scope {
+        InitInvalidation::Incremental(parser_refs_before) => {
+            // `updateEnvAttributes`: the attributes they registered join `attributeExtension`'s state, which its
+            // `addImportedFn` takes from `attributeMapRef`.
+            let p = lean_rt::calls::attribute_extension(rt)?;
+            let i = ext_idx(p.borrow().erase().field(0));
+            // Lean 4.37: `ParserExtension.mkInitial` captures the 4 builtin/alias refs above. `ParserPrefix`
+            // depends only on the first 3 refs (`tokens`, `kinds`, `categories`); `aliases` is supplied at
+            // materialization time. Refresh `aliases` in place (preserving warmed `parser_prefixes`) when only
+            // `parserAliasesRef` changed, and drop `scoped_imports[&pi]` when any of the first 3 refs changed.
+            let parser_refs_after = parser_init_refs(rt);
+            let same_ref = |a: &Option<Obj>, b: &Option<Obj>| matches!((a, b), (Some(x), Some(y)) if x.borrow().same(y.borrow()));
+            let parser_base_changed = parser_refs_before[..3].iter().zip(&parser_refs_after[..3]).any(|(a, b)| !same_ref(a, b));
+            let parser_aliases_changed = !same_ref(&parser_refs_before[3], &parser_refs_after[3]);
+            let parser_refs_changed = parser_base_changed || parser_aliases_changed;
+            let parser_i = parser_refs_changed.then_some(rt.host.exts.parser_ext_idx).flatten();
+            if let Some(pi) = parser_i {
+                if parser_base_changed || !refresh_parser_aliases(rt, pi, parser_refs_after[3].clone())? {
+                    rt.host.exts.scoped_imports.remove(&pi);
+                }
+                rt.host.exts.lane_scoped_finalized.retain(|&(j, _), _| j != pi);
+                rt.host.exts.lane_published_layer.remove(&pi);
+            }
+            if rt.host.exts.lane_mode {
+                rt.host.exts.lane_invalidated_deps.insert(i);
+                rt.host.exts.lane_dependency_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
+                if let Some(pi) = parser_i {
+                    rt.host.exts.lane_invalidated_deps.insert(pi);
+                }
+            } else {
+                rt.host.exts.dependency_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
+            }
+            rt.host.exts.imported_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
         }
-        rt.host.exts.lane_scoped_finalized.retain(|&(j, _), _| j != pi);
-        rt.host.exts.lane_published_layer.remove(&pi);
-    }
-    if rt.host.exts.lane_mode {
-        rt.host.exts.lane_invalidated_deps.insert(i);
-        rt.host.exts.lane_dependency_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
-        if let Some(pi) = parser_i {
-            rt.host.exts.lane_invalidated_deps.insert(pi);
+        InitInvalidation::All => {
+            rt.host.exts.scoped_imports.clear();
+            rt.host.exts.dependency_states.clear();
+            rt.host.exts.lane_dependency_states.clear();
+            rt.host.exts.lane_scoped_finalized.clear();
+            rt.host.exts.lane_published_layer.clear();
+            rt.host.exts.source_map_states.clear();
+            rt.host.exts.lane_source_map_states.clear();
+            rt.host.exts.imported_states.clear();
+            rt.host.exts.empty_import_states = Default::default();
+            rt.host.exts.registries.clear();
+            rt.host.exts.envs.clear();
+            rt.host.exts.resolve_env = None;
         }
-    } else {
-        rt.host.exts.dependency_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
     }
-    rt.host.exts.imported_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
     forget_states(rt);
     rt.host.exts.realizations.finish_initializers(module);
-    r
+    Ok(())
 }
 
 /// If `decl` is an imported parser declaration with a `Lean.Parser.parserExtension` `OLeanEntry.parser`

@@ -3114,8 +3114,15 @@ impl<C: Core> Meta<C> {
             Some(&mod_names),
             STARTUP_ROOTS.with(|c| c.borrow().clone()).as_deref(),
         );
-        let program_runs = PROGRAM_ROOTS.with(|c| c.borrow().clone()).map(|roots| {
-            initialized_at_start_with_names(&im, Some(&mod_names), Some(&roots))
+        let program_order = PROGRAM_ROOTS.with(|c| c.borrow().clone()).map(|roots| {
+            program_init_order(&im, &mod_names, &roots, &startup_runs)
+        });
+        let program_runs = program_order.as_ref().map(|order| {
+            let mut flags = vec![false; im.modules().len()];
+            for &image in order {
+                flags[image] = true;
+            }
+            flags
         });
         let mut active_scope: Option<std::sync::Arc<[bool]>> = reused_scope;
         if let Some(scope) = &active_scope { rt.host.active_image_scope = Some(std::sync::Arc::clone(scope)); }
@@ -3353,22 +3360,18 @@ impl<C: Core> Meta<C> {
                         rt.host.pending_inits.entry(image).or_default().push(f);
                     }
                 }
-                if let Some(program_runs) = &program_runs {
-                    for (image, &in_program) in program_runs.iter().enumerate() {
-                        if in_program && !runs[image] {
-                            let inits = program_inits_by_image.remove(&image).unwrap_or_default();
-                            rt.host.program_inits.push((image, inits));
-                        }
+                if let Some(program_order) = &program_order {
+                    for &image in program_order {
+                        let inits = program_inits_by_image.remove(&image).unwrap_or_default();
+                        rt.host.program_inits.push((image, inits));
                     }
                 }
                 rt.host.pending_at_start = rt.host.pending_inits.values().map(Vec::len).sum();
                 rt.host.imported_regular_inits_ready = true;
                 rt.host.imported_fns_len = rt.fns.len();
-            } else if let Some(program_runs) = &program_runs {
-                for (image, &in_program) in program_runs.iter().enumerate() {
-                    if in_program && !runs[image] {
-                        rt.host.program_inits.push((image, Vec::new()));
-                    }
+            } else if let Some(program_order) = &program_order {
+                for &image in program_order {
+                    rt.host.program_inits.push((image, Vec::new()));
                 }
             }
             let t = std::time::Instant::now();
@@ -5311,17 +5314,7 @@ pub fn warm_import_settings<C: Core>(e: &mut Elab<C>, settings: Option<&str>) {
     }
 }
 
-pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>, run_inits: bool) -> Result<(), String> {
-    let module = e.module;
-    e.deprecated_syntax = None;
-    let settings = settings.unwrap_or(NO_LAKE_SETTINGS);
-    let Some(mut meta) = Meta::enter(e) else {
-        return Err("a file build's options require the module option registry".into());
-    };
-    if !file_build() {
-        return Ok(());
-    }
-    let rt = &mut meta.rt;
+fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name::Name, file: &str, text: &str, settings: &str) -> lean_rt::interp::R<()> {
     rt.clear_shared_refs();
     rt.elab().proof_run_epochs = 0;
     rt.host.runs = 0;
@@ -5362,19 +5355,43 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
             let server = options::in_server(rt);
             rt.elab().m.set_server_level(module, server);
         })
+}
+
+/// Prepare a header-only `--run-main` wrapper (`RunMain.lean`) without running imported initializers or building the
+/// module's Lean `Environment` in the parent process: both happen once inside the forked program process.
+pub fn prepare_program_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>) -> Result<(), String> {
+    let module = e.module;
+    e.deprecated_syntax = None;
+    let settings = settings.unwrap_or(NO_LAKE_SETTINGS);
+    let Some(mut meta) = Meta::enter(e) else {
+        return Err("a file build's options require the module option registry".into());
+    };
+    if !file_build() {
+        return Ok(());
+    }
+    prepare_module_header(&mut meta.rt, module, file, text, settings).map_err(|Trap(t)| format!("meta layer: {t}"))
+}
+
+pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>) -> Result<(), String> {
+    let module = e.module;
+    e.deprecated_syntax = None;
+    let settings = settings.unwrap_or(NO_LAKE_SETTINGS);
+    let Some(mut meta) = Meta::enter(e) else {
+        return Err("a file build's options require the module option registry".into());
+    };
+    if !file_build() {
+        return Ok(());
+    }
+    let rt = &mut meta.rt;
+    prepare_module_header(rt, module, file, text, settings)
         .and_then(|()| traces::begin_profile(rt))
-        .and_then(|()| {
-            if !run_inits {
-                return Ok(());
+        .and_then(|()| match env::run_initializers(rt, module)? {
+            Ok(()) => {
+                rt.release_prepared_cache();
+                crate::elab::return_freed_memory();
+                Ok(())
             }
-            match env::run_initializers(rt, module)? {
-                Ok(()) => {
-                    rt.release_prepared_cache();
-                    crate::elab::return_freed_memory();
-                    Ok(())
-                }
-                Err(e) => env::io_error_trap(rt, e, "the imports' initializers"),
-            }
+            Err(e) => env::io_error_trap(rt, e, "the imports' initializers"),
         })
         .and_then(|()| env::environment(rt, module))
         .and_then(|env| {
@@ -7075,6 +7092,53 @@ fn initialized_at_start_with_names(
         }
     }
     seen
+}
+
+/// Depth-first post-order of `roots`' import closure outside `startup_runs`, following each module's header import
+/// order as stock's `EmitC.emitInitFn` calls `initialize_<imp>(builtin)` before a module's own initializers.
+fn program_init_order(
+    im: &lean_rt::images::Images,
+    mod_names: &[String],
+    roots: &[String],
+    startup_runs: &[bool],
+) -> Vec<usize> {
+    let modules = im.modules();
+    let mut index: FxHashMap<lean_rt::name::AnyNameRef<'_>, usize> =
+        FxHashMap::with_capacity_and_hasher(modules.len(), Default::default());
+    let mut by_name: FxHashMap<&str, usize> =
+        FxHashMap::with_capacity_and_hasher(modules.len(), Default::default());
+    for (i, m) in modules.iter().enumerate() {
+        index.insert(lean_rt::name::AnyNameRef(m.name.erase()), i);
+        by_name.insert(mod_names[i].as_str(), i);
+    }
+    fn visit(
+        modules: &[lean_rt::images::Module],
+        index: &FxHashMap<lean_rt::name::AnyNameRef<'_>, usize>,
+        startup_runs: &[bool],
+        seen: &mut [bool],
+        out: &mut Vec<usize>,
+        i: usize,
+    ) {
+        if std::mem::replace(&mut seen[i], true) || startup_runs[i] {
+            return;
+        }
+        let imports = modules[i].ir.root().field(lean_rt::region::module_data::IMPORTS);
+        for k in 0..imports.array_size() {
+            let m = imports.array_get(k).field(0);
+            if let Some(&j) = index.get(&lean_rt::name::AnyNameRef(m)) {
+                visit(modules, index, startup_runs, seen, out, j);
+            }
+        }
+        out.push(i);
+    }
+    let mut seen = vec![false; modules.len()];
+    let mut out = Vec::new();
+    for root in roots {
+        if let Some(&i) = by_name.get(root.as_str()) {
+            visit(modules, &index, startup_runs, &mut seen, &mut out, i);
+        }
+    }
+    out
 }
 
 pub fn set_build_imports(names: &[String], startup: Vec<String>, build_modules: &[String], dependencies: Vec<(String, DependencyImage)>) {

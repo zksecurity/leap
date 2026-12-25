@@ -1445,6 +1445,10 @@ fn leap_exe_imported_initializer_child_process_matches_stock() {
     let lakefile = "\
 name = \"repro\"
 [[lean_lib]]
+name = \"A\"
+[[lean_lib]]
+name = \"B\"
+[[lean_lib]]
 name = \"Dep\"
 [[lean_lib]]
 name = \"FailDep\"
@@ -1455,6 +1459,8 @@ root = \"Main\"
 name = \"failrepro\"
 root = \"FailMain\"
 ";
+    let mod_a = "initialize IO.println \"a-init\"\n";
+    let mod_b = "initialize IO.println \"b-init\"\n";
     let dep = "\
 initialize IO.println \"dep-init\"
 
@@ -1465,6 +1471,8 @@ initialize bgTask : Task (Except IO.Error Nat) ←
   IO.asTask (do IO.sleep 20; return 7)
 ";
     let main = "\
+import B
+import A
 import Dep
 
 initialize IO.println \"main-init\"
@@ -1490,6 +1498,8 @@ def main : IO Unit := IO.println \"unreachable\"
     let files = [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", lakefile),
+        ("A.lean", mod_a),
+        ("B.lean", mod_b),
         ("Dep.lean", dep),
         ("Main.lean", main),
         ("FailDep.lean", fail_dep),
@@ -1540,7 +1550,7 @@ def main : IO Unit := IO.println \"unreachable\"
     let stock_ok_out = String::from_utf8_lossy(&stock_ok.stdout);
     let leap_ok_out = String::from_utf8_lossy(&leap_ok.stdout);
     assert_eq!(leap_ok_out, stock_ok_out, "repro output mismatch");
-    assert_eq!(leap_ok_out, "dep-init\nmain-init\n0\n7\n");
+    assert_eq!(leap_ok_out, "b-init\na-init\ndep-init\nmain-init\n0\n7\n");
 
     assert_eq!(leap_fail.status.code(), stock_fail.status.code(), "fail exit code mismatch");
     assert_eq!(leap_fail.status.code(), Some(1));
