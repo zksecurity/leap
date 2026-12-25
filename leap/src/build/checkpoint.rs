@@ -590,6 +590,7 @@ fn install_prefetched_artifact_timed(
     }
     // A repack writes the artifact again from its sections: a partial artifact's, once completed.
     let artifact = if needs_repack { super::partial::whole_artifact(artifact).unwrap_or_else(|e| super::partial::fatal(&e)) } else { artifact };
+    if needs_repack && takes_another_proof(cx, k, module, &artifact) { return None; }
     let (kernel_offset, kernel_len, kernel_hash) = artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{module}: {e}"));
     let is_zygote = !super::recovery::in_lane();
     if is_zygote && cx.e.m.ws_kernel_preinstalled.contains(&(k as u32))
@@ -3402,6 +3403,10 @@ impl<'a> Zygote<'a> {
             item.prefetched = item.prefetched.into_whole();
             item
         }).collect();
+        let (stale, wave): (Vec<PendingRepack>, Vec<PendingRepack>) = wave.into_iter()
+            .partition(|item| takes_another_proof(self.cx, item.k, &self.layout.names[item.k], item.prefetched.artifact()));
+        for item in stale { self.withdraw_stale_install(item.k); }
+        if wave.is_empty() { return; }
         let t0 = std::time::Instant::now();
         self.flush_deferred_workspace_kernel();
         let _ = self.cx.e.m.with_live_kernel(|_| Ok(()));
@@ -6784,6 +6789,27 @@ fn exact_required_mask_from(
         }
     }
     (false, mask)
+}
+
+/// Whether the cached artifact `artifact` of `module`, the build's `k`-th, which the kernel would have to check again over the
+/// present artifacts of its imports, is to be built from source, as it has a theorem of an import's with a proof that import
+/// no longer has.
+fn takes_another_proof(cx: &Cx, k: usize, module: &str, artifact: &Artifact) -> bool {
+    let index = cx.artifacts.native(k, cx.e.m.modules.as_ref().expect("the build's modules")).index;
+    let found = artifact.section(Section::Constants).and_then(|constants| {
+        crate::kernel::recorded::takes_another_proof(module, constants, artifact.section(Section::Rows)?, &mut cx.artifacts.imports(k), &cx.e.m, index)
+    });
+    match found {
+        Ok(false) => false,
+        Ok(true) => {
+            eprintln!("{module}: building it from source: an import has another proof of a theorem the module took from it");
+            true
+        }
+        Err(e) => {
+            eprintln!("{module}: building it from source: {e}");
+            true
+        }
+    }
 }
 
 /// The row `row` of a module whose artifact is `new_hash` now, with what this process compared when it stored that; nothing when

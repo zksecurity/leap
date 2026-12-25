@@ -204,5 +204,12 @@ for label, module, change, said in (("a session", "Proj.Left:Session", proof, "P
     plain, _, _ = build(f"{label}, without a difference")
     assert {m: r["artifact"] for m, r in rows.items()} == {m: r["artifact"] for m, r in plain.items()}, label
     print(f"{label}: a listing that differs has the module checked again")
+# A cached module that has an import's theorem with a proof the import no longer has is built from source, on both routes: the
+# session's first, and then the lane's, which finds it in the cache.
+code, out, rows, _ = faulty("Proj.Left:Taken", proof)
+assert code == 0 and out.count("Proj.Left: building it from source: an import has another proof") >= 2, f"another proof of an import's: {code}: {out}"
+assert not rows["Proj.Left"].get("cached") and all(r["status"] == "built" for r in rows.values()), rows
+exact(rows)
+print("another proof of an import's: the module is built from source")
 print("leap-build exact-manifests: pass")
 PY
