@@ -8596,15 +8596,73 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
-/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
-fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+/// The persistent extension object for `Lean.namespacesExt`, if loaded.
+fn namespaces_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     if let Some(p) = rt.host.exts.namespaces_ext {
-        return Ok(Some(p.field(0)));
+        return Ok(Some(p));
     }
     let Some(f) = rt.find_str(NAMESPACES_EXT) else { return Ok(None) };
     let p = rt.call_values(f, Vec::new())?.persist();
     rt.host.exts.namespaces_ext = Some(p);
-    Ok(Some(p.field(0)))
+    Ok(Some(p))
+}
+
+/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
+fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    Ok(namespaces_pext(rt)?.map(|p| p.field(0)))
+}
+
+/// The namespaces that `env1` adds to `Lean.namespacesExt` beyond `env0_root`.
+///
+/// Matches stock `Lean.namespacesExt` (`Lean/Namespace.lean`): `registerNamespace` inserts into
+/// `map₂` whenever the namespace is not already `.public` (including namespaces from private
+/// imports in `module` files and from all imports in non-`module` files, which sit in `map₁` with
+/// `.private` visibility), and `exportEntriesFn` exports every key in `map₂`.
+pub(super) fn added_namespaces<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env0_root: &State,
+    env1: Ref<'_>,
+) -> R<Vec<Obj<lean::Name>>> {
+    let Some(pext) = namespaces_pext(rt)? else {
+        return Err(Trap("missing Lean.namespacesExt".into()));
+    };
+    let s0 = persistent_state_default_in(rt, pext, Env::of(env0_root.ref_handle())?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let s1 = persistent_state_default_in(rt, pext, Env::of(env1)?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let (s0, s1) = (s0.borrow(), s1.borrow());
+    if s0.same(s1) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut map1_added = Vec::new();
+    // `namespacesExt` switches out of stage 1 during `addImportedFn`, so `map₁` is normally shared
+    // between `env0_root` and `env1`. When `map₁` is a different object, keep the previous rule:
+    // record keys absent from `s0`.
+    if !s0.field1().same(s1.field1()) {
+        for bucket in s1.field1().buckets().iter() {
+            let mut cur = bucket;
+            while let lean::AssocListView::Cons(c) = cur.view() {
+                let k = c.key();
+                if maps::lookup(s0, k.erase()).is_none() {
+                    map1_added.push(k);
+                    out.push(k.to_owned());
+                }
+                cur = c.tail();
+            }
+        }
+    }
+    if !s0.field2().same(s1.field2()) {
+        let mut diff = Vec::new();
+        let mut removed = false;
+        super::phm::phm_diff(Some(s0.field2()), s1.field2(), &lean_rt::name::eq, &mut diff, &mut removed);
+        for (k, _, old_val) in diff {
+            if old_val.is_none() && !map1_added.iter().any(|&m1k| lean_rt::name::eq(m1k, k)) {
+                out.push(k.to_owned());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Saved `Lean.namespacesExt` state in `rt.host.exts` (both `base` and `forwarded_exts`), restored
@@ -8903,6 +8961,34 @@ pub(super) fn same_ext_states<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, stamp: &
         }
     }
     Ok(true)
+}
+
+/// The state of extension `ext` (an `EnvExtension`, borrowed) in the current live environment of `module`,
+/// avoiding `environment(rt, module)` in the common unforwarded, non-realization case when no records
+/// or scope operations are pending.
+pub(super) fn live_built_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, module: Name) -> R<Option<State>> {
+    let i = ext_idx(ext);
+    let exts = &rt.host.exts;
+    if exts.forwarded_exts.is_none() && exts.realizations.active() == 0 {
+        debug_assert!(
+            exts.envs.get(&module.0).is_none_or(|e| {
+                Env::of(e.ref_handle()).and_then(|env| exts_version(env.exts())).is_ok_and(|v| v == 0)
+            }),
+            "live module environment has non-zero extension version without forwarded_exts or realization"
+        );
+        let Some(s) = exts.base.get(&i).cloned() else {
+            return Ok(None);
+        };
+        if exts.scope_seen.get(&i).copied().unwrap_or(0) == exts.scope_log.len() && !pending_records(rt, i) {
+            return Ok(Some(s));
+        }
+    }
+    if rt.host.has_elab() {
+        let e = rt.host.elab_held();
+        e.grind_meta_epoch = e.grind_meta_epoch.wrapping_add(1);
+    }
+    let env = environment(rt, module)?;
+    built_state(rt, ext, Env::of(env.ref_handle())?)
 }
 
 /// The state of extension `ext` (an `EnvExtension`, borrowed) in environment `env`, when it has been built.

@@ -1590,12 +1590,18 @@ name = \"TransRuntimeDep\"
 name = \"RuntimeDep\"
 [[lean_lib]]
 name = \"PrivDep\"
+[[lean_lib]]
+name = \"MetaOnlyDep\"
 [[lean_exe]]
 name = \"modexe\"
 root = \"ModMain\"
 [[lean_exe]]
 name = \"legacyexe\"
 root = \"LegacyMain\"
+[[lean_exe]]
+name = \"impmodexe\"
+root = \"ImpModMain\"
+supportInterpreter = true
 ";
     let meta_dep = "\
 module
@@ -1636,6 +1642,11 @@ module
 initialize IO.println \"priv-dep-rt\"
 meta initialize IO.println \"priv-dep-meta\"
 ";
+    let meta_only_dep = "\
+module
+
+meta initialize IO.println \"meta-only-meta\"
+";
     let mod_main = "\
 module
 
@@ -1657,6 +1668,23 @@ initialize IO.println \"legacy-main\"
 def main : IO Unit := do
   IO.println s!\"legacy-main:{rtVal}\"
 ";
+    let imp_mod_main = "\
+module
+
+public import Lean
+public import PrivDep
+public import MetaOnlyDep
+
+public unsafe def main : IO Unit := do
+  IO.println \"before-import\"
+  Lean.initSearchPath (← Lean.findSysroot)
+  Lean.enableInitializersExecution
+  let _ ← Lean.importModules #[{ module := `PrivDep }, { module := `MetaOnlyDep }] {} (loadExts := true)
+  IO.println \"between-imports\"
+  Lean.enableInitializersExecution
+  let _ ← Lean.importModules #[{ module := `PrivDep }, { module := `MetaOnlyDep }] {} (loadExts := true)
+  IO.println \"after-import\"
+";
     let files = [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", lakefile),
@@ -1665,8 +1693,10 @@ def main : IO Unit := do
         ("TransRuntimeDep.lean", trans_runtime_dep),
         ("RuntimeDep.lean", runtime_dep),
         ("PrivDep.lean", priv_dep),
+        ("MetaOnlyDep.lean", meta_only_dep),
         ("ModMain.lean", mod_main),
         ("LegacyMain.lean", legacy_main),
+        ("ImpModMain.lean", imp_mod_main),
     ];
 
     let run_side = |dir: &std::path::Path, bin: &std::path::Path, is_leap: bool| {
@@ -1689,7 +1719,7 @@ def main : IO Unit := do
             }
             run_fixture_command(&mut cmd)
         };
-        let build = run(&["build", "modexe", "legacyexe"]);
+        let build = run(&["build", "modexe", "legacyexe", "impmodexe"]);
         assert!(
             build.status.success(),
             "build failed (is_leap={is_leap}):\nstdout: {}\nstderr: {}",
@@ -1698,11 +1728,12 @@ def main : IO Unit := do
         );
         let mod_out = run(&["exe", "modexe"]);
         let legacy_out = run(&["exe", "legacyexe"]);
-        (mod_out, legacy_out)
+        let imp_mod_out = run(&["exe", "impmodexe"]);
+        (mod_out, legacy_out, imp_mod_out)
     };
 
-    let (stock_mod, stock_legacy) = run_side(&root.join("stock"), &stock_lake, false);
-    let (leap_mod, leap_legacy) = run_side(&root.join("leap"), &leap, true);
+    let (stock_mod, stock_legacy, stock_imp_mod) = run_side(&root.join("stock"), &stock_lake, false);
+    let (leap_mod, leap_legacy, leap_imp_mod) = run_side(&root.join("leap"), &leap, true);
 
     assert!(stock_mod.status.success(), "stock modexe failed: {}", String::from_utf8_lossy(&stock_mod.stderr));
     assert_eq!(leap_mod.status.code(), stock_mod.status.code(), "modexe exit code mismatch");
@@ -1722,6 +1753,16 @@ def main : IO Unit := do
     assert_eq!(
         leap_legacy_out,
         "trans-rt-rt\ntrans-rt-meta\ntrans-meta-rt\ntrans-meta-meta\nruntime-dep-rt\nruntime-dep-val\nruntime-dep-meta\nruntime-dep-meta-val\nlegacy-main\nlegacy-main:11\n"
+    );
+
+    assert!(stock_imp_mod.status.success(), "stock impmodexe failed: {}", String::from_utf8_lossy(&stock_imp_mod.stderr));
+    assert_eq!(leap_imp_mod.status.code(), stock_imp_mod.status.code(), "impmodexe exit code mismatch");
+    let stock_imp_mod_out = String::from_utf8_lossy(&stock_imp_mod.stdout);
+    let leap_imp_mod_out = String::from_utf8_lossy(&leap_imp_mod.stdout);
+    assert_eq!(leap_imp_mod_out, stock_imp_mod_out, "impmodexe output mismatch");
+    assert_eq!(
+        leap_imp_mod_out,
+        "priv-dep-rt\nbefore-import\npriv-dep-meta\nmeta-only-meta\nbetween-imports\nafter-import\n"
     );
 }
 

@@ -4,6 +4,7 @@
 
 - `leap env lean FILE` reports an import that is not built as an error, as stock Lean does, instead of building it. `leap build` builds the workspace, and `leap lean FILE` builds the file's imports and then checks it (#775).
 - `leap env lean --run FILE` prints the file's messages before it runs `main`, and `leap lean FILE` prints the file's messages as `lean` does, without a build's progress lines. Both report a missing `main`, a missing import and a missing manifest in stock Lean's words (#775).
+- `leap env lean FILE`, with or without `--run`, runs no job of the project, as `lake env lean` runs none: no target, nothing that a library `needs`, no build of C code. C code that a file calls while it is checked runs as the last `leap build` or `leap lean` linked it, and stock's `.olean` files are read as they are (#850).
 
 ## NOT APPROVED 4.37-0.15
 

@@ -496,6 +496,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("roots", toJson (lib.config.roots.map (·.toString))),
     ("globs", Json.arr (lib.config.globs.map globJ)),
     ("precompileModules", toJson lib.config.precompileModules),
+    ("precompileImports", toJson lib.config.precompileImports),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
@@ -527,6 +528,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("binDir", toJson pkg.config.binDir.toString),
       ("packagesDir", toJson pkg.config.packagesDir.toString),
       ("precompileModules", toJson pkg.precompileModules),
+      ("precompileImports", toJson pkg.precompileImports),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
@@ -601,6 +603,7 @@ def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
     ("weakLeanArgs", toJson mod.weakLeanArgs),
     ("serverOptions", serverSettingsJ frontend mod),
     ("precompile", toJson mod.shouldPrecompile),
+    ("precompileImports", toJson mod.shouldPrecompileImports),
     ("allowNonModules", toJson mod.allowNonModules),
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib))
@@ -1000,6 +1003,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("weakLeanArgs", toJson lib.weakLeanArgs),
         ("serverOptions", libServerSettingsJ frontend lib),
         ("precompile", toJson lib.precompileModules),
+        ("precompileImports", toJson lib.precompileImports),
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),

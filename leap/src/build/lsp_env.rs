@@ -827,6 +827,7 @@ impl LspBase {
             stock_ir_heads: FxHashMap::default(),
             stock_helpers: FxHashMap::default(),
             stock_oleans: FxHashMap::default(),
+            search_path: Vec::new(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),
             recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
@@ -3112,11 +3113,13 @@ mod tests {
                     src_dir: tmp.join("other"),
                     roots: vec!["Other".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
+                    should_precompile_imports: false,
                 }],
                 exe_roots: vec![crate::build::plan::WorkspaceExe {
                     pkg_key_name: "app".into(),
                     root: "Tool".into(),
                     src_file: tmp.join("ws/Tool.lean"),
+                    should_precompile_imports: false,
                 }],
             },
         };

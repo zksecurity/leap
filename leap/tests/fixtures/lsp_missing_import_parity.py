@@ -44,6 +44,9 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
     self_disk_file = project_dir / "App" / "SelfDisk.lean"
     self_missing_file = project_dir / "App" / "SelfMissing.lean"
     cyc_a_file = project_dir / "App" / "CycA.lean"
+    pre_check_file = project_dir / "PreApp" / "Check.lean"
+    pre_cyc_a_file = project_dir / "PreApp" / "CycA.lean"
+    pre_imp_check_file = project_dir / "PreImpApp" / "Check.lean"
     outside_file = project_dir / "Outside.lean"
     for mode in ("always", "never"):
         client = LspClient(cmd, project_dir, env=extra_env)
@@ -63,6 +66,10 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 ("mutual_cycle_3hop", check_file, "import App.Cyc3A\ndef x := 1\n"),
                 ("mutual_cycle_self_buf", cyc_a_file, "import App.CycA\ndef cycA := 1\n"),
                 ("mutual_cycle_outside", outside_file, "import App.CycA\ndef x := 1\n"),
+                ("precompile_cycle_member", pre_cyc_a_file, "import PreApp.CycB\ndef a := 1\n"),
+                ("precompile_cycle_from_other", pre_check_file, "import PreApp.CycA\ndef x := 1\n"),
+                ("precompile_imports_cycle", pre_imp_check_file, "import PreImpApp.CycA\ndef x := 1\n"),
+                ("cross_lib_nonpre_imports_pre_cycle", check_file, "import PreApp.CycA\ndef x := 1\n"),
                 ("transitive_missing", check_file, "import App.Mid\ndef x := 1\n"),
                 ("transitive_missing_2hop", check_file, "import App.Mid2\ndef x := 1\n"),
                 ("missing_plus_bad", check_file, "import App.Missing\nimport App.Bad\ndef x := 1\n"),
@@ -204,6 +211,18 @@ assert any(
     line == "  app/+App.Cyc3C:precompileImports"
     for line in leap_res["always:mutual_cycle_3hop"][0][3]
 ), leap_res["always:mutual_cycle_3hop"]
+assert any(
+    line == "  app/+PreApp.CycB:transImports"
+    for line in leap_res["always:precompile_cycle_from_other"][0][3]
+), leap_res["always:precompile_cycle_from_other"]
+assert any(
+    line == "  app/+PreImpApp.CycB:transImports"
+    for line in leap_res["always:precompile_imports_cycle"][0][3]
+), leap_res["always:precompile_imports_cycle"]
+assert any(
+    line == "  app/+PreApp.CycB:transImports"
+    for line in leap_res["always:cross_lib_nonpre_imports_pre_cycle"][0][3]
+), leap_res["always:cross_lib_nonpre_imports_pre_cycle"]
 assert any(
     line == "error: build cycle detected:"
     for line in leap_res["never:mutual_cycle_from_other"][0][3]
