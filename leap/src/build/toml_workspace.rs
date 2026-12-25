@@ -434,6 +434,7 @@ struct ParsedPkgCfg {
     src_dir: String,
     build_dir: String,
     lean_lib_dir: String,
+    ir_dir: String,
     native_lib_dir: String,
     bin_dir: String,
     packages_dir: String,
@@ -466,6 +467,10 @@ impl ParsedPkgCfg {
 
     fn full_lean_lib_dir(&self) -> PathBuf {
         join_relative(&self.full_build_dir(), Path::new(&self.lean_lib_dir))
+    }
+
+    fn full_ir_dir(&self) -> PathBuf {
+        join_relative(&self.full_build_dir(), Path::new(&self.ir_dir))
     }
 
     fn full_shared_lib_dir(&self) -> PathBuf {
@@ -785,6 +790,10 @@ fn parse_pkg_toml(
         Some(v) => decode_string(v)?,
         None => String::from("lib/lean"),
     };
+    let ir_dir = match table.get("irDir") {
+        Some(v) => decode_string(v)?,
+        None => String::from("ir"),
+    };
     let native_lib_dir = match table.get("nativeLibDir") {
         Some(v) => decode_string(v)?,
         None => String::from("lib"),
@@ -974,6 +983,7 @@ fn parse_pkg_toml(
         src_dir,
         build_dir,
         lean_lib_dir,
+        ir_dir,
         native_lib_dir,
         bin_dir,
         packages_dir,
@@ -1236,6 +1246,10 @@ pub struct CachedDep {
     pub opts: Vec<(String, String)>,
 }
 
+fn default_ir_dir() -> String {
+    String::from("ir")
+}
+
 /// Directory-independent configuration of a single `lakefile.lean` package.
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1245,6 +1259,9 @@ pub struct CachedPkgConfig {
     pub src_dir: String,
     pub build_dir: String,
     pub lean_lib_dir: String,
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `ir`.
+    #[serde(default = "default_ir_dir")]
+    pub ir_dir: String,
     pub native_lib_dir: String,
     pub bin_dir: String,
     pub packages_dir: String,
@@ -1396,6 +1413,7 @@ fn cached_pkg_to_parsed(
         src_dir: c.src_dir.clone(),
         build_dir: c.build_dir.clone(),
         lean_lib_dir: c.lean_lib_dir.clone(),
+        ir_dir: c.ir_dir.clone(),
         native_lib_dir: c.native_lib_dir.clone(),
         bin_dir: c.bin_dir.clone(),
         packages_dir: c.packages_dir.clone(),
@@ -2603,6 +2621,7 @@ pub fn resolve_workspace(
             key_name: pkg_key_name.clone(),
             dir: pkg.dir.clone(),
             lean_lib_dir: pkg.full_lean_lib_dir().to_string_lossy().into_owned(),
+            ir_dir: pkg.full_ir_dir().to_string_lossy().into_owned(),
             default_targets: pkg.default_targets.iter().map(LeanName::to_string_escaped).collect(),
             custom_targets: pkg.custom_targets.clone(),
             standalone,
@@ -2871,6 +2890,7 @@ mod tests {
                 src_dir: String::from("."),
                 build_dir: String::from(".lake/build"),
                 lean_lib_dir: String::from("lib/lean"),
+                ir_dir: String::from("ir"),
                 native_lib_dir: String::from("lib"),
                 bin_dir: String::from("bin"),
                 packages_dir: String::from(".lake/packages"),
@@ -3178,6 +3198,7 @@ scope = "org"
                 src_dir: String::from("."),
                 build_dir: String::from(".lake/build"),
                 lean_lib_dir: String::from("lib/lean"),
+                ir_dir: String::from("ir"),
                 native_lib_dir: String::from("lib"),
                 bin_dir: String::from("bin"),
                 packages_dir: String::from(".lake/packages"),

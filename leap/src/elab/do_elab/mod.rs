@@ -1220,8 +1220,12 @@ impl<C: Core> Elab<C> {
                 let kty_i = self.m.instantiate_mvars(binds[j].kty);
                 let e_i = self.m.instantiate_mvars(e);
                 let inst_i = self.m.instantiate_mvars(inst);
-                let raw_bty = self.m.instantiate_mvars(self.m.fdecl(binds[j].id).ty);
-                let binder_ty = self.m.st().head_beta(raw_bty);
+                // Match `MetavarContext.mkBinding` (`Lean/MetavarContext.lean`): call `headBeta` on the
+                // local's type *before* instantiating metavariables so a type hole assigned to a
+                // beta-redex is preserved without extra head-beta reduction.
+                let raw_bty = self.m.fdecl(binds[j].id).ty;
+                let beta_bty = self.m.st().head_beta(raw_bty);
+                let binder_ty = self.m.instantiate_mvars(beta_bty);
                 if self.m.st_ref().has_mvar(a_i)
                     || self.m.st_ref().has_mvar(kty_i)
                     || self.m.st_ref().has_mvar(e_i)
@@ -1254,6 +1258,11 @@ impl<C: Core> Elab<C> {
                     roots.extend([r.a, r.kty, r.e, r.inst, r.binder_ty]);
                 }
                 if !self.exprs_use_any_fvar(&roots, &r_ids) {
+                    // Match `mk_bind_app` -> `do_arrow` (`mkArrow` -> `mkFreshBinderName`), which consumes one
+                    // macro scope per emitted `Bind.bind`.
+                    for _ in 0..resolved_rev.len() {
+                        self.fresh_macro_scope();
+                    }
                     resolved_rev.reverse();
                     let xs: Vec<u32> = binds[start..].iter().map(|b| b.id).collect();
                     let mut acc = self.m.st().abstract_fvars(body_inst, &xs);

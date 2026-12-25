@@ -524,6 +524,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("srcDir", toJson pkg.config.srcDir.toString),
       ("buildDir", toJson pkg.config.buildDir.toString),
       ("leanLibDir", toJson pkg.config.leanLibDir.toString),
+      ("irDir", toJson pkg.config.irDir.toString),
       ("nativeLibDir", toJson pkg.config.nativeLibDir.toString),
       ("binDir", toJson pkg.config.binDir.toString),
       ("packagesDir", toJson pkg.config.packagesDir.toString),
@@ -984,6 +985,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
       ("keyName", toJson pkg.keyName),
       ("dir", toJson pkg.dir.toString),
       ("leanLibDir", toJson pkg.leanLibDir.toString),
+      ("irDir", toJson pkg.irDir.toString),
       ("defaultTargets", toJson (pkg.defaultTargets.map (·.toString))),
       ("customTargets", toJson customDecls)
     ]
