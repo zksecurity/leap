@@ -10,12 +10,14 @@ import time
 import unittest
 
 JOB = Path(__file__).resolve().parent / "job.sh"
-# Every stand-in says when it starts and ends in EVENTS, takes NAME_SECONDS and exits with NAME_STATUS.
+# Every stand-in says when it starts and ends in EVENTS, takes NAME_SECONDS and until the event NAME_AFTER, and exits with
+# NAME_STATUS.
 STAND_IN = """#!/bin/bash
 name=$1
 echo "$name starts" >> "$EVENTS"
-seconds=${name}_SECONDS status=${name}_STATUS
+seconds=${name}_SECONDS after=${name}_AFTER status=${name}_STATUS
 sleep "${!seconds:-0}"
+until [ -z "${!after:-}" ] || grep -qx "${!after}" "$EVENTS"; do sleep 0.05; done
 echo "$name ends" >> "$EVENTS"
 exit "${!status:-0}"
 """
@@ -46,7 +48,7 @@ class Job(unittest.TestCase):
             (self.top / name).write_text(text)
             (self.top / name).chmod(0o755)
 
-    def job(self, name: str, inputs: str = "ready", **stand_ins: float) -> tuple[str, str, list[str]]:
+    def job(self, name: str, inputs: str = "ready", **stand_ins: float | str) -> tuple[str, str, list[str]]:
         """The state and description of job NAME, and the events, of which it leaves none after its end."""
         (self.top / ".ci").mkdir()
         (self.top / ".ci/inputs").write_text(inputs)
@@ -70,12 +72,12 @@ class Job(unittest.TestCase):
         self.assertEqual([e for e in events if e in order], list(order))
 
     def test_the_unit_tests_wait_for_leapmeta_and_the_build_but_not_for_the_checks(self) -> None:
-        state, _, events = self.job("unit", lake_SECONDS=0.5, build_SECONDS=0.3, check_SECONDS=1.2)
+        state, _, events = self.job("unit", lake_SECONDS=0.5, build_SECONDS=0.3, check_AFTER="tests ends")
         self.assertEqual(state, "success")
         self.assertOrder(events, "lake ends", "build starts", "build ends", "tests starts", "tests ends", "check ends")
 
     def test_a_failed_check_is_final_while_the_tests_run(self) -> None:
-        state, why, events = self.job("unit", check_SECONDS=0.4, check_STATUS=1, tests_SECONDS=1, scripts_SECONDS=1)
+        state, why, events = self.job("unit", check_AFTER="tests starts", check_STATUS=1, tests_SECONDS=60, scripts_SECONDS=60)
         self.assertEqual((state, why), ("failure", "Compilation failed (cargo check --all-targets)"))
         self.assertIn("tests starts", events)
         self.assertFalse({"tests ends", "scripts ends", "kernel starts"} & set(events))
