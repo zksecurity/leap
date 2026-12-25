@@ -1807,3 +1807,10 @@ declare_config_elab readBigConfig BigCfg
     assert!(epr_pos < solver_pos, "expected stock to emit EprSymBreak before SolverMode: {stock_defs:?}");
     assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
 }
+
+/// Batched `let [mut] x [: T] ← e` elaboration matches stock Lean on plain/mutable bind runs,
+/// `e >>= pure` contraction, `pure` fallback, coercions, partial batches, and deferred metavariables.
+#[test]
+fn do_bind_batch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_bind_batch_compat.lean"))]);
+}
