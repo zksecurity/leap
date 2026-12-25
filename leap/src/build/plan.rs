@@ -1563,10 +1563,16 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
 }
 
 /// Whether stock's build `olean` of module `name` is one of its source `file` as it is, for a command that takes the build as it is.
-/// One whose trace names no source (`lake exe cache get`) is of the pinned revision of its package, so of the source in a checkout of
-/// that, among `checkouts` in the workspace `dir`; elsewhere it may be of any.
+///
+/// A trace may name no source, as after `lake exe cache get`. Such a build counts as one of the source only in a pinned Git checkout,
+/// one of `checkouts` in the workspace `dir`, and when it is newer than the source: Git writes a source anew that a move of the pin
+/// changes, so a build from before the move is older. Elsewhere it may be of any source.
 pub fn built_from(name: &str, file: &Path, olean: &Path, checkouts: &[(String, PathBuf)], dir: &Path) -> bool {
-    traced_source_is(name, file, olean).unwrap_or_else(|| checkouts.iter().any(|(_, checkout)| file.starts_with(clean_lexical_path(dir, checkout))))
+    traced_source_is(name, file, olean).unwrap_or_else(|| {
+        let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        checkouts.iter().any(|(_, checkout)| file.starts_with(clean_lexical_path(dir, checkout)))
+            && modified(olean).zip(modified(file)).is_some_and(|(build, source)| build > source)
+    })
 }
 
 /// Whether the source that the trace beside `olean` records for module `name` is `file` as it is: none when it names no source.
@@ -3214,6 +3220,38 @@ mod tests {
     fn imports(input: &str) -> (bool, Vec<(String, &'static str)>) {
         let (module, is) = parse_imports(input).unwrap_or_else(|e| panic!("{e:?}"));
         (module, is.iter().map(|i| (i.module.clone(), i.flags())).collect())
+    }
+
+    /// A build whose trace names no source is of the source there is only in a pinned checkout, and when it is newer.
+    #[test]
+    fn a_build_without_a_recorded_source() {
+        let dir = std::env::temp_dir().join(format!("leap-built-from-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + seconds);
+        let write = |path: &std::path::Path, text: &str, seconds: u64| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(at(seconds)).unwrap();
+        };
+        let checkouts = [("dep".to_owned(), std::path::PathBuf::from(".lake/packages/dep"))];
+        let built = |package: &str, source: u64, build: u64, trace: &str| {
+            let (file, olean) = (dir.join(package).join("Lib.lean"), dir.join(package).join(".lake/build/lib/lean/Lib.olean"));
+            write(&file, "def a := 1\n", source);
+            write(&olean, "", build);
+            write(&olean.with_extension("trace"), trace, build);
+            super::built_from("Lib", &file, &olean, &checkouts, &dir)
+        };
+        let (pinned, fetched) = (".lake/packages/dep", r#"{"inputs": [], "synthetic": true}"#);
+        assert!(built(pinned, 1, 2, fetched));
+        assert!(!built(pinned, 2, 1, fetched), "a build from before the pin moved");
+        assert!(!built(pinned, 1, 1, fetched), "times that tell nothing");
+        assert!(!built("", 1, 2, fetched), "a package that is not pinned");
+        // A recorded source decides alone.
+        let traced = |hash: u64| format!(r#"{{"inputs": [["Lib.lean", "{hash:016x}"]]}}"#);
+        let hash = lean_rt::verified::lake_hash(b"def a := 1\n");
+        assert!(built("", 2, 1, &traced(hash)));
+        assert!(!built(pinned, 1, 2, &traced(hash ^ 1)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

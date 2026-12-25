@@ -1490,13 +1490,6 @@ fn build_with(
                 Status::Built { compared: None }
             } else {
                 let mut olean_error: Option<OleanError> = None;
-                // What a module depends on that stands for stock's files as they are, should it be built from its source instead: the
-                // result is that of these files not being usable, which others in their place may be.
-                let stock_files: Vec<(std::path::PathBuf, Option<super::plan_cache::Stamp>)> = match &layout.oleans[k] {
-                    Some(olean) if settings.as_deref().is_some_and(super::plan::is_as_is) => crate::elab::lean_meta::StockFiles::paths(olean).into_iter()
-                        .map(|path| { let stamp = super::plan_cache::stamp(&path); (path, stamp) }).collect(),
-                    _ => Vec::new(),
-                };
                 let stood = if let Some(olean) = layout.oleans[k].clone() {
                     if let Some(cause) = failure.and_then(|f| f.olean.as_ref()) {
                         // A conversion that faulted on an earlier attempt (discarded via clean-process recovery)
@@ -1618,10 +1611,8 @@ fn build_with(
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
                 let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
-                if stock_files.iter().any(|(path, stamp)| super::plan_cache::stamp(path) != *stamp) { reads = None; }
-                if let Some(reads) = &mut reads {
-                    reads.files.extend(stock_files.iter().map(|(path, _)| lean_rt::prims::io::ObservedRead { raw: path.clone(), abs: path.clone(), ..Default::default() }));
-                }
+                // Built in place of stock's file, which was not usable: another there may be.
+                if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
                     cx.e.leave_local_simp_scope(0);
