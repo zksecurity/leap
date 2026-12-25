@@ -1753,7 +1753,7 @@ declare_config_elab readBigConfig BigCfg
     let mut leap_cmd = Command::new(&leap);
     leap_cmd
         .current_dir(root)
-        .args(["lean", "Order.lean"])
+        .args(["env", "lean", "Order.lean"])
         .env("HOME", &home)
         .env("ELAN_HOME", &elan)
         .env("LEAP_NATIVE", "off")
@@ -1806,4 +1806,39 @@ declare_config_elab readBigConfig BigCfg
         .unwrap_or_else(|| panic!("missing SolverMode in stock trace: {stock_defs:?}"));
     assert!(epr_pos < solver_pos, "expected stock to emit EprSymBreak before SolverMode: {stock_defs:?}");
     assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
+}
+
+/// Native `expandDoFor` (`core_macros.rs`) matches stock Lean on all single/multi-collection,
+/// pattern, hole, proof, nested control-flow, and error forms.
+#[test]
+fn do_for_macro_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_for_macro_compat.lean"))]);
+}
+
+/// Well-founded definitions run `abstractNestedProofs` with `cache = false`; repeated closures
+/// under distinct binders or match arms must match stock's auxiliary proof constants.
+#[test]
+fn nested_proofs_wf_repeated_closure_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
+}
+
+/// A Lean `@[term_elab]` returning an assigned metavariable keeps that metavariable across `runTerm`
+/// instead of instantiating it before `ensure_has_type`, matching stock `elabUsingElabFnsAux`.
+#[test]
+fn run_term_preserves_assigned_mvars() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/run_term_assigned_mvar.lean"))]);
+}
+
+/// Batched `let [mut] x [: T] ← e` elaboration matches stock Lean on plain/mutable bind runs,
+/// `e >>= pure` contraction, `pure` fallback, coercions, partial batches, and deferred metavariables.
+#[test]
+fn do_bind_batch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_bind_batch_compat.lean"))]);
+}
+
+/// `attribute [-instance]` erases from Lean's `instanceExtension` as well as the native scope,
+/// reports missing `[instance]` attributes, and restores on section exit.
+#[test]
+fn erase_instance_matches_stock() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/erase_instance_compat.lean"))]);
 }

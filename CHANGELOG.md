@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `leap env lean FILE` reports an import that is not built as an error, as stock Lean does, instead of building it. `leap build` builds the workspace, and `leap lean FILE` builds the file's imports and then checks it (#775).
+- `leap env lean --run FILE` prints the file's messages before it runs `main`, and `leap lean FILE` prints the file's messages as `lean` does, without a build's progress lines. Both report a missing `main`, a missing import and a missing manifest in stock Lean's words (#775).
+
 ## 4.37-0.15
 
 - Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Kernels with 4, 16 and 64 KiB pages work (#487, #598).

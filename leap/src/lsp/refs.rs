@@ -502,7 +502,7 @@ impl ReferenceIndex {
         if let Some(wm) = self.workspace_modules.get(mod_name) {
             return Some(wm.uri.clone());
         }
-        let rel = format!("{}.lean", mod_name.replace('.', "/"));
+        let rel = crate::name::module_file(mod_name, "lean");
         for dir in &self.src_search_paths {
             let candidate = dir.join(&rel);
             if candidate.is_file() {
@@ -1209,45 +1209,82 @@ impl ReferenceIndex {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
-        for (mod_name, w) in &self.workers {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            if w.is_setup_failure {
-                continue;
-            }
-            for (ident, info) in &w.refs {
-                let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
-                    continue;
-                };
-                if let Some(m) = match_against_query(query, name) {
-                    matches.push((mod_name.clone(), m));
+        enum ModSource<'a> {
+            Worker(&'a str, &'a WorkerModuleRefs),
+            Ilean(&'a str, &'a CompactIleanModule),
+        }
+        impl ModSource<'_> {
+            fn name(&self) -> &str {
+                match self {
+                    ModSource::Worker(n, _) | ModSource::Ilean(n, _) => n,
                 }
             }
         }
-        for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
+        // Stock `References.allRefs` is a `TreeMap Name ... Name.quickCmp` containing live workers
+        // (shadowing their `.ilean` entry) and unopened `.ilean` modules in `Name.quickCmp` order.
+        let mut modules: Vec<ModSource<'_>> = Vec::with_capacity(self.workers.len() + self.ileans.len());
+        for (mod_name, w) in &self.workers {
+            if !w.is_setup_failure {
+                modules.push(ModSource::Worker(mod_name.as_str(), w));
+            }
+        }
+        for (mod_name, il) in &self.ileans {
+            if !self.has_live_worker(mod_name) {
+                modules.push(ModSource::Ilean(mod_name.as_str(), il));
+            }
+        }
+        modules.sort_by(|a, b| lean_name_quick_cmp(a.name(), b.name()));
+
+        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
+        for (idx, src) in modules.into_iter().enumerate() {
             if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            if self.has_live_worker(mod_name) {
-                continue;
-            }
-            for entry in &il.refs {
-                if entry.definition.is_none() {
-                    continue;
+            match src {
+                ModSource::Worker(mod_name, w) => {
+                    for (ident, info) in &w.refs {
+                        let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
+                            continue;
+                        };
+                        if let Some(m) = match_against_query(query, &name) {
+                            matches.push((mod_name.to_owned(), m));
+                        }
+                    }
                 }
-                let Some(name) = self.pool.get(entry.name) else {
-                    continue;
-                };
-                if let Some(m) = match_against_query(query, name) {
-                    matches.push((mod_name.clone(), m));
+                ModSource::Ilean(mod_name, il) => {
+                    // Stock `ModuleRefs` is a `TreeMap RefIdent` ordered by `(moduleName, identName)`.
+                    // `CompactIleanModule.refs` is ordered by interned pool IDs, so sort this module's
+                    // matches in `(module, name)` string order before appending.
+                    let mut mod_matches: Vec<(&str, &str, ModuleQueryMatch)> = Vec::new();
+                    for entry in &il.refs {
+                        if entry.definition.is_none() {
+                            continue;
+                        }
+                        let Some(name) = self.pool.get(entry.name) else {
+                            continue;
+                        };
+                        if let Some(m) = match_against_query(query, name) {
+                            let entry_mod = self.pool.get(entry.module).unwrap_or("");
+                            mod_matches.push((entry_mod, name, m));
+                        }
+                    }
+                    mod_matches.sort_unstable_by(|(m1, n1, _), (m2, n2, _)| {
+                        m1.cmp(m2).then_with(|| n1.cmp(n2))
+                    });
+                    for (_, _, m) in mod_matches {
+                        matches.push((mod_name.to_owned(), m));
+                    }
                 }
             }
         }
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        // Stock `Watchdog.lean:635` sorts with `List.mergeSort (·.fastCompare · == .gt)`.
+        // Because the comparator is strict (`false` on equal elements), `List.mergeSort` takes
+        // the right-hand equal element first at every merge, reversing equal elements relative to
+        // input order; reversing before a stable sort produces the exact same order.
+        matches.reverse();
         matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
         Some(
             matches
@@ -1273,6 +1310,78 @@ impl ReferenceIndex {
             })
             .collect()
     }
+}
+
+/// Parse a printed Lean `Name` (supporting `«...»`-escaped and numeric components) into its raw
+/// components in prefix-to-leaf order (`Init.Meta.Defs.splitNameLitAux`).
+fn parse_lean_name_components<'a>(name: &'a str) -> smallvec::SmallVec<[crate::parse::chars::NameComponent<'a>; 6]> {
+    use crate::parse::chars::{NameComponent, take_name_component};
+    if name.is_empty() || name == "[anonymous]" {
+        return smallvec::SmallVec::new();
+    }
+    let mut parts = smallvec::SmallVec::new();
+    let mut rest = name;
+    loop {
+        let Some((part, tail)) = take_name_component(rest) else {
+            return name.split('.').map(NameComponent::Str).collect();
+        };
+        parts.push(part);
+        if tail.is_empty() {
+            return parts;
+        }
+        let Some(next) = tail.strip_prefix('.') else {
+            return name.split('.').map(NameComponent::Str).collect();
+        };
+        rest = next;
+    }
+}
+
+/// Lean's `Name.hash` on a printed module name (`Lean/Data/Name.lean`).
+fn lean_name_hash(name: &str) -> u64 {
+    use crate::parse::chars::NameComponent;
+    parse_lean_name_components(name).into_iter().fold(1723u64, |acc, part| {
+        let h = match part {
+            NameComponent::Str(s) => lean_rt::name::string_hash(s.as_bytes()),
+            NameComponent::Num(n) => n.parse::<u64>().unwrap_or(17),
+        };
+        lean_rt::name::mix_hash(acc, h)
+    })
+}
+
+fn cmp_decimal_nat(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// Lean's `Name.quickCmp` on printed module names (`Lean/Data/Name.lean:85-113`):
+/// compares `Name.hash` first, then components right-to-left (`num` < `str`, shorter < longer).
+fn lean_name_quick_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use crate::parse::chars::NameComponent;
+    lean_name_hash(a).cmp(&lean_name_hash(b)).then_with(|| {
+        let pa = parse_lean_name_components(a);
+        let pb = parse_lean_name_components(b);
+        let mut ia = pa.iter().rev();
+        let mut ib = pb.iter().rev();
+        loop {
+            match (ia.next(), ib.next()) {
+                (None, None) => return std::cmp::Ordering::Equal,
+                (None, Some(_)) => return std::cmp::Ordering::Less,
+                (Some(_), None) => return std::cmp::Ordering::Greater,
+                (Some(ca), Some(cb)) => {
+                    let ord = match (ca, cb) {
+                        (NameComponent::Num(na), NameComponent::Num(nb)) => cmp_decimal_nat(na, nb),
+                        (NameComponent::Num(_), NameComponent::Str(_)) => std::cmp::Ordering::Less,
+                        (NameComponent::Str(_), NameComponent::Num(_)) => std::cmp::Ordering::Greater,
+                        (NameComponent::Str(sa), NameComponent::Str(sb)) => sa.cmp(sb),
+                    };
+                    if ord != std::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
+            }
+        }
+    })
 }
 
 /// Answer `$/lean/queryModule` over `queries`, acquiring the `ReferenceIndex` read lock
@@ -2522,5 +2631,79 @@ mod tests {
         assert_eq!(char_to_lower('Ω'), 'Ω');
         assert!(!contains_in_order_lower_str("é", "É"));
         assert!(contains_in_order_lower_str("É", "É"));
+    }
+
+    #[test]
+    fn query_module_tie_breaking_matches_name_quick_cmp_and_strict_mergesort() {
+        let mut idx = ReferenceIndex::default();
+        let mods: Vec<String> = (0..12).map(|i| format!("App.Tie{i:02}")).collect();
+        // Mix live workers and unopened `.ilean`s to verify both sort together by `Name.quickCmp`.
+        for (i, m) in mods.iter().enumerate() {
+            if i % 3 == 0 {
+                let uri = format!("file:///ws/{}.lean", m.replace('.', "/"));
+                idx.register_worker(&uri, m, "", &[]);
+                idx.update_worker_refs(
+                    &uri,
+                    ModuleRefsNotification {
+                        version: 1,
+                        module: m.clone(),
+                        is_setup_failure: false,
+                        direct_imports: vec![],
+                        references: vec![WireRefEntry {
+                            ident: RefIdent::Const { module: m.clone(), name: "sharedTie".into() },
+                            definition: Some(WireRefLoc { start_line: 0, start_char: 4, end_line: 0, end_char: 13, parent_decl: None }),
+                            usages: vec![],
+                        }],
+                        decls: BTreeMap::new(),
+                    },
+                );
+            } else {
+                let json = format!(
+                    r#"{{"version":6,"module":"{m}","directImports":[],"references":[[0,"{m}","sharedTie"],{{"definition":[0,4,0,13],"usages":[]}}],"decls":{{}}}}"#
+                );
+                let ilean = parse_ilean_bytes(json.as_bytes()).expect("parse ilean");
+                idx.add_ileans(vec![ilean]);
+            }
+        }
+        let got: Vec<String> = idx
+            .query_module(&[LeanModuleQuery { identifier: "sharedTie".into(), open_namespaces: vec![] }])[0]
+            .iter()
+            .map(|id| id.module.clone())
+            .collect();
+        // Stock iterates `allRefs` in `Name.quickCmp` order and applies `List.mergeSort (·.fastCompare · == .gt)`,
+        // reversing equal-score elements before taking the first 10.
+        let mut expected = mods;
+        expected.sort_by(|a, b| lean_name_quick_cmp(a, b));
+        expected.reverse();
+        expected.truncate(10);
+        assert_eq!(got, expected);
+
+        // Within a single unopened `.ilean` module, equal-score ties follow `(module, name)` string
+        // order (matching stock `TreeMap RefIdent`) regardless of interned pool order.
+        let mut idx2 = ReferenceIndex::default();
+        let multi_json = concat!(
+            r#"{"version":6,"module":"App.Multi","directImports":[],"references":["#,
+            r#"[0,"App.Multi","NsZ.tieSym"],{"definition":[0,0,0,1],"usages":[]},"#,
+            r#"[0,"App.Multi","NsA.tieSym"],{"definition":[1,0,1,1],"usages":[]},"#,
+            r#"[0,"App.Multi","NsM.tieSym"],{"definition":[2,0,2,1],"usages":[]}"#,
+            r#"],"decls":{}}"#,
+        );
+        idx2.add_ileans(vec![parse_ilean_bytes(multi_json.as_bytes()).expect("parse multi ilean")]);
+        let multi_got: Vec<String> = idx2
+            .query_module(&[LeanModuleQuery { identifier: "tieSym".into(), open_namespaces: vec![] }])[0]
+            .iter()
+            .map(|id| id.decl.clone())
+            .collect();
+        // `TreeMap RefIdent` yields NsA, NsM, NsZ; strict mergeSort reverses equal-score ties.
+        assert_eq!(multi_got, vec!["NsZ.tieSym", "NsM.tieSym", "NsA.tieSym"]);
+
+        // Escaped module names strip guillemets and keep embedded dots in a single component.
+        let escaped_hash = lean_name_hash("App.«a.b»");
+        let manual_hash = lean_rt::name::mix_hash(
+            lean_rt::name::mix_hash(1723, lean_rt::name::string_hash(b"App")),
+            lean_rt::name::string_hash(b"a.b"),
+        );
+        assert_eq!(escaped_hash, manual_hash);
+        assert_ne!(escaped_hash, lean_name_hash("App.a.b"));
     }
 }

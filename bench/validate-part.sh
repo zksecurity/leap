@@ -275,14 +275,15 @@ case $part in
       CARGO_TARGET_DIR=target/fixtures bash "$tree/bench/ignored-tests.sh" "$tree" "$d" "$@"
       cat "$d"/ignored/*.log >> "$out/fixtures.log" 2> /dev/null || true
       python3 - "$out/fixtures.log" "$d" <<'EOF'
-# libtest's output: each test's line (`test NAME ... ok` or FAILED), then a failed test's captured output under
+# libtest's output: each test's line (`test NAME ... ok` or FAILED; what a test's child process prints of its own, `test
+# NAME ... `, can stand before it), then a failed test's captured output under
 # `---- NAME stdout ----`, up to the next such header or the list of failures.
 import json, re, sys
 from pathlib import Path
 log, d = Path(sys.argv[1]).read_text(errors='replace').splitlines(), Path(sys.argv[2])
 results, output, current = {}, {}, None
 for line in log:
-    if m := re.fullmatch(r'test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)', line):
+    if m := re.search(r'(?:^|\.\.\. )test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)$', line):
         results[m.group(1)] = m.group(2) == 'ok'
     elif m := re.fullmatch(r'---- (\S+) stdout ----', line):
         current = output.setdefault(m.group(1), [])
