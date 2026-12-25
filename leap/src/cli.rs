@@ -11595,7 +11595,20 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     let plan_path = work.join("plan.json");
     std::fs::write(&plan_path, plan.to_string()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = work.join("build");
-    let mut build = Command::new(std::env::current_exe().expect("this executable"));
+    let exe = {
+        let cur = std::env::current_exe().expect("this executable");
+        #[cfg(test)]
+        {
+            cur.ancestors()
+                .skip(1)
+                .map(|d| d.join("leap-elab"))
+                .find(|p| p.is_file())
+                .unwrap_or(cur)
+        }
+        #[cfg(not(test))]
+        cur
+    };
+    let mut build = Command::new(exe);
     own_build(&mut build);
     build.arg("build").arg("--plan").arg(plan_path).arg(base).arg(&out);
     if let Some(file) = script { build.arg("--lean-file").arg(file); }
