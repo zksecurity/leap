@@ -20,19 +20,17 @@ set -euo pipefail
 "$(dirname "$(readlink -f "$0")")/../vm-only.sh" memory-milestone/run.sh || exit 2
 side=$1 shape=$2 out=$(realpath -m "$3")
 case $shape in root|user|slice|cached) ;; *) echo "run.sh leap|stock root|user|slice|cached OUT" >&2; exit 2 ;; esac
-width=${BENCH_WIDTH:-8}
-case $width in 8|16) ;; *) echo "run.sh: unsupported BENCH_WIDTH=$width (expected 8 or 16)" >&2; exit 2 ;; esac
+here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+cpus=${BENCH_CPUS:-0-7}
+width=$(python3 -B "$here/bench/window.py" --width "$cpus")
 timed=${BENCH_TIMED:-}
 case $timed in ''|1) ;; *) echo "run.sh: unsupported BENCH_TIMED=$timed" >&2; exit 2 ;; esac
 lanes=${BENCH_LANES:-}
 case $lanes in ''|[1-9]|[1-9][0-9]) ;; *) echo "run.sh: unsupported BENCH_LANES=$lanes" >&2; exit 2 ;; esac
-[ "$(nproc)" -ge "$width" ] || { echo "run.sh: requested $width cores, VM has $(nproc)" >&2; exit 1; }
-cpus="0-$((width - 1))"
 # The measured build is the checkout it runs in (leap's: its binary, native library and toolchain set); the measurement
 # (samplers, window, startup lists) is this script's own checkout's, so that one harness measures another revision's
 # build alike (a matched reference on the same VM, bench/gate/shard-milestone.sh).
 repo=$(pwd)
-here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 shared=$HOME/code/leap-scratch
 mathlib=$(git -C "$shared/ml-check" rev-parse HEAD)
 rm -rf "$out"
@@ -189,10 +187,10 @@ esac
 
 counters() { grep -E '^(pgsteal_kswapd|pgsteal_direct|workingset_refault_file) ' /proc/vmstat; }
 # The VM's speed around the build (bench/gate/verdict.py scales the wall time by it): calibrate, the seconds a fixed
-# single-core workload takes on core 0 (the best of three), before the build and after it; steal, the build's CPU time
+# single-core workload takes on the build's first core (the best of three), before the build and after it; steal, the build's CPU time
 # the hypervisor gave other guests (/proc/stat's steal, over all cores: steal, then all ticks).
 calibrate() {
-  taskset -c 0 python3 -c '
+  taskset -c "${cpus%%[-,]*}" python3 -c '
 import time
 best = None
 for _ in range(3):

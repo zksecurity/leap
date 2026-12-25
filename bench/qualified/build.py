@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """build.py inputs | prepare OUT ARM | unit OUT ARM UNIT: the pieces of a qualified speed session, stock Lean beside
-leap, on a machine that is this command's alone (vm-only.sh), on BENCH_WIDTH cores of it (8, CPUs 0-7, or 16, CPUs
-0-15). A session's runner calls them: how
+leap, on a machine that is this command's alone (vm-only.sh), on the 8 or 16 cores of it that BENCH_CPUS names (0-7 by
+default). A session's runner calls them: how
 often it repeats a build, in what order, and how it scores them are its own.
 
 inputs prints, as JSON, what decides stock's times: the machine's setup, the shared data's Mathlib pin, the projects'

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""score.py [--width 8|16] OUT PROJECT...: the breadth screen's rows (screen.sh), into OUT/screen.json and
-OUT/screen.md: width, cpus, per project the walls in run order (A B B A), each arm's mean user instructions and cycles,
+"""score.py CPUS OUT PROJECT...: the breadth screen's rows (screen.sh), into OUT/screen.json and
+OUT/screen.md: the width and the CPUs the builds ran on (CPUS), per project the walls in run order (A B B A), each arm's mean user instructions and cycles,
 the modules each build rebuilt, and the verdict against the pairs' spread (faster when B's slower build beats A's
 faster one, slower in the reverse, inconclusive otherwise; invalid when a build failed, rebuilt 0 modules, or rebuilt
 different module counts); and the count of projects faster. Stock's width-isolated once-per-pin time
 (breadth/stock/PROJECT-PIN-wW.json in the shared data) for context."""
-import json, os, statistics, sys
+import json, statistics, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import window
 
 ORDER = [('a', 1), ('b', 1), ('b', 2), ('a', 2)]
 
@@ -22,10 +25,10 @@ def stock_path(stock_dir, project, pin, width):
     return None
 
 
-def score_screen(out, projects, width=8, stock_dir=None):
+def score_screen(out, projects, cpus, stock_dir=None):
     out = Path(out)
     sdir = Path(stock_dir) if stock_dir is not None else Path.home() / 'code/leap-scratch/breadth/stock'
-    cpus = f'0-{width - 1}'
+    width = len(window.parse_cpus(cpus))
 
     def row(p):
         builds = {}
@@ -81,14 +84,8 @@ def markdown(result):
 
 
 def main():
-    args = sys.argv[1:]
-    width = int(os.environ.get('BENCH_WIDTH', '8'))
-    if len(args) >= 2 and args[0] == '--width':
-        width, args = int(args[1]), args[2:]
-    if width not in (8, 16):
-        sys.exit(f'score.py: unsupported width {width} (expected 8 or 16)')
-    out, projects = Path(args[0]), args[1:]
-    result = score_screen(out, projects, width=width)
+    cpus, out, projects = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
+    result = score_screen(out, projects, cpus)
     (out / 'screen.json').write_text(json.dumps(result, indent=1) + '\n')
     md = markdown(result)
     (out / 'screen.md').write_text(md)

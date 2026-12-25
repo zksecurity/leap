@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""window.py [--cpus SPEC] OUT.json CMD...: run CMD (a build, already pinned to its CPUs) and record its build window
+"""window.py [--cpus SPEC] OUT.json CMD... | --width SPEC: run CMD (a build, already pinned to its CPUs) and record its build window
 into OUT.json: the wall time from its exec to its exit (wallSeconds), its user and kernel instructions and cycles with
 every process it starts (perf stat's inherited counting: workers, lanes and the kernel process included; each counter's
 running and enabled time, which differ when the PMU was multiplexed) and their CPU time (task-clock: ownSeconds), the
 selected CPUs' (BENCH_CPUS or --cpus, default 0-7) busy, steal (the time the hypervisor gave other guests) and idle
 time over the window (/proc/stat); busy less the build's own CPU time is other processes' (foreignSeconds), and the
 window's disk reads (/proc/diskstats over the whole disks:
-bytes and milliseconds). Exits with CMD's status. Benchmark setup, cache preparation and cleanup belong outside it."""
+bytes and milliseconds). Exits with CMD's status. Benchmark setup, cache preparation and cleanup belong outside it.
+--width prints how many CPUs SPEC has, 8 or 16: a measured build's cores (bench_width)."""
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -34,6 +35,16 @@ def parse_cpus(spec):
     return cpus
 
 
+def bench_width(spec):
+    """How many cores a measured build has on the CPUs SPEC names: 8 or 16, all of them this process's to use."""
+    cpus = parse_cpus(spec)
+    if len(cpus) not in (8, 16):
+        raise SystemExit(f'BENCH_CPUS={spec} is {len(cpus)} CPUs (expected 8 or 16)')
+    if missing := cpus - os.sched_getaffinity(0):
+        raise SystemExit(f'BENCH_CPUS={spec}: CPUs {sorted(missing)} are not this job\'s to use')
+    return len(cpus)
+
+
 def cpu_ticks(cpus):
     ticks = {}
     for line in Path('/proc/stat').read_text().splitlines():
@@ -59,6 +70,9 @@ def disk_reads():
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ['--width']:
+        print(bench_width(args[1]))
+        return
     cpus_spec = os.environ.get('BENCH_CPUS', '0-7')
     if len(args) >= 2 and args[0] == '--cpus':
         cpus_spec, args = args[1], args[2:]
