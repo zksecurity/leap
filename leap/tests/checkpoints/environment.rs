@@ -4804,6 +4804,149 @@ run_cmd do
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }
 
+/// Workspace missing-import diagnostics match stock `lake serve` (#714):
+/// - Missing modules covered by a workspace library report Lake's setup-file failure text and header range.
+/// - Missing submodules under a leap-built non-library root (`--no-olean`, no `.olean` on disk) report
+///   `findOLean`'s object-file error just as stock does after `lake build`.
+#[test]
+fn lsp_missing_import_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_missing_import_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let stock_proj = root.join("stock");
+    let leap_proj = root.join("leap");
+
+    let populate = |dir: &std::path::Path| {
+        let dep_dir = dir.join("dep");
+        fs::create_dir_all(dir.join("App")).unwrap();
+        fs::create_dir_all(dir.join("Sub")).unwrap();
+        fs::create_dir_all(dir.join("Shared")).unwrap();
+        fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(dep_dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            dep_dir.join("lakefile.toml"),
+            "\
+name = \"dep\"
+defaultTargets = [\"Dep\", \"DepSub\"]
+
+[[lean_lib]]
+name = \"Dep\"
+
+[[lean_lib]]
+name = \"DepSub\"
+roots = [\"DepSub.A\"]
+
+[[lean_lib]]
+name = \"Shared\"
+",
+        ).unwrap();
+        fs::write(dep_dir.join("Dep.lean"), "def depVal : Nat := 2\n").unwrap();
+        fs::write(dep_dir.join("DepSub/A.lean"), "def depSubA : Nat := 2\n").unwrap();
+        fs::write(
+            dir.join("lakefile.toml"),
+            "\
+name = \"app\"
+defaultTargets = [\"App\", \"Sub\", \"tool\"]
+
+[[require]]
+name = \"dep\"
+path = \"dep\"
+
+[[lean_lib]]
+name = \"App\"
+
+[[lean_lib]]
+name = \"Sub\"
+roots = [\"Sub.A\"]
+
+[[lean_lib]]
+name = \"Shared\"
+
+[[lean_exe]]
+name = \"tool\"
+root = \"Tool\"
+",
+        ).unwrap();
+        fs::write(dir.join("App.lean"), "def appVal : Nat := 1\n").unwrap();
+        fs::write(dir.join("Sub/A.lean"), "def subA : Nat := 1\n").unwrap();
+        fs::write(dir.join("Shared/Ok.lean"), "def sharedOk : Nat := 3\n").unwrap();
+        fs::write(dir.join("Tool.lean"), "def main : IO Unit := pure ()\n").unwrap();
+        fs::write(dir.join("App/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
+    };
+    populate(&stock_proj);
+    populate(&leap_proj);
+
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(&stock_proj)
+        .args(["build", "App", "Sub", "tool", "Dep", "DepSub", "Shared.Ok"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut stock_build);
+    assert!(
+        out.status.success(),
+        "stock lake build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Build leap's workspace with `--no-olean` so neither package writes `.olean` files on disk.
+    let mut leap_build = Command::new(&leap);
+    leap_build
+        .current_dir(&leap_proj)
+        .args(["build", "--no-olean", "App", "Sub", "Tool", "Dep", "DepSub", "Shared.Ok"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_BUILD_LANES", "1")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut leap_build);
+    assert!(
+        out.status.success(),
+        "leap build --no-olean:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !leap_proj.join(".lake/build/lib/lean/Tool.olean").exists()
+            && !leap_proj.join(".lake/build/lib/lean/Sub").exists()
+            && !leap_proj.join("dep/.lake/build/lib/lean/DepSub").exists(),
+        "leap --no-olean should not write stock .olean paths"
+    );
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lsp_missing_import_parity.py");
+    let mut py = Command::new("python3");
+    py.arg(&script)
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&stock_proj)
+        .arg(&leap_proj)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_BUILD_LANES", "1")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut py);
+    assert!(
+        out.status.success(),
+        "lsp_missing_import_parity.py failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Native `syntax`, `syntax_abbrev`, `macro`, `notation`, `mixfix`, `macro_rules`, `elab`, `let rec`,
 /// and `where` commands must produce the same `InfoTree` references (`findModuleRefs`, including
 /// `Lean.Parser.Category.*`, parser aliases, `ParserDescr.*` annotations, binder `TermInfo`s, and

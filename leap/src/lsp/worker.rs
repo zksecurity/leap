@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 use crate::build::lsp_env::{
     CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, ModuleRefsStep, SessionConfig,
-    fatal_header_diagnostic,
+    fatal_header_diagnostic, setup_header_diagnostic,
 };
 use crate::lsp::file_map::FileMap;
 use crate::lsp::import_completion::ImportCompleter;
@@ -558,8 +558,7 @@ pub fn run(_args: &[String]) -> i32 {
         serde_json::to_value(setup_notif).expect("serialize WorkerSetupParams"),
     ));
     let module_name = setup.module_name;
-    let failed = |io_out: &mut WorkerIo, pos: usize, err: String| {
-        let diag = fatal_header_diagnostic(&file_map, pos, err);
+    let failed_diag = |io_out: &mut WorkerIo, diag: LeanDiagnostic| {
         let _ = io_out.emit_diagnostics(version, vec![diag], false);
         let _ = io_out.emit_progress(
             version,
@@ -570,14 +569,14 @@ pub fn run(_args: &[String]) -> i32 {
         );
         let _ = io_out.emit_module_refs_failure(version, &module_name);
     };
-    let serve_failed = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, pos: usize, err: String| {
-        failed(&mut io_out, pos, err);
+    let serve_failed_diag = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, diag: LeanDiagnostic| {
+        failed_diag(&mut io_out, diag);
         serve(Loop { io_out, file_map: FileMap::new(&init.text), imports: ImportCompleter::new(src_search_path.clone(), workspace_module_names.clone()),
             version, processed_version: version, latest_version: latest_version.clone(),
             exiting: exiting.clone(), rx, module_name: module_name.clone() }, None)
     };
     if let Some(err) = setup.startup_error {
-        return serve_failed(io_out, rx, 0, err);
+        return serve_failed_diag(io_out, rx, setup_header_diagnostic(&file_map, err));
     }
     let config = SessionConfig {
         set_dir: setup.set_dir,
@@ -588,6 +587,7 @@ pub fn run(_args: &[String]) -> i32 {
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
         olean_search_path: setup.olean_search_path,
+        workspace_roots: setup.workspace_roots,
         silent_diagnostic_support: init.silent_diagnostic_support,
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
@@ -601,7 +601,7 @@ pub fn run(_args: &[String]) -> i32 {
     });
     let socket = match socket {
         Ok(socket) => socket,
-        Err((pos, err)) => return serve_failed(io_out, rx, pos, err),
+        Err((pos, err)) => return serve_failed_diag(io_out, rx, fatal_header_diagnostic(&file_map, pos, err)),
     };
     // Tell the watchdog the template is listening so it can close our stdin pipe, receive any drained
     // events, and connect directly to the template — letting this setup process exit immediately.

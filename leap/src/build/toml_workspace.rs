@@ -2499,6 +2499,8 @@ pub fn resolve_workspace(
         packages_meta.push(PkgMeta {
             base_name: pkg_base_name.clone(),
             key_name: pkg_key_name.clone(),
+            dir: pkg.dir.clone(),
+            lean_lib_dir: pkg.full_lean_lib_dir().to_string_lossy().into_owned(),
             default_targets: pkg.default_targets.iter().map(LeanName::to_string_escaped).collect(),
             custom_targets: pkg.custom_targets.clone(),
             standalone,
