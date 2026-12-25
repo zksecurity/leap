@@ -1174,6 +1174,109 @@ fn lean_runs_no_job_before_its_imports_are_there() {
     }
 }
 
+/// `lake env lean [--run] FILE` runs no job of a built project, whoever built it, though a library there needs a target and links C
+/// code: leap runs that code as it was linked last, and says what stock's `lean` says where it never linked it.
+#[test]
+fn lean_runs_no_job_of_a_built_project() {
+    use std::fs;
+    let fixture = Project::temporary("lean-built-jobs");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = |package: &str, library: &str, more: &str, option: bool| format!("import Lake\nopen Lake DSL\n\
+        package {package} where\n  extraDepTargets := #[`{library}Extra]\n  leanOptions := #[⟨`pp.unicode.fun, {option}⟩]\n{more}\
+        target {library}Extra pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-extra\") \"\"\n  return pure ()\n\
+        target {library}Gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-needs\") \"\"\n  return pure ()\n\
+        target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") \"\"\n  \
+          buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
+        @[default_target]\nlean_lib {library} where\n  needs := #[{library}Gen]\n  precompileModules := true\n  moreLinkObjs := #[{library}Obj]\n");
+    let own = |option| lakefile("p", "Root", "require dep from \"..\"/\"dep\"\n", option);
+    let make = |name: &str| {
+        let dir = root.join(name);
+        for (path, source) in [
+            ("p/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+            ("p/lakefile.lean", own(false)),
+            ("p/c.c", "#include <stdint.h>\nuint32_t root_c(uint32_t n) { return n + 1; }\n".to_owned()),
+            ("p/Root.lean", "import Root.Sub\nimport Root.Option\n@[extern \"root_c\"] opaque rootC (n : UInt32) : UInt32\n".to_owned()),
+            ("p/Root/Sub.lean", "import Far\ndef answer : Nat := 40 + far\n".to_owned()),
+            ("p/Root/Option.lean", "import Lean\nelab \"fun_option\" : term => return Lean.toExpr (Lean.pp.unicode.fun.get (← Lean.getOptions))\n\
+                def setting : Bool := fun_option\n".to_owned()),
+            ("p/Local.lean", "import Root\n#eval answer\n#eval setting\ndef main : IO Unit := IO.println s!\"main {answer}\"\n".to_owned()),
+            ("p/Native.lean", "import Root\n#eval rootC 6\n#eval farC 1\ndef main : IO Unit := pure ()\n".to_owned()),
+            ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+            ("dep/lakefile.lean", lakefile("dep", "Far", "", false)),
+            ("dep/c.c", "#include <stdint.h>\nuint32_t far_c(uint32_t n) { return n + 2; }\n".to_owned()),
+            ("dep/Far.lean", "def far := 2\n@[extern \"far_c\"] opaque farC (n : UInt32) : UInt32\n".to_owned()),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        dir
+    };
+    let run = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(dir.join("p")).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let ran = |dir: &std::path::Path| -> Vec<String> {
+        let mut ran = Vec::new();
+        for package in ["p", "dep"] {
+            for job in ["ran-extra", "ran-needs", "ran-native"] {
+                if fs::remove_file(dir.join(package).join(job)).is_ok() { ran.push(format!("{package}/{job}")); }
+            }
+        }
+        ran
+    };
+    // What the two files print, checked and run: with no job, and no file of the project changed.
+    let prints = |dir: &std::path::Path, bin: &std::path::Path| {
+        ran(dir);
+        let before = project_files(dir);
+        let mut got = Vec::new();
+        for file in ["Local.lean", "Native.lean"] {
+            for args in [&["env", "lean", file][..], &["env", "lean", "--run", file], &["env", "lean", file]] { got.push(run(dir, bin, args)); }
+        }
+        assert_eq!(ran(dir), Vec::<String>::new(), "{got:#?}");
+        assert!(project_files(dir) == before, "{got:#?}");
+        got
+    };
+    let expect = |local: &str, native: &str| {
+        let of = |text: &str, main: &str| [text.to_owned(), format!("{text}{main}"), text.to_owned()].map(|out| (Some(0), out, String::new()));
+        let main = format!("main {}\n", local.lines().next().unwrap());
+        [of(local, &main), of(native, "")].concat()
+    };
+    let build = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
+        let (code, out, err) = run(dir, bin, args);
+        assert_eq!(code, Some(0), "{args:?}\n{out}\n{err}");
+    };
+
+    let ours = make("leap");
+    build(&ours, &leap, &["build"]);
+    assert_eq!(ran(&ours).len(), 6);
+    assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "7\n3\n"));
+    // The C code runs as it was linked until a build links it again.
+    fs::write(ours.join("p/c.c"), "#include <stdint.h>\nuint32_t root_c(uint32_t n) { return n + 2; }\n").unwrap();
+    assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "7\n3\n"));
+    fs::write(ours.join("p/Root/Sub.lean"), "import Far\ndef answer : Nat := 41 + far\n").unwrap();
+    assert_eq!(prints(&ours, &leap), expect("43\nfalse\n", "7\n3\n"));
+    build(&ours, &leap, &["lean", "Native.lean"]);
+    assert_eq!(prints(&ours, &leap), expect("43\nfalse\n", "8\n3\n"));
+
+    let theirs = make("stock");
+    build(&theirs, &stock, &["build"]);
+    let expected = prints(&theirs, &stock);
+    assert_eq!(prints(&theirs, &leap), expected);
+    // Stock's `lean` reads the `.olean` files that are there, whatever the configuration says since, and so does leap. Its own
+    // builds take none of them.
+    fs::write(theirs.join("p/lakefile.lean"), own(true)).unwrap();
+    assert_eq!(prints(&theirs, &stock), expected);
+    assert_eq!(prints(&theirs, &leap), expected);
+    build(&theirs, &leap, &["build"]);
+    assert_eq!(prints(&theirs, &leap), expect("42\ntrue\n", "7\n3\n"));
+}
+
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
 /// `main`, an import of no package or one that is not built, in a workspace without a manifest too. leap's own are the jobs'
 /// numbers and times and a hint below Lean's message.

@@ -154,6 +154,19 @@ impl NativeFile {
         })
     }
 
+    /// This library as it was linked last, whatever became of its inputs since: its one input is the linked file itself.
+    /// `None` when that file is gone.
+    pub fn as_linked(&self) -> Option<NativeFile> {
+        let inputs = match &self.file {
+            Some(file) => {
+                let (len, modified, dev, ino) = super::plan_cache::stamp(file).filter(|_| file.is_file())?.parts();
+                vec![NativeInput { path: file.clone(), len, modified, dev, ino }]
+            }
+            None => Vec::new(),
+        };
+        Some(NativeFile { inputs, ..self.clone() })
+    }
+
     /// Whether this mapping's recorded link inputs have the exact ordered path list `expected`.
     pub fn matches_input_paths(&self, expected: &[PathBuf]) -> bool {
         self.inputs.len() == expected.len()
@@ -244,6 +257,10 @@ pub struct Module {
     /// `weakLeanArgs`-built / default stock `.olean` or polluting `dependency_set`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "skipStockOlean")]
     pub skip_stock_olean: bool,
+    /// Whether the module stands for its `.olean` of stock's build as `lean` reads it, without Lake's word that it is up to
+    /// date. It has a cache key of its own, so that no build of the workspace takes what was made of such a file.
+    #[serde(default, skip_serializing_if = "is_false", rename = "oleanAsIs")]
+    pub olean_as_is: bool,
     /// Raw CLI `-D name=value` overrides passed to `leap lean` / `lake env lean` / `lean` for this module,
     /// in command-line order. Kept empty on normal plans; when non-empty, every entry is validated against
     /// Lean's option registry and hashed into [`Plan::settings`] so default and overridden cache keys stay disjoint.
@@ -272,10 +289,10 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0004";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0005";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0005";
 
-/// Extra metadata carried alongside a per-invocation run plan (`LPRN0004`) so trimmed workspace run plans
+/// Extra metadata carried alongside a per-invocation run plan (`LPRN0005`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
 #[derive(Default)]
 pub struct RunPlanMeta {
@@ -344,6 +361,7 @@ struct ModuleBin {
     weak_lean_args: Vec<String>,
     server_options: Option<String>,
     skip_stock_olean: bool,
+    olean_as_is: bool,
     cli_defines: Vec<(String, String)>,
     raw_lean: bool,
     by_src_owner: bool,
@@ -371,6 +389,7 @@ impl PlanBin {
                     weak_lean_args: m.weak_lean_args.clone(),
                     server_options: m.server_options.as_ref().map(|r| r.get().to_owned()),
                     skip_stock_olean: m.skip_stock_olean,
+                    olean_as_is: m.olean_as_is,
                     cli_defines: m.cli_defines.clone(),
                     raw_lean: m.raw_lean,
                     by_src_owner: m.by_src_owner,
@@ -435,6 +454,7 @@ impl PlanBin {
                 weak_lean_args: m.weak_lean_args,
                 server_options,
                 skip_stock_olean: m.skip_stock_olean,
+                olean_as_is: m.olean_as_is,
                 cli_defines: m.cli_defines,
                 raw_lean: m.raw_lean,
                 by_src_owner: m.by_src_owner,
@@ -513,6 +533,7 @@ pub(crate) struct SettingsMemoKey<'a> {
     weak_lean_args: &'a [String],
     lean_args: &'a [String],
     cli_defines: &'a [(String, String)],
+    olean_as_is: bool,
 }
 
 impl Plan {
@@ -890,6 +911,7 @@ impl Plan {
             weak_lean_args: m.weak_lean_args.as_slice(),
             lean_args: m.lean_args.as_slice(),
             cli_defines: m.cli_defines.as_slice(),
+            olean_as_is: m.olean_as_is,
         };
         memo.entry(key).or_insert_with(|| {
             let row = if m.raw_lean {
@@ -924,7 +946,8 @@ impl Plan {
                 };
                 settings_row_json(&m.settings, m.package.as_deref(), m.precompile, defines)
             };
-            if sync_root { synchronous(Some(&row)) } else { row }
+            let row = if sync_root { synchronous(Some(&row)) } else { row };
+            if m.olean_as_is { as_is(&row) } else { row }
         })
     }
 
@@ -1196,6 +1219,13 @@ pub(crate) fn synchronous(row: Option<&RawValue>) -> Box<RawValue> {
     if !list.iter().any(|s| s.get("name").and_then(|n| n.as_str()) == Some("Elab.async")) {
         list.push(serde_json::json!({"name": "Elab.async", "value": false, "frontend": true}));
     }
+    serde_json::value::to_raw_value(&row).expect("a module's Lake settings")
+}
+
+/// The settings `row` of a module that stands for its `.olean` as it is ([`Module::olean_as_is`]).
+fn as_is(row: &RawValue) -> Box<RawValue> {
+    let mut row: serde_json::Value = serde_json::from_str(row.get()).expect("a module's Lake settings");
+    row["oleanAsIs"] = true.into();
     serde_json::value::to_raw_value(&row).expect("a module's Lake settings")
 }
 
@@ -2458,6 +2488,7 @@ fn resolve_from_meta_with_kept(
             weak_lean_args,
             server_options,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner,
@@ -3376,6 +3407,7 @@ mod tests {
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -3522,6 +3554,7 @@ mod tests {
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -3709,6 +3742,7 @@ mod tests {
                     weak_lean_args: s(&["-DmaxHeartbeats=11111"]),
                     server_options: None,
                     skip_stock_olean: false,
+                    olean_as_is: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
@@ -3727,6 +3761,7 @@ mod tests {
                     weak_lean_args: s(&["-DmaxHeartbeats=33333"]),
                     server_options: Some(server_opts.clone()),
                     skip_stock_olean: false,
+                    olean_as_is: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
@@ -3745,6 +3780,7 @@ mod tests {
                     weak_lean_args: Vec::new(),
                     server_options: None,
                     skip_stock_olean: false,
+                    olean_as_is: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
@@ -4785,6 +4821,7 @@ mod tests {
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -4803,6 +4840,7 @@ mod tests {
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,

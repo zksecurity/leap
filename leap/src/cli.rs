@@ -2470,6 +2470,7 @@ fn file_module(name: &str, file: &Path, is_module: bool, imports: Vec<crate::bui
         weak_lean_args: Vec::new(),
         server_options: None,
         skip_stock_olean: false,
+        olean_as_is: false,
         cli_defines: Vec::new(),
         raw_lean: false,
         by_src_owner: false,
@@ -2780,6 +2781,7 @@ fn run_leap_lean(
         }).ok()
     };
 
+    let work = if mode == LeanInvocationMode::RawLean { ProjectWork::Modules } else { ProjectWork::Jobs };
     // Whether the plan's file may be built: `lean` reads the builds its imports have, and makes none.
     let refused = |ws: &Workspace, plan: &Plan| {
         if let Some((_, imports)) = &raw_header {
@@ -2792,14 +2794,14 @@ fn run_leap_lean(
                 return Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg));
             }
         }
-        ws.release_jobs();
+        ws.allow(work);
         None
     };
 
     if has_lakefile(&ws_abs) {
         check_lean_toolchain(&ws_abs);
         let ws = Workspace::new(ws_abs.clone());
-        ws.hold_jobs();
+        ws.allow(ProjectWork::None);
         if mode == LeanInvocationMode::RawLean && !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
@@ -2930,7 +2932,7 @@ fn run_leap_lean(
             Ok(plan) => plan,
             Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
-        ws.release_jobs();
+        ws.allow(work);
         let base_set = load_manifest(&ws.base);
         let baseline = ws.baseline_modules();
         let synth_name = invocation_module_name(&file_in_ws, mode, |name| {
@@ -3373,11 +3375,30 @@ struct Workspace {
     plan_store: std::cell::RefCell<JoinOnDrop>,
     /// In-flight background region-pack prewarm started alongside the resolver, joined before spawning the build.
     pack_prewarm: std::cell::RefCell<JoinOnDrop>,
-    /// Whether the project's own jobs are held back ([`Workspace::hold_jobs`]).
-    jobs_held: std::cell::Cell<bool>,
+    /// What the command may do of the project's own work ([`Workspace::allow`]).
+    work: std::cell::Cell<ProjectWork>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
     _query_scope: plan_cache::QueryScope,
+}
+
+/// What a command may do of the project's own work.
+///
+/// A job of the project is Lean code of its own: the body of a target, of what a library `needs`, of its native parts. Lake runs
+/// one also to say whether its output is up to date. So short of [`ProjectWork::Jobs`], nothing but the configuration is asked of
+/// Lake ([`Workspace::run_jobs`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ProjectWork {
+    /// Nothing: a command that checks a file, until it knows that every import is there. Lean's error on one leaves the project
+    /// as it was.
+    None,
+    /// The builds of its modules, for a command that does what `lean` does (`leap env lean`). `lean` reads what is built, so the
+    /// native parts are the ones linked last ([`Workspace::natives_as_linked`]), and stock's `.olean` files are taken as they are
+    /// ([`Workspace::take_oleans_as_is`]).
+    Modules,
+    /// Its jobs too.
+    #[default]
+    Jobs,
 }
 
 #[derive(Default)]
@@ -3416,32 +3437,30 @@ impl Workspace {
             inline_stock: Default::default(),
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
-            jobs_held: Default::default(),
+            work: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         }
     }
 
-    /// Hold back every job of the project until [`Workspace::release_jobs`]: the bodies of its targets, of what its libraries
-    /// need and of their native parts, and the builds of its modules. A command that checks a file has it so until it knows that
-    /// every import is there: Lean's error on one leaves the project as it was. Lake runs such a body also to say whether its
-    /// output is up to date, so nothing but the configuration is asked of Lake meanwhile ([`Workspace::run_jobs`]).
-    fn hold_jobs(&self) {
-        self.jobs_held.set(true);
+    /// Allow the command this much of the project's own work from here on.
+    fn allow(&self, work: ProjectWork) {
+        self.work.set(work);
     }
 
-    fn release_jobs(&self) {
-        self.jobs_held.set(false);
+    /// Whether the command may run jobs of the project.
+    fn runs_jobs(&self) -> bool {
+        self.work.get() == ProjectWork::Jobs
     }
 
     /// Run `LakeOptions ARGS`, the resolver `set`, for what may run a job of the project.
     fn run_jobs(&self, set: &Path, args: &[String], app: &Path, env: &[(&str, String)]) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
-        assert!(!self.jobs_held.get(), "{:?} before the command may run the project's jobs", args.first());
+        assert!(self.runs_jobs(), "{:?} in a command that may not run the project's jobs", args.first());
         run_resolver(set, args, app, &self.dir, env)
     }
 
     /// [`Workspace::run_jobs`], its output shown as it comes.
     fn run_jobs_live(&self, set: &Path, args: &[String], app: &Path, env: &[(&str, String)]) -> i32 {
-        assert!(!self.jobs_held.get(), "{:?} before the command may run the project's jobs", args.first());
+        assert!(self.runs_jobs(), "{:?} in a command that may not run the project's jobs", args.first());
         run_resolver_live(set, args, app, &self.dir, env)
     }
 
@@ -3993,7 +4012,7 @@ impl Workspace {
     /// `announced_resolving` ensures `"Resolving workspace..."` is logged at most once across fallback attempts.
     fn try_plan_inner(&self, targets: &[String], cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, PlanError> {
         // A plan with no job in it; what is needed of them runs with the build ([`Workspace::natives`]).
-        let cfg = BuildCfg { olean_only: cfg.olean_only || self.jobs_held.get(), ..cfg };
+        let cfg = BuildCfg { olean_only: cfg.olean_only || !self.runs_jobs(), ..cfg };
         let diag_plan_path = self.state.join("plan.json");
         // Lake's resolver is a program of leap's own, run as leap-elab (`IO.appPath`).
         let leap = std::env::current_exe().expect("this executable");
@@ -4084,7 +4103,7 @@ impl Workspace {
             let out = self.state.join(format!("natives-built-{run_tag}.json"));
             (sysroot.display().to_string(), Some(search), Some(out))
         };
-        let inline_stock_eligible = !is_no_targets && !cfg.no_olean && !self.jobs_held.get() && self.has_lake_build();
+        let inline_stock_eligible = !is_no_targets && !cfg.no_olean && self.runs_jobs() && self.has_lake_build();
         let stock_list_opt = inline_stock_eligible.then(|| self.state.join(format!("stock-modules-{run_tag}.txt")));
         let stock_out_opt = inline_stock_eligible.then(|| self.state.join(format!("stock-oleans-{run_tag}.json")));
         let _stock_list_guard = stock_list_opt.as_ref().map(|p| TempPath::new(p.clone()));
@@ -4660,8 +4679,8 @@ impl Workspace {
         link_exes: bool,
         lean_file: Option<LeanFile<'_>>,
     ) -> bool {
-        assert!(!self.jobs_held.get(), "a build before the command may run the project's jobs");
-        let (native_files, verified_natives) = if cfg.olean_only {
+        assert!(self.work.get() != ProjectWork::None, "a build before the command may build the project's modules");
+        let (native_files, verified_natives) = if cfg.olean_only || !self.runs_jobs() {
             self.available_natives(plan)
         } else {
             let nf = self.natives(plan, cfg);
@@ -4694,6 +4713,25 @@ impl Workspace {
                     }
                 }
             }
+        }
+        if !self.runs_jobs() && !cfg.no_olean {
+            let cached = match &dep_match {
+                DependencySetMatch::Complete(_) => None,
+                DependencySetMatch::Partial { covered, .. } => Some(covered.clone()),
+                DependencySetMatch::None => Some(Default::default()),
+            };
+            if let Some(cached) = cached {
+                let dependencies: Vec<String> = plan.dependencies_unordered().iter().map(|m| m.name.clone()).filter(|m| !cached.contains(m)).collect();
+                if self.take_oleans_as_is(plan, &dependencies) {
+                    dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, true);
+                }
+            }
+            let base = match &dep_match {
+                DependencySetMatch::Complete(packed) => Some(packed.dir.clone()),
+                _ => (dep_count == 0).then(|| self.base.clone()),
+            };
+            let own = self.uncached_own_modules(plan, &native_keys, base.as_deref());
+            self.take_oleans_as_is(plan, &own);
         }
         // Reclaim abandoned per-invocation build directories and workspace kernel staging files from
         // interrupted runs before starting this build.
@@ -5476,6 +5514,37 @@ impl Workspace {
         }
     }
 
+    /// The workspace's own modules in `plan` that stock's build has an `.olean` of and the user's cache no artifact over the
+    /// dependencies `base`: all with an `.olean` when the dependencies are yet to be built.
+    fn uncached_own_modules(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, base: Option<&Path>) -> Vec<String> {
+        let own: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| m.package == plan.root).collect();
+        let mut built: Vec<String> = own.iter().filter(|m| stock_built_olean(m).is_some()).map(|m| m.name.clone()).collect();
+        if let Some(base) = base && !built.is_empty() {
+            let base = load_manifest(base);
+            let settings = plan.settings_for(&own.iter().map(|m| m.name.as_str()).collect());
+            let hits = cached_prefix(&crate::build::user_cache::UserCache::open(), crate::build::deps::SetView::Manifest(&base), &own, &settings, native_keys,
+                &self.dir, Some(&self.set()), false, true, true, &self.prior_stand_ins(false));
+            let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, ..)| m.as_str()).collect();
+            built.retain(|m| !cached.contains(m.as_str()));
+        }
+        built
+    }
+
+    /// Let those of `modules` stand for their `.olean` of stock's build as `lean` reads it, without asking Lake whether it is up to
+    /// date ([`crate::build::plan::Module::olean_as_is`]): each that this Lean wrote and whose source, and its imports' among
+    /// `modules`, is the one its trace records. Whether there are any.
+    fn take_oleans_as_is(&self, plan: &mut Plan, modules: &[String]) -> bool {
+        let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).collect();
+        let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
+        let built = crate::build::par::map(&modules, |m| stock_built_olean(m).is_some());
+        let targets: Vec<&crate::build::plan::Module> = modules.iter().copied().zip(built).filter_map(|(m, built)| built.then_some(m)).collect();
+        let fresh = lake_fresh_for(&modules, &targets);
+        if fresh.is_empty() { return false; }
+        for m in &mut plan.modules { m.olean_as_is |= fresh.contains(&m.name); }
+        plan.source_hash = None;
+        true
+    }
+
     /// Resolve up-to-date stock `.olean` paths ([`Workspace::stock_oleans`]) for eligible unbuilt modules.
     fn compute_plan_oleans(
         &self,
@@ -5485,6 +5554,9 @@ impl Workspace {
     ) -> rustc_hash::FxHashMap<String, PathBuf> {
         let oleans = if cfg.no_olean {
             Default::default()
+        } else if !self.runs_jobs() {
+            modules.iter().filter(|m| m.olean_as_is && !cached.contains(m.name.as_str()))
+                .filter_map(|m| Some((m.name.clone(), stock_built_olean(m)?))).collect()
         } else {
             // Never convert a prebuilt stock `.olean` for a module with ad-hoc CLI overrides
             // (`rawLean`, `-D`, or stripped `weakLeanArgs`): stock's `.olean` was built under Lake's defaults and would bypass them.
@@ -5914,6 +5986,25 @@ impl Workspace {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
+    /// The native libraries of `plan` as the workspace's builds linked them last (`natives.json`), be they up to date or not.
+    ///
+    /// One without a record counts as linking nothing. That is right for a library that has jobs but links nothing, whose builds
+    /// `leap cache get` brings. For one that links something, the modules built over the linked code are then not found: like a
+    /// project without its `.lake/build` in Lake, this one has no build of them.
+    fn natives_as_linked(&self, plan: &Plan) -> (Vec<crate::build::plan::NativeFile>, rustc_hash::FxHashSet<(String, String)>) {
+        let rows = self.native_rows();
+        let natives: Vec<_> = plan.natives.iter().map(|n| {
+            let row = rows.iter().find(|r| r.package == n.package && r.library == n.library).and_then(|r| r.as_linked());
+            match row {
+                Some(row) => crate::build::plan::NativeFile { modules: n.modules.clone(), ..row },
+                None => crate::build::plan::NativeFile { package: n.package.clone(), library: n.library.clone(), modules: n.modules.clone(),
+                    file: None, hash: String::new(), inputs: Vec::new() },
+            }
+        }).collect();
+        let all = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
+        (natives, all)
+    }
+
     /// Already-built, verified native mappings in `.lake/leap/natives.json` matching `plan.natives` whose linked
     /// `.so` files, recorded input stamps, Lake `noBuild` freshness (`c/add.c`, `lakefile.lean`, dependency C sources),
     /// and exact resolved link input path lists all hold. Never builds natives and never panics when absent or stale.
@@ -5929,11 +6020,8 @@ impl Workspace {
         if plan.natives.is_empty() {
             return (Vec::new(), Default::default());
         }
-        let (candidates, recorded) = plan.match_native_rows(&self.native_rows());
-        // Whether Lake would build them again is asked when they are used: it runs their jobs to say so.
-        if self.jobs_held.get() { return (candidates, recorded); }
-        let fresh_candidates: Vec<crate::build::plan::NativeFile> =
-            candidates.into_iter().filter(|r| r.is_fresh()).collect();
+        if !self.runs_jobs() { return self.natives_as_linked(plan); }
+        let (fresh_candidates, _) = plan.match_native_rows(&self.native_rows());
         if fresh_candidates.is_empty() {
             return (Vec::new(), Default::default());
         }
@@ -7613,7 +7701,7 @@ impl Workspace {
             inline_stock: Default::default(),
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
-            jobs_held: std::cell::Cell::new(true),
+            work: std::cell::Cell::new(ProjectWork::None),
             _query_scope: plan_cache::QueryScope::enter(),
         };
         apart.try_plan_inner(&[], quiet, &mut false)
@@ -7910,24 +7998,10 @@ impl Workspace {
     }
 
     /// Whether the dependency modules of `plan` are built for this workspace: the user's cache has each one, of its source as it is,
-    /// over the native parts that the workspace built last (`natives.json`), be those up to date or not.
-    ///
-    /// Without a record of a library's native part, builds over none count alone. Those are what `leap cache get` brings, and what a
-    /// library that links nothing has. For one that links something it means:
-    /// - its builds over linked code are not found without the record: like a project without its `.lake/build` in Lake, this one
-    ///   has no build of it, and Lean's error says so;
-    /// - a build from before it linked anything counts, as one out of date.
-    ///
-    /// This decides on the error alone. The build that follows takes nothing but what matches the native parts as they are.
+    /// over the native parts that the workspace linked last ([`Workspace::natives_as_linked`]).
     fn is_dependency_built(&self, plan: &Plan, cfg: BuildCfg) -> bool {
-        let rows = self.native_rows();
-        let natives: Vec<crate::build::plan::NativeFile> = plan.natives.iter().filter_map(|n| {
-            let row = rows.iter().find(|r| r.package == n.package && r.library == n.library)?;
-            Some(crate::build::plan::NativeFile { modules: n.modules.clone(), ..row.clone() })
-        }).collect();
-        let verified = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
-        let keys = optimistic_native_fingerprints(plan, &natives, &verified, true);
-        self.dependency_set(plan, &keys, cfg.no_olean, true).is_some()
+        let (natives, linked) = self.natives_as_linked(plan);
+        self.dependency_set(plan, &plan.native_fingerprints(&natives, &linked), cfg.no_olean, true).is_some()
     }
 
     /// The plan of `imports`, modules outside the toolchain that a file imports, or the first that `lean` does not find: one that
@@ -9141,6 +9215,14 @@ fn prune_dep_memos(dir: &Path, keep: &Path) {
             let _ = std::fs::remove_file(old);
         }
     }
+}
+
+/// The `.olean` that stock's build of this Lean version has of `m`: `lean` reads no other version's.
+fn stock_built_olean(m: &crate::build::plan::Module) -> Option<PathBuf> {
+    let olean = crate::build::plan::lake_olean(&m.name, &m.file)?;
+    let mut header = [0u8; 80];
+    std::io::Read::read_exact(&mut std::fs::File::open(&olean).ok()?, &mut header).ok()?;
+    (header.starts_with(b"olean") && &header[40..80] == STOCK_GITHASH.as_bytes()).then_some(olean)
 }
 
 fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
@@ -10385,7 +10467,7 @@ pub(crate) fn lsp_workspace_modules(
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
-    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), jobs_held: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
+    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
     try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
         |_| (Vec::new(), Vec::new(), Vec::new()),
         |plan| {
@@ -11852,7 +11934,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let mut opened = None;
     let open = |dir: &Path| {
         let ws = Workspace::new(dir.to_path_buf());
-        ws.hold_jobs();
+        ws.allow(ProjectWork::None);
         ws
     };
     if let Some(dir) = workspace && !has_manifest(dir) { opened.insert(open(dir)).make_manifest(cfg); }
@@ -11889,7 +11971,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
             Err(missing) => return ws.unknown_import(&missing, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),
         };
         // Built by stock, or a dependency's modules from the cache: the set takes them in.
-        ws.release_jobs();
+        ws.allow(ProjectWork::Modules);
         if ws.build(&mut plan, &missing, cfg, true) { return 1; }
         release_loaded_sets();
         base = set.clone();
@@ -12859,7 +12941,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
     }
     let ws = Workspace {
-        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), jobs_held: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     };
 
     let file_lex = clean_lexical_path(&file_path);
@@ -14551,7 +14633,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
-            jobs_held: Default::default(),
+            work: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
 
@@ -14736,6 +14818,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -14832,6 +14915,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -14913,6 +14997,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15039,6 +15124,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15153,6 +15239,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15176,6 +15263,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15221,6 +15309,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15295,6 +15384,7 @@ package dep
             weak_lean_args: vec!["-Dpp.explicit=true".into()],
             server_options: Some(serde_json::value::RawValue::from_string(r#"[{"name":"pp.raw","value":true,"frontend":true}]"#.into()).unwrap()),
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15440,6 +15530,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15703,6 +15794,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: true,
@@ -15814,6 +15906,7 @@ package dep
                 weak_lean_args: Vec::new(),
                 server_options: None,
                 skip_stock_olean: false,
+                olean_as_is: false,
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner,
@@ -16008,6 +16101,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16106,6 +16200,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16520,6 +16615,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16706,6 +16802,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16953,6 +17050,7 @@ package dep
             weak_lean_args: weak.iter().map(|s| (*s).to_owned()).collect(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -17032,6 +17130,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -17141,7 +17240,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
-            jobs_held: Default::default(),
+            work: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
         let mut plan = super::Plan {
@@ -17161,6 +17260,7 @@ package dep
                 weak_lean_args: Vec::new(),
                 server_options: None,
                 skip_stock_olean: false,
+                olean_as_is: false,
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner: false,
@@ -17362,6 +17462,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
+            olean_as_is: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             precompile: false,
