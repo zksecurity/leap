@@ -6755,21 +6755,21 @@ mod tests {
                 let snap_same = rt.elab().m.save();
                 rt.elab().m.assign(p_e_id, id_lam_nat);
                 assert!(!rt.elab().m.is_delayed_written_back(p_e_id),
-                    "5f: set_assignment(same) must clear write-back marker");
+                    "5f: assign(same) must clear write-back marker");
                 let r_same = instantiate_live_mvars_compress(rt, mctx_5f_same.borrow(), p_e_obj.borrow(), &mut Compressed::default()).unwrap();
                 assert!(r_same.borrow().same(fresh_lean_same.borrow()),
-                    "5f: set_assignment(same) must preserve exact Lean pointer");
+                    "5f: assign(same) must preserve exact Lean pointer");
                 rt.elab().m.restore(snap_same);
                 assert!(rt.elab().m.is_delayed_written_back(p_e_id),
-                    "5f: restoring set_assignment(same) must restore write-back marker");
+                    "5f: restoring assign(same) must restore write-back marker");
 
                 // Reassignment with distinct native value clears marker and preserves exact Lean pointer.
                 rt.elab().m.assign(p_e_id, b_fv);
                 assert!(!rt.elab().m.is_delayed_written_back(p_e_id),
-                    "5f: set_assignment(new) must clear write-back marker");
+                    "5f: assign(new) must clear write-back marker");
                 let r_new = instantiate_live_mvars_compress(rt, mctx_5f_new.borrow(), p_e_obj.borrow(), &mut Compressed::default()).unwrap();
                 assert!(r_new.borrow().same(fresh_lean_new.borrow()),
-                    "5f: set_assignment(new) must preserve exact Lean pointer");
+                    "5f: assign(new) must preserve exact Lean pointer");
                 rt.elab().m.restore(snap_5f);
                 assert!(!rt.elab().m.is_delayed_written_back(p_e_id));
 
@@ -7077,7 +7077,7 @@ mod tests {
                 // (a) Without overriding `?q_14`, `native_covers_mctx` covers `?p_14` and returns `b`.
                 // (b) When `mctx` overrides `?q_14 := a`, traversing `e_lean = ?q_14` catches the
                 //     override and `instantiate_mvars_in` returns `a` (not compressed `b`).
-                // (c) When native `set_assignment(?q_14, a)` overwrites `?q_14`, `compressed_from`
+                // (c) When native `assign(?q_14, a)` overwrites `?q_14`, `compressed_from`
                 //     is cleared and `instantiate_mvars_in` returns `a`.
                 let snap_5g14 = rt.elab().m.save();
                 let p_14 = rt.elab().m.new_mvar(prop_nat_g, crate::meta::MKind::Natural);
