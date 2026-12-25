@@ -3814,8 +3814,6 @@ impl Workspace {
                     plan_obs.read.insert(file.clone());
                     plan_obs.real.insert(file.clone());
                 }
-                plan_obs.read.extend(scanned.traces.iter().cloned());
-                plan_obs.stat.extend(scanned.probed.iter().cloned());
                 for dir in listed_dirs {
                     plan_obs.listed.insert(dir);
                 }
@@ -3834,7 +3832,8 @@ impl Workspace {
                     .map(|m| m.file.as_path())
                     .chain(scanned.files.iter().map(PathBuf::as_path))
                     .collect();
-                if plan_cache::can_cache(&plan_obs)
+                if self.keeps_plans()
+                    && plan_cache::can_cache(&plan_obs)
                     && let Some(plan_snap) = plan_cache::snapshot_captured(
                         &plan_obs,
                         &source_set,
@@ -3848,9 +3847,9 @@ impl Workspace {
                     self.flush_plan_store();
                     let plan_hash = *blake3::hash(&plan_bytes).as_bytes();
                     let entry_bg = entry.to_path_buf();
-                    let ctx_bg = self.plan_context(resolver, leap);
+                    let ctx_bg = plan_cache::context_key(resolver, leap, &self.dir, &self.prefix);
                     self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, ctx_bg.as_deref(), &plan_bytes, &plan_obs, &plan_snap);
+                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_obs, &plan_snap);
                     }));
                     *self.plan_entry.borrow_mut() = Some((entry.to_path_buf(), plan_hash));
                     plan.source_hash = Some(plan_hash);
@@ -3970,8 +3969,6 @@ impl Workspace {
                     plan_obs.read.insert(file.clone());
                     plan_obs.real.insert(file.clone());
                 }
-                plan_obs.read.extend(scanned.traces.iter().cloned());
-                plan_obs.stat.extend(scanned.probed.iter().cloned());
                 for dir in listed_dirs {
                     plan_obs.listed.insert(dir);
                 }
@@ -4006,17 +4003,20 @@ impl Workspace {
                     self.flush_plan_store();
                     let plan_hash = *blake3::hash(&plan_bytes).as_bytes();
                     let entry_bg = entry.to_path_buf();
-                    let ctx_bg = self.plan_context(resolver, leap);
+                    let ctx_bg = plan_cache::context_key(resolver, leap, &self.dir, &self.prefix);
                     let catalog_entry_bg = self.workspace_catalog_entry(resolver, leap);
                     let catalog_payload = serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap));
+                    let keeps = self.keeps_plans();
                     self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, ctx_bg.as_deref(), &plan_bytes, &plan_obs, &plan_snap);
+                        if keeps { let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_obs, &plan_snap); }
                         if let Some((cat_bytes, cat_snap)) = catalog_payload {
                             let _ = plan_cache::store_value_snapshot(&catalog_entry_bg, &cat_bytes, &catalog_obs, &cat_snap);
                         }
                     }));
-                    *self.plan_entry.borrow_mut() = Some((entry.to_path_buf(), plan_hash));
-                    plan.source_hash = Some(plan_hash);
+                    if keeps {
+                        *self.plan_entry.borrow_mut() = Some((entry.to_path_buf(), plan_hash));
+                        plan.source_hash = Some(plan_hash);
+                    }
                 }
                 Some(Ok(plan))
             }
@@ -4039,15 +4039,22 @@ impl Workspace {
         true
     }
 
-    /// The context in which a plan that the command stores serves other targets too ([`plan_cache::lookup_for_file`]): none for one
-    /// that has modules from stock's builds ([`crate::build::plan::Headers`]), which holds for its command's kind alone.
-    fn plan_context(&self, resolver: &Path, leap: &Path) -> Option<String> {
-        (self.headers.get() == crate::build::plan::Headers::Sources).then(|| plan_cache::context_key(resolver, leap, &self.dir, &self.prefix))
+    /// Whether the command's plans are kept, and taken from those kept: not when they look at stock's builds
+    /// ([`crate::build::plan::Headers`]).
+    fn keeps_plans(&self) -> bool {
+        self.headers.get() == crate::build::plan::Headers::Sources
     }
 
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
     /// `announced_resolving` ensures `"Resolving workspace..."` is logged at most once across fallback attempts.
     fn try_plan_inner(&self, targets: &[String], cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, PlanError> {
+        // The sources have the plan, unless one is gone.
+        if self.headers.get() == crate::build::plan::Headers::SourcesElseBuilds {
+            self.headers.set(crate::build::plan::Headers::Sources);
+            let planned = self.try_plan_inner(targets, cfg, announced_resolving);
+            self.headers.set(crate::build::plan::Headers::SourcesElseBuilds);
+            if !matches!(planned, Err(PlanError::Failed(_))) { return planned; }
+        }
         // A plan with no job in it; what is needed of them runs with the build ([`Workspace::natives`]).
         let cfg = BuildCfg { olean_only: cfg.olean_only || !self.runs_jobs(), ..cfg };
         let diag_plan_path = self.state.join("plan.json");
@@ -4055,15 +4062,8 @@ impl Workspace {
         let leap = std::env::current_exe().expect("this executable");
         let resolver = self.resolver_path();
         let given = resolver_given(&resolver, &self.base);
-        // A plan over stock's builds is another one than that of the same targets' sources.
-        let over = match self.headers.get() {
-            crate::build::plan::Headers::Sources => None,
-            crate::build::plan::Headers::SourcesElseBuilds => Some("--else-builds"),
-            crate::build::plan::Headers::Builds => Some("--over-builds"),
-        };
-        let planned: Vec<String> = targets.iter().map(String::as_str).chain(over).map(str::to_owned).collect();
-        let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, &planned));
-        let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) }
+        let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
+        let cached = if cfg.reconfigure || !self.keeps_plans() { None } else { plan_cache::lookup_with_hash(&entry, &given) }
             .filter(|(plan, _)| *announced_resolving || Self::check_git_checkouts(&plan.git_checkouts, cfg));
         self.cached_plan.set(cached.is_some());
         *self.inline_natives.borrow_mut() = None;
@@ -4554,8 +4554,6 @@ impl Workspace {
                 plan_observed.read.insert(file.clone());
                 plan_observed.real.insert(file.clone());
             }
-            plan_observed.read.extend(scanned.traces.iter().cloned());
-            plan_observed.stat.extend(scanned.probed.iter().cloned());
             // Prepare target-independent WorkspaceCatalog and post-build `natives-check` cache payloads.
             let mut catalog_obs = meta_observed;
             Self::strip_observed_paths(&mut catalog_obs, &[kept_path.as_path(), kept_abs.as_path()]);
@@ -4624,7 +4622,7 @@ impl Workspace {
                 self.flush_plan_store();
                 let plan_hash = *blake3::hash(&plan_bytes).as_bytes();
                 let entry_bg = entry.clone();
-                let ctx_bg = self.plan_context(&resolver, &leap);
+                let ctx_bg = plan_cache::context_key(&resolver, &leap, &self.dir, &self.prefix);
                 if !pkg_configs.is_empty()
                     && output.is_empty()
                     && !self.lake_config_dir().join("has-messages").exists()
@@ -4638,8 +4636,9 @@ impl Workspace {
                 let catalog_entry_bg = self.workspace_catalog_entry(&resolver, &leap);
                 let catalog_payload = catalog_snap
                     .and_then(|cat_snap| serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap)));
+                let keeps = self.keeps_plans();
                 self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                    let _ = plan_cache::store_snapshot_in_context(&entry_bg, ctx_bg.as_deref(), &plan_bytes, &plan_observed, &plan_snap);
+                    if keeps { let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_observed, &plan_snap); }
                     if let Some((cat_bytes, cat_snap)) = catalog_payload {
                         let _ = plan_cache::store_value_snapshot(&catalog_entry_bg, &cat_bytes, &catalog_obs, &cat_snap);
                     }
@@ -4647,8 +4646,10 @@ impl Workspace {
                         Self::store_native_check_snapshots(&nc_entry, &base_obs, &base_snap, &ok_pairs);
                     }
                 }));
-                *self.plan_entry.borrow_mut() = Some((entry, plan_hash));
-                plan.source_hash = Some(plan_hash);
+                if keeps {
+                    *self.plan_entry.borrow_mut() = Some((entry, plan_hash));
+                    plan.source_hash = Some(plan_hash);
+                }
                 return Ok(plan);
             }
             if again { return Ok(plan); }
@@ -5586,7 +5587,11 @@ impl Workspace {
         let found = crate::build::par::map(&modules, |m| {
             let olean = stock_built_olean(m, &search_path)?;
             // The plan has the build itself for a module whose source is gone ([`crate::build::plan::Headers`]).
-            let current = m.file == olean || crate::build::plan::source_traced(&m.name, &m.file, &olean);
+            let current = m.file == olean || if script {
+                crate::build::plan::built_from(&m.name, &m.file, &olean, &plan.git_checkouts, &self.dir)
+            } else {
+                crate::build::plan::source_traced(&m.name, &m.file, &olean)
+            };
             Some((olean, current))
         });
         let mut oleans: rustc_hash::FxHashMap<String, (PathBuf, bool)> = modules.iter().zip(found).filter_map(|(m, found)| Some((m.name.clone(), found?))).collect();

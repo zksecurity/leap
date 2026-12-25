@@ -5899,6 +5899,15 @@ impl StockFiles {
         Ok(StockFiles { trace: (trace, trace_hash), olean, ir, log: json["log"].take() })
     }
 
+    /// The files that decide what [`StockFiles::of`] and a reader of them give for `olean`: it, its trace and those that this lists.
+    pub fn paths(olean: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut paths = vec![olean.to_path_buf(), olean.with_extension("trace")];
+        if let Ok(files) = StockFiles::of(olean) {
+            paths.extend(files.olean.into_iter().chain(files.ir).map(|(path, _)| path).filter(|path| path != olean));
+        }
+        paths
+    }
+
     /// The messages the module's build logged, which Lake replays for it, as a build's `M.messages` holds them
     /// ([`trace_messages`]).
     pub fn messages(&self) -> String {

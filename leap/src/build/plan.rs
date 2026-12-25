@@ -1243,6 +1243,11 @@ pub(crate) fn synchronous(row: Option<&RawValue>) -> Box<RawValue> {
     serde_json::value::to_raw_value(&row).expect("a module's Lake settings")
 }
 
+/// Whether the settings `row` are of a module that stands for a file of stock's build as it is ([`Module::olean_as_is`]).
+pub fn is_as_is(row: &RawValue) -> bool {
+    serde_json::from_str::<serde_json::Value>(row.get()).is_ok_and(|row| row["oleanAsIs"].is_string())
+}
+
 /// The settings `row` of a module that stands for the file `olean` as it is ([`Module::olean_as_is`]).
 fn as_is(row: &RawValue, olean: &Path) -> Box<RawValue> {
     let mut row: serde_json::Value = serde_json::from_str(row.get()).expect("a module's Lake settings");
@@ -1554,8 +1559,20 @@ pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
 /// naming no source (one `lake exe cache get` fetched records its outputs and dependency hash alone) is left to Lake's
 /// check.
 pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(olean.with_extension("trace")) else { return false };
-    let Ok(trace) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    traced_source_is(name, file, olean).unwrap_or(true)
+}
+
+/// Whether stock's build `olean` of module `name` is one of its source `file` as it is, for a command that takes the build as it is.
+/// One whose trace names no source (`lake exe cache get`) is of the pinned revision of its package, so of the source in a checkout of
+/// that, among `checkouts` in the workspace `dir`; elsewhere it may be of any.
+pub fn built_from(name: &str, file: &Path, olean: &Path, checkouts: &[(String, PathBuf)], dir: &Path) -> bool {
+    traced_source_is(name, file, olean).unwrap_or_else(|| checkouts.iter().any(|(_, checkout)| file.starts_with(clean_lexical_path(dir, checkout))))
+}
+
+/// Whether the source that the trace beside `olean` records for module `name` is `file` as it is: none when it names no source.
+fn traced_source_is(name: &str, file: &Path, olean: &Path) -> Option<bool> {
+    let Ok(text) = std::fs::read_to_string(olean.with_extension("trace")) else { return Some(false) };
+    let Ok(trace) = serde_json::from_str::<serde_json::Value>(&text) else { return Some(false) };
     let relative = crate::name::module_file(name, "lean");
     fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
         let serde_json::Value::Array(items) = v else { return None };
@@ -1566,13 +1583,14 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
         }
         items.iter().find_map(|item| recorded(item, relative))
     }
-    let Some(hash) = recorded(&trace["inputs"], &relative) else { return true };
-    let Ok(source) = std::fs::read(file) else { return false };
+    let hash = recorded(&trace["inputs"], &relative)?;
+    let Ok(source) = std::fs::read(file) else { return Some(false) };
     let source = String::from_utf8_lossy(&source).replace("\r\n", "\n");
-    hash == format!("{:016x}", lean_rt::verified::lake_hash(source.as_bytes()))
+    Some(hash == format!("{:016x}", lean_rt::verified::lake_hash(source.as_bytes())))
 }
 
-/// Where a plan has a module's imports from.
+/// Where a plan has a module's imports from. One that looks at stock's builds is made anew by each command: it depends on much
+/// more than one of the sources does, and costs little beside what its command does.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Headers {
     /// Its source.
@@ -2176,11 +2194,6 @@ enum Scanned {
 pub struct ScannedHeaders {
     pub(crate) taken: i64,
     pub(crate) files: Vec<PathBuf>,
-    /// The traces beside the `.olean` files of stock's build where it was looked for ([`Headers`]). One records the hash of
-    /// each file of its module's build, so it stands for them.
-    pub(crate) traces: Vec<PathBuf>,
-    /// What was looked at to find these files on the search path.
-    pub(crate) probed: Vec<PathBuf>,
     pub(crate) captured: super::plan_cache::CapturedObs,
 }
 
@@ -2312,62 +2325,22 @@ fn resolve_from_meta_with_kept(
         Headers::Sources => Vec::new(),
         Headers::SourcesElseBuilds | Headers::Builds => lean_path(&meta.env),
     };
-    let looks_at_build = |source: &Path| match meta.headers {
-        Headers::Sources => false,
-        Headers::SourcesElseBuilds => !source.is_file(),
-        Headers::Builds => true,
+    // A module's file and header by stock's build of it, when that is what `lean` has.
+    let by_build = |name: &str, source: &Path| -> Option<Scanned> {
+        let gone = !source.is_file();
+        if !gone && meta.headers != Headers::Builds { return None; }
+        let olean = super::lsp_env::find_olean(name, &search_path, &[]).filter(|olean| olean.is_file())?;
+        if !gone && built_from(name, source, &olean, &meta.git_checkouts, cwd) { return None; }
+        let (is_module, imports) = crate::elab::lean_meta::stock_header(&olean).ok()?;
+        Some(Scanned::Ok { file: if gone { olean } else { source.to_path_buf() }, is_module, imports })
     };
-    // The directory of the search path that `lean` finds the modules of a root in ([`super::lsp_env::find_olean`]), if any.
-    let mut root_dirs: FxHashMap<String, Option<String>> = FxHashMap::default();
-    let root_of = |name: &str| crate::name::module_parts(name).next().unwrap_or(name).to_owned();
-    struct Build {
-        olean: (PathBuf, super::plan_cache::Kind),
-        trace: (PathBuf, super::plan_cache::CapturedRead),
-        /// The module's file and header by it, when the build is what `lean` has.
-        header: Option<Scanned>,
-    }
-    // Stock's build of module `name` in the directory `dir`. What it is found by is observed before it is read, so that a build made
-    // meanwhile shows.
-    let build_in = |name: &str, dir: &String, source: &Path| -> Option<Build> {
-        let olean = super::lsp_env::find_olean(name, std::slice::from_ref(dir), &[])?;
-        let kind = super::plan_cache::path_kind(&olean);
-        let trace = olean.with_extension("trace");
-        let stamp = super::plan_cache::stamp(&trace);
-        let content = match std::fs::read(&trace) {
-            Ok(bytes) => super::plan_cache::Content::Hash(blake3::hash(&bytes).to_hex().to_string()),
-            Err(_) => super::plan_cache::Content::Kind(super::plan_cache::path_kind(&trace)),
-        };
-        let stamp = stamp.filter(|_| super::plan_cache::stamp(&trace) == stamp);
-        let is_it = kind == super::plan_cache::Kind::File && !(source.is_file() && source_traced(name, source, &olean));
-        let header = is_it.then(|| crate::elab::lean_meta::stock_header(&olean).ok()).flatten().map(|(is_module, imports)| {
-            let file = if source.is_file() { source.to_path_buf() } else { olean.clone() };
-            Scanned::Ok { file, is_module, imports }
-        });
-        Some(Build { olean: (olean, kind), trace: (trace, super::plan_cache::CapturedRead { stamp, content }), header })
-    };
-    let mut probed: Vec<PathBuf> = Vec::new();
-    let mut traces: Vec<PathBuf> = Vec::new();
     let mut scanned: FxHashMap<String, Scanned> = FxHashMap::default();
     while !frontier.is_empty() {
         let batch = std::mem::take(&mut frontier);
-        for (name, file) in &batch {
-            let abs = clean_lexical_path(cwd, file);
-            let root = root_of(name);
-            if looks_at_build(&abs) && !root_dirs.contains_key(&root) {
-                let dir = search_path.iter().find(|dir| {
-                    let looked = [Path::new(dir).join(&root), Path::new(dir).join(format!("{root}.olean"))];
-                    let kinds = looked.each_ref().map(|path| super::plan_cache::path_kind(path));
-                    for (path, kind) in looked.into_iter().zip(kinds) {
-                        captured.stat.insert(path.clone(), kind);
-                        probed.push(path);
-                    }
-                    kinds[0] == super::plan_cache::Kind::Dir || kinds[1] != super::plan_cache::Kind::Missing
-                });
-                root_dirs.insert(root, dir.cloned());
-            }
-            read_files.push(abs);
+        for (_, file) in &batch {
+            read_files.push(clean_lexical_path(cwd, file));
         }
-        let results: Vec<(String, PathBuf, super::plan_cache::CapturedRead, Scanned, Option<Build>)> = super::par::map(&batch, |(name, file)| {
+        let results: Vec<(String, PathBuf, super::plan_cache::CapturedRead, Scanned)> = super::par::map(&batch, |(name, file)| {
             let abs = clean_lexical_path(cwd, file);
             let s1 = super::plan_cache::stamp(&abs);
             let bytes_res = std::fs::read(&abs);
@@ -2393,18 +2366,10 @@ fn resolve_from_meta_with_kept(
                     (content, scanned)
                 }
             };
-            let mut build = looks_at_build(&abs).then(|| root_dirs.get(&root_of(name)).cloned().flatten()).flatten()
-                .and_then(|dir| build_in(name, &dir, &abs));
-            let res = build.as_mut().and_then(|b| b.header.take()).unwrap_or(res);
-            (name.clone(), abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, res, build)
+            let res = by_build(name, &abs).unwrap_or(res);
+            (name.clone(), abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, res)
         });
-        for (name, abs, cap, res, build) in results {
-            if let Some(Build { olean: (olean, kind), trace: (trace, read), .. }) = build {
-                captured.stat.insert(olean.clone(), kind);
-                probed.push(olean);
-                captured.read.insert(trace.clone(), read);
-                traces.push(trace);
-            }
+        for (name, abs, cap, res) in results {
             captured.read.insert(abs, cap);
             if let Scanned::Ok { ref imports, .. } = res {
                 for imp in imports {
@@ -2684,7 +2649,7 @@ fn resolve_from_meta_with_kept(
         workspace,
         source_hash: None,
     };
-    Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, traces, probed, captured }))
+    Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, captured }))
 }
 
 /// Outcome of resolving CLI targets directly from a cached [`WorkspaceCatalog`].
