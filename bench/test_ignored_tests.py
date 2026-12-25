@@ -31,6 +31,7 @@ case $3 in
   *fails) echo "test $3 ... FAILED"; exit 101 ;;
   *aborts) echo "test $3 ... ok"; exit 134 ;;
   *vanishes) echo "some output" ;;
+  *exits) printf 'test %s ... ok\nleft ... test %s ... ok' "$3" "$3"; exit 3 ;;
   *crashes) echo "Segmentation fault"; exit 139 ;;
 esac
 """
@@ -64,6 +65,15 @@ class IgnoredTests(unittest.TestCase):
         rows = {r["test"]: r["pass"] for r in map(json.loads, path.read_text().splitlines())} if path.is_file() else None
         return status, rows, judged.stdout
 
+    def validated(self) -> dict[str, bool]:
+        """The results that main's validation reads from the logs, with validate-part.sh's own reader."""
+        reader = (HERE / "validate-part.sh").read_text().split('python3 - "$out/fixtures.log" "$d" <<\'EOF\'\n')[1].split("\nEOF\n")[0]
+        log, read = self.out / "fixtures.log", self.out / "read"
+        read.mkdir()
+        log.write_text("".join(f.read_text() for f in sorted((self.out / "ignored/ignored").glob("*.log"))))
+        subprocess.run([sys.executable, "-c", reader, str(log), str(read)], check=True)
+        return {r["test"]: r["pass"] for r in map(json.loads, (read / "results.jsonl").read_text().splitlines())}
+
     def test_all_pass(self) -> None:
         status, rows, verdict = self.run_it()
         self.assertEqual((status, rows), (0, {"a::ok": True, "b::ok": True, "rt::ok": True}))
@@ -73,23 +83,33 @@ class IgnoredTests(unittest.TestCase):
         self.assertEqual(self.run_it("b::ok", "other")[1], {"b::ok": True})
 
     def test_a_test_passes_only_with_its_line_and_exit_0(self) -> None:
-        tests = ("a::ok", "a::fails", "a::aborts", "a::vanishes", "a::crashes")
+        tests = ("a::ok", "a::fails", "a::aborts", "a::exits", "a::vanishes", "a::crashes")
         status, rows, verdict = self.run_it(elab_TESTS=" ".join(tests))
         self.assertEqual((status, rows), (0, {t: t == "a::ok" for t in tests} | {"rt::ok": True}))
-        self.assertIn("4 failures", verdict)
+        self.assertIn("5 failures", verdict)
         again, = [line.split("#")[0].split() for line in verdict.splitlines() if "rerun.sh ignored" in line]
         self.assertEqual(sorted(again[2:]), sorted(tests[1:]))
-        # The validation reads the logs: a test's last line says that it failed, with its exit status after it.
-        self.assertRegex((self.out / "ignored/ignored/a::aborts.log").read_text(), r"(?s)a::aborts \.\.\. ok\n.*a::aborts \.\.\. FAILED\n.*exit 134")
+        self.assertEqual(self.validated(), rows)
+        self.assertRegex((self.out / "read/a::aborts.report").read_text(), r"^exit 134, .*\n  running 1 test\n  test a::aborts \.\.\. ok$")
 
     def test_a_list_that_may_lack_tests_fails(self) -> None:
         # After an earlier run that passed, whose lists must not stand in.
+        schema, path = self.tree / "bench/snap-schema.py", self.top / "scratch/verif-elab/comppoly-env/lean-path.txt"
+        for file in (schema, path):
+            with self.subTest(file.name):
+                self.assertEqual(self.run_it()[0], 0)
+                kept = file.read_text()
+                file.unlink()
+                self.assertEqual(self.run_it()[:2], (1, None))
+                self.assertFalse((self.out / "ignored/ignored.txt").exists())
+                file.write_text(kept)
         for why in ({"ELAB_BUILD": "101"}, {"RT_BUILD": "101"}, {"elab_LIST": "1"}, {"rt_LIST": "1"}, {"LAKE": "1"}):
             with self.subTest(why):
                 self.assertEqual(self.run_it()[0], 0)
                 status, rows, verdict = self.run_it(**why)
                 self.assertEqual((status, rows), (1, None))
                 self.assertIn("FAILS", verdict)
+                self.assertFalse((self.out / "ignored/ignored.txt").exists())
 
 
 if __name__ == "__main__":

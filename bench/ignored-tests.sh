@@ -17,13 +17,13 @@ mkdir -p "$2"
 out=$(cd "$2" && pwd)
 shift 2
 fail() { echo "ignored-tests: $*" >&2; exit 1; }
+rm -rf "$out/ignored" "$out/ignored.txt" "$out/ignored.jsonl"
+mkdir -p "$out/ignored"
 s=${SCRATCH:-$HOME/code/leap-scratch}
 image=$tree/leap/lean-meta/.lake/build/lib/lean
 lib=$(cat "$s/verif-elab/comppoly-env/lean-path.txt") || fail "no Lean path of CompPoly's environment"
 tmp=$(mktemp -d /tmp/leap-ignored.XXXXXX) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-rm -rf "$out/ignored" "$out/ignored.txt" "$out/ignored.jsonl"
-mkdir -p "$out/ignored"
 (cd "$tree/leap/lean-meta" && lake build RealizeTests) > "$out/realize-tests.log" 2>&1 || fail "building RealizeTests failed; see $out/realize-tests.log"
 (cd "$tree/leap" && cargo test --release -q --lib --bins --no-run --message-format=json &&
   cargo test --release -q --manifest-path lean-rt/Cargo.toml --no-run --message-format=json) > "$tmp/messages" 2> "$out/ignored-build.log" ||
@@ -36,7 +36,6 @@ while read -r dir exe; do
     if [ -z "${1:-}" ] || printf '%s\n' "$@" | grep -qxF -- "$t"; then echo "$dir $exe $t"; fi
   done < <(sed -n 's/: test$//p' "$tmp/list")
 done < "$tmp/executables" > "$tmp/ignored.txt"
-mv "$tmp/ignored.txt" "$out/ignored.txt"
 snap=$s/snap/comppoly
 want=$(python3 -B "$tree/bench/snap-schema.py" tree "$tree") || fail "no snapshot schema of $tree"
 have=$(python3 -B "$tree/bench/snap-schema.py" published "$s")
@@ -50,16 +49,19 @@ if [ "$have" != "$want" ]; then
     fail "rebuilding CompPoly snapshot for schema $want (published $have) failed; see $out/snap-rebuild.log"
   fi
 fi
+mv "$tmp/ignored.txt" "$out/ignored.txt"
 # passed TEST: whether TEST's process ended well and libtest said that it passed.
 passed() { [ "$(cat "$out/ignored/$1.status" 2> /dev/null)" = 0 ] && grep -qxF "test $1 ... ok" "$out/ignored/$1.log"; }
+# Of a test that did not pass, though libtest did not say so, the log ends as libtest's would, with the failure as its
+# last result: validate-part.sh takes a test's last one. What the test printed is indented, as it may look like one.
 ignored_test() {
   local log=$out/ignored/$3.log status=0
   (cd "$1" && LEAP_LEAN_PATH="$lib:$image" LEAP_PROOF_SNAPSHOT=$snap LEAP_TEST_SNAPSHOT=$snap \
     LEAP_VERIFY_LIB=$image TMPDIR=$tmp timeout 1800 "$2" --ignored --exact "$3") > "$log" 2>&1 || status=$?
   echo "$status" > "$out/ignored/$3.status"
   passed "$3" || grep -qxF "test $3 ... FAILED" "$log" ||
-    { tail -40 "$log" > "$log.tail"; printf 'test %s ... FAILED\n---- %s stdout ----\nexit %s, without a test that passed:\n' "$3" "$3" "$status";
-      cat "$log.tail"; echo 'failures:'; rm "$log.tail"; } >> "$log"
+    { tail -40 "$log" | sed 's/^/  /' > "$log.tail"; printf '\n---- %s stdout ----\nexit %s, without a test that passed:\n' "$3" "$status";
+      cat "$log.tail"; printf '\nfailures:\ntest %s ... FAILED\n' "$3"; rm "$log.tail"; } >> "$log"
 }
 export -f passed ignored_test
 export lib image s snap tmp out
