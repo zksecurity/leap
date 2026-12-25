@@ -247,7 +247,7 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path } = targets;
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path) =
         (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path);
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
@@ -389,7 +389,8 @@ fn build_with(
     let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
-    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none()).then(super::user_cache::UserCache::open);
+    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none())
+        .then(|| super::user_cache::UserCache::open().for_lean_file(*lean_file));
     let preferred_stand_ins = if cache.is_some() {
         load_preferred_stand_ins(leap_only)
     } else {
@@ -1614,14 +1615,15 @@ fn build_with(
                         file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
                     )
                 {
-                    cache.record_with_interface(
+                    cache.record_module(
                         module,
                         key,
                         iface_key.as_ref(),
                         cx.artifacts.self_digests(k),
                         &cx.artifacts.hash(k),
                         &messages,
-                        reads,
+                        &reads.files,
+                        reads.untracked,
                         &layout.files[k],
                         &workspace,
                         Some(m),
