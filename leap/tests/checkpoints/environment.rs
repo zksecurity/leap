@@ -1246,7 +1246,9 @@ fn lean_runs_no_job_of_a_built_project() {
             got.push((code, out, err));
         }
         assert_eq!(ran(dir), Vec::<String>::new(), "{got:#?}");
-        assert!(project_files(dir) == before, "{got:#?}");
+        let after = project_files(dir);
+        let changed: Vec<_> = before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).collect();
+        assert!(changed.is_empty(), "{} changed {changed:?}: {got:#?}", bin.display());
         got
     };
     let expect = |checked: &str, ran: &str, native: &str| {
@@ -1278,6 +1280,8 @@ fn lean_runs_no_job_of_a_built_project() {
     // Stock's `lean` reads the `.olean` files that are there, whatever the configuration says since, and so does leap. Its own
     // builds take none of them.
     fs::write(theirs.join("p/lakefile.lean"), own(true)).unwrap();
+    // Lake keeps what it made of a configuration in the project.
+    build(&theirs, &stock, &["env", "true"]);
     assert_eq!(prints(&theirs, &stock), expected);
     assert_eq!(prints(&theirs, &leap), expected);
     build(&theirs, &leap, &["build"]);
