@@ -342,6 +342,17 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
+/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`): under the first directory of
+/// `search_path` that has anything of the module's root, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
+    let root = crate::name::module_parts(module).next().unwrap_or(module);
+    let dir = search_path.iter().find(|dir| {
+        Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.contains(dir)
+    })?;
+    // Lean's `/` on paths: an entry that ends in one keeps it.
+    Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+}
+
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
 /// built in leap's dependency set (`modules.txt`). Called only on the missing-import error path.
 fn built_root_dirs(ws_roots: Option<&WorkspaceRootIndex>, root: &str) -> Vec<String> {
@@ -370,18 +381,15 @@ pub(crate) fn format_unknown_import(
     ws_roots: Option<&WorkspaceRootIndex>,
 ) -> String {
     let root = crate::name::module_parts(first).next().unwrap_or(first);
-    let built_dirs = built_root_dirs(ws_roots, root);
-    let root_dir = search_path.iter().find(|p| {
-        let dir_path = format!("{p}/{root}");
-        let file_path = format!("{p}/{root}.olean");
-        Path::new(&dir_path).is_dir()
-            || Path::new(&file_path).exists()
-            || built_dirs.iter().any(|d| d == *p)
-    });
-    if let Some(dir) = root_dir {
-        let m_file = format!("{dir}/{}", crate::name::module_file(first, "olean").display());
-        format!("object file '{m_file}' of module {first} does not exist")
+    format_import_not_found(first, search_path, &built_root_dirs(ws_roots, root))
+}
+
+/// [`format_unknown_import`] with the directories `built` of `search_path` that have leap's builds of the module's root.
+pub(crate) fn format_import_not_found(first: &str, search_path: &[String], built: &[String]) -> String {
+    if let Some(file) = find_olean(first, search_path, built) {
+        format!("object file '{}' of module {first} does not exist", file.display())
     } else {
+        let root = crate::name::module_parts(first).next().unwrap_or(first);
         format!(
             "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries:\n{}",
             search_path.join("\n")
@@ -2985,6 +2993,22 @@ fn fresh_rpc_session_id() -> u64 {
 mod tests {
     use super::{fresh_rpc_session_id, layer_split};
     use crate::build::deps::Layers;
+
+    #[test]
+    fn a_module_is_looked_for_under_the_first_directory_with_its_root() {
+        let dir = std::env::temp_dir().join(format!("leap-find-olean-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/Lib")).unwrap();
+        std::fs::create_dir_all(dir.join("b/Lib")).unwrap();
+        std::fs::write(dir.join("b/Lib/Sub.olean"), "").unwrap();
+        std::fs::write(dir.join("b/Other.olean"), "").unwrap();
+        let path: Vec<String> = ["a", "b"].iter().map(|d| dir.join(d).display().to_string()).collect();
+        let find = |module| super::find_olean(module, &path, &[]);
+        assert_eq!(find("Lib.Sub"), Some(dir.join("a/Lib/Sub.olean")), "an empty directory hides the next one's file");
+        assert_eq!(find("Other.Sub"), Some(dir.join("b/Other/Sub.olean")));
+        assert_eq!(find("Nope"), None);
+        assert_eq!(super::find_olean("Nope", &path, &path[1..]), Some(dir.join("b/Nope.olean")), "leap's own build of the root");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn header_error_beyond_eof_uses_lean_position() {
