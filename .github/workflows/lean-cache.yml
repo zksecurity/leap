@@ -1,6 +1,8 @@
 # The cache of elan and the stock Lean toolchain that the checks' runs restore (.github/actions/lean). GitHub gives a
 # pull request's run and a merge group's the caches of main and of their base branch, not one another's, so it is made
-# here, on the branches themselves: when what it holds changes, and each day, as GitHub drops a cache it needs the room of.
+# here, on the branches themselves: when what it holds changes, and for main also each day, as GitHub drops a cache it
+# needs the room of. Schedules run on main alone: where next pins another toolchain, a dropped cache of next's comes back
+# with the next such change there, and its checks download meanwhile.
 name: Lean cache
 on:
   push:
