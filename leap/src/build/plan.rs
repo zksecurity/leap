@@ -1839,6 +1839,55 @@ impl WorkspaceLib {
 }
 
 impl WorkspaceLayout {
+    /// Build a [`WorkspaceLayout`] from [`WorkspaceMeta`] packages, libraries, and executable roots.
+    pub fn from_meta(meta: &WorkspaceMeta) -> Self {
+        Self::from_parts(&meta.packages, &meta.libs, &meta.exes)
+    }
+
+    /// Build a [`WorkspaceLayout`] from a [`WorkspaceCatalog`].
+    pub fn from_catalog(catalog: &WorkspaceCatalog) -> Self {
+        Self::from_parts(&catalog.packages, &catalog.libs, &catalog.exes)
+    }
+
+    fn from_parts(packages: &[PkgMeta], libs: &[LibMeta], exes: &[ExeMeta]) -> Self {
+        Self {
+            packages: packages
+                .iter()
+                .map(|p| WorkspacePkg {
+                    key_name: p.key_name.clone(),
+                    dir: p.dir.clone(),
+                    lean_lib_dir: p.lean_lib_dir.clone(),
+                })
+                .collect(),
+            libraries: libs
+                .iter()
+                .map(|l| WorkspaceLib {
+                    pkg_key_name: l.pkg_key_name.clone(),
+                    src_dir: l.src_dir.clone(),
+                    roots: l.roots.clone(),
+                    globs: l.globs.clone(),
+                })
+                .collect(),
+            exe_roots: exes
+                .iter()
+                .map(|e| WorkspaceExe {
+                    pkg_key_name: e.pkg_key_name.clone(),
+                    root: e.root.name.clone(),
+                    src_file: e.root.file.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Package-relative source path (`mod.relLeanFile`) for `abs_src` owned by package `pkg_key_name`.
+    pub fn rel_lean_file(&self, pkg_key_name: &str, abs_src: &Path, cwd: &Path) -> String {
+        let clean = clean_lexical_path(cwd, abs_src);
+        match self.packages.iter().find(|p| p.key_name == pkg_key_name) {
+            Some(pkg) => rel_path_from(&pkg.dir.display().to_string(), &clean),
+            None => clean.display().to_string(),
+        }
+    }
+
     /// Mirror `Workspace.findModules` (`Lake/Config/Workspace.lean:285`): for each workspace package
     /// in package order, return the first library (in reversed `pkg.leanLibs` order) where `module`
     /// is buildable (`LeanLibConfig.isBuildableModule`).
@@ -2459,36 +2508,7 @@ fn resolve_from_meta_with_kept(
         }
     }
 
-    let workspace = WorkspaceLayout {
-        packages: meta
-            .packages
-            .iter()
-            .map(|p| WorkspacePkg {
-                key_name: p.key_name.clone(),
-                dir: p.dir.clone(),
-                lean_lib_dir: p.lean_lib_dir.clone(),
-            })
-            .collect(),
-        libraries: meta
-            .libs
-            .iter()
-            .map(|l| WorkspaceLib {
-                pkg_key_name: l.pkg_key_name.clone(),
-                src_dir: l.src_dir.clone(),
-                roots: l.roots.clone(),
-                globs: l.globs.clone(),
-            })
-            .collect(),
-        exe_roots: meta
-            .exes
-            .iter()
-            .map(|e| WorkspaceExe {
-                pkg_key_name: e.pkg_key_name.clone(),
-                root: e.root.name.clone(),
-                src_file: e.root.file.clone(),
-            })
-            .collect(),
-    };
+    let workspace = WorkspaceLayout::from_meta(&meta);
 
     let plan = Plan {
         root: meta.root,
