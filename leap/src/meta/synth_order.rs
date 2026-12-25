@@ -124,3 +124,53 @@ impl Meta {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Const, Env, Kind, Store};
+
+    /// An instance whose return type lists a dependent argument `?b : Dep ?a` before `?a`:
+    /// `collect_mvars` yields `[?b, ?a]`, so recursing into `?b`'s type assigns `?a` before the outer
+    /// loop visits `?a` again (matching Lean's `computeSynthOrder.assignMVarsIn`).
+    #[test]
+    fn compute_synth_order_handles_dependent_mvar_revisit() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let dep_n = m.n("Dep");
+        let dep_ty = m.st.pi(Name::ANON, BI::Default, type0, type0);
+        m.env.push(Const { name: dep_n, lparams: vec![], ty: dep_ty, kind: Kind::Axiom, unsafe_: false });
+        let dep_e = m.st.cnst(dep_n, &[]);
+
+        let cls_n = m.n("DepCls");
+        // `DepCls (a : Type) (b : Dep a) (a' : Type) : Prop`, with `b` appearing before `a'` (both non-out).
+        let cls_ty = {
+            let b0 = m.st.bvar(0);
+            let dep_b0 = m.st.app(dep_e, b0);
+            let inner = m.st.pi(Name::ANON, BI::Default, type0, prop);
+            let mid = m.st.pi(Name::ANON, BI::Default, dep_b0, inner);
+            m.st.pi(Name::ANON, BI::Default, type0, mid)
+        };
+        m.env.push(Const { name: cls_n, lparams: vec![], ty: cls_ty, kind: Kind::Axiom, unsafe_: false });
+        // Mark parameter 0 as an outParam so `b : Dep ?a` is visited first in non-out-params, then `a' = ?a`.
+        m.info.classes.insert(cls_n, crate::info::ClassInfo { out_params: vec![0], ..Default::default() });
+
+        let inst_n = m.n("instDep");
+        // `∀ (a : Type) (b : Dep a), DepCls a b a`
+        let inst_ty = {
+            let a = m.st.bvar(1);
+            let b = m.st.bvar(0);
+            let cls_e = m.st.cnst(cls_n, &[]);
+            let ret = m.st.apps(cls_e, &[a, b, a]);
+            let dep_a = m.st.app(dep_e, b);
+            let inner = m.st.pi(Name::ANON, BI::Default, dep_a, ret);
+            m.st.pi(Name::ANON, BI::Default, type0, inner)
+        };
+        m.env.push(Const { name: inst_n, lparams: vec![], ty: inst_ty, kind: Kind::Axiom, unsafe_: false });
+
+        let res = m.compute_synth_order(inst_n, true, false).unwrap();
+        assert!(matches!(res, SynthOrder::Ready { order, .. } if order.is_empty()));
+    }
+}

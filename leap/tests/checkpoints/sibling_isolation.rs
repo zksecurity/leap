@@ -20,6 +20,35 @@ struct SiblingBuildResult {
     messages: std::collections::BTreeMap<String, String>,
 }
 
+/// A HOME of its own for some of a test's builds, sharing only the toolchain and the native libraries with the test's
+/// installation (both linked, read alone). It goes with its last build, not with the test: its caches take over a
+/// gigabyte, and a test makes up to six, while a dozen tests run at once.
+struct SiblingHome(PathBuf);
+
+impl SiblingHome {
+    fn fresh(root: &std::path::Path, base_home: &std::path::Path, tag: &str) -> Self {
+        let home = root.join(format!("home-{tag}"));
+        let cache = home.join(".cache/leap");
+        let shared = base_home.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        for link in [std::path::Path::new("toolchains").join(env!("LEAN_ELAN")), "native".into()] {
+            std::os::unix::fs::symlink(shared.join(&link), cache.join(&link)).unwrap();
+        }
+        Self(home)
+    }
+}
+
+impl std::ops::Deref for SiblingHome {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path { &self.0 }
+}
+
+impl Drop for SiblingHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn sibling_build_output(
     leap: &std::path::Path,
     leap_home: &std::path::Path,
@@ -112,21 +141,7 @@ fn check_sibling_isolation(case: &SiblingCase) {
     let (leap, base_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-    // Helper: fresh isolated HOME sharing only the read-only toolchain & native symlinks.
-    let fresh_home = |tag: &str| {
-        let h = root.join(format!("home-{tag}"));
-        let cache = h.join(".cache/leap");
-        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/toolchains").join(toolchain),
-            cache.join("toolchains").join(toolchain),
-        ).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/native"),
-            cache.join("native"),
-        ).unwrap();
-        h
-    };
+    let fresh_home = |tag: &str| SiblingHome::fresh(root, &base_home, tag);
 
     // 1. Verify stock Lean accepts the combined workspace.
     let mut combined: Vec<(&str, &str)> = Vec::with_capacity(case.files_a.len() + case.files_b.len());
@@ -552,20 +567,7 @@ fn sibling_isolation_dep_runtime() {
     let (leap, base_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-    let fresh_home = |tag: &str| {
-        let h = root.join(format!("home-{tag}"));
-        let cache = h.join(".cache/leap");
-        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/toolchains").join(toolchain),
-            cache.join("toolchains").join(toolchain),
-        ).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/native"),
-            cache.join("native"),
-        ).unwrap();
-        h
-    };
+    let fresh_home = |tag: &str| SiblingHome::fresh(root, &base_home, tag);
 
     let dep_lakefile = "name = \"dep_pkg\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\nprecompileModules = true\n\n[[lean_lib]]\nname = \"DepB\"\nprecompileModules = true\n";
     let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_pkg\"\npath = \"packages/dep_pkg\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
@@ -767,20 +769,7 @@ fn sibling_isolation_dep_info() {
     let (leap, base_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-    let fresh_home = |tag: &str| {
-        let h = root.join(format!("home-{tag}"));
-        let cache = h.join(".cache/leap");
-        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/toolchains").join(toolchain),
-            cache.join("toolchains").join(toolchain),
-        ).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/native"),
-            cache.join("native"),
-        ).unwrap();
-        h
-    };
+    let fresh_home = |tag: &str| SiblingHome::fresh(root, &base_home, tag);
 
     let dep_lakefile = "name = \"dep_info\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\n\n[[lean_lib]]\nname = \"DepB\"\n";
     let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_info\"\npath = \"packages/dep_info\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";

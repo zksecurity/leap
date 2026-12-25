@@ -500,12 +500,26 @@ impl ToKernel {
     /// A mutual block's definitions: every member's signature first, so that the names the module's view declares
     /// them under (their copies, when other modules declare their names) are what the members' values name each
     /// other by.
-    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Vec<MutualDefinition> {
+    /// The declaration of the mutual block `members`. The kernel doesn't type-check the bodies of an unsafe or partial
+    /// block, so each member must be a definition of the block's own safety: another one would count as checked.
+    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Result<Declaration, String> {
+        let first = members.first().ok_or("invalid empty mutual definition")?;
+        let safety = match first.kind {
+            Kind::Def { .. } if first.unsafe_ => Safety::Unsafe,
+            Kind::Def { partial: true, .. } => Safety::Partial,
+            _ => return Err("invalid mutual definition, declaration is not tagged as unsafe/partial".into()),
+        };
+        if members.iter().any(|m| m.unsafe_ != first.unsafe_
+            || !matches!(m.kind, Kind::Def { partial, .. } if m.unsafe_ || partial))
+        {
+            return Err("invalid mutual definition, declarations must have the same safety annotation".into());
+        }
         let signatures: Vec<Signature> = members.iter().map(|m| self.signature(st, k, m)).collect();
-        members.iter().zip(signatures).map(|(m, signature)| {
-            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a mutual definition") };
+        let defs = members.iter().zip(signatures).map(|(m, signature)| {
+            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a definition, as checked above") };
             MutualDefinition { signature, value: self.expr(st, k, *value), hints: kernel_hints(hints) }
-        }).collect()
+        }).collect();
+        Ok(Declaration::MutualDefinitions { defs, safety })
     }
 
     fn signature(&mut self, st: &Store, k: &mut Input, c: &Const) -> Signature {
@@ -537,10 +551,8 @@ impl ToKernel {
         let Some(count) = mutual else { return self.declare(st, k, cs) };
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
-        let first = block.first().ok_or("invalid empty mutual definition")?;
-        let safety = if first.unsafe_ { Safety::Unsafe } else { Safety::Partial };
-        let defs = self.mutual_definitions(st, k, block);
-        k.declare(Declaration::MutualDefinitions { defs, safety }).map_err(|e| self.check_error(st, k, e))
+        let block = self.mutual_definitions(st, k, block)?;
+        k.declare(block).map_err(|e| self.check_error(st, k, e))
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -567,7 +579,7 @@ impl ToKernel {
                     let clique = if c.unsafe_ {
                         unsafe_clique(st, c, &by_name, &done)
                     } else if *partial {
-                        c.all().iter().filter(|&&n| n != c.name && !done.contains(&n)).filter_map(|n| by_name.get(n).copied()).collect()
+                        partial_block(c, &by_name).into_iter().filter(|m| !done.contains(&m.name)).collect()
                     } else {
                         Vec::new()
                     };
@@ -576,8 +588,7 @@ impl ToKernel {
                         for m in &members {
                             done.insert(m.name);
                         }
-                        let defs = self.mutual_definitions(st, k, &members);
-                        Declaration::MutualDefinitions { defs, safety: if *partial { Safety::Partial } else { Safety::Unsafe } }
+                        self.mutual_definitions(st, k, &members)?
                     } else {
                         let signature = self.signature(st, k, c);
                         let safety = if c.unsafe_ { Safety::Unsafe } else { Safety::Safe };
@@ -710,6 +721,14 @@ fn kernel_hints(h: &Hints) -> leap_kernel::env::Hints {
         Hints::Abbrev => leap_kernel::env::Hints::Abbrev,
         Hints::Regular(h) => leap_kernel::env::Hints::Regular(*h),
     }
+}
+
+/// The members of the partial definition `c`'s block among `by_name`, but for `c`: the partial definitions its `all`
+/// names. A declaration's `all` is what a metaprogram wrote there. It may name any other declaration, and the members of
+/// one block, whose bodies name each other, may have different ones.
+fn partial_block<'a>(c: &Const, by_name: &FxHashMap<Name, &'a Const>) -> Vec<&'a Const> {
+    c.all().iter().filter(|&&n| n != c.name).filter_map(|n| by_name.get(n).copied())
+        .filter(|m| !m.unsafe_ && matches!(m.kind, Kind::Def { partial: true, .. })).collect()
 }
 
 /// The unsafe definitions among `by_name`, not `done` and other than `c`, that the unsafe definition `c`'s value
@@ -1220,17 +1239,39 @@ pub fn configure_rules() {
     leap_kernel::limits::configure(kernel_rules()).expect("configure kernel rules");
 }
 
+fn next_input_gen() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A leap-kernel input and every declaration it accepted, with the conversions between its handles and ours.
 pub struct Kernel {
     input: Input,
     to: ToKernel,
+    /// Monotonic generation identifying `input`; bumped whenever `input` is constructed or replaced
+    /// so per-connection name interning caches (`AxiomNames`) never reuse handles across inputs.
+    input_gen: u64,
 }
 
 impl Kernel {
+    /// Wrap an existing kernel input with a fresh conversion memo and generation.
+    pub(super) fn from_input(input: Input) -> Kernel {
+        Kernel { input, to: ToKernel::new(), input_gen: next_input_gen() }
+    }
+    /// Replace `input`, clearing the conversion memo and bumping `input_gen`.
+    pub(super) fn replace_input(&mut self, input: Input) {
+        self.input = input;
+        self.to = ToKernel::new();
+        self.input_gen = next_input_gen();
+    }
+    /// Invalidate cached kernel name handles after any rollback that may discard interned names.
+    pub(super) fn invalidate_handles(&mut self) {
+        self.input_gen = next_input_gen();
+    }
     /// A kernel without declarations.
     pub fn empty(threads: std::num::NonZeroUsize) -> Kernel {
         configure_rules();
-        Kernel { input: Input::new(threads), to: ToKernel::new() }
+        Self::from_input(Input::new(threads))
     }
     /// Declare the constants `cs` and check them, as one transaction (see [`ToKernel::constants`]).
     pub fn check(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
@@ -1837,7 +1878,7 @@ impl crate::meta::Meta {
             // A query before publication sees the same checked forms as a
             // dependent addDecl. Keep this probe out of the committed layers.
             self.select_kernel_branch();
-            let kernel = self.kernel.as_mut().ok_or_else(|| crate::meta::Ex::error("no kernel environment"))?;
+            self.clear_kernel_report();
             let pending = self.kernel_pending.iter().map(|&n| self.env.get(&self.st, n)
                 .ok_or_else(|| crate::meta::Ex::error("pending declaration is absent"))).collect::<crate::meta::R<Vec<_>>>()?;
             let staged: Vec<_> = aux.into_iter().map(|c| {
@@ -1847,8 +1888,16 @@ impl crate::meta::Meta {
                 };
                 (c, limit)
             }).collect();
-            let refused = kernel.probe_declarations(&mut self.st, &self.env, &pending, &staged, &[], false, &worker::Limits::NONE)
-                .map_err(crate::meta::Ex::error)?;
+            let kernel = self.kernel.as_mut().ok_or_else(|| crate::meta::Ex::error("no kernel environment"))?;
+            let refused = match kernel.probe_declarations(&mut self.st, &self.env, &pending, &staged, &[], false, &worker::Limits::NONE) {
+                Ok(refused) => refused,
+                Err(e) => {
+                    let mut decls: Vec<Const> = staged.into_iter().map(|(c, _)| c).collect();
+                    decls.extend(pending.into_iter().cloned());
+                    self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
+                    return Err(crate::meta::Ex::error(e));
+                }
+            };
             let forms: rustc_hash::FxHashMap<_, _> = refused.iter().map(|r| (r.name(&mut self.st), r.fallback)).collect();
             aux = staged.into_iter().filter_map(|(c, _)| match forms.get(&c.name) {
                 Some(form) if matches!(self.aux.check(c.name), Check::Staged(_)) => form.replacement(&mut self.st, &c),
@@ -1856,6 +1905,15 @@ impl crate::meta::Meta {
             }).collect();
         }
         Ok((xs, params, aux))
+    }
+
+    /// Drop any unconsumed refusal report and its paired source before starting a new kernel check,
+    /// so a later failure or success never pairs an older refusal's report with a newer source.
+    pub(crate) fn clear_kernel_report(&mut self) {
+        self.refusal_source = None;
+        if let Some(kernel) = self.kernel.as_mut() {
+            let _ = kernel.take_report();
+        }
     }
 
     /// Lean's `Kernel.check` in the current local context: `e` checked by the kernel (`Op::Check`), independently of
@@ -1889,22 +1947,51 @@ impl crate::meta::Meta {
             }
             closed.push(c);
         }
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(mut kernel) = self.kernel.take() else {
             self.kernel_missed = true;
             return err("kernel query: no kernel environment");
         };
-        // The environment's pending declarations are checked as a tentative layer, as `addDecl` checks them: an
-        // environment Lean code drops after the query (`#eval`'s `withoutModifyingEnv`) takes them back.
-        let result = (|| {
-            let pending = self.kernel_pending.iter().map(|&n| self.env.get(&self.st, n).ok_or_else(|| Ex::error("kernel check: pending declaration is absent"))).collect::<crate::meta::R<Vec<_>>>()?;
-            if !pending.is_empty() || kernel.has_parked() {
-                kernel.submit(&self.st, &self.env, &pending).map_err(Ex::error)?;
-                self.kernel_pending.clear();
+        // Submit pending declarations before the query so any refusal from `submit` carries the
+        // pending declarations as its source, never the query's locals and terms.
+        let pending = match self.kernel_pending.iter().map(|&n| {
+            self.env.get(&self.st, n).ok_or_else(|| Ex::error("kernel check: pending declaration is absent"))
+        }).collect::<crate::meta::R<Vec<_>>>() {
+            Ok(pending) => pending,
+            Err(e) => {
+                self.kernel = Some(kernel);
+                return Err(e);
             }
-            kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error)
-        })();
+        };
+        if !pending.is_empty() || kernel.has_parked() {
+            let submit_res = kernel.submit(&self.st, &self.env, &pending).map_err(Ex::error);
+            if let Err(e) = submit_res {
+                let decls = pending.into_iter().cloned().collect();
+                self.kernel = Some(kernel);
+                self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
+                return Err(e);
+            }
+            self.kernel_pending.clear();
+        }
+        let _ = kernel.take_report();
+        let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error);
         self.kernel = Some(kernel);
+        if result.is_err() {
+            let mut query_locals = Vec::with_capacity(xs.len());
+            for &id in &xs {
+                let d = self.fvars[id as usize].clone();
+                let ty = self.instantiate_mvars(d.ty);
+                let value = d.val.map(|v| self.instantiate_mvars(v));
+                query_locals.push(crate::core::QueryLocal { fvar_id: id, name: d.name, bi: d.bi, ty, value });
+            }
+            self.refusal_source = Some(crate::core::RefusalSource {
+                decls: aux,
+                query_locals,
+                query_terms: terms,
+            });
+            return Err(result.unwrap_err());
+        }
         match result? {
             Answer::Whnf(mut e) => {
                 for _ in 0..xs.len() {
@@ -2443,7 +2530,7 @@ mod kernel_query_tests {
             // Do not call `configure_rules()` on this worker thread: it must see the parent's configuration.
             let mut st = Store::empty();
             let prop = st.prop();
-            let mut k = Kernel { input: Input::new(NonZeroUsize::MIN), to: ToKernel::new() };
+            let mut k = Kernel::from_input(Input::new(NonZeroUsize::MIN));
             let ans = k.query(&mut st, &[], &[], &[prop], 0, Op::Check).unwrap();
             assert!(matches!(ans, Answer::Checked));
             let mut m = Meta::new(Store::empty(), crate::env::Env::new(Vec::new()), Default::default());

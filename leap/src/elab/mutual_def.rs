@@ -244,13 +244,13 @@ impl<C: Core> Elab<C> {
             };
             infer_types.push(ty_stx.is_none());
             let (((ids, bfvars), ty), autos) = self.with_public_def_view(|me| {
-                me.with_reuse_context(&v.header_ref, |me| me.with_deprecation_attrs(&v.modifiers.attrs, |me| me.with_aux_name_base(v.name, |me| me.with_auto_bound_forbidding(&shorts, |me| me.elab_binders_ex_then(&binders, |me, xs| {
+                me.with_reuse_context(&v.header_ref, |me| me.with_deprecation_attrs(&v.modifiers.attrs, |me| me.with_save_parent_decl_info_context(v.name, |me| me.with_aux_name_base(v.name, |me| me.with_auto_bound_forbidding(&shorts, |me| me.elab_binders_ex_then(&binders, |me, xs| {
                     let (ids, bfvars): (Vec<Syntax>, Vec<Expr>) = xs.into_iter().unzip();
                     let ty = me.elab_def_header_type(ty_stx.as_ref(), &v.val)?;
                     me.register_def_type_error(ty, &v.decl, ty_stx.as_ref(), v.kind);
                     me.synthesize(Postpone::No)?;
                     Ok(((ids, bfvars), ty))
-                })))))
+                }))))))
             })?;
             binder_ids.push(ids);
             let ty = self.m.instantiate_mvars(ty);

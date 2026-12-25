@@ -91,11 +91,12 @@ impl<C: Core> Elab<C> {
         let scope_univs: Vec<Name> = self.level_names.iter().copied().filter(|u| !explicit.contains(u)).collect();
         let binders: Vec<Syntax> = sig.arg(0).args().to_vec();
         let ty_stx = sig.arg(1).arg(1);
-        let ((xs, ty), autos) = self.with_deprecation_attrs(attrs, |me| me.with_auto_bound_forbidding(&[short], |me| me.elab_binders_then(&binders, |me, xs| {
+        let decl_name = self.decl_name;
+        let ((xs, ty), autos) = self.with_deprecation_attrs(attrs, |me| me.with_save_parent_decl_info_context(decl_name, |me| me.with_auto_bound_forbidding(&[short], |me| me.elab_binders_then(&binders, |me, xs| {
             let ty = me.elab_type(&ty_stx)?;
             me.synthesize(Postpone::No)?;
             Ok((xs, ty))
-        })))?;
+        }))))?;
         let ty = self.m.instantiate_mvars(ty);
         let bound = self.collect_auto_bound(autos, xs)?;
         let ty = self.mk_forall_bound(&bound, ty, false)?;
@@ -204,8 +205,8 @@ impl<C: Core> Elab<C> {
         // The branch can publish during compilation. Give it its own pending log,
         // and restore namespace membership even for entries already published.
         let entries = std::mem::take(&mut self.new_entries);
-        let namespaces = std::mem::take(&mut self.new_namespaces);
         let file_namespaces = self.command.file_namespaces.clone();
+        let extern_decls = self.command.extern_decls.clone();
         let effects = std::mem::take(&mut self.effects);
         let realized = self.command.async_realized.clone();
         let mod_uses = self.command.mod_uses.clone();
@@ -252,8 +253,8 @@ impl<C: Core> Elab<C> {
         super::lean_meta::forget_terms::<C>();
         self.command.scope = scope;
         self.new_entries = entries;
-        self.new_namespaces = namespaces;
         self.command.file_namespaces = file_namespaces;
+        self.command.extern_decls = extern_decls;
         self.effects = effects;
         self.command.async_realized = realized;
         self.command.mod_uses = mod_uses;

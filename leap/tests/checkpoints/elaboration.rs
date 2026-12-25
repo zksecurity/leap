@@ -1539,3 +1539,292 @@ fn inductive_aux_rec_name_collision() {
     let l_mod_out = format!("{}\n{}", String::from_utf8_lossy(&l_mod.stdout), String::from_utf8_lossy(&l_mod.stderr));
     assert_eq!(extract_errors(&l_mod_out, &ws_leap), s_mod_errors, "leap Test.ModUse:\n{l_mod_out}");
 }
+
+/// Throwing deriving handlers stop subsequent clauses, `mkElimApp` checks targets with `ensureHasType`,
+/// `unifyEq?` recognizes `Fin` literals via `litToCtor`, `applyCoe` calls `mkCoe` directly, and batched
+/// `do` `let`/`let mut`/reassignment chains match stock elaboration.
+#[test]
+fn elab_general_compat_matches_stock() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/elab_general_compat_handler.lean")),
+        ("CompPoly", include_str!("../fixtures/elab_general_compat.lean")),
+    ]);
+}
+
+/// Restoring after a postponed synthetic metavariable re-postpones (`resumePostponed`,
+/// `SavedState.restore (restoreInfo := true)`) drops the partial info written by `withInfoHole`,
+/// so enclosing `withSaveParentDeclInfoContext` (`let rec` / `where`) does not substitute a stale
+/// `PartialTerm` into the hole and trigger false `linter.unusedVariables` warnings (#751).
+#[test]
+fn postponed_let_rec_unused_variables_match_stock() {
+    let fixture = Project::temporary("postponed_let_rec_unused_vars");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+    let file = root.join("Test.lean");
+    let src = "\
+set_option linter.unusedVariables true
+
+inductive Q | all | exist
+
+inductive E where
+  | c (n : Nat)
+  | q (k : Q) (e : E)
+
+def letRecFmt (e : E) : Std.Format :=
+  let rec go : E → Std.Format
+    | .c n => f!\"{n}\"
+    | .q k e =>
+      let s := match k with | .all => \"a\" | .exist => \"e\"
+      f!\"{s} ({go e})\"
+  go e
+
+instance : Repr E where
+  reprPrec e prec :=
+    let rec go : E → Std.Format
+      | .c n => f!\"{n}\"
+      | .q k e =>
+        let s := match k with | .all => \"a\" | .exist => \"e\"
+        f!\"{s} ({go e})\"
+    if prec > 0 then Std.Format.paren (go e) else go e
+
+def whereAppend (x : Option (String × Nat)) (needed : Bool) : List String :=
+  go x needed
+where
+  go (procExc : Option (String × Nat)) (needed : Bool) : List String :=
+    if needed then
+      [\"a\"] ++
+      (match procExc with | some (v, n) => [v ++ toString n] | none => []) ++
+      [\"b\"]
+    else []
+
+def withGenuineUnused (e : E) : Std.Format :=
+  let rec go : E → Std.Format
+    | .c n => f!\"{n}\"
+    | .q k e =>
+      let unusedVar := 1
+      let s := match k with | .all => \"a\" | .exist => \"e\"
+      f!\"{s} ({go e})\"
+  go e
+";
+    std::fs::write(&file, src).unwrap();
+
+    let mut stock_cmd = Command::new(&stock_lean);
+    stock_cmd
+        .current_dir(root)
+        .arg("Test.lean")
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "stock lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(root)
+        .args(["lean", "Test.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "leap lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr)
+    );
+
+    let extract_warnings = |out: &std::process::Output| -> String {
+        let prefix = format!("{}/", root.display());
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut lines = Vec::new();
+        let mut in_warning = false;
+        for raw in combined.lines() {
+            let line = raw.replace(&prefix, "");
+            if let Some(rest) = line.strip_prefix("warning: ") {
+                in_warning = true;
+                lines.push(rest.to_string());
+            } else if let Some((loc, rest)) = line.split_once(": warning: ") {
+                in_warning = true;
+                lines.push(format!("{loc}: {rest}"));
+            } else if in_warning {
+                lines.push(line);
+            }
+        }
+        lines.join("\n")
+    };
+    let stock_msgs = extract_warnings(&stock_out);
+    let leap_msgs = extract_warnings(&leap_out);
+    assert!(stock_msgs.contains("unusedVar"), "expected genuine unusedVar warning in stock:\n{stock_msgs}");
+    assert!(!stock_msgs.contains("`k`"), "unexpected warning on `k` in stock:\n{stock_msgs}");
+    assert!(!stock_msgs.contains("`procExc`"), "unexpected warning on `procExc` in stock:\n{stock_msgs}");
+    assert_eq!(leap_msgs, stock_msgs, "leap warnings differed from stock");
+}
+
+/// `declare_config_elab` / `def_eval_config_item` collects missing `EvalTerm` and `EvalExpr` field types in
+/// Lean's `ExprSet` (`Std.HashSet Expr`) and derives instances in that set's bucket iteration order (#771).
+#[test]
+fn config_eval_derives_instances_in_lean_order() {
+    let fixture = Project::temporary("config_eval_derive_order");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+    let file = root.join("Order.lean");
+    let src = "\
+import Lean.Elab.ConfigEval
+import Std.Tactic.BVDecide.Syntax
+
+open Lean
+
+set_option trace.Compiler.saveBase true
+
+declare_config_elab readBVConfig Lean.Elab.Tactic.BVDecide.BVDecideConfig
+
+inductive CfgA | a1 | a2
+inductive CfgB | b1 | b2
+inductive CfgC | c1 | c2
+inductive CfgD | d1 | d2
+inductive CfgE | e1 | e2
+inductive CfgF | f1 | f2
+inductive CfgG | g1 | g2
+inductive CfgH | h1 | h2
+inductive CfgI | i1 | i2
+inductive CfgJ | j1 | j2
+inductive CfgK | k1 | k2
+inductive CfgL | l1 | l2
+inductive CfgM | m1 | m2
+inductive CfgN | n1 | n2
+
+structure BigCfg where
+  f1 : Option CfgA := none
+  f2 : Array CfgB := #[]
+  f3 : Option CfgA := some .a1
+  f4 : CfgC × CfgD := (.c1, .d1)
+  f5 : List (Option CfgE) := []
+  f6 : CfgF := .f1
+  f7 : CfgG := .g1
+  f8 : CfgH := .h1
+  f9 : CfgI := .i1
+  f10 : CfgJ := .j1
+  f11 : CfgK := .k1
+  f12 : CfgL := .l1
+  f13 : CfgM := .m1
+  f14 : CfgN := .n1
+  f15 : CfgF := .f2
+  f16 : CfgG := .g2
+  f17 : Array CfgB := #[.b1]
+
+declare_config_elab readBigConfig BigCfg
+";
+    std::fs::write(&file, src).unwrap();
+
+    let mut stock_cmd = Command::new(&stock_lean);
+    stock_cmd
+        .current_dir(root)
+        .arg("Order.lean")
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "stock lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(root)
+        .args(["env", "lean", "Order.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "leap lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr)
+    );
+
+    let extract_eval_defs = |out: &std::process::Output| -> Vec<String> {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        combined
+            .lines()
+            .filter_map(|raw| {
+                let line = raw.trim();
+                let rest = line.strip_prefix("def ")?;
+                let name = rest.split_whitespace().next()?;
+                if (name.contains("instEvalTerm") && name.ends_with(".evalTerm"))
+                    || (name.contains("instEvalExpr") && name.ends_with(".evalExpr"))
+                {
+                    Some(name.to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let stock_defs = extract_eval_defs(&stock_out);
+    let leap_defs = extract_eval_defs(&leap_out);
+    let epr_pos = stock_defs
+        .iter()
+        .position(|s| s.contains("instEvalTerm") && s.contains("EprSymBreak"))
+        .unwrap_or_else(|| panic!("missing EprSymBreak in stock trace: {stock_defs:?}"));
+    let solver_pos = stock_defs
+        .iter()
+        .position(|s| s.contains("instEvalTerm") && s.contains("SolverMode"))
+        .unwrap_or_else(|| panic!("missing SolverMode in stock trace: {stock_defs:?}"));
+    assert!(epr_pos < solver_pos, "expected stock to emit EprSymBreak before SolverMode: {stock_defs:?}");
+    assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
+}
+
+/// Native `expandDoFor` (`core_macros.rs`) matches stock Lean on all single/multi-collection,
+/// pattern, hole, proof, nested control-flow, and error forms.
+#[test]
+fn do_for_macro_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_for_macro_compat.lean"))]);
+}
+
+/// Well-founded definitions run `abstractNestedProofs` with `cache = false`; repeated closures
+/// under distinct binders or match arms must match stock's auxiliary proof constants.
+#[test]
+fn nested_proofs_wf_repeated_closure_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
+}
+
+/// A Lean `@[term_elab]` returning an assigned metavariable keeps that metavariable across `runTerm`
+/// instead of instantiating it before `ensure_has_type`, matching stock `elabUsingElabFnsAux`.
+#[test]
+fn run_term_preserves_assigned_mvars() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/run_term_assigned_mvar.lean"))]);
+}
