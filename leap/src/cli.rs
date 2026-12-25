@@ -3834,9 +3834,9 @@ impl Workspace {
                     self.flush_plan_store();
                     let plan_hash = *blake3::hash(&plan_bytes).as_bytes();
                     let entry_bg = entry.to_path_buf();
-                    let ctx_bg = plan_cache::context_key(resolver, leap, &self.dir, &self.prefix);
+                    let ctx_bg = self.plan_context(resolver, leap);
                     self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_obs, &plan_snap);
+                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, ctx_bg.as_deref(), &plan_bytes, &plan_obs, &plan_snap);
                     }));
                     *self.plan_entry.borrow_mut() = Some((entry.to_path_buf(), plan_hash));
                     plan.source_hash = Some(plan_hash);
@@ -3991,11 +3991,11 @@ impl Workspace {
                     self.flush_plan_store();
                     let plan_hash = *blake3::hash(&plan_bytes).as_bytes();
                     let entry_bg = entry.to_path_buf();
-                    let ctx_bg = plan_cache::context_key(resolver, leap, &self.dir, &self.prefix);
+                    let ctx_bg = self.plan_context(resolver, leap);
                     let catalog_entry_bg = self.workspace_catalog_entry(resolver, leap);
                     let catalog_payload = serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap));
                     self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_obs, &plan_snap);
+                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, ctx_bg.as_deref(), &plan_bytes, &plan_obs, &plan_snap);
                         if let Some((cat_bytes, cat_snap)) = catalog_payload {
                             let _ = plan_cache::store_value_snapshot(&catalog_entry_bg, &cat_bytes, &catalog_obs, &cat_snap);
                         }
@@ -4022,6 +4022,12 @@ impl Workspace {
             }
         }
         true
+    }
+
+    /// The context in which a plan that the command stores serves other targets too ([`plan_cache::lookup_for_file`]): none for one
+    /// that has modules from stock's builds ([`crate::build::plan::Headers`]), which holds for its command's kind alone.
+    fn plan_context(&self, resolver: &Path, leap: &Path) -> Option<String> {
+        (self.headers.get() == crate::build::plan::Headers::Sources).then(|| plan_cache::context_key(resolver, leap, &self.dir, &self.prefix))
     }
 
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
@@ -4602,7 +4608,7 @@ impl Workspace {
                 self.flush_plan_store();
                 let plan_hash = *blake3::hash(&plan_bytes).as_bytes();
                 let entry_bg = entry.clone();
-                let ctx_bg = plan_cache::context_key(&resolver, &leap, &self.dir, &self.prefix);
+                let ctx_bg = self.plan_context(&resolver, &leap);
                 if !pkg_configs.is_empty()
                     && output.is_empty()
                     && !self.lake_config_dir().join("has-messages").exists()
@@ -4617,7 +4623,7 @@ impl Workspace {
                 let catalog_payload = catalog_snap
                     .and_then(|cat_snap| serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap)));
                 self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                    let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_observed, &plan_snap);
+                    let _ = plan_cache::store_snapshot_in_context(&entry_bg, ctx_bg.as_deref(), &plan_bytes, &plan_observed, &plan_snap);
                     if let Some((cat_bytes, cat_snap)) = catalog_payload {
                         let _ = plan_cache::store_value_snapshot(&catalog_entry_bg, &cat_bytes, &catalog_obs, &cat_snap);
                     }

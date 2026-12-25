@@ -5622,13 +5622,16 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         olean_fault("decode", m);
         // The module starts as its header starts it ([`module`]), Lake's settings and its imports' initializers included:
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
-        let text = std::fs::read(file).map(|b| {
-            let s = crlf_to_lf(decode_lossy_utf8(&b));
-            match crate::parse::module::strip_hash_lang(&s) {
-                Ok(rest) if rest.len() != s.len() => rest.to_owned(),
-                _ => s,
-            }
-        }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
+        // There is none when the source is gone, and the build stands in the plan for it ([`super::plan::Headers`]).
+        let text = if file.extension().is_some_and(|e| e == "olean") { String::new() } else {
+            std::fs::read(file).map(|b| {
+                let s = crlf_to_lf(decode_lossy_utf8(&b));
+                match crate::parse::module::strip_hash_lang(&s) {
+                    Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+                    _ => s,
+                }
+            }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?
+        };
         let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
         cx.e.new_file(name, stock.visibility["module"] == true);
         let has_noindex = stock.consts.iter().any(|c| {

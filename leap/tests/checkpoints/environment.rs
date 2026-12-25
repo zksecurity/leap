@@ -1369,6 +1369,13 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     // Nor do its imports by now matter, or whether its source is still there.
     write("Second.lean", "def second := 99\n");
     prints("203\n");
+    // Commands that go by the source do not take that plan of it: `lake lean` checks the library's file as it is now.
+    for bin in [&stock, &leap] {
+        write("Second.lean", "#check common\ndef second := 99\n");
+        if bin == &leap { prints("203\n"); }
+        let (code, out, err) = run(bin, &["lean", "Second.lean"]);
+        assert!(code == Some(1) && format!("{out}{err}").contains("Second.lean:1:7: error"), "{}: {code:?}\n{out}\n{err}", bin.display());
+    }
     write("More.lean", "def more := 1\n");
     write("Second.lean", "import Common\nimport More\ndef second := common + more\n");
     prints("203\n");
