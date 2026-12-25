@@ -18042,6 +18042,8 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     }
     let meta_ctx = lean_rt::calls::fresh_meta_context(rt, Obj::scalar(0))?;
     let older = !rt.elab().m.is_hidden(for_const);
+    // Whether `n` is already in the module's constant store (independent of any enclosing native
+    // public/exported view), so we do not re-emit its realization metadata records below.
     let again = rt.elab().m.resolve_non_exporting(n).is_some();
     let env0 = core_state.with_value(rt, |st| State::of(st.env()));
     let caller_gen = core_state.with_value(rt, |st| st.aux_decl_n_gen().to_owned());
@@ -18134,6 +18136,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             return Ok(r);
         }
         drop(r);
+        // Matches stock `Lean.Meta.realizeConst`: `((← getEnv).setExporting false).contains constName`.
         if rt.elab().m.resolve_non_exporting(n).is_none() {
             let s = format!("Lean.Meta.realizeConst: {} was not added to the environment", rt.elab().m.st_ref().names.display(n));
             return super::boundary::meta_error(rt, &s);
