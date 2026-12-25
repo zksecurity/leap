@@ -2403,9 +2403,14 @@ fn free_module_name(names: &[&str], taken: impl Fn(&str) -> bool) -> String {
 /// `_stdin`; `_stdin` too when the first is `taken` (a library's root file, `Init.lean`), or cannot be stored: a set lists
 /// a module a line, and a build names files after its modules (`MODULE.messages`), at most 255 bytes long.
 fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
+    lean_module_name_under(&std::env::current_dir().unwrap_or_default(), file, taken)
+}
+
+/// [`raw_lean_module_name`] with `dir` as the current directory.
+fn lean_module_name_under(dir: &Path, file: &Path, taken: impl Fn(&str) -> bool) -> String {
     let named = || {
         let file = std::fs::canonicalize(file).ok()?.with_extension("");
-        let root = std::env::current_dir().and_then(std::fs::canonicalize).ok()?;
+        let root = std::fs::canonicalize(dir).ok()?;
         let parts: Option<Vec<&str>> = file.strip_prefix(root).ok()?.iter().map(|part| part.to_str()).collect();
         crate::build::plan::module_name(&parts?)
     };
@@ -13373,24 +13378,23 @@ mod tests {
 
     #[test]
     fn a_file_is_named_as_lean_names_it() {
-        let cwd = std::env::current_dir().unwrap();
-        let dir = cwd.join(format!("target/module-names-{}", std::process::id()));
-        let _cleanup = super::TempPath::new(dir.clone());
-        std::fs::create_dir_all(dir.join("a-b")).unwrap();
-        let prefix: Vec<&str> = dir.strip_prefix(&cwd).unwrap().iter().map(|p| p.to_str().unwrap()).collect();
-        let prefix = crate::build::plan::module_name(&prefix).unwrap();
+        let temp = super::TempDir::new("leap-module-names");
+        let dir = temp.path();
+        std::fs::create_dir_all(dir.join("cwd/a-b")).unwrap();
+        // The current directory by a link: the names are of real paths.
+        std::os::unix::fs::symlink("cwd", dir.join("link")).unwrap();
+        let name = |file: &str, taken: &[&str]| {
+            std::fs::write(dir.join("cwd").join(file), "").unwrap();
+            super::lean_module_name_under(&dir.join("link"), &dir.join("cwd").join(file), |name| taken.contains(&name))
+        };
         for (file, module) in [("Hello.lean", "Hello"), ("a-b/x.y.lean", "«a-b».«x.y»"), ("a-b/01.lean", "«a-b».«01»")] {
-            std::fs::write(dir.join(file), "").unwrap();
-            let name = format!("{prefix}.{module}");
-            assert_eq!(super::raw_lean_module_name(&dir.join(file), |_| false), name);
-            assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name), "_stdin");
-            assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name || taken == "_stdin"), "_stdin1");
+            assert_eq!(name(file, &[]), module);
+            assert_eq!(name(file, &[module]), "_stdin");
+            assert_eq!(name(file, &[module, "_stdin"]), "_stdin1");
         }
-        for file in ["a».lean".to_owned(), "a\nb.lean".to_owned(), format!("{}.lean", "a".repeat(201))] {
-            std::fs::write(dir.join(&file), "").unwrap();
-            assert_eq!(super::raw_lean_module_name(&dir.join(file), |_| false), "_stdin");
+        for file in ["a».lean", "a\nb.lean", &format!("{}.lean", "a".repeat(201)), "../Outside.lean"] {
+            assert_eq!(name(file, &[]), "_stdin", "{file}");
         }
-        assert_eq!(super::raw_lean_module_name(std::path::Path::new("/dev/null"), |_| false), "_stdin");
     }
 
     #[test]
