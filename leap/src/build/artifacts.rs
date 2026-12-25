@@ -3,6 +3,7 @@
 //! of every module the kernel has installed, which the kernel's sections of its importers name.
 use super::layout::Layout;
 use crate::artifact::{DirectImport, Hash, Header, Import, Manifest, Origin};
+use crate::kernel::recorded::ImportRows;
 use crate::kernel::worker::{BootstrapSections, HiddenByModule, HiddenNames, NativeModule, SectionAt, WireName, wire_name};
 use std::path::PathBuf;
 
@@ -80,6 +81,8 @@ pub(super) struct Artifacts {
     pub(super) dir: PathBuf,
     /// The user's cache's store, which holds the artifacts of the modules the build takes from there.
     pub(super) cached: Option<PathBuf>,
+    /// The dependency set's store, which holds the dependencies' artifacts.
+    dep_store: PathBuf,
     /// The identity of the toolchain's set the build lies over (`DependencySet::toolchain_key`).
     base: Hash,
     names: Vec<String>,
@@ -109,6 +112,8 @@ pub(super) struct Artifacts {
     own_self_digests: Vec<Option<super::interface::SelfDigests>>,
     /// What was compared between each module's listing and its kernel section when this process stored them.
     compared: Vec<Option<crate::kernel::recorded::Compared>>,
+    /// The rows of the modules that those this process compares refer to, by their artifacts.
+    rows: std::cell::RefCell<rustc_hash::FxHashMap<Hash, std::rc::Rc<ImportRows>>>,
     /// Modules whose installed artifact in this process is a kernel-equivalent baseline substitute (or transitively
     /// depends on one), so any newly built module over them marks `ifaceHit: true` to keep `ws.set` manifest-exact.
     baseline_override: Vec<bool>,
@@ -165,9 +170,9 @@ impl Artifacts {
                 }
             }
         }
-        Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
+        Artifacts { dir, cached: None, dep_store: set.dir.join("artifacts"), base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
-            present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n], compared: vec![None; n],
+            present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n], compared: vec![None; n], rows: Default::default(),
             baseline_override: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             special_names: vec![Vec::new(); n],
             dep_vis: std::cell::RefCell::new(None),
@@ -259,6 +264,11 @@ impl Artifacts {
 
     pub(super) fn compared(&self, k: usize) -> Option<crate::kernel::recorded::Compared> {
         self.compared[k]
+    }
+
+    /// The modules module `k` can refer to, for the comparison of its listing.
+    pub(super) fn imports(&self, k: usize) -> ImportsOf<'_> {
+        ImportsOf { artifacts: self, k, closure: None }
     }
 
     pub(super) fn self_digests(&self, k: usize) -> Option<super::interface::SelfDigests> {
@@ -773,6 +783,30 @@ pub(crate) struct PartialAxiomIndex {
     runs: Vec<(u32, u32, u32)>,
 }
 
+/// [`Artifacts::imports`].
+pub(super) struct ImportsOf<'a> {
+    artifacts: &'a Artifacts,
+    k: usize,
+    /// Module `k`'s import closure by name, the toolchain's modules too.
+    closure: Option<rustc_hash::FxHashMap<&'a str, usize>>,
+}
+
+impl crate::kernel::recorded::Imports for ImportsOf<'_> {
+    fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
+        let artifacts = self.artifacts;
+        let closure = self.closure.get_or_insert_with(|| artifacts.closure(self.k).into_iter().map(|j| (artifacts.names[j].as_str(), j)).collect());
+        let j = *closure.get(module).ok_or_else(|| format!("the kernel section refers to {module}, which the module doesn't import"))?;
+        let (hash, store) = if j < artifacts.deps { (artifacts.dep_artifacts[j].0, &*artifacts.dep_store) } else {
+            let hash = artifacts.artifact(j).ok_or_else(|| format!("the kernel section refers to {module}, which is not in the environment"))?;
+            (hash, artifacts.store_of(&hash))
+        };
+        if let Some(rows) = artifacts.rows.borrow().get(&hash) { return Ok(rows.clone()); }
+        let rows = std::rc::Rc::new(ImportRows::open(store, &hash, module)?);
+        artifacts.rows.borrow_mut().insert(hash, rows.clone());
+        Ok(rows)
+    }
+}
+
 impl PartialAxiomIndex {
     pub(crate) fn new(all: &[(u32, WireName)], modules: &crate::modules::Modules) -> Self {
         let mut owner_to_slot: rustc_hash::FxHashMap<u32, u32> = rustc_hash::FxHashMap::default();
@@ -959,6 +993,7 @@ mod tests {
         let artifacts = Artifacts {
             dir: dir.clone(),
             cached: None,
+            dep_store: PathBuf::new(),
             base: [0; 32],
             names: names.clone(),
             deps: 3,
@@ -972,6 +1007,7 @@ mod tests {
             kernel: vec![None; names.len()],
             digests: vec![None; names.len()],
             own_self_digests: vec![None; names.len()],
+            rows: Default::default(),
             compared: vec![None; names.len()],
             baseline_override: vec![false; names.len()],
             partial_axioms: Vec::new(),
@@ -1010,9 +1046,11 @@ mod tests {
         let ax0 = vec![crate::kernel::worker::Component::Str("ax0".into())];
         let ax1 = vec![crate::kernel::worker::Component::Str("ax1".into())];
         let artifacts = Artifacts {
+            rows: Default::default(),
             compared: Vec::new(),
             dir: PathBuf::new(),
             cached: None,
+            dep_store: PathBuf::new(),
             base: [0; 32],
             names: mod_names,
             deps: 0,
@@ -1164,9 +1202,11 @@ mod tests {
         let mod_names: Vec<String> = ["M0", "M1", "M2", "M3", "M4"].into_iter().map(String::from).collect();
         let n = mod_names.len();
         let mut artifacts = Artifacts {
+            rows: Default::default(),
             compared: Vec::new(),
             dir: PathBuf::new(),
             cached: None,
+            dep_store: PathBuf::new(),
             base: [0; 32],
             names: mod_names,
             deps: 0,

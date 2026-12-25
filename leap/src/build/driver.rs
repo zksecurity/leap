@@ -6888,7 +6888,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let module_data = ModuleData::splice_self_digests(module_data_raw, &self_digests);
     let manifest = cx.artifacts.manifest_refs(k);
     let route = if origin == crate::artifact::Origin::StandIn { crate::kernel::recorded::Route::Converted } else { crate::kernel::recorded::Route::Built };
-    let checked = crate::kernel::recorded::check(&header.module, route, &constants, &kernel.1, &kernel.1.redeclared, &mut cx.e.m, cur_mod.expect("the built module"), cx.reference.is_some())?;
+    let checked = crate::kernel::recorded::check(&header.module, route, &constants, &kernel.1, &kernel.1.redeclared, &mut cx.artifacts.imports(k), &mut cx.e.m, cur_mod.expect("the built module"))?;
     let mut sections = vec![
         (Section::Records, &records_bytes[..], Some(section_hashes.records)),
         (Section::Module, &module_data[..], None),

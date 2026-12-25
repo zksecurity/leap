@@ -3,8 +3,8 @@
 # importers to the cache. Where no import's kernel section changed, each importer gets a present manifest without a check
 # by the kernel, and its artifact keeps every section it had. It is the artifact a check writes (the same edit from the
 # same state, with the import's earlier artifact taken from the cache, which makes the build check again). Only the
-# kernel section of a module with unsafe definitions may differ, of which the length is compared: a check puts those
-# definitions last. Where a section did change, the kernel checks the importers again. The build after either finds every
+# kernel section of a module with unsafe definitions may differ, of which the length is compared, and with it where the
+# listing has its rows: a check puts those definitions last. Where a section did change, the kernel checks the importers again. The build after either finds every
 # module as it is.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -51,7 +51,7 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
 (proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\n")
 (proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
-KERNEL = 5
+KERNEL, ROWS = 5, 9
 importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses"]
 with_unsafe = ["Proj.Top", "Proj.Loop"]  # an inductive type's `ctorIdx` and a partial definition have unsafe ones
 
@@ -70,7 +70,7 @@ def sections(artifact):
     """An artifact's header with its manifest, and its sections by number (`directory_refs_prehashed`, leap/src/artifact.rs)."""
     b = (cache / f"artifacts/{artifact}.oleap").read_bytes()
     end = int.from_bytes(b[12:16], "little")
-    count = next(c for c in range(1, 9) if int.from_bytes(b[end - c * 56 - 8:end - c * 56 - 4], "little") == c)
+    count = next(c for c in range(1, 10) if int.from_bytes(b[end - c * 56 - 8:end - c * 56 - 4], "little") == c)
     found = {}
     for at in range(end - count * 56, end, 56):
         offset, length = int.from_bytes(b[at + 8:at + 16], "little"), int.from_bytes(b[at + 16:at + 24], "little")
@@ -117,7 +117,7 @@ for label, change in (("a doc string", dict(doc="Another number.")), ("a comment
     for m in importers:
         header, found = sections(checked[m]["artifact"])
         other = [kind for kind in found if found[kind] != made[m][1].get(kind)]
-        assert header == made[m][0] and found.keys() == made[m][1].keys() and (not other or other == [KERNEL] and m in with_unsafe), f"{label}: {m} differs from what a check writes in {other}"
+        assert header == made[m][0] and found.keys() == made[m][1].keys() and (not other or set(other) <= {KERNEL, ROWS} and m in with_unsafe), f"{label}: {m} differs from what a check writes in {other}"
         assert len(found[KERNEL]) == len(made[m][1][KERNEL]), f"{label}: {m}"
     print(f"{label}: {len(importers)} manifests renewed, the artifacts a check writes")
 

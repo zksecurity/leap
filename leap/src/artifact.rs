@@ -13,7 +13,7 @@ use std::{io::{self, Write}, path::{Path, PathBuf}};
 const MAGIC: &[u8; 8] = b"leapmod\0";
 /// The version of the container and of every section's encoding. Raised also where an artifact written before must not be
 /// read although its layout is the same, since a reader refuses every file of another version.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// The Lean version (`leap/lean-meta/lean-toolchain`), NUL-padded.
 const LEAN: &[u8; 32] = &{
     let (v, mut a, mut i) = (env!("LEAN_VERSION").as_bytes(), [0u8; 32], 0);
@@ -36,7 +36,7 @@ pub type Hash = [u8; 32];
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
 pub const FORMAT: [(&str, &str); 6] = [
-    ("container", "37e759384f60e1910516d8e86c248e65edc3d4589b2cbec137743441a6d56608"),
+    ("container", "95de315ae9f1342efe79e14acaf1ef6648929bb24de0765546a97e3efd6c8f52"),
     ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
     ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
@@ -59,7 +59,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "acd26bac574c8e6571f96412aeccfb2bf598e4ed9f1336c0251a0b284d8f3d54";
+pub const FORMAT_DIGEST: &str = "3376425350a12dfa631858fba0c6200c2f49c78bb831d4eb732a9e331d42657a";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
 /// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
@@ -105,15 +105,17 @@ pub enum Section {
     States = 7,
     /// The compacted region of cold compiler and LSP/documentation extension entries (`.olean` parts, page-aligned so it maps lazily).
     ColdEntries = 8,
+    /// Which constant of the Constants section each row of the Kernel section is (`kernel::recorded`).
+    Rows = 9,
 }
 
 /// The order of an artifact's sections in its file: what an importing build reads, then the Constants section, whose
 /// theorem-proof nodes end it, then the Kernel and ColdEntries sections. A prefix of the file ending at the first proof
 /// node thus holds everything an importing build reads but proofs, the kernel's declarations and cold entries
 /// (`build::dependency_cache`'s deferred tier).
-const FILE_ORDER: [Section; 8] = [
+const FILE_ORDER: [Section; 9] = [
     Section::Records, Section::Module, Section::Entries, Section::Ir, Section::States,
-    Section::Constants, Section::Kernel, Section::ColdEntries,
+    Section::Rows, Section::Constants, Section::Kernel, Section::ColdEntries,
 ];
 
 /// Where `section` lies in [`FILE_ORDER`].
@@ -128,9 +130,9 @@ fn in_file_order<'a>(sections: &[(Section, &'a [u8])]) -> Vec<(Section, &'a [u8]
     ordered
 }
 
-const SECTIONS: [Section; 8] = [
+const SECTIONS: [Section; 9] = [
     Section::Constants, Section::Records, Section::Entries, Section::Module, Section::Kernel,
-    Section::Ir, Section::States, Section::ColdEntries,
+    Section::Ir, Section::States, Section::ColdEntries, Section::Rows,
 ];
 
 impl Section {
@@ -145,6 +147,7 @@ impl Section {
             6 => Some(Section::Ir),
             7 => Some(Section::States),
             8 => Some(Section::ColdEntries),
+            9 => Some(Section::Rows),
             _ => None,
         }
     }
@@ -475,7 +478,7 @@ pub struct Directory {
     entries: Vec<Entry>,
     /// 1-based index into `entries` by `Section as usize` (`0` = absent), for O(1) section lookup.
     #[serde(skip)]
-    section_idx: [u8; 9],
+    section_idx: [u8; SECTIONS.len() + 1],
 }
 
 impl<'de> serde::Deserialize<'de> for Directory {
@@ -493,7 +496,7 @@ impl<'de> serde::Deserialize<'de> for Directory {
 
 impl Directory {
     fn new(manifest_at: usize, header_len: usize, entries: Vec<Entry>) -> Self {
-        let mut section_idx = [0u8; 9];
+        let mut section_idx = [0u8; SECTIONS.len() + 1];
         for (i, e) in entries.iter().enumerate() {
             let slot = &mut section_idx[e.section as usize];
             if *slot == 0 && i < u8::MAX as usize {
@@ -505,7 +508,7 @@ impl Directory {
 
     pub fn clear(&mut self) {
         self.entries = Vec::new();
-        self.section_idx = [0; 9];
+        self.section_idx = [0; SECTIONS.len() + 1];
     }
 
     pub fn encode_flat(&self, out: &mut Vec<u8>) {

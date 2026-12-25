@@ -834,7 +834,7 @@ fn install_prefetched_artifact_timed(
         // committed the module by then, but its section's bytes are only in this process, so nothing can import them, and a
         // build started again comes to this comparison again. A lane comes here with a module that a session
         // (`dispatch_repacks`) refused.
-        let checked = crate::kernel::recorded::check(module, crate::kernel::recorded::Route::Rechecked, constants, &new_kernel_bytes, &new_kernel_bytes.redeclared, meta, index, cx.reference.is_some())
+        let checked = crate::kernel::recorded::check(module, crate::kernel::recorded::Route::Rechecked, constants, &new_kernel_bytes, &new_kernel_bytes.redeclared, &mut cx.artifacts.imports(k), meta, index)
             .unwrap_or_else(|e| panic!("{module}: {e}"));
         let mut sections: Vec<(Section, &[u8], Option<crate::artifact::Hash>)> = vec![
             (Section::Records, &records, None),
@@ -3275,7 +3275,7 @@ impl<'a> Zygote<'a> {
     /// kernel took those named in `redeclared` as identical to an import's when it made the section now.
     fn check_recorded<'s>(&mut self, k: usize, route: crate::kernel::recorded::Route, old: &'s Artifact, kernel: &'s [u8], redeclared: &[crate::kernel::worker::WireName]) -> Result<crate::kernel::recorded::Checked<'s>, String> {
         let m = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules")).index;
-        crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.e.m, m, self.cx.reference.is_some())
+        crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.imports(k), &mut self.cx.e.m, m)
     }
 
     /// The artifact `old` of module `k` written again over the present artifacts of its imports, with its Constants section

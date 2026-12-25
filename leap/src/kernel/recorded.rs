@@ -1,16 +1,24 @@
 //! A module's constants as its artifact lists them against what its kernel section records of them.
 //!
 //! Importers and `#print axioms` go by the listing, and take each constant in it for what the kernel accepted. So the two
-//! must have the same constants, each with the same kind, safety, universe parameters and structure. Types, values and a
-//! recursor's rules are not compared with the kernel's: a listing whose terms differ from those it checked passes. Only a
-//! constant the kernel section has no row of is compared with the import's, terms included ([`check`]).
+//! must have the same constants, each with the same kind, safety, universe parameters, structure, type, value and rules
+//! ([`terms`]). A constant the kernel section has no row of must be the same as an import's ([`check`]). Of a theorem's
+//! proof the kernel section has a fingerprint only, which is not compared: a listing with another proof passes. The kernel
+//! records an unsafe or partial definition's value without having checked it.
+mod rows;
+mod terms;
+
 use super::worker::WireName;
 use crate::artifact::{self, Hash, Hashed, Header, ImportRef, Section};
 use crate::build::const_section::ConstSection;
 use crate::env::{Const, Hints};
 use crate::meta::Meta;
 use rustc_hash::FxHashMap;
+use rows::Rows;
+use terms::Walk;
 use std::path::Path;
+pub(crate) use rows::ImportRows;
+pub(crate) use terms::{Imports, Terms};
 
 /// A name's last component.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -140,8 +148,60 @@ impl<'a> Names<'a> {
 /// A kernel section's fields, as `kernel/src/artifact` writes them.
 struct Reader<'a>(&'a [u8]);
 
-/// A row of the section's own table (its index), or of an import's.
-type Row = Option<u32>;
+/// A row of one of the section's own tables, or of the declarations of the module it refers to in `slot`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Row {
+    slot: u32,
+    index: u32,
+}
+
+impl Row {
+    fn own(self) -> Option<u32> {
+        (self.slot == u32::MAX).then_some(self.index)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Universe {
+    Zero,
+    /// A name's number.
+    Param(u32),
+    Succ(u32),
+    Max(u32, u32),
+    IMax(u32, u32),
+}
+
+enum Term<'a> {
+    Bound(u32),
+    Sort(u32),
+    /// With its universe levels, among [`KernelSection::arguments`].
+    Const(Row, std::ops::Range<usize>),
+    App(u32, u32),
+    Lam(u32, u32),
+    Pi(u32, u32),
+    Let(u32, u32, u32),
+    Proj(Row, u32, u32),
+    /// Its digits, from the lowest.
+    Nat(&'a [u8]),
+    Str(&'a [u8]),
+}
+
+struct Declared {
+    name: u32,
+    recorded: Recorded,
+    terms: Terms,
+}
+
+/// A kernel section, its names as numbers. Each term and level is after those it has, and every row of a table of the
+/// section, and every slot, is one it has.
+struct KernelSection<'a> {
+    /// The modules whose declarations it refers to, each with the hash of its kernel section.
+    referenced: Vec<(&'a str, &'a Hash)>,
+    universes: Vec<Universe>,
+    arguments: Vec<u32>,
+    terms: Vec<Term<'a>>,
+    declared: Vec<Declared>,
+}
 
 const CUT: &str = "a kernel section that ends early";
 const LAYOUT: &str = "a kernel section of another layout";
@@ -170,9 +230,7 @@ impl<'a> Reader<'a> {
         self.bytes(len)
     }
     fn row(&mut self) -> Result<Row, String> {
-        let slot = self.u32()?;
-        let index = self.u32()?;
-        Ok((slot == u32::MAX).then_some(index))
+        Ok(Row { slot: self.u32()?, index: self.u32()? })
     }
     fn rows(&mut self) -> Result<Vec<Row>, String> {
         (0..self.u32()?).map(|_| self.row()).collect()
@@ -183,7 +241,7 @@ impl<'a> Reader<'a> {
     }
     /// The section's own row, below `len`.
     fn own(&mut self, len: usize) -> Result<u32, String> {
-        self.row()?.filter(|&i| (i as usize) < len).ok_or_else(|| LAYOUT.into())
+        self.row()?.own().filter(|&i| (i as usize) < len).ok_or_else(|| LAYOUT.into())
     }
 
     fn name(&mut self, before: usize) -> Result<(u32, Part<'a>), String> {
@@ -204,44 +262,65 @@ impl<'a> Reader<'a> {
         Ok((prefix, part))
     }
 
-    fn skip_term(&mut self) -> Result<(), String> {
-        let len = match self.byte()? {
-            0 => 4,
-            1 => 8,
-            2 => {
-                self.bytes(8)?;
-                return self.skip_rows();
-            }
-            3..=5 => 16,
-            6 => 24,
-            7 => 20,
-            8 => (self.u32()? as usize).checked_mul(4).ok_or(CUT)?,
-            9 => self.u32()? as usize,
+    /// The universe level after `before` others, over the names `name` numbers.
+    fn universe(&mut self, before: usize, name: impl FnOnce(&mut Self) -> Result<u32, String>) -> Result<Universe, String> {
+        Ok(match self.byte()? {
+            0 => Universe::Zero,
+            1 => Universe::Param(name(self)?),
+            2 => Universe::Succ(self.own(before)?),
+            3 => Universe::Max(self.own(before)?, self.own(before)?),
+            4 => Universe::IMax(self.own(before)?, self.own(before)?),
             _ => return Err(LAYOUT.into()),
-        };
-        self.bytes(len).map(|_| ())
+        })
+    }
+
+    /// The term after `before` others, in a section of `universes` levels.
+    fn term(&mut self, before: usize, universes: usize, arguments: &mut Vec<u32>, declaration: impl Fn(Row) -> Result<Row, String>) -> Result<Term<'a>, String> {
+        Ok(match self.byte()? {
+            0 => Term::Bound(self.u32()?),
+            1 => Term::Sort(self.own(universes)?),
+            2 => {
+                let constant = declaration(self.row()?)?;
+                let start = arguments.len();
+                for _ in 0..self.u32()? { arguments.push(self.own(universes)?); }
+                Term::Const(constant, start..arguments.len())
+            }
+            3 => Term::App(self.own(before)?, self.own(before)?),
+            4 => Term::Lam(self.own(before)?, self.own(before)?),
+            5 => Term::Pi(self.own(before)?, self.own(before)?),
+            6 => Term::Let(self.own(before)?, self.own(before)?, self.own(before)?),
+            7 => Term::Proj(declaration(self.row()?)?, self.u32()?, self.own(before)?),
+            8 => {
+                let digits = self.u32()? as usize;
+                Term::Nat(self.bytes(digits.checked_mul(4).ok_or(CUT)?)?)
+            }
+            9 => Term::Str(self.blob()?),
+            _ => return Err(LAYOUT.into()),
+        })
     }
 }
 
-/// The declarations of the kernel section `bytes`: each one's name and what the section records of it.
-fn declarations<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<Vec<(u32, Recorded)>, String> {
+/// The kernel section `bytes`.
+fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>, String> {
     let mut r = Reader(bytes);
     if r.bytes(19)? != b"leap-kernel-section" || r.u32()? != 2 { return Err(LAYOUT.into()); }
     r.bytes(32 + 1)?;
     r.blob()?;
-    for _direct_then_referenced in 0..2 {
+    let mut referenced = Vec::new();
+    for direct in [true, false] {
         for _ in 0..r.u32()? {
-            r.blob()?;
-            r.bytes(32)?;
+            let module = std::str::from_utf8(r.blob()?).map_err(|_| LAYOUT)?;
+            let hash = r.bytes(32)?.try_into().expect("a hash's bytes");
+            if !direct { referenced.push((module, hash)); }
         }
     }
     let mut parts = Vec::new();
     for i in 0..r.u32()? as usize { parts.push(r.name(i)?); }
     let len = parts.len();
     let mut table = Table::new(len, |id| parts[id as usize]);
-    for _ in 0..r.u32()? {
-        let rows = match r.byte()? { 0 => 0, 1 | 2 => 1, 3 | 4 => 2, _ => return Err(LAYOUT.into()) };
-        r.bytes(8 * rows)?;
+    let mut universes = Vec::new();
+    for i in 0..r.u32()? as usize {
+        universes.push(r.universe(i, |r| Ok(table.number(names, r.own(len)?)))?);
     }
     let mut declared = Vec::new();
     for _ in 0..r.u32()? {
@@ -255,8 +334,14 @@ fn declarations<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<Vec<(u32, 
             declared.push((name, r.u32()?));
         }
     }
-    for _ in 0..r.u32()? { r.skip_term()?; }
-    let declaration = |row: Row| match row {
+    let present = |row: Row| match row.own() {
+        Some(i) if i as usize >= declared.len() => Err(LAYOUT.to_owned()),
+        None if row.slot as usize >= referenced.len() => Err(LAYOUT.to_owned()),
+        _ => Ok(row),
+    };
+    let (mut terms, mut arguments) = (Vec::new(), Vec::new());
+    for i in 0..r.u32()? as usize { terms.push(r.term(i, universes.len(), &mut arguments, present)?); }
+    let declaration = |row: Row| match row.own() {
         Some(i) => declared.get(i as usize).map(|&(name, _)| name).ok_or_else(|| LAYOUT.to_owned()),
         None => Ok(IMPORTED),
     };
@@ -271,11 +356,11 @@ fn declarations<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<Vec<(u32, 
             lparams.push(table.number(names, id));
         }
         if lparams.len() != arity as usize { return Err(LAYOUT.into()); }
-        r.row()?;
+        let mut own = Terms { ty: r.own(terms.len())?, ..Terms::default() };
         let kind = match r.byte()? {
             0 => Kind::Axiom,
             1 => {
-                r.row()?;
+                own.value = Some(r.own(terms.len())?);
                 let hints = match r.byte()? {
                     0 => Hints::Opaque,
                     1 => Hints::Abbrev,
@@ -306,7 +391,7 @@ fn declarations<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<Vec<(u32, 
                 let mut rules = Vec::new();
                 for _ in 0..r.u32()? {
                     rules.push((declaration(r.row()?)?, r.u32()?));
-                    r.row()?;
+                    own.rules.push(r.own(terms.len())?);
                 }
                 Kind::Recursor { params, indices, motives, minors, k, rules }
             }
@@ -323,7 +408,7 @@ fn declarations<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<Vec<(u32, 
         let kind = match (r.byte()?, kind) {
             (0, kind) if !matches!(kind, Kind::Opaque | Kind::Inductive { .. }) => kind,
             (1, Kind::Opaque) => {
-                r.row()?;
+                own.value = Some(r.own(terms.len())?);
                 Kind::Opaque
             }
             (2, Kind::Opaque) => {
@@ -344,16 +429,17 @@ fn declarations<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<Vec<(u32, 
             _ => return Err(LAYOUT.into()),
         };
         if partial && !matches!(kind, Kind::Definition { .. }) { return Err(LAYOUT.into()); }
-        out.push((name, Recorded { lparams, unsafe_, kind }));
+        out.push(Declared { name, recorded: Recorded { lparams, unsafe_, kind }, terms: own });
     }
     if !r.0.is_empty() { return Err("bytes after a kernel section".into()); }
-    Ok(out)
+    Ok(KernelSection { referenced, universes, arguments, terms, declared: out })
 }
 
 /// A module's Constants section with the Kernel section that records the same constants, as [`check`] found them.
 pub(crate) struct Checked<'a> {
     constants: &'a [u8],
     kernel: &'a [u8],
+    rows: Vec<u8>,
     pub(crate) compared: Compared,
 }
 
@@ -365,11 +451,12 @@ pub(crate) struct Compared {
 }
 
 /// Store a module's artifact of `header` and `manifest` in `dir`, as [`artifact::store_raw`] does: its Constants and Kernel
-/// sections `checked`, the first with its BLAKE3 when the caller has it, and its other sections with theirs.
+/// sections `checked`, the first with its BLAKE3 when the caller has it, its Rows section made of them, and its other
+/// sections with theirs.
 pub(crate) fn store_module(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], checked: &Checked<'_>, constants: Option<&Hashed<'_>>,
     others: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
-    assert!(others.iter().all(|&(section, _, _)| !matches!(section, Section::Constants | Section::Kernel)), "a module's checked sections come as a pair");
-    let mut sections = vec![(Section::Constants, checked.constants, constants.map(|h| h.of_these(checked.constants))), (Section::Kernel, checked.kernel, None)];
+    assert!(others.iter().all(|&(section, _, _)| !matches!(section, Section::Constants | Section::Kernel | Section::Rows)), "a module's checked sections come as one");
+    let mut sections = vec![(Section::Constants, checked.constants, constants.map(|h| h.of_these(checked.constants))), (Section::Kernel, checked.kernel, None), (Section::Rows, &checked.rows, None)];
     sections.extend_from_slice(others);
     artifact::store_raw(dir, header, manifest, &sections)
 }
@@ -385,15 +472,15 @@ pub(crate) fn store_for_test(dir: &Path, header: &Header, manifest: &[artifact::
 /// once each constant listed has a row that records the same ([`compare`]), or is an import's.
 ///
 /// The kernel section has no row of a constant the module took from an import, or declared as an import had. The import's
-/// must be recorded the same, and either be the same as the listed one, type and value compared, but for a theorem's proof;
-/// or the kernel said when it took a declaration of that name, in the session that made this section, that it had it already
-/// (`redeclared`). `lossy`: stock's stand-ins come from a lossy export.
+/// must be the one the module sees, or the kernel said when it took a declaration of that name, in the session that made
+/// this section, that it had it already (`redeclared`). Either way it must be recorded the same and have the same terms, but
+/// for what the kernel doesn't have of a term and for a theorem's proof.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], meta: &mut Meta, m: u32, lossy: bool) -> Result<Checked<'a>, String> {
+pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], imports: &mut dyn Imports, meta: &mut Meta, m: u32) -> Result<Checked<'a>, String> {
     if fault(module, route) {
-        return Err(compare(&with_another_safety(constants), kernel).err().expect("a listing with another safety"));
+        return Err(compare(&with_another_safety(constants), kernel, imports).err().expect("a listing with another safety"));
     }
-    let (listing, compared, without) = compare(constants, kernel)?;
+    let Comparison { listing, compared, without, rows } = compare(constants, kernel, imports)?;
     for i in without {
         let c = {
             let empty = FxHashMap::default();
@@ -401,18 +488,25 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
             listing.decode_const(i, None, &mut sink, &mut Default::default())
         };
         let own = Recorded::of(&c);
-        if meta.imported_constant(m, c.name).is_some_and(|copy| Recorded::of(copy) == own) && meta.is_imported_constant(m, &c, lossy) { continue; }
         let display = || meta.st.names.display(c.name).to_string();
-        let copies: Vec<Recorded> = meta.imported_constants(m, c.name).into_iter().map(Recorded::of).collect();
-        if copies.is_empty() { return Err(format!("the module lists {}, which neither the kernel nor an import has", display())); }
-        if let Some(copy) = copies.iter().find(|&copy| *copy != own) {
-            return Err(format!("the module lists {} as {own:?}, an import as {copy:?}", display()));
-        }
-        if !redeclared.contains(&super::worker::wire_name(&meta.st.names, c.name)) {
-            return Err(format!("the module lists {}, which the kernel doesn't have, and an import has another one", display()));
-        }
+        let mut why = format!("the module lists {}, which neither the kernel nor an import has", display());
+        let (seen, known) = (meta.imported_copy(m, c.name), redeclared.contains(&super::worker::wire_name(&meta.st.names, c.name)));
+        let same = meta.imported_constants(m, c.name).into_iter().any(|(i, copy)| {
+            let recorded = Recorded::of(copy);
+            if recorded != own {
+                why = format!("the module lists {} as {own:?}, an import as {recorded:?}", display());
+                return false;
+            }
+            if let Some(what) = terms::different_terms(&meta.st, &c, copy) {
+                why = format!("the module lists {} with another {what} than an import has", display());
+                return false;
+            }
+            if !known && seen != Some(i) { why = format!("the module lists {} as an import has it that it doesn't see, and the kernel didn't have it", display()); }
+            known || seen == Some(i)
+        });
+        if !same { return Err(why); }
     }
-    Ok(Checked { constants, kernel, compared })
+    Ok(Checked { constants, kernel, rows: rows.encode(), compared })
 }
 
 /// On which way a module comes to be stored.
@@ -447,60 +541,88 @@ fn with_another_safety(constants: &[u8]) -> Vec<u8> {
     constants
 }
 
+/// What [`compare`] found.
+struct Comparison<'a> {
+    listing: ConstSection<'a>,
+    compared: Compared,
+    /// The constants without a row, by their positions in the listing.
+    without: Vec<usize>,
+    rows: Rows,
+}
+
 /// Compare what the constants section `constants` lists with what the kernel section `kernel` records: each constant once,
-/// and as the same. Also gives the listing, and the constants without a row, by their positions in it.
-fn compare<'a>(constants: &'a [u8], kernel: &[u8]) -> Result<(ConstSection<'a>, Compared, Vec<usize>), String> {
+/// and as the same.
+fn compare<'a>(constants: &'a [u8], kernel: &'a [u8], imports: &mut dyn Imports) -> Result<Comparison<'a>, String> {
     let listing = ConstSection::parse(constants)?;
     let mut names = Names { numbers: FxHashMap::default(), parts: vec![(0, Part::Num(0))] };
-    let declared = declarations(kernel, &mut names)?;
+    let kernel = read(kernel, &mut names)?;
     // The kernel's row of a name, by the name's number.
     let mut rows = vec![NONE; names.parts.len()];
-    for (i, &(name, _)) in declared.iter().enumerate() {
-        if std::mem::replace(&mut rows[name as usize], i as u32) != NONE {
-            return Err(format!("the kernel section declares {} twice", names.display(name)));
+    for (i, declared) in kernel.declared.iter().enumerate() {
+        if std::mem::replace(&mut rows[declared.name as usize], i as u32) != NONE {
+            return Err(format!("the kernel section declares {} twice", names.display(declared.name)));
         }
     }
     let row = |name: u32| rows.get(name as usize).copied().filter(|&i| i != NONE);
-    let mut table = Table::new(listing.name_count(), |id| listing.name_part(id));
-    let mut without = Vec::new();
+    let table = Table::new(listing.name_count(), |id| listing.name_part(id));
+    let mut walk = Walk::new(&listing, &kernel, names, table, imports);
+    let mut positions = Vec::with_capacity(listing.const_count());
     let mut listed = rustc_hash::FxHashSet::default();
     for i in 0..listing.const_count() {
         // Readers take a constant's name and number of universe parameters from the listing's index or from its record.
         let (id, arity) = listing.const_name_and_lparams(i);
-        let name = table.number(&mut names, id);
+        let name = walk.table.number(&mut walk.names, id);
         if (id, arity) != listing.record_name_and_lparams(i) {
-            return Err(format!("the module's index lists {} otherwise than its record", names.display(name)));
+            return Err(format!("the module's index lists {} otherwise than its record", walk.names.display(name)));
         }
-        if !listed.insert(name) { return Err(format!("the module lists {} twice", names.display(name))); }
-        let Some(kernels) = row(name).map(|i| &declared[i as usize].1) else {
-            without.push(i);
-            continue;
-        };
+        if !listed.insert(name) { return Err(format!("the module lists {} twice", walk.names.display(name))); }
+        positions.push(row(name));
+        let Some(row_of) = row(name) else { continue };
+        let kernels = &kernel.declared[row_of as usize].recorded;
         let constant = listing.recorded(i, |id, role| {
-            let name = table.number(&mut names, id);
+            let name = walk.table.number(&mut walk.names, id);
             if role == Role::Declaration && row(name).is_none() { IMPORTED } else { name }
         });
         if constant != *kernels {
-            return Err(format!("the module lists {} as {constant:?}, the kernel has it as {kernels:?}", names.display(name)));
+            return Err(format!("the module lists {} as {constant:?}, the kernel has it as {kernels:?}", walk.names.display(name)));
+        }
+        if let Some(what) = walk.difference(i, row_of).map_err(|e| format!("{}: {e}", walk.names.display(name)))? {
+            return Err(format!("the module lists {} with another {what} than the kernel has", walk.names.display(name)));
         }
     }
+    let without: Vec<usize> = (0..positions.len()).filter(|&i| positions[i].is_none()).collect();
     let recorded = listed.len() - without.len();
-    if recorded != declared.len() {
-        let (name, _) = declared.iter().find(|(name, _)| !listed.contains(name)).expect("a row without a constant");
-        return Err(format!("the kernel has {}, which the module doesn't list", names.display(*name)));
+    if recorded != kernel.declared.len() {
+        let missing = kernel.declared.iter().find(|declared| !listed.contains(&declared.name)).expect("a row without a constant");
+        return Err(format!("the kernel has {}, which the module doesn't list", walk.names.display(missing.name)));
     }
-    drop(table);
-    Ok((listing, Compared { recorded, imported: without.len() }, without))
+    drop(walk);
+    Ok(Comparison { listing, compared: Compared { recorded, imported: without.len() }, without, rows: Rows::of(positions.into_iter()) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::env::{Block, Env, Kind as K, RecRule, Store};
+    use crate::expr::{BI, E, Expr};
     use crate::kernel::Kernel;
     use crate::modules::{Exported, Modules};
     use crate::name::Name;
     use leap_kernel::parse::{Input, artifact::{Module, Provenance}};
+
+    /// The imports of a module without any.
+    struct Alone;
+
+    impl Imports for Alone {
+        fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
+            Err(format!("no {module}"))
+        }
+    }
+
+    /// [`super::compare`] of a module without imports.
+    fn compare(constants: &[u8], kernel: &[u8]) -> Result<(Compared, Vec<usize>, Rows), String> {
+        super::compare(constants, kernel, &mut Alone).map(|found| (found.compared, found.without, found.rows))
+    }
 
     /// A module of every kind of declaration, its constants as they were declared, and the kernel section with them.
     fn module() -> (Store, Vec<Const>, Vec<u8>) {
@@ -519,7 +641,7 @@ mod tests {
         let both = Block::Mutual(vec![p, q]);
         let [leaf, node] = ["leaf", "node"].map(|n| st.names.str(t, n));
         let tree = st.cnst(t, &[]);
-        let to_tree = st.pi(Name::ANON, crate::expr::BI::Default, tree, tree);
+        let to_tree = st.pi(Name::ANON, BI::Default, tree, tree);
         let block = [
             constant(t, ty, K::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, reflexive: false, nnested: 0 }),
             constant(leaf, tree, K::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }),
@@ -533,6 +655,7 @@ mod tests {
             constant(p, ty, K::Def { value: to_q, hints: Hints::Opaque, all: both.clone(), partial: true }),
             constant(q, ty, K::Def { value: to_p, hints: Hints::Opaque, all: both, partial: true }),
             constant(thm, is_true, K::Thm { value: proof.into(), all: Block::Alone }),
+            every_term(&mut st, None),
             constant(opaque, ty, K::Opaque { value: prop, all: Block::Alone }),
         ];
         let mut kernel = Kernel::from_input(Input::new(std::num::NonZeroUsize::MIN));
@@ -546,6 +669,38 @@ mod tests {
         (st, constants, bytes)
     }
 
+    /// What [`every_term`] can have otherwise.
+    const PARTS: [&str; 12] = ["bound", "parameter", "succ", "max", "constant", "arguments", "argument", "field", "structure", "lambda", "let", "application"];
+
+    /// An unsafe definition whose value, which the kernel records unchecked, has every kind of term but literals, `other` of
+    /// [`PARTS`] another than without it.
+    fn every_term(st: &mut Store, other: Option<&str>) -> Const {
+        let pick = |part: &str, a: u32, b: u32| { assert!(PARTS.contains(&part)); if other == Some(part) { b } else { a } };
+        let [u, w, name, t, p, safe, truth] = ["u", "w", "M.terms", "M.T", "M.p", "M.safe", "M.true"].map(|n| st.names.of(n));
+        let (lu, lw) = (st.lv.param(u), st.lv.param(w));
+        let zero = crate::level::LevelStore::ZERO;
+        let level = [lu, lw][pick("parameter", 0, 1) as usize];
+        let level = if pick("succ", 1, 0) == 1 { st.lv.succ(level) } else { level };
+        let level = if pick("max", 0, 1) == 0 { st.lv.max_raw(level, lw) } else { st.lv.imax_raw(level, lw) };
+        let level = st.lv.imax_raw(lw, level);
+        let mut value = st.sort(level);
+        let with = |st: &mut Store, value: &mut Expr, e: Expr| *value = st.app(*value, e);
+        let e = st.cnst([truth, p][pick("constant", 0, 1) as usize], &[]);
+        with(st, &mut value, e);
+        let argument = [lu, zero][pick("argument", 0, 1) as usize];
+        let e = if pick("arguments", 1, 0) == 1 { st.cnst(safe, &[argument]) } else { st.cnst(safe, &[]) };
+        with(st, &mut value, e);
+        let prop = st.prop();
+        let bound = st.bvar(pick("bound", 0, 1));
+        let field = st.proj([t, p][pick("structure", 0, 1) as usize], pick("field", 0, 1), bound);
+        let inner = st.lam(Name::ANON, BI::Default, prop, field);
+        let inner = if pick("let", 0, 1) == 0 { st.mk(E::Let(Name::ANON, prop, prop, inner, false)) } else { st.mk(E::Let(Name::ANON, prop, field, inner, false)) };
+        let e = if pick("lambda", 0, 1) == 0 { st.lam(Name::ANON, BI::Default, prop, inner) } else { st.pi(Name::ANON, BI::Default, prop, inner) };
+        let value = if pick("application", 0, 1) == 0 { st.app(value, e) } else { st.app(e, value) };
+        let one = st.lv.succ(zero);
+        Const { name, lparams: vec![u, w], ty: st.sort(one), kind: K::Def { value, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: true }
+    }
+
     fn listing(st: &Store, constants: &[Const]) -> Vec<u8> {
         crate::build::const_section::write(st, &constants.iter().collect::<Vec<_>>(), &Env::new(vec![]))
     }
@@ -553,8 +708,8 @@ mod tests {
     #[test]
     fn a_listing_must_be_what_the_kernel_recorded() {
         let (mut st, constants, kernel) = module();
-        let compare = |constants: &[u8], kernel: &[u8]| super::compare(constants, kernel).map(|(_, compared, without)| { assert!(without.is_empty()); compared });
-        assert_eq!(compare(&listing(&st, &constants), &kernel), Ok(Compared { recorded: 12, imported: 0 }));
+        let compare = |constants: &[u8], kernel: &[u8]| compare(constants, kernel).map(|(compared, without, _)| { assert!(without.is_empty()); compared });
+        assert_eq!(compare(&listing(&st, &constants), &kernel), Ok(Compared { recorded: 13, imported: 0 }));
         let mut reversed = constants.clone();
         reversed.reverse();
         assert!(compare(&listing(&st, &reversed), &kernel).is_ok());
@@ -631,8 +786,173 @@ mod tests {
         }
     }
 
-    /// A constant without a row must be the one an import has: the same in type and value, or one the kernel took as identical
-    /// when it made the section.
+    #[test]
+    fn a_listing_must_have_the_terms_the_kernel_recorded() {
+        let (mut st, constants, kernel) = module();
+        let at = |st: &Store, n: &str| constants.iter().position(|c| st.names.display(c.name).to_string() == n).unwrap();
+        let with = |st: &Store, c: Const| {
+            let mut changed = constants.clone();
+            let i = at(st, &st.names.display(c.name).to_string());
+            changed[i] = c;
+            compare(&listing(st, &changed), &kernel).map(|_| ())
+        };
+        let same = every_term(&mut st, None);
+        assert_eq!(with(&st, same.clone()), Ok(()));
+        for part in PARTS {
+            let changed = every_term(&mut st, Some(part));
+            assert_eq!(with(&st, changed), Err("the module lists M.terms with another value than the kernel has".into()), "{part}");
+        }
+
+        // What the kernel doesn't have of a term.
+        let x = st.names.of("x");
+        let kv = st.kv(&[(x, crate::expr::KVal::Bool(true))]);
+        fn dress(st: &mut Store, x: Name, kv: crate::expr::KV, e: Expr) -> Expr {
+            let e = match st.ex.get(e) {
+                E::App(a, b) => { let (a, b) = (dress(st, x, kv, a), dress(st, x, kv, b)); st.app(a, b) }
+                E::Lam(_, _, a, b) => { let (a, b) = (dress(st, x, kv, a), dress(st, x, kv, b)); st.lam(x, BI::Inst, a, b) }
+                E::Let(_, a, b, c, _) => { let (a, b, c) = (dress(st, x, kv, a), dress(st, x, kv, b), dress(st, x, kv, c)); st.mk(E::Let(x, a, b, c, true)) }
+                E::Proj(n, i, a) => { let a = dress(st, x, kv, a); st.mk(E::Proj(n, i, a)) }
+                _ => e,
+            };
+            let e = st.mdata(kv, e);
+            st.mdata(kv, e)
+        }
+        let mut dressed = same.clone();
+        let K::Def { value, .. } = &mut dressed.kind else { unreachable!() };
+        *value = dress(&mut st, x, kv, *value);
+        dressed.ty = st.mdata(kv, dressed.ty);
+        assert_eq!(with(&st, dressed), Ok(()));
+
+        // Each place a constant has a term, one that another constant has there too.
+        let prop = st.prop();
+        for (name, what) in [("M.ax", "type"), ("M.safe", "type"), ("M.thm", "type"), ("M.opaque", "type"), ("M.T.node", "type"), ("M.T", "type"), ("M.T.rec", "type")] {
+            let changed = Const { ty: prop, ..constants[at(&st, name)].clone() };
+            assert_eq!(with(&st, changed), Err(format!("the module lists {name} with another {what} than the kernel has")));
+        }
+        let mut opaque = constants[at(&st, "M.opaque")].clone();
+        opaque.kind = K::Opaque { value: opaque.ty, all: Block::Alone };
+        assert_eq!(with(&st, opaque), Err("the module lists M.opaque with another value than the kernel has".into()));
+        for i in 0..2 {
+            let mut rec = constants[at(&st, "M.T.rec")].clone();
+            let K::Rec { rules, .. } = &mut rec.kind else { unreachable!() };
+            rules[i].rhs = rules[1 - i].rhs;
+            assert_eq!(with(&st, rec), Err("the module lists M.T.rec with another rule than the kernel has".into()));
+        }
+        // Not a theorem's proof, of which the kernel section has a fingerprint only.
+        let thm = Const { kind: K::Thm { value: prop.into(), all: Block::Alone }, ..constants[at(&st, "M.thm")].clone() };
+        assert_eq!(with(&st, thm), Ok(()));
+    }
+
+    /// Literals are the same in all their digits or bytes.
+    #[test]
+    fn a_literal_is_the_same_as_itself_only() {
+        let mut st = Store::empty();
+        let word = |n: &num_bigint::BigUint| n.to_u32_digits().into_iter().flat_map(u32::to_le_bytes).collect::<Vec<u8>>();
+        // 5 and the last two have the same lowest 64 or 128 bits.
+        let numbers = [0u8, 5, 6].map(num_bigint::BigUint::from).into_iter().chain([64, 130].map(|shift| (num_bigint::BigUint::from(1u8) << shift) + 5u8)).collect::<Vec<_>>();
+        let strings = ["", "ü", "u"];
+        let digits: Vec<Vec<u8>> = numbers.iter().map(word).collect();
+        let terms: Vec<Term<'_>> = digits.iter().map(|d| Term::Nat(d)).chain(strings.iter().map(|s| Term::Str(s.as_bytes()))).collect();
+        let mut values: Vec<Expr> = numbers.iter().map(|n| match u64::try_from(n) {
+            Ok(n) => st.nat_lit(n),
+            Err(_) => { let n = st.ex.bignats.intern(n.clone()); st.mk(E::BigNat(n)) }
+        }).collect();
+        for s in strings {
+            let s = st.ex.strs.intern(s.into());
+            values.push(st.mk(E::Str(s)));
+        }
+        let constants: Vec<Const> = values.into_iter().enumerate().map(|(i, value)| {
+            let name = st.names.num(Name::ANON, i as u64);
+            Const { name, lparams: vec![], ty: st.prop(), kind: K::Opaque { value, all: Block::Alone }, unsafe_: false }
+        }).collect();
+        let bytes = listing(&st, &constants);
+        let listing = ConstSection::parse(&bytes).unwrap();
+        let count = terms.len();
+        let kernel = KernelSection { referenced: vec![], universes: vec![], arguments: vec![], terms, declared: vec![] };
+        for i in 0..count {
+            for j in 0..count {
+                let mut alone = Alone;
+                let names = Names { numbers: FxHashMap::default(), parts: vec![(0, Part::Num(0))] };
+                let mut walk = Walk::new(&listing, &kernel, names, Table::new(listing.name_count(), |id| listing.name_part(id)), &mut alone);
+                assert_eq!(walk.same(listing.terms(i).value.unwrap(), j as u32), Ok(i == j), "{i}, {j}");
+            }
+        }
+    }
+
+    /// The modules of a store, by name.
+    struct Stored<'a>(&'a Path, Vec<(&'a str, Hash)>);
+
+    impl Imports for Stored<'_> {
+        fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
+            let (_, hash) = self.1.iter().find(|(name, _)| *name == module).ok_or("no import")?;
+            ImportRows::open(self.0, hash, module).map(std::rc::Rc::new)
+        }
+    }
+
+    /// A term's constant of an import is the one its listing has in the row's place, by the rows of the artifact the build
+    /// has for it.
+    #[test]
+    fn an_imports_constants_are_those_of_its_rows() {
+        let (mut st, mut constants, kernel) = module();
+        constants.reverse();
+        let imported = listing(&st, &constants);
+        let rows = compare(&imported, &kernel).unwrap().2;
+        assert!(!rows.moved.is_empty());
+        let dir = std::env::temp_dir().join(format!("leap-recorded-imports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = |rows: Option<&[u8]>, kernel: &[u8]| {
+            let header = Header { module: "M".into(), origin: artifact::Origin::Built, base: [0; 32], direct: vec![] };
+            let mut sections = vec![(Section::Constants, &imported[..]), (Section::Kernel, kernel)];
+            if let Some(rows) = rows { sections.push((Section::Rows, rows)); }
+            store_for_test(&dir, &header, &[], &sections).unwrap()
+        };
+        let hash = store(Some(&rows.encode()), &kernel);
+
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        input.name_native_module(0, "M").unwrap();
+        input.name_native_module(1, "N").unwrap();
+        let module = |index, name, imports| Module { index, name, toolchain: [0; 32], imports, partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let section = *blake3::hash(&kernel).as_bytes();
+        input.import_module_artifact(&module(0, "M", &[]), &kernel, section).unwrap();
+        let mut importer = Kernel::from_input(input);
+        let imports = [leap_kernel::parse::artifact::Import { module: 0, hash: section }];
+        let entered = importer.input.begin_module_artifact(&module(1, "N", &imports)).unwrap();
+        let [of, field, other, t, leaf] = ["N.of", "N.field", "M.opaque", "M.T", "M.T.leaf"].map(|n| st.names.of(n));
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let one = |name, ty, kind| Const { name, lparams: vec![], ty, unsafe_: !matches!(kind, K::Axiom), kind };
+        let mut own = |typed: Name, structure: Name| {
+            let (typed, leaf) = (st.cnst(typed, &[]), st.cnst(leaf, &[]));
+            let value = st.proj(structure, 0, leaf);
+            [one(of, typed, K::Axiom), one(field, ty, K::Def { value, hints: Hints::Opaque, all: Block::Alone, partial: false })]
+        };
+        let [right, typed, structured] = [own(t, t), own(other, t), own(t, other)];
+        importer.check_finished(&st, &right.iter().collect::<Vec<_>>()).unwrap();
+        let own = importer.input.commit_module_artifact(entered, &module(1, "N", &imports), Provenance::Source).unwrap().bytes;
+
+        let compare = |constants: &[Const], hash: Hash| super::compare(&listing(&st, constants), &own, &mut Stored(&dir, vec![("M", hash)])).map(|found| found.rows);
+        assert_eq!(compare(&right, hash), Ok(Rows { count: 2, moved: vec![] }));
+        assert_eq!(compare(&typed, hash), Err("the module lists N.of with another type than the kernel has".into()));
+        assert_eq!(compare(&structured, hash), Err("the module lists N.field with another value than the kernel has".into()));
+        // Other rows of the import: two exchanged, none, fewer, or of another kernel section.
+        let row = |n: Name| {
+            let position = constants.iter().position(|c| c.name == n).unwrap() as u32;
+            (0..rows.count).find(|&row| rows.position(row) == Some(position)).unwrap()
+        };
+        let mut exchanged: Vec<u32> = (0..rows.count).map(|row| rows.position(row).unwrap()).collect();
+        exchanged.swap(row(t) as usize, row(other) as usize);
+        let moved = exchanged.into_iter().enumerate().filter(|&(row, position)| row as u32 != position).map(|(row, position)| (row as u32, position)).collect();
+        let exchanged = store(Some(&Rows { count: rows.count, moved }.encode()), &kernel);
+        assert_eq!(compare(&right, exchanged), Err("the module lists N.of with another type than the kernel has".into()));
+        assert!(compare(&right, store(None, &kernel)).unwrap_err().ends_with("no Rows section"));
+        let none = store(Some(&Rows { count: 0, moved: vec![] }.encode()), &kernel);
+        assert_eq!(compare(&right, none), Err(format!("N.of: the kernel section refers to row {} of M, which has no such row", row(t))));
+        let another = store(Some(&rows.encode()), b"another");
+        assert_eq!(compare(&right, another), Err("N.of: the kernel section refers to another kernel section of M than the build has".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A constant without a row must be the one an import has, the same in type and value.
     #[test]
     fn a_constant_without_a_row_must_be_an_imports() {
         let (st, constants, kernel) = module();
@@ -655,15 +975,15 @@ mod tests {
         let mut check = |c: &Const, redeclared: &[Name]| {
             let bytes = listing(&meta.st, &constants.iter().chain([c]).cloned().collect::<Vec<_>>());
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
-            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut meta, m, false).map(|checked| checked.compared)
+            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m).map(|checked| checked.compared)
         };
-        let taken = Ok(Compared { recorded: 12, imported: 1 });
+        let taken = Ok(Compared { recorded: 13, imported: 1 });
         assert_eq!(check(&one, &[]), taken);
-        // Another type or value: only the kernel can say that they are the same.
-        for changed in [Const { ty: value, ..one.clone() }, Const { kind: K::Opaque { value: one.ty, all: Block::Alone }, ..one.clone() }] {
-            assert_eq!(check(&changed, &[]), Err("the module lists Import.had, which the kernel doesn't have, and an import has another one".into()));
-            assert_eq!(check(&changed, &[other]).unwrap_err(), check(&changed, &[]).unwrap_err());
-            assert_eq!(check(&changed, &[had]), taken);
+        // Another type or value, whatever the kernel said.
+        for (changed, what) in [(Const { ty: value, ..one.clone() }, "type"), (Const { kind: K::Opaque { value: one.ty, all: Block::Alone }, ..one.clone() }, "value")] {
+            for redeclared in [&[][..], &[had]] {
+                assert_eq!(check(&changed, redeclared), Err(format!("the module lists Import.had with another {what} than an import has")));
+            }
         }
         // Another safety or kind, whatever the kernel said.
         for changed in [Const { unsafe_: true, ..one.clone() }, Const { kind: K::Axiom, ..one.clone() },
@@ -708,9 +1028,9 @@ mod tests {
         let mut check = |name: Name, redeclared: &[Name]| {
             let bytes = listing(&meta.st, &constants.iter().cloned().chain([one(name)]).collect::<Vec<_>>());
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
-            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut meta, m, false).map(|checked| checked.compared)
+            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m).map(|checked| checked.compared)
         };
-        assert_eq!(check(kept, &[]), Ok(Compared { recorded: 12, imported: 1 }));
+        assert_eq!(check(kept, &[]), Ok(Compared { recorded: 13, imported: 1 }));
         for name in [dropped, before, own] {
             for redeclared in [&[][..], &[name]] {
                 assert!(check(name, redeclared).unwrap_err().ends_with("which neither the kernel nor an import has"));
@@ -735,13 +1055,13 @@ mod tests {
             for at in [index + 8 * i, index + 8 * i + 4, records + words(offsets + 4 * i)] {
                 let mut changed = bytes.clone();
                 changed[at] ^= 1;
-                assert!(super::compare(&changed, &kernel).is_err(), "constant {i}, byte {at}");
+                assert!(compare(&changed, &kernel).is_err(), "constant {i}, byte {at}");
             }
         }
         let safe = constants.iter().position(|c| !c.lparams.is_empty() && matches!(c.kind, K::Def { .. })).unwrap();
         let mut changed = bytes.clone();
         changed[index + 8 * safe + 4] = 0;
-        assert_eq!(super::compare(&changed, &kernel).err(), Some("the module's index lists M.safe otherwise than its record".into()));
+        assert_eq!(compare(&changed, &kernel).err(), Some("the module's index lists M.safe otherwise than its record".into()));
     }
 
     /// The kernel section too has a declaration's number of universe parameters twice: in its directory and with the declaration.
@@ -770,7 +1090,7 @@ mod tests {
                 if r.flag().unwrap() { r.u32().unwrap(); }
                 let mut changed = kernel.clone();
                 changed[kernel.len() - r.0.len()] ^= 1;
-                assert_eq!(super::compare(&bytes, &changed).err().as_deref(), Some(LAYOUT));
+                assert_eq!(compare(&bytes, &changed).err().as_deref(), Some(LAYOUT));
                 r.u32().unwrap();
                 seen += 1;
             }
@@ -801,9 +1121,9 @@ mod tests {
         let (st, constants, kernel) = module();
         let bytes = listing(&st, &constants);
         for len in 0..kernel.len() {
-            assert!(super::compare(&bytes, &kernel[..len]).is_err(), "{len} bytes");
+            assert!(compare(&bytes, &kernel[..len]).is_err(), "{len} bytes");
         }
         let longer = [&kernel[..], &[0]].concat();
-        assert_eq!(super::compare(&bytes, &longer).err(), Some("bytes after a kernel section".into()));
+        assert_eq!(compare(&bytes, &longer).err(), Some("bytes after a kernel section".into()));
     }
 }

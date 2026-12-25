@@ -754,7 +754,8 @@ pub(crate) mod tests {
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
         let header = crate::artifact::Header { module: "P".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::kernel::recorded::store_for_test(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
-            (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
+            (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold),
+            (Section::Rows, &[2, 0, 0, 0, 0, 0, 0, 0])]).unwrap()
     }
 
     /// Frames of a deferred pack each beginning where the one before ends make one run, fetched by one range request.
@@ -897,6 +898,7 @@ pub(crate) mod tests {
             }
             let (offset, _, _) = a.place(Section::Constants).unwrap();
             assert_eq!(a.section_prefix(Section::Constants).unwrap().len(), prefix_len - offset);
+            assert!(crate::kernel::recorded::ImportRows::open(&cache.join("artifacts"), &hash, "P").is_ok());
             assert!(a.contains_bytes(b"records").is_err());
             assert!(a.verify().is_err(), "a prefix is not the artifact");
             let record = record(&cache, &hash).unwrap().unwrap();
