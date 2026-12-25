@@ -1578,6 +1578,8 @@ pub enum Headers {
     /// Its source.
     #[default]
     Sources,
+    /// Its source, or stock's build of it when that is gone: for a file that is checked (`leap env lean`).
+    SourcesElseBuilds,
     /// Stock's build of it, when it has one that is not of its source as it is, or its source is gone: what `lean` imports for a
     /// script (`leap env lean --run`).
     Builds,
@@ -2174,7 +2176,7 @@ enum Scanned {
 pub struct ScannedHeaders {
     pub(crate) taken: i64,
     pub(crate) files: Vec<PathBuf>,
-    /// The traces beside the `.olean` files of stock's build where it was looked for ([`Headers::Builds`]). One records the hash of
+    /// The traces beside the `.olean` files of stock's build where it was looked for ([`Headers`]). One records the hash of
     /// each file of its module's build, so it stands for them.
     pub(crate) traces: Vec<PathBuf>,
     pub(crate) captured: super::plan_cache::CapturedObs,
@@ -2306,10 +2308,11 @@ fn resolve_from_meta_with_kept(
 
     let search_path: Vec<String> = match meta.headers {
         Headers::Sources => Vec::new(),
-        Headers::Builds => lean_path(&meta.env),
+        Headers::SourcesElseBuilds | Headers::Builds => lean_path(&meta.env),
     };
     // Stock's build of a module, when it is what `lean` has: the trace that says so, and the module's file and header by it.
     let from_build = |name: &str, source: &Path| -> (Option<PathBuf>, Option<Scanned>) {
+        if meta.headers == Headers::SourcesElseBuilds && source.is_file() { return (None, None); }
         let Some(olean) = super::lsp_env::find_olean(name, &search_path, &[]) else { return (None, None) };
         let trace = olean.with_extension("trace");
         if !olean.is_file() || (source.is_file() && source_traced(name, source, &olean)) { return (Some(trace), None); }

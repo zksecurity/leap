@@ -1376,6 +1376,11 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     fs::rename(&source, &aside).unwrap();
     prints("203\n");
     prints("203\n");
+    // Nor for a file that is only checked, twice.
+    write("Check.lean", "import Second\n#eval second\n");
+    for bin in [&stock, &leap, &leap] {
+        assert_eq!(run(bin, &["env", "lean", "Check.lean"]), (Some(0), "203\n".to_owned(), String::new()), "{}", bin.display());
+    }
     fs::rename(&aside, &source).unwrap();
     write("Second.lean", "import Common\ndef second := common + 4\n");
     build(&stock, &["build"]);

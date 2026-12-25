@@ -2802,7 +2802,10 @@ fn run_leap_lean(
         check_lean_toolchain(&ws_abs);
         let ws = Workspace::new(ws_abs.clone());
         ws.allow(ProjectWork::None);
-        if mode == LeanInvocationMode::RawLean && !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
+        if mode == LeanInvocationMode::RawLean {
+            ws.headers.set(crate::build::plan::Headers::SourcesElseBuilds);
+            if !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
+        }
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
         if file_in_ws.starts_with(&ws_abs) || file_canon.starts_with(&ws_abs) {
@@ -4032,8 +4035,12 @@ impl Workspace {
         let resolver = self.resolver_path();
         let given = resolver_given(&resolver, &self.base);
         // A plan over stock's builds is another one than that of the same targets' sources.
-        let over = (self.headers.get() == crate::build::plan::Headers::Builds).then(|| String::from("--over-builds"));
-        let planned: Vec<String> = targets.iter().cloned().chain(over).collect();
+        let over = match self.headers.get() {
+            crate::build::plan::Headers::Sources => None,
+            crate::build::plan::Headers::SourcesElseBuilds => Some("--else-builds"),
+            crate::build::plan::Headers::Builds => Some("--over-builds"),
+        };
+        let planned: Vec<String> = targets.iter().map(String::as_str).chain(over).map(str::to_owned).collect();
         let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, &planned));
         let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) }
             .filter(|(plan, _)| *announced_resolving || Self::check_git_checkouts(&plan.git_checkouts, cfg));
@@ -5547,7 +5554,7 @@ impl Workspace {
     /// user's cache (`cached`) lacks. Whether there are any.
     ///
     /// Checking a file builds an import again whose source has changed, so there each source, and its imports' among `modules`, is
-    /// the one that the trace beside the file records. A script runs the builds that are there: it takes the file also when they are
+    /// the one that the trace beside the file records, or is gone. A script runs the builds that are there: it takes the file also when they are
     /// not, and then instead of a cached build of the source as it is.
     fn take_oleans_as_is(&self, plan: &mut Plan, modules: &[String], cached: &rustc_hash::FxHashSet<String>) -> bool {
         let script = self.work.get() == ProjectWork::MissingModules;
@@ -5556,7 +5563,8 @@ impl Workspace {
         let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
         let found = crate::build::par::map(&modules, |m| {
             let olean = stock_built_olean(m, &search_path)?;
-            let current = crate::build::plan::source_traced(&m.name, &m.file, &olean);
+            // The plan has the build itself for a module whose source is gone ([`crate::build::plan::Headers`]).
+            let current = m.file == olean || crate::build::plan::source_traced(&m.name, &m.file, &olean);
             Some((olean, current))
         });
         let mut oleans: rustc_hash::FxHashMap<String, (PathBuf, bool)> = modules.iter().zip(found).filter_map(|(m, found)| Some((m.name.clone(), found?))).collect();

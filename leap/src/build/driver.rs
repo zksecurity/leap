@@ -1586,7 +1586,7 @@ fn build_with(
                         },
                     }
                 } else if layout.files[k].extension().is_some_and(|e| e == "olean") {
-                    // The build is all there is of the module ([`super::plan::Headers::Builds`]).
+                    // The build is all there is of the module ([`super::plan::Headers`]).
                     let reason = match olean_error {
                         Some(OleanError::Retryable { reason, .. } | OleanError::Irreversible { reason, .. }) => reason,
                         None => "not converted".into(),
