@@ -3802,6 +3802,7 @@ impl Workspace {
                     plan_obs.real.insert(file.clone());
                 }
                 plan_obs.read.extend(scanned.traces.iter().cloned());
+                plan_obs.stat.extend(scanned.probed.iter().cloned());
                 for dir in listed_dirs {
                     plan_obs.listed.insert(dir);
                 }
@@ -3957,6 +3958,7 @@ impl Workspace {
                     plan_obs.real.insert(file.clone());
                 }
                 plan_obs.read.extend(scanned.traces.iter().cloned());
+                plan_obs.stat.extend(scanned.probed.iter().cloned());
                 for dir in listed_dirs {
                     plan_obs.listed.insert(dir);
                 }
@@ -4540,6 +4542,7 @@ impl Workspace {
                 plan_observed.real.insert(file.clone());
             }
             plan_observed.read.extend(scanned.traces.iter().cloned());
+            plan_observed.stat.extend(scanned.probed.iter().cloned());
             // Prepare target-independent WorkspaceCatalog and post-build `natives-check` cache payloads.
             let mut catalog_obs = meta_observed;
             Self::strip_observed_paths(&mut catalog_obs, &[kept_path.as_path(), kept_abs.as_path()]);

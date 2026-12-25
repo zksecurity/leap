@@ -1398,6 +1398,17 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     write("Second.lean", "import Common\ndef second := common + 4\n");
     build(&stock, &["build"]);
     prints("204\n");
+    // A plan from before stock built the library does not outlast that build, which is of another source than the one there.
+    let late = "import Common\ndef late := common + 4\n";
+    write("lakefile.toml", &(fs::read_to_string(dir.join("lakefile.toml")).unwrap() + "[[lean_lib]]\nname = \"Late\"\n"));
+    write("Late.lean", late);
+    write("LateScript.lean", "import Late\ndef main : IO Unit := IO.println late\n");
+    let runs_late = |bin: &std::path::Path| run(bin, &["env", "lean", "--run", "LateScript.lean"]);
+    for bin in [&stock, &leap] { assert_eq!(runs_late(bin).0, Some(1), "{}", bin.display()); }
+    write("Late.lean", "import More\ndef late := more + 40\n");
+    build(&stock, &["build", "Late"]);
+    write("Late.lean", late);
+    for bin in [&stock, &leap, &leap] { assert_eq!(runs_late(bin), (Some(0), "41\n".to_owned(), String::new()), "{}", bin.display()); }
     // Scripts over different libraries of stock's build, run side by side.
     let scripts: Vec<_> = (0..4).map(|k| {
         write(&format!("Side{k}.lean"), &format!("def side{k} := {k}\n"));

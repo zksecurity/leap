@@ -2179,6 +2179,8 @@ pub struct ScannedHeaders {
     /// The traces beside the `.olean` files of stock's build where it was looked for ([`Headers`]). One records the hash of
     /// each file of its module's build, so it stands for them.
     pub(crate) traces: Vec<PathBuf>,
+    /// What was looked at to find these files on the search path.
+    pub(crate) probed: Vec<PathBuf>,
     pub(crate) captured: super::plan_cache::CapturedObs,
 }
 
@@ -2310,27 +2312,62 @@ fn resolve_from_meta_with_kept(
         Headers::Sources => Vec::new(),
         Headers::SourcesElseBuilds | Headers::Builds => lean_path(&meta.env),
     };
-    // Stock's build of a module, when it is what `lean` has: the trace that says so, and the module's file and header by it.
-    let from_build = |name: &str, source: &Path| -> (Option<PathBuf>, Option<Scanned>) {
-        if meta.headers == Headers::SourcesElseBuilds && source.is_file() { return (None, None); }
-        let Some(olean) = super::lsp_env::find_olean(name, &search_path, &[]) else { return (None, None) };
+    let looks_at_build = |source: &Path| match meta.headers {
+        Headers::Sources => false,
+        Headers::SourcesElseBuilds => !source.is_file(),
+        Headers::Builds => true,
+    };
+    // The directory of the search path that `lean` finds the modules of a root in ([`super::lsp_env::find_olean`]), if any.
+    let mut root_dirs: FxHashMap<String, Option<String>> = FxHashMap::default();
+    let root_of = |name: &str| crate::name::module_parts(name).next().unwrap_or(name).to_owned();
+    struct Build {
+        olean: (PathBuf, super::plan_cache::Kind),
+        trace: (PathBuf, super::plan_cache::CapturedRead),
+        /// The module's file and header by it, when the build is what `lean` has.
+        header: Option<Scanned>,
+    }
+    // Stock's build of module `name` in the directory `dir`. What it is found by is observed before it is read, so that a build made
+    // meanwhile shows.
+    let build_in = |name: &str, dir: &String, source: &Path| -> Option<Build> {
+        let olean = super::lsp_env::find_olean(name, std::slice::from_ref(dir), &[])?;
+        let kind = super::plan_cache::path_kind(&olean);
         let trace = olean.with_extension("trace");
-        if !olean.is_file() || (source.is_file() && source_traced(name, source, &olean)) { return (Some(trace), None); }
-        let header = crate::elab::lean_meta::stock_header(&olean).ok();
-        let scanned = header.map(|(is_module, imports)| {
-            let file = if source.is_file() { source.to_path_buf() } else { olean };
+        let stamp = super::plan_cache::stamp(&trace);
+        let content = match std::fs::read(&trace) {
+            Ok(bytes) => super::plan_cache::Content::Hash(blake3::hash(&bytes).to_hex().to_string()),
+            Err(_) => super::plan_cache::Content::Kind(super::plan_cache::path_kind(&trace)),
+        };
+        let stamp = stamp.filter(|_| super::plan_cache::stamp(&trace) == stamp);
+        let is_it = kind == super::plan_cache::Kind::File && !(source.is_file() && source_traced(name, source, &olean));
+        let header = is_it.then(|| crate::elab::lean_meta::stock_header(&olean).ok()).flatten().map(|(is_module, imports)| {
+            let file = if source.is_file() { source.to_path_buf() } else { olean.clone() };
             Scanned::Ok { file, is_module, imports }
         });
-        (Some(trace), scanned)
+        Some(Build { olean: (olean, kind), trace: (trace, super::plan_cache::CapturedRead { stamp, content }), header })
     };
+    let mut probed: Vec<PathBuf> = Vec::new();
     let mut traces: Vec<PathBuf> = Vec::new();
     let mut scanned: FxHashMap<String, Scanned> = FxHashMap::default();
     while !frontier.is_empty() {
         let batch = std::mem::take(&mut frontier);
-        for (_, file) in &batch {
-            read_files.push(clean_lexical_path(cwd, file));
+        for (name, file) in &batch {
+            let abs = clean_lexical_path(cwd, file);
+            let root = root_of(name);
+            if looks_at_build(&abs) && !root_dirs.contains_key(&root) {
+                let dir = search_path.iter().find(|dir| {
+                    let looked = [Path::new(dir).join(&root), Path::new(dir).join(format!("{root}.olean"))];
+                    let kinds = looked.each_ref().map(|path| super::plan_cache::path_kind(path));
+                    for (path, kind) in looked.into_iter().zip(kinds) {
+                        captured.stat.insert(path.clone(), kind);
+                        probed.push(path);
+                    }
+                    kinds[0] == super::plan_cache::Kind::Dir || kinds[1] != super::plan_cache::Kind::Missing
+                });
+                root_dirs.insert(root, dir.cloned());
+            }
+            read_files.push(abs);
         }
-        let results: Vec<(String, PathBuf, super::plan_cache::CapturedRead, Scanned, Option<PathBuf>)> = super::par::map(&batch, |(name, file)| {
+        let results: Vec<(String, PathBuf, super::plan_cache::CapturedRead, Scanned, Option<Build>)> = super::par::map(&batch, |(name, file)| {
             let abs = clean_lexical_path(cwd, file);
             let s1 = super::plan_cache::stamp(&abs);
             let bytes_res = std::fs::read(&abs);
@@ -2356,11 +2393,18 @@ fn resolve_from_meta_with_kept(
                     (content, scanned)
                 }
             };
-            let (trace, build) = from_build(name, &abs);
-            (name.clone(), abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, build.unwrap_or(res), trace)
+            let mut build = looks_at_build(&abs).then(|| root_dirs.get(&root_of(name)).cloned().flatten()).flatten()
+                .and_then(|dir| build_in(name, &dir, &abs));
+            let res = build.as_mut().and_then(|b| b.header.take()).unwrap_or(res);
+            (name.clone(), abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, res, build)
         });
-        for (name, abs, cap, res, trace) in results {
-            traces.extend(trace);
+        for (name, abs, cap, res, build) in results {
+            if let Some(Build { olean: (olean, kind), trace: (trace, read), .. }) = build {
+                captured.stat.insert(olean.clone(), kind);
+                probed.push(olean);
+                captured.read.insert(trace.clone(), read);
+                traces.push(trace);
+            }
             captured.read.insert(abs, cap);
             if let Scanned::Ok { ref imports, .. } = res {
                 for imp in imports {
@@ -2640,7 +2684,7 @@ fn resolve_from_meta_with_kept(
         workspace,
         source_hash: None,
     };
-    Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, traces, captured }))
+    Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, traces, probed, captured }))
 }
 
 /// Outcome of resolving CLI targets directly from a cached [`WorkspaceCatalog`].
