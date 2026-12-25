@@ -7487,7 +7487,21 @@ impl Workspace {
     /// The plan of the workspace's default targets, made apart from this command's own plan and what goes with it.
     fn default_plan(&self) -> Plan {
         let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
-        Workspace::new(self.dir.clone()).plan(&[], quiet)
+        // Not `Workspace::new`, which claims the workspace for the process, once and before it has threads.
+        let apart = Workspace {
+            dir: self.dir.clone(),
+            prefix: self.prefix.clone(),
+            base: self.base.clone(),
+            state: self.state.clone(),
+            cached_plan: Default::default(),
+            plan_entry: Default::default(),
+            inline_natives: Default::default(),
+            inline_stock: Default::default(),
+            plan_store: Default::default(),
+            pack_prewarm: Default::default(),
+            _query_scope: plan_cache::QueryScope::enter(),
+        };
+        apart.plan(&[], quiet)
     }
 
     /// The marker that archives this workspace's builds admitted hold partial artifacts not yet completed
@@ -11658,7 +11672,9 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let source = std::fs::read_to_string(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
     let cfg = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
     let workspace = workspace.filter(|dir| has_lakefile(dir));
-    if let Some(dir) = workspace && !has_manifest(dir) { Workspace::new(dir.to_path_buf()).make_manifest(cfg); }
+    // Opened once, and only for a script that needs it.
+    let mut opened = None;
+    if let Some(dir) = workspace && !has_manifest(dir) { opened.insert(Workspace::new(dir.to_path_buf())).make_manifest(cfg); }
     let toolchain = toolchain_set();
     use_toolchain(&toolchain);
     let error_at = |pos: usize, message: &str| {
@@ -11682,7 +11698,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     if let Some((_, set)) = &set && crate::build::deps::DependencySet::is_complete(set) { base = set.clone(); }
     let mut missing = lacks(&base);
     if !missing.is_empty() && let Some((dir, set)) = &set {
-        let ws = Workspace::new(dir.to_path_buf());
+        let ws = opened.get_or_insert_with(|| Workspace::new(dir.to_path_buf()));
         let mut plan = match ws.plan_imports(&missing, true, cfg, &mut false) {
             Ok(plan) => plan,
             Err(missing) => return ws.unknown_import(&missing, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),

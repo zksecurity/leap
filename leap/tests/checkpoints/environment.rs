@@ -1117,8 +1117,15 @@ fn lean_prints_what_stock_prints() {
         let lines = |text: String| text.lines().filter(|l| !l.starts_with("Hint: `leap") && !l.contains("] Built ") && !l.contains("] Replayed ")).map(str::to_owned).collect::<Vec<_>>();
         (output.status.code(), lines(text(&output.stdout)), lines(text(&output.stderr)))
     };
+    // Lake says that it makes a manifest where there is none.
+    let without_manifest = [
+        &["env", "lean", "--run", "scripts/Says.lean", "x", "y"][..],
+        &["env", "lean", "--run", "scripts/Missing.lean"],
+        &["env", "lean", "scripts/Missing.lean"],
+        &["env", "lean", "scripts/Uses.lean"],
+    ];
     let mut differ = Vec::new();
-    for args in [
+    for (args, manifest) in [
         &["env", "lean", "scripts/Says.lean"][..],
         &["env", "lean", "scripts/Over.lean"],
         &["env", "lean", "scripts/Uses.lean"],
@@ -1152,9 +1159,8 @@ fn lean_prints_what_stock_prints() {
         &["env", "lean", "--run", "scripts/Says.lean"],
         &["env", "lean", "--run", "scripts/Err.lean"],
         &["env", "lean", "--run", "scripts/NoMain.lean"],
-    ] {
-        // Lake says that it makes a manifest where there is none.
-        if args[1] == "lean" && args.last() == Some(&"y") {
+    ].into_iter().map(|args| (args, true)).chain(without_manifest.into_iter().map(|args| (args, false))) {
+        if !manifest {
             for name in ["stock", "leap"] { fs::remove_file(root.join(name).join("p/lake-manifest.json")).unwrap(); }
         }
         let (expected, got) = (run("stock", &stock, args, ""), run("leap", &leap, args, ""));
