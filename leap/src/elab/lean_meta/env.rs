@@ -2307,8 +2307,9 @@ fn build_module_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name, with_async
         return Ok((env, false));
     }
     // A frame entered for the Lean code the native elaborator runs for shares that code's constants.
-    let own = rt.host.core_state().map(|state| {
-        state.borrow().with_value(rt, |st| Env::lean(st.env()).constants().to_owned())
+    // The cell may be empty while Lean code holds the Core state out of its `ST.Ref` (e.g. inside `modifyEnv`).
+    let own = rt.host.core_state().and_then(|state| {
+        state.borrow().try_with_value(rt, |st| Env::lean(st.env()).constants().to_owned())
     });
     let header = header(rt, module)?.into_obj();
     let consts = match own {
@@ -8595,15 +8596,73 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
-/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
-fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+/// The persistent extension object for `Lean.namespacesExt`, if loaded.
+fn namespaces_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     if let Some(p) = rt.host.exts.namespaces_ext {
-        return Ok(Some(p.field(0)));
+        return Ok(Some(p));
     }
     let Some(f) = rt.find_str(NAMESPACES_EXT) else { return Ok(None) };
     let p = rt.call_values(f, Vec::new())?.persist();
     rt.host.exts.namespaces_ext = Some(p);
-    Ok(Some(p.field(0)))
+    Ok(Some(p))
+}
+
+/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
+fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    Ok(namespaces_pext(rt)?.map(|p| p.field(0)))
+}
+
+/// The namespaces that `env1` adds to `Lean.namespacesExt` beyond `env0_root`.
+///
+/// Matches stock `Lean.namespacesExt` (`Lean/Namespace.lean`): `registerNamespace` inserts into
+/// `map₂` whenever the namespace is not already `.public` (including namespaces from private
+/// imports in `module` files and from all imports in non-`module` files, which sit in `map₁` with
+/// `.private` visibility), and `exportEntriesFn` exports every key in `map₂`.
+pub(super) fn added_namespaces<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env0_root: &State,
+    env1: Ref<'_>,
+) -> R<Vec<Obj<lean::Name>>> {
+    let Some(pext) = namespaces_pext(rt)? else {
+        return Err(Trap("missing Lean.namespacesExt".into()));
+    };
+    let s0 = persistent_state_default_in(rt, pext, Env::of(env0_root.ref_handle())?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let s1 = persistent_state_default_in(rt, pext, Env::of(env1)?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let (s0, s1) = (s0.borrow(), s1.borrow());
+    if s0.same(s1) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut map1_added = Vec::new();
+    // `namespacesExt` switches out of stage 1 during `addImportedFn`, so `map₁` is normally shared
+    // between `env0_root` and `env1`. When `map₁` is a different object, keep the previous rule:
+    // record keys absent from `s0`.
+    if !s0.field1().same(s1.field1()) {
+        for bucket in s1.field1().buckets().iter() {
+            let mut cur = bucket;
+            while let lean::AssocListView::Cons(c) = cur.view() {
+                let k = c.key();
+                if maps::lookup(s0, k.erase()).is_none() {
+                    map1_added.push(k);
+                    out.push(k.to_owned());
+                }
+                cur = c.tail();
+            }
+        }
+    }
+    if !s0.field2().same(s1.field2()) {
+        let mut diff = Vec::new();
+        let mut removed = false;
+        super::phm::phm_diff(Some(s0.field2()), s1.field2(), &lean_rt::name::eq, &mut diff, &mut removed);
+        for (k, _, old_val) in diff {
+            if old_val.is_none() && !map1_added.iter().any(|&m1k| lean_rt::name::eq(m1k, k)) {
+                out.push(k.to_owned());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Saved `Lean.namespacesExt` state in `rt.host.exts` (both `base` and `forwarded_exts`), restored
@@ -8728,6 +8787,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 Some(cell) => cell.borrow().with_value(rt, |st| State::of(st.env())),
                 None => environment(rt, module)?,
             };
+            let orig_addr = env0.ref_handle().addr();
             let v0 = exts_version(Env::of(env0.ref_handle())?.exts())?;
             let env1 = lean_rt::calls::register_namespace(rt, env0.into_obj(), lean_ns)?;
             let env1_ref = Env::of(env1.borrow())?;
@@ -8735,7 +8795,10 @@ impl<C: Core> crate::elab::Elab<C> {
                 return Ok(());
             }
             if let Some(cell) = rt.host.core_state() {
-                update_state_environment(rt, cell.borrow(), |_, _| env1.clone())?;
+                update_state_environment(rt, cell.borrow(), |_, cur| {
+                    debug_assert_eq!(cur.addr(), orig_addr, "Core.State.env changed during registerNamespace");
+                    env1.clone()
+                })?;
             }
             carry(rt, env1_ref, &[ns_idx])?;
             rt.host.exts.clear_envs();
@@ -16061,17 +16124,14 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
     rt.initializing += 1;
     let loop_res: R<()> = (|| {
         for (image, inits) in program_inits {
-            rt.host.pending_inits.remove(&image);
-            let name = rt.host.im.module_name(image);
-            let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
-            let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
-            super::io_value(rt, out, "the program's initializers")?;
+            let mut ran_image = false;
             let mut completed = Vec::new();
             for f in inits {
                 if already_ran.contains(&f) {
                     continue;
                 }
                 ran_any = true;
+                ran_image = true;
                 match rt.run_pending_init(f)? {
                     Ok(()) => completed.push(f),
                     Err(e) => {
@@ -16081,7 +16141,19 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
                 }
             }
             if !completed.is_empty() {
+                if let Some(pending) = rt.host.pending_inits.get_mut(&image) {
+                    pending.retain(|f| !completed.contains(f));
+                    if pending.is_empty() {
+                        rt.host.pending_inits.remove(&image);
+                    }
+                }
                 std::sync::Arc::make_mut(&mut rt.host.initialized_images).push((image, completed));
+            }
+            if ran_image || !rt.host.pending_inits.contains_key(&image) {
+                let name = rt.host.im.module_name(image);
+                let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
+                let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
+                super::io_value(rt, out, "the program's initializers")?;
             }
         }
         Ok(())
@@ -17491,15 +17563,14 @@ fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: Co
         .into_iter()
         .map(|p| super::syntax::lean_name_owned(&mut rt.host, p))
         .collect();
-    state.take_with(rt, |rt, st| {
-        let mut env = st.borrow().env().to_owned();
-        let mut st = st.into_mut();
-        st.set_env(Obj::scalar(0));
-        for ns in lean_prefixes {
-            env = lean_rt::calls::register_namespace(rt, env, ns)?;
-        }
-        st.set_env(env);
-        Ok((st.into_obj(), ()))
+    let mut env = state.with_value(rt, |st| st.env().to_owned());
+    let orig_addr = env.borrow().addr();
+    for ns in lean_prefixes {
+        env = lean_rt::calls::register_namespace(rt, env, ns)?;
+    }
+    update_state_environment(rt, state, |_, cur| {
+        debug_assert_eq!(cur.addr(), orig_addr, "Core.State.env changed during registerNamespace");
+        env
     })
 }
 
