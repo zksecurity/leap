@@ -2107,9 +2107,6 @@ pub struct Meta {
     pub(super) seen_cache_stamp: std::cell::Cell<(usize, usize, usize, u64, u64, u8)>,
     pub(super) seen_cache_gen: std::cell::Cell<u8>,
     pub(super) seen_cache: Box<[std::cell::Cell<u64>; 4096]>,
-    /// Lazily allocated cache for `seen_form_non_exporting::<false>` when an enclosing native view
-    /// (`View::Public` / `View::Exported`) or `exported_lookup` prevents reusing `seen_cache`.
-    seen_non_exporting_cache: std::cell::OnceCell<Box<visible::SeenNonExportingCache>>,
     /// While positive, an instance search is running; `searched_hidden` notes a lookup of the hidden target in it.
     pub searching: u32,
     pub searched_hidden: std::cell::Cell<bool>,
@@ -2384,7 +2381,6 @@ impl Meta {
             seen_cache_stamp: std::cell::Cell::new((usize::MAX, 0, 0, 0, 0, 0)),
             seen_cache_gen: std::cell::Cell::new(0),
             seen_cache: vec![std::cell::Cell::new(0); 4096].into_boxed_slice().try_into().unwrap(),
-            seen_non_exporting_cache: std::cell::OnceCell::new(),
             searching: 0,
             searched_hidden: Default::default(),
             environment_limit: usize::MAX,
@@ -2599,14 +2595,13 @@ impl Meta {
 
     /// A constant visible to the elaborator.
     pub fn find(&self, n: Name) -> Option<&crate::env::Const> {
-        self.find_in::<false>(n)
+        self.find_in::<false, false>(n)
     }
 
     /// A constant visible in the non-exporting environment (`isExporting == false`), ignoring any
     /// enclosing native `View::Public` or `View::Exported` scope.
     pub fn find_non_exporting(&self, n: Name) -> Option<&crate::env::Const> {
-        let r = self.resolve_non_exporting(n)?;
-        Some(self.materialize(r))
+        self.find_in::<false, true>(n)
     }
 
     /// Whether `find(n)` would return `Some(_)`, noting the lookup as `find` does, without decoding the constant.
@@ -2615,8 +2610,7 @@ impl Meta {
     }
 
     pub(crate) fn find_kernel(&self, n: Name) -> Option<&crate::env::Const> {
-        let r = self.resolve_kernel(n)?;
-        Some(self.materialize(r))
+        self.find_in::<true, true>(n)
     }
 
     /// Whether `find_kernel(n)` would return `Some(_)`, without decoding the constant or noting the lookup.
@@ -2636,21 +2630,17 @@ impl Meta {
 
     /// What [`Meta::find`] of `n` finds, decided without decoding it, noting the lookup as `find` does.
     pub fn resolve(&self, n: Name) -> Option<Resolved<'_>> {
-        self.resolve_in::<false>(n)
+        self.resolve_in::<false, false>(n)
     }
 
     /// What [`Meta::find_non_exporting`] of `n` finds, as [`Meta::resolve`].
-    #[inline]
     pub fn resolve_non_exporting(&self, n: Name) -> Option<Resolved<'_>> {
-        if !self.exported_lookup && self.view == View::Declaration {
-            return self.resolve_in::<false>(n);
-        }
-        self.resolve_non_exporting_in::<false>(n)
+        self.resolve_in::<false, true>(n)
     }
 
     /// What [`Meta::find_kernel`] of `n` finds, as [`Meta::resolve`].
     pub fn resolve_kernel(&self, n: Name) -> Option<Resolved<'_>> {
-        self.resolve_non_exporting_in::<true>(n)
+        self.resolve_in::<true, true>(n)
     }
 
     /// The constant a resolution found.
@@ -2662,17 +2652,18 @@ impl Meta {
         }
     }
 
-    fn find_in<const KERNEL: bool>(&self, n: Name) -> Option<&crate::env::Const> {
-        let r = self.resolve_in::<KERNEL>(n)?;
+    fn find_in<const KERNEL: bool, const NON_EXPORTING: bool>(&self, n: Name) -> Option<&crate::env::Const> {
+        let r = self.resolve_in::<KERNEL, NON_EXPORTING>(n)?;
         Some(self.materialize(r))
     }
 
     /// The one lookup of a name behind `find`, `contains` and `resolve`: the branch view, the current declaration's
     /// auxiliary declarations, the hidden target, then the constant index as the declaration sees it.
-    fn resolve_in<const KERNEL: bool>(&self, n: Name) -> Option<Resolved<'_>> {
+    fn resolve_in<const KERNEL: bool, const NON_EXPORTING: bool>(&self, n: Name) -> Option<Resolved<'_>> {
+        let exported = !NON_EXPORTING && self.exported_lookup;
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry).map(Resolved::Aux);
+                return self.find_aux(entry, exported).map(Resolved::Aux);
             }
             if self.searching > 0 {
                 self.searched_hidden.set(true);
@@ -2683,7 +2674,7 @@ impl Meta {
         if !self.aux.is_empty()
             && let Some(entry) = self.aux.entry(n)
         {
-            return self.find_aux(entry).map(Resolved::Aux);
+            return self.find_aux(entry, exported).map(Resolved::Aux);
         }
         if self.is_hidden(n) {
             if self.searching > 0 {
@@ -2691,42 +2682,16 @@ impl Meta {
             }
             return None;
         }
-        if let Some((i, axiom)) = self.seen_form::<KERNEL>(n) {
+        let found = if NON_EXPORTING {
+            self.seen_form_non_exporting::<KERNEL>(n)
+        } else {
+            self.seen_form::<KERNEL>(n)
+        };
+        if let Some((i, axiom)) = found {
             self.note_find(n);
             return Some(Resolved::Indexed { i, axiom });
         }
-        self.pending_nested(n, self.exported_lookup).map(Resolved::Aux)
-    }
-
-    /// Non-exporting variant of [`Meta::resolve_in`] used when `KERNEL` is set or an enclosing native
-    /// `View::Public` / `View::Exported` scope is active.
-    fn resolve_non_exporting_in<const KERNEL: bool>(&self, n: Name) -> Option<Resolved<'_>> {
-        if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
-            if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux_with(entry, false).map(Resolved::Aux);
-            }
-            if self.searching > 0 {
-                self.searched_hidden.set(true);
-            }
-            return seen.map(|i| i as usize).filter(|&i| KERNEL || !self.is_kernel_only(i))
-                .map(|i| Resolved::Indexed { i, axiom: false });
-        }
-        if !self.aux.is_empty()
-            && let Some(entry) = self.aux.entry(n)
-        {
-            return self.find_aux_with(entry, false).map(Resolved::Aux);
-        }
-        if self.is_hidden(n) {
-            if self.searching > 0 {
-                self.searched_hidden.set(true);
-            }
-            return None;
-        }
-        if let Some((i, axiom)) = self.seen_form_non_exporting::<KERNEL>(n) {
-            self.note_find(n);
-            return Some(Resolved::Indexed { i, axiom });
-        }
-        self.pending_nested(n, false).map(Resolved::Aux)
+        self.pending_nested(n, exported).map(Resolved::Aux)
     }
 
     /// Nested constants are part of the proof's installation. An earlier
@@ -2777,7 +2742,7 @@ impl Meta {
     pub fn const_kind_tag(&self, n: Name) -> Option<u8> {
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry).map(|c| c.kind.tag());
+                return self.find_aux(entry, self.exported_lookup).map(|c| c.kind.tag());
             }
             if self.searching > 0 {
                 self.searched_hidden.set(true);
@@ -2786,7 +2751,7 @@ impl Meta {
                 .map(|i| self.env.kind_tag(&self.st, i));
         }
         if !self.aux.is_empty() && let Some(entry) = self.aux.entry(n) {
-            return self.find_aux(entry).map(|c| c.kind.tag());
+            return self.find_aux(entry, self.exported_lookup).map(|c| c.kind.tag());
         }
         if self.is_hidden(n) {
             if self.searching > 0 {
@@ -2815,17 +2780,8 @@ impl Meta {
     /// `find` of an auxiliary declaration of the current declaration; out of line, so that `find` stays small where
     /// every caller inlines it.
     #[inline(never)]
-    fn find_aux<'a>(&self, entry: &'a aux::Entry) -> Option<&'a crate::env::Const> {
+    fn find_aux<'a>(&self, entry: &'a aux::Entry, exported: bool) -> Option<&'a crate::env::Const> {
         // A result that read it must not be shared: later declarations see the stock constant.
-        if self.searching > 0 {
-            self.searched_hidden.set(true);
-        }
-        self.found.borrow_mut().aux = true;
-        entry.get(self.exported_lookup)
-    }
-    /// Like [`Meta::find_aux`], with an explicit export mode independent of `self.exported_lookup`.
-    #[inline(never)]
-    fn find_aux_with<'a>(&self, entry: &'a aux::Entry, exported: bool) -> Option<&'a crate::env::Const> {
         if self.searching > 0 {
             self.searched_hidden.set(true);
         }
