@@ -416,6 +416,8 @@ enum Request {
 /// (`crate::build::recovery::replay_after`).
 pub const LOST_IDLE: &str = "kernel lost while idle";
 pub const LOST_IN_REQUEST: &str = "kernel lost during a request";
+/// What precedes the exit status of a lost kernel's process in either message, from the client that started it.
+pub const KERNEL_ENDED: &str = "; its process ended with ";
 
 /// Previously installed declarations in transport order, followed by one candidate batch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -3117,7 +3119,7 @@ impl Worker {
         // Any other request makes the open tentative layers part of the module, as the worker does.
         if settles(request) { self.kept.settle(); }
         // A kernel process that ended is reported by the answer awaited next.
-        if let Err(e) = send(&mut self.input, request) { self.lost.get_or_insert(e); }
+        if let Err(e) = send(&mut self.input, request) { self.lost = Some(self.how_child_ended(e)); }
     }
 
     fn settle_transaction(&mut self) -> Result<(), RequestError> {
@@ -3146,9 +3148,23 @@ impl Worker {
         self.answer().unwrap_or_else(|lost| panic!("{lost}"))
     }
 
+    /// `reason` with the exit status of this kernel's own process, if it ends now: its end of the connection closes a
+    /// moment before it can be waited for.
+    fn how_child_ended(&mut self, reason: String) -> String {
+        let status = self.child.as_mut().and_then(|child| (0..50).find_map(|i| {
+            if i > 0 { std::thread::sleep(std::time::Duration::from_millis(10)); }
+            child.try_wait().ok().flatten()
+        }));
+        match status {
+            Some(status) => format!("{reason}{KERNEL_ENDED}{status}"),
+            None => reason,
+        }
+    }
+
     /// A lost or malformed reply or failed rollback can leave a live process with unusable state.
     /// End it before a replacement waits for the child. A session owns only its connection.
     fn retire(&mut self, reason: String) -> String {
+        let reason = self.how_child_ended(reason);
         if let Some(child) = &mut self.child { let _ = child.kill(); }
         self.lost = Some(reason.clone());
         format!("{LOST_IN_REQUEST}: {reason}")
@@ -7327,6 +7343,35 @@ mod tests {
         let mut output = Vec::new();
         let err = requests(&mut kernel, &mut input.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap_err();
         assert!(err.contains("kernel worker read"), "{err}");
+    }
+
+    #[test]
+    fn a_lost_kernel_process_reports_how_it_ended() {
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+        let killed = format!("{KERNEL_ENDED}signal: 9 (SIGKILL)");
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(1));
+
+        // It ends while a request runs: stopped before the request, it cannot answer.
+        let mut kernel = BuildKernel::start_bin(&bin).unwrap();
+        let pid = kernel.worker_pid().unwrap();
+        assert!(std::process::Command::new("kill").args(["-STOP", &pid.to_string()]).status().unwrap().success());
+        let state = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().rsplit_once(") ").unwrap().1.chars().next().unwrap();
+        while state() != 'T' { assert_ne!(state(), 'Z', "the kernel process ended before it was stopped"); pause(); }
+        let BuildKernel::Background(worker) = &mut kernel else { unreachable!() };
+        worker.request(&Request::PublishFrozen);
+        assert_eq!(worker.lost, None);
+        leap_sys::process::kill(pid as i32, false).unwrap();
+        let err = worker.answer().unwrap_err();
+        assert!(err.starts_with(LOST_IN_REQUEST) && err.ends_with(&killed), "{err}");
+
+        // It ended before the request.
+        let mut kernel = BuildKernel::start_bin(&bin).unwrap();
+        leap_sys::process::kill(kernel.worker_pid().unwrap() as i32, false).unwrap();
+        while kernel.alive() { pause(); }
+        let err = kernel.publish_frozen().unwrap_err();
+        assert!(err.starts_with(LOST_IDLE) && err.ends_with(&killed), "{err}");
     }
 
     #[test]
