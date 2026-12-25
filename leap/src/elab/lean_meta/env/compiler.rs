@@ -1300,7 +1300,7 @@ mod tests {
             let kinds_ref = main.rt.call_values(kinds_fn, Vec::new()).unwrap();
             let kinds_ref_addr = kinds_ref.borrow().addr();
             let kinds_value = kinds_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr();
-            assert!(!expected.is_empty());
+            assert!(expected.values().any(|name| name == "Leap.RealizeTests.importedNames"), "{expected:?}");
             let modules = main.rt.host.im.modules().as_ptr() as usize;
             let worker = CommandWorker::start_native(runtime, fresh).unwrap();
             let (started, running) = std::sync::mpsc::channel();

@@ -25,6 +25,13 @@ CARGO = """#!/bin/bash
 [ "$1" = build ] || { [ "${PWD##*/}" = kernel ] && exec stand-in kernel; exec stand-in check; }
 exec stand-in build
 """
+# verdict.py: a failure for each shard that did not exit 0.
+VERDICT = """import json, sys
+shards = [line.split() for line in open(sys.argv[1] + '/shards.txt')]
+failures = [{'part': name, 'item': ''} for name, status, *_ in shards if status != '0']
+json.dump({'failures': failures}, open(sys.argv[1] + '/verdict.json', 'w'))
+sys.exit(bool(failures))
+"""
 
 
 class Job(unittest.TestCase):
@@ -43,7 +50,7 @@ class Job(unittest.TestCase):
             "tree/bench/gate/script-tests.py": "import subprocess, sys\nsys.exit(subprocess.call(['stand-in', 'scripts']))\n",
             "tree/bench/gate/unit-tests.sh": 'mkdir -p "$1"; stand-in tests; s=$?; echo late > "$1/result"; exit $s\n',
             "tree/bench/ignored-tests.sh": "stand-in ignored\n",
-            "tree/bench/gate/verdict.py": "import sys\nsys.exit(int(open(sys.argv[1] + '/shards.txt').read().split()[1]))\n",
+            "tree/bench/gate/verdict.py": VERDICT,
         }.items():
             (self.top / name).parent.mkdir(parents=True, exist_ok=True)
             (self.top / name).write_text(text)
@@ -86,6 +93,11 @@ class Job(unittest.TestCase):
     def test_a_failed_check_is_final_while_the_build_fails(self) -> None:
         state, why, _ = self.job("unit", guards_STATUS=1, build_SECONDS=0.8, build_STATUS=1)
         self.assertEqual((state, why.split(" (")[0]), ("failure", "Landing guards failed"))
+
+    def test_either_part_s_failure_is_the_job_s(self) -> None:
+        self.assertEqual(self.job("unit", tests_STATUS=1)[:2], ("failure", "Failed unit"))
+        self.setUp()
+        self.assertEqual(self.job("unit", ignored_STATUS=1)[:2], ("failure", "Failed ignored"))
 
     def test_the_parent_tells_what_failed_beside_it(self) -> None:
         self.assertEqual(self.job("unit", build_STATUS=1)[:2], ("failure", "Release build failed (cargo build --release)"))
