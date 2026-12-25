@@ -1814,3 +1814,10 @@ declare_config_elab readBigConfig BigCfg
 fn do_for_macro_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/do_for_macro_compat.lean"))]);
 }
+
+/// Well-founded definitions run `abstractNestedProofs` with `cache = false`; repeated closures
+/// under distinct binders or match arms must match stock's auxiliary proof constants.
+#[test]
+fn nested_proofs_wf_repeated_closure_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
+}
