@@ -905,7 +905,9 @@ impl<C: Core> Elab<C> {
             DoCont { name: unit.0, ty: unit.1, k, dup: false }
         };
         let mut cur_ctx = ctx.clone();
-        let mut batch_ids = Vec::new();
+        let punit_unit = self.punit_unit(ctx);
+        let unit_binder = (unit.0, unit.1, punit_unit);
+        let mut batch_entries = Vec::new();
         let outer_lctx = self.m.lctx();
         let mut outer_ref: Option<Syntax> = None;
         let mut batched_depth: usize = 0;
@@ -929,7 +931,7 @@ impl<C: Core> Elab<C> {
                         me.check_deprecated_syntax(&el)?;
                         let saved = me.save_elab();
                         let saved_lctx = me.m.lctx();
-                        match me.elab_batch_do_let(&cur_ctx, &el, &candidate, &mut batch_ids) {
+                        match me.elab_batch_do_let(&cur_ctx, &el, &candidate, unit_binder, &mut batch_entries) {
                             Ok(next_ctx) => Ok(BatchStep::Batched(next_ctx)),
                             Err(ex) if ex.is_postpone() && catch_postpone => {
                                 me.restore_elab(&saved);
@@ -984,11 +986,7 @@ impl<C: Core> Elab<C> {
                     }
                 }
             };
-            if batch_ids.is_empty() {
-                Ok(body)
-            } else {
-                self.m.mk_let_fvars(&batch_ids, body, false)
-            }
+            self.close_batch_do_lets(&batch_entries, body, punit_unit)
         })();
         for _ in 0..batched_depth {
             self.m.dec_rec_depth();

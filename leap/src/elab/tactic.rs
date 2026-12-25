@@ -159,7 +159,7 @@ impl<C: Core> Elab<C> {
                     self.m.set_lctx(saved_lctx);
                     r?
                 };
-                self.m.set_assignment(mvar, e);
+                self.m.assign(mvar, e);
             }
             Ok(())
         })();

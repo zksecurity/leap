@@ -1514,7 +1514,7 @@ impl<C: Core> Elab<C> {
         if self.m.occurs_mvar(id, v) {
             return false;
         }
-        self.m.set_assignment(id, v);
+        self.m.assign(id, v);
         true
     }
 

@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 use crate::build::lsp_env::{
     CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, ModuleRefsStep, SessionConfig,
-    fatal_header_diagnostic,
+    fatal_header_diagnostic, setup_header_diagnostic,
 };
 use crate::lsp::file_map::FileMap;
 use crate::lsp::import_completion::ImportCompleter;
@@ -558,8 +558,7 @@ pub fn run(_args: &[String]) -> i32 {
         serde_json::to_value(setup_notif).expect("serialize WorkerSetupParams"),
     ));
     let module_name = setup.module_name;
-    let failed = |io_out: &mut WorkerIo, pos: usize, err: String| {
-        let diag = fatal_header_diagnostic(&file_map, pos, err);
+    let failed_diag = |io_out: &mut WorkerIo, diag: LeanDiagnostic| {
         let _ = io_out.emit_diagnostics(version, vec![diag], false);
         let _ = io_out.emit_progress(
             version,
@@ -570,14 +569,14 @@ pub fn run(_args: &[String]) -> i32 {
         );
         let _ = io_out.emit_module_refs_failure(version, &module_name);
     };
-    let serve_failed = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, pos: usize, err: String| {
-        failed(&mut io_out, pos, err);
+    let serve_failed_diag = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, diag: LeanDiagnostic| {
+        failed_diag(&mut io_out, diag);
         serve(Loop { io_out, file_map: FileMap::new(&init.text), imports: ImportCompleter::new(src_search_path.clone(), workspace_module_names.clone()),
             version, processed_version: version, latest_version: latest_version.clone(),
             exiting: exiting.clone(), rx, module_name: module_name.clone() }, None)
     };
     if let Some(err) = setup.startup_error {
-        return serve_failed(io_out, rx, 0, err);
+        return serve_failed_diag(io_out, rx, setup_header_diagnostic(&file_map, err));
     }
     let config = SessionConfig {
         set_dir: setup.set_dir,
@@ -588,6 +587,7 @@ pub fn run(_args: &[String]) -> i32 {
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
         olean_search_path: setup.olean_search_path,
+        workspace_roots: setup.workspace_roots,
         silent_diagnostic_support: init.silent_diagnostic_support,
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
@@ -601,7 +601,7 @@ pub fn run(_args: &[String]) -> i32 {
     });
     let socket = match socket {
         Ok(socket) => socket,
-        Err((pos, err)) => return serve_failed(io_out, rx, pos, err),
+        Err((pos, err)) => return serve_failed_diag(io_out, rx, fatal_header_diagnostic(&file_map, pos, err)),
     };
     // Tell the watchdog the template is listening so it can close our stdin pipe, receive any drained
     // events, and connect directly to the template — letting this setup process exit immediately.
@@ -1049,6 +1049,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     return 0;
                 }
                 WorkerEvent::DidChange(change) => {
+                    let prev_version = version;
                     if let Some(v) = change.text_document.version {
                         version = v;
                     }
@@ -1067,7 +1068,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             ) {
                                 keep_reqs.push((id, method, params_json));
                             } else if !need_elaborate
-                                && processed_version >= version
+                                && processed_version >= prev_version
                                 && session.is_some()
                                 && matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
                             {
@@ -1590,5 +1591,76 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(ref_versions, vec![2], "stale v1 moduleRefs must never be emitted");
+    }
+
+    #[test]
+    fn coalesced_code_action_and_did_change_dispatches_on_pre_edit_snapshot() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let latest_elab = latest.clone();
+        let tx_done = tx.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 1,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(move |v| {
+                if v == 1 {
+                    // Queue codeAction, codeAction/resolve, an ordinary request, and a newer-version
+                    // DidChange together so all four are drained in one event batch.
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(30),
+                        method: "textDocument/codeAction".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(31),
+                        method: "codeAction/resolve".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(32),
+                        method: "textDocument/hover".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    latest_elab.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
+                    })).unwrap();
+                }
+            }),
+            on_dispatch: Box::new(|_| {}),
+            on_ref_step: Box::new(move |step, v| {
+                if v == 2 && step == 2 {
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+            }),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                "elab:v1",
+                "req:textDocument/codeAction",
+                "req:codeAction/resolve",
+                "elab:v2",
+                "refs_step:1:v2",
+                "refs_step:2:v2",
+            ],
+            "coalesced codeAction and codeAction/resolve must dispatch on the pre-edit v1 snapshot before v2 elaborates"
+        );
+        let msgs = read_all_messages(&buf);
+        assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(30), .. })));
+        assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(31), .. })));
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            Message::ResponseError { id: RequestId::Int(32), code, .. } if *code == ErrorCode::ContentModified as i32
+        )));
     }
 }
