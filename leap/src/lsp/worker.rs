@@ -362,28 +362,60 @@ fn code_action_end_pos(method: &str, params: &Value) -> Option<Position> {
     }
 }
 
+/// Target end byte offset required before answering a `textDocument/codeAction` or
+/// `codeAction/resolve` request (`None` when the whole document is required).
+fn code_action_end_byte(method: &str, params: &Value, file_map: &FileMap) -> Option<usize> {
+    code_action_end_pos(method, params).map(|pos| file_map.lsp_to_utf8(pos))
+}
+
 /// Whether a queued `textDocument/codeAction` or `codeAction/resolve` request can be answered
 /// from the snapshots elaborated up to `elaborated_end` bytes.
 fn code_action_ready_at(method: &str, params_json: &str, file_map: &FileMap, elaborated_end: usize) -> bool {
     let Ok(val) = serde_json::from_str::<Value>(params_json) else {
         return true;
     };
-    match code_action_end_pos(method, &val) {
+    match code_action_end_byte(method, &val, file_map) {
         None => elaborated_end >= file_map.text().len(),
-        Some(end_pos) => file_map.lsp_to_utf8(end_pos) <= elaborated_end,
+        Some(end_byte) => end_byte <= elaborated_end,
     }
 }
 
-/// Apply `changes` to `file_map` and return the earliest LSP `Position` modified across them
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingEdit {
+    /// Earliest byte offset in the pre-edit document modified by a subsequent `didChange`.
+    min_byte: usize,
+    /// Whether the post-edit text at `min_byte` starts with whitespace or a Lean comment
+    /// (`--` / `/-`), which can extend a preceding command's trailing trivia.
+    starts_trivia: bool,
+}
+
+fn starts_with_lean_trivia(text: &str, byte: usize) -> bool {
+    let Some(tail) = text.get(byte..) else {
+        return false;
+    };
+    tail.starts_with(char::is_whitespace) || tail.starts_with("--") || tail.starts_with("/-")
+}
+
+/// Whether a command whose last token ends at `token_end` and whose trailing trivia ends at
+/// `raw_end` is changed by an edit starting at `edit` in the same document version.
+/// Matches stock's `stx.eqWithInfo old.stx` boundary (`Lean/Language/Lean.lean:607`):
+/// an edit at `raw_end` leaves the command unchanged when it already has trailing whitespace
+/// (`token_end < raw_end`) and the edit does not introduce new trailing trivia.
+fn command_changed_by_edit(token_end: usize, raw_end: usize, edit: PendingEdit) -> bool {
+    edit.min_byte < raw_end
+        || (edit.min_byte == raw_end && (token_end == raw_end || edit.starts_trivia))
+}
+
+/// Apply `changes` to `file_map` and return the earliest byte offset modified across them
 /// (`None` if `changes` is empty or leaves the text byte-for-byte identical).
-fn apply_changes_earliest_pos(
+fn apply_changes_earliest_edit(
     file_map: &mut FileMap,
     changes: &[TextDocumentContentChangeEvent],
-) -> Option<Position> {
-    let mut earliest: Option<Position> = None;
+) -> Option<PendingEdit> {
+    let mut min_byte: Option<usize> = None;
     for change in changes {
-        let pos = if let Some(range) = change.range {
-            Some(range.start)
+        let byte = if let Some(range) = change.range {
+            Some(file_map.lsp_to_utf8(range.start))
         } else {
             let old = file_map.text();
             let new = change.text.as_str();
@@ -398,79 +430,159 @@ fn apply_changes_earliest_pos(
                 while i > 0 && !old.is_char_boundary(i) {
                     i -= 1;
                 }
-                file_map.utf8_to_lsp(i)
+                i
             })
         };
-        if let Some(p) = pos {
-            earliest = Some(match earliest {
-                Some(prev) => prev.min(p),
-                None => p,
-            });
+        if let Some(b) = byte {
+            min_byte = Some(min_byte.map_or(b, |prev| prev.min(b)));
         }
         file_map.apply_changes(std::slice::from_ref(change));
     }
-    earliest
+    min_byte.map(|b| PendingEdit {
+        min_byte: b,
+        starts_trivia: starts_with_lean_trivia(file_map.text(), b),
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveCommand {
+    version: i64,
+    token_end: usize,
+    raw_end: usize,
 }
 
 #[derive(Clone, Debug)]
 struct CodeActionHold {
     id: RequestId,
     version: i64,
-    end_pos: Option<Position>,
+    end_byte: Option<usize>,
+    /// Earliest edit recorded after `version`, in `version`'s byte coordinates.
+    pending_edit: Option<PendingEdit>,
     /// Set once the main loop has pulled the request into `PendingRequests`, so idle consistency
     /// assertions never race with a fresh request still in transit on `rx`.
     accepted: bool,
 }
 
+#[derive(Default)]
+struct CodeActionHoldsState {
+    holds: Vec<CodeActionHold>,
+    active_cmd: Option<ActiveCommand>,
+}
+
 /// In-flight `textDocument/codeAction` and `codeAction/resolve` requests keyed by the document
-/// version active when each arrived in `read_events`, bounded by each request's target end position.
+/// version active when each arrived in `read_events`, bounded by each request's target command.
 ///
 /// Stock Lean (`Lean/Server/Requests.lean:179-182`, `Lean/Server/FileWorker.lean:833-863`,
-/// `Lean/Language/Lean.lean:611-615`) cancels an old document from the first changed command onward
+/// `Lean/Language/Lean.lean:607-615`) cancels an old document from the first changed command onward
 /// and waits only for the command containing the code action's range. Holding edit cancellation
-/// until that range is elaborated (and releasing immediately when an edit touches at or before it)
-/// reproduces that behavior without delaying edits behind the rest of the stale file.
+/// until that command is elaborated — and releasing immediately as soon as an edit touches that
+/// command (even after the request's range) while preserving holds when an edit starts at an
+/// unchanged command's trailing boundary — reproduces that behavior without delaying edits behind
+/// stale work.
 #[derive(Clone, Default)]
-struct CodeActionHolds(Arc<Mutex<Vec<CodeActionHold>>>);
+struct CodeActionHolds(Arc<Mutex<CodeActionHoldsState>>);
 
 impl CodeActionHolds {
-    fn add(&self, id: RequestId, version: i64, end_pos: Option<Position>) {
+    fn add(&self, id: RequestId, version: i64, end_byte: Option<usize>) {
         self.0
             .lock()
             .expect("code_action_holds lock")
-            .push(CodeActionHold { id, version, end_pos, accepted: false });
+            .holds
+            .push(CodeActionHold { id, version, end_byte, pending_edit: None, accepted: false });
     }
 
     fn mark_accepted(&self, id: &RequestId) {
-        let mut guard = self.0.lock().expect("code_action_holds lock");
-        if let Some(h) = guard.iter_mut().find(|h| &h.id == id) {
+        let mut st = self.0.lock().expect("code_action_holds lock");
+        if let Some(h) = st.holds.iter_mut().find(|h| &h.id == id) {
             h.accepted = true;
         }
     }
 
     fn remove(&self, id: &RequestId) -> Option<i64> {
-        let mut guard = self.0.lock().expect("code_action_holds lock");
-        let idx = guard.iter().position(|h| &h.id == id)?;
-        Some(guard.remove(idx).version)
+        let mut st = self.0.lock().expect("code_action_holds lock");
+        let idx = st.holds.iter().position(|h| &h.id == id)?;
+        Some(st.holds.remove(idx).version)
     }
 
     fn clear(&self) {
-        self.0.lock().expect("code_action_holds lock").clear();
+        let mut st = self.0.lock().expect("code_action_holds lock");
+        st.holds.clear();
+        st.active_cmd = None;
     }
 
-    /// Release holds on versions older than `edit_version` whose target range is at or after
-    /// `edit_start` (or requires the whole document), since stock cancels from the edit onward.
-    fn invalidate_from(&self, edit_version: i64, edit_start: Position) {
+    /// Record an edit for `edit_version` and release holds on older versions whose target command
+    /// is already known to be changed: either `edit` starts strictly before `end_byte` (or at
+    /// `end_byte` with leading trivia), or the command currently being elaborated in that version
+    /// is invalidated by `edit`.
+    fn record_edit(&self, edit_version: i64, edit: PendingEdit) {
+        let mut st = self.0.lock().expect("code_action_holds lock");
+        let active = st.active_cmd;
+        st.holds.retain_mut(|h| {
+            if h.version >= edit_version {
+                return true;
+            }
+            let merged = match h.pending_edit {
+                None => edit,
+                Some(prev) if edit.min_byte < prev.min_byte => edit,
+                Some(prev) if edit.min_byte == prev.min_byte => PendingEdit {
+                    min_byte: prev.min_byte,
+                    starts_trivia: prev.starts_trivia || edit.starts_trivia,
+                },
+                Some(prev) => prev,
+            };
+            h.pending_edit = Some(merged);
+            let Some(end) = h.end_byte else {
+                return false;
+            };
+            if merged.min_byte < end || (merged.min_byte == end && merged.starts_trivia) {
+                return false;
+            }
+            if let Some(cmd) = active
+                && cmd.version == h.version
+                && command_changed_by_edit(cmd.token_end, cmd.raw_end, merged)
+            {
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Notify that `version` has parsed the next command `[cmd_start, raw_end)` (last token ending
+    /// at `token_end`), before elaborating it. Releases any hold on `version` whose pending edit
+    /// invalidates this command and returns whether any hold on `version` still remains.
+    fn enter_command(&self, version: i64, token_end: usize, raw_end: usize) -> bool {
+        let mut st = self.0.lock().expect("code_action_holds lock");
+        st.active_cmd = Some(ActiveCommand { version, token_end, raw_end });
+        st.holds.retain(|h| {
+            if h.version != version {
+                return true;
+            }
+            match h.pending_edit {
+                Some(edit) if command_changed_by_edit(token_end, raw_end, edit) => false,
+                _ => true,
+            }
+        });
+        st.holds.iter().any(|h| h.version == version)
+    }
+
+    fn clear_active_command(&self) {
+        self.0.lock().expect("code_action_holds lock").active_cmd = None;
+    }
+
+    /// Release all holds on versions older than `min_version` (used after fatal header errors).
+    fn drop_before(&self, min_version: i64) {
         self.0
             .lock()
             .expect("code_action_holds lock")
-            .retain(|h| h.version >= edit_version || h.end_pos.is_some_and(|ep| ep < edit_start));
+            .holds
+            .retain(|h| h.version >= min_version);
     }
 
     fn holds_version(&self, version: i64) -> bool {
         self.0
             .lock()
             .expect("code_action_holds lock")
+            .holds
             .iter()
             .any(|h| h.version == version)
     }
@@ -479,6 +591,7 @@ impl CodeActionHolds {
         self.0
             .lock()
             .expect("code_action_holds lock")
+            .holds
             .iter()
             .any(|h| h.version < version)
     }
@@ -487,13 +600,14 @@ impl CodeActionHolds {
         self.0
             .lock()
             .expect("code_action_holds lock")
+            .holds
             .iter()
             .any(|h| h.accepted && !items.iter().any(|(id, _, _)| id == &h.id))
     }
 
     #[cfg(test)]
     fn is_empty(&self) -> bool {
-        self.0.lock().expect("code_action_holds lock").is_empty()
+        self.0.lock().expect("code_action_holds lock").holds.is_empty()
     }
 }
 
@@ -588,8 +702,8 @@ fn read_events(
                             .text_document
                             .version
                             .unwrap_or_else(|| reader_latest.load(Ordering::Acquire) + 1);
-                        if let Some(edit_start) = apply_changes_earliest_pos(&mut reader_file_map, &change.content_changes) {
-                            code_action_holds.invalidate_from(next_v, edit_start);
+                        if let Some(edit) = apply_changes_earliest_edit(&mut reader_file_map, &change.content_changes) {
+                            code_action_holds.record_edit(next_v, edit);
                         }
                         reader_latest.store(next_v, Ordering::Release);
                         if !code_action_holds.holds_before(next_v) {
@@ -669,7 +783,7 @@ fn read_events(
                         code_action_holds.add(
                             id.clone(),
                             reader_latest.load(Ordering::Acquire),
-                            code_action_end_pos(&method, &params),
+                            code_action_end_byte(&method, &params, &reader_file_map),
                         );
                     }
                     if tx
@@ -936,16 +1050,16 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
         match &event {
             WorkerEvent::DidChange(change) => {
                 pending_version = change.text_document.version.unwrap_or(pending_version + 1);
-                if let Some(edit_start) = apply_changes_earliest_pos(&mut reader_file_map, &change.content_changes) {
-                    code_action_holds.invalidate_from(pending_version, edit_start);
+                if let Some(edit) = apply_changes_earliest_edit(&mut reader_file_map, &change.content_changes) {
+                    code_action_holds.record_edit(pending_version, edit);
                 }
             }
             WorkerEvent::Request { id, method, params_json }
                 if matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve") =>
             {
-                let end_pos = serde_json::from_str::<Value>(params_json)
-                    .map_or(Some(Position::default()), |v| code_action_end_pos(method, &v));
-                code_action_holds.add(id.clone(), pending_version, end_pos);
+                let end_byte = serde_json::from_str::<Value>(params_json)
+                    .map_or(Some(0), |v| code_action_end_byte(method, &v, &reader_file_map));
+                code_action_holds.add(id.clone(), pending_version, end_byte);
             }
             WorkerEvent::Cancel(id) => {
                 code_action_holds.remove(id);
@@ -1018,6 +1132,7 @@ struct Loop {
 /// Backend operations used by `serve_with`, implemented by `LspSession` in production and mocked
 /// in unit tests to verify worker scheduling deterministically.
 trait SessionBackend {
+    #[allow(clippy::too_many_arguments)]
     fn elaborate(
         &mut self,
         file_map: &FileMap,
@@ -1025,6 +1140,7 @@ trait SessionBackend {
         is_initial: bool,
         is_cancelled: &dyn Fn() -> bool,
         emit: impl FnMut(ElaborateEvent),
+        on_command_parsed: impl FnMut(usize, usize, usize),
         poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
         send_response: impl FnMut(RequestId, Result<String, String>),
     ) -> ElaborateOutcome;
@@ -1049,10 +1165,21 @@ impl SessionBackend for LspSession {
         is_initial: bool,
         is_cancelled: &dyn Fn() -> bool,
         emit: impl FnMut(ElaborateEvent),
+        on_command_parsed: impl FnMut(usize, usize, usize),
         poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
         send_response: impl FnMut(RequestId, Result<String, String>),
     ) -> ElaborateOutcome {
-        LspSession::elaborate(self, file_map, version, is_initial, is_cancelled, emit, poll_action, send_response)
+        LspSession::elaborate(
+            self,
+            file_map,
+            version,
+            is_initial,
+            is_cancelled,
+            emit,
+            on_command_parsed,
+            poll_action,
+            send_response,
+        )
     }
 
     fn kernel_failure(&self) -> Option<&str> {
@@ -1221,8 +1348,13 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             );
                         }
                     },
+                    |_cmd_start, token_end, raw_end| {
+                        let still_held = holds_ref.enter_command(my_version, token_end, raw_end);
+                        if !still_held && latest_ref.load(Ordering::Acquire) > my_version {
+                            crate::lsp::set_cancelled(true);
+                        }
+                    },
                     |elaborated_end| {
-                        elaborated_end_for_version = (my_version, elaborated_end);
                         let mut saw_did_change = deferred_events
                             .iter()
                             .any(|e| matches!(e, WorkerEvent::DidChange(_)));
@@ -1327,6 +1459,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 ElaborateOutcome::HeaderChanged
             };
 
+            code_action_holds.clear_active_command();
+
             // An import or BeginModule failure can leave the endpoint without a usable
             // module transaction. A fresh session on the next edit rebuilds the entire prefix.
             if session.as_ref().is_some_and(|s| s.kernel_failure().is_some()) {
@@ -1359,7 +1493,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     pending_memory_release = !edit_pending;
                 }
                 ElaborateOutcome::Fatal => {
-                    code_action_holds.invalidate_from(version + 1, Position::default());
+                    code_action_holds.drop_before(version + 1);
                     elaborated_end_for_version = (-1, 0);
                     let _ = io_out.emit_module_refs_failure(version, &module_name);
                     processed_version = version;
@@ -1385,7 +1519,11 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     S::finish_run();
                     return 0;
                 }
-                ElaborateOutcome::Cancelled => {
+                ElaborateOutcome::Cancelled { valid_end, interrupted_request } => {
+                    elaborated_end_for_version = (version, valid_end);
+                    if let Some(req) = interrupted_request {
+                        pending_requests.push(req);
+                    }
                     pending_refs_version = None;
                     pending_memory_release = false;
                 }
@@ -1406,6 +1544,24 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 }
             }
         }
+
+        // Process cancels for requests already queued (including any request interrupted mid-drain
+        // when `DidChange` was already deferred ahead of `Cancel`) so `DidChange` never answers a
+        // cancelled request with `[]` or code actions instead of `RequestCancelled`.
+        let mut remaining_events = Vec::with_capacity(events.len());
+        for ev in events {
+            if let WorkerEvent::Cancel(ref cancel_id) = ev
+                && let Some((id, _, _)) = pending_requests.remove_by_id(cancel_id)
+            {
+                if let Some(sess) = session.as_mut() {
+                    sess.drop_code_action_doc(cancel_id);
+                }
+                let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
+                continue;
+            }
+            remaining_events.push(ev);
+        }
+        let events = remaining_events;
 
         let mut restart_for_header = false;
         let mut ev_iter = events.into_iter();
@@ -1756,6 +1912,7 @@ mod tests {
             _is_initial: bool,
             _is_cancelled: &dyn Fn() -> bool,
             _emit: impl FnMut(ElaborateEvent),
+            _on_command_parsed: impl FnMut(usize, usize, usize),
             _poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
             _send_response: impl FnMut(RequestId, Result<String, String>),
         ) -> ElaborateOutcome {
@@ -2079,6 +2236,7 @@ mod tests {
                 i64,
                 &dyn Fn() -> bool,
                 &mut dyn FnMut(ElaborateEvent),
+                &mut dyn FnMut(usize, usize, usize),
                 &mut dyn FnMut(usize) -> Option<CooperativeAction>,
                 &mut dyn FnMut(RequestId, Result<String, String>),
             ) -> ElaborateOutcome,
@@ -2094,11 +2252,19 @@ mod tests {
             _is_initial: bool,
             is_cancelled: &dyn Fn() -> bool,
             mut emit: impl FnMut(ElaborateEvent),
+            mut on_command_parsed: impl FnMut(usize, usize, usize),
             mut poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
             mut send_response: impl FnMut(RequestId, Result<String, String>),
         ) -> ElaborateOutcome {
             self.log.lock().unwrap().push(format!("elab:v{version}"));
-            (self.on_elab)(version, is_cancelled, &mut emit, &mut poll_action, &mut send_response)
+            (self.on_elab)(
+                version,
+                is_cancelled,
+                &mut emit,
+                &mut on_command_parsed,
+                &mut poll_action,
+                &mut send_response,
+            )
         }
         fn kernel_failure(&self) -> Option<&str> { None }
         fn save_learned(&self) {}
@@ -2129,11 +2295,11 @@ mod tests {
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, emit, poll_action, send_response| {
+            on_elab: Box::new(move |v, is_cancelled, emit, on_cmd, poll_action, send_response| {
                 if v == 1 {
                     let ca_params = r#"{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}}"#;
                     // Arrive mid-elaboration: codeAction on line 0, hover at byte 0, and didChange v2 on line 1.
-                    holds_elab.add(RequestId::Int(40), 1, Some(Position { line: 0, character: 5 }));
+                    holds_elab.add(RequestId::Int(40), 1, Some(5));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(40),
                         method: "textDocument/codeAction".into(),
@@ -2145,12 +2311,14 @@ mod tests {
                         params_json: r#"{"position":{"line":0,"character":0}}"#.into(),
                     }).unwrap();
                     // Edit on line 1 (below line 0) leaves the line-0 codeAction hold intact.
-                    holds_elab.invalidate_from(2, Position { line: 1, character: 0 });
+                    holds_elab.record_edit(2, PendingEdit { min_byte: 11, starts_trivia: false });
                     latest_elab.store(2, Ordering::Release);
                     tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
                         content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 1\ndef b := 99\n".into() }],
                     })).unwrap();
+                    // Command 0 spans [0, 10, 11); edit at byte 11 leaves command 0 unchanged.
+                    on_cmd(0, 10, 11);
                     // Before reaching line 0 char 5: neither hover nor codeAction dispatches, and v1 stays live.
                     assert!(poll_action(3).is_none(), "hover must not run cooperatively after didChange");
                     assert!(!is_cancelled(), "v1 must keep elaborating until codeAction 40's range is reached");
@@ -2169,7 +2337,7 @@ mod tests {
                         _ => panic!("expected cooperative dispatch of codeAction 40"),
                     }
                     assert!(is_cancelled(), "is_cancelled() must turn true immediately after held codeAction dispatches");
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled { valid_end: 11, interrupted_request: None };
                 } else if v == 2 {
                     tx_done.send(WorkerEvent::Exit).unwrap();
                 }
@@ -2211,17 +2379,17 @@ mod tests {
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action, _send_response| {
+            on_elab: Box::new(move |v, is_cancelled, _emit, _on_cmd, poll_action, _send_response| {
                 if v == 1 {
                     let ca_params = r#"{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}}}"#;
-                    holds_elab.add(RequestId::Int(45), 1, Some(Position { line: 1, character: 5 }));
+                    holds_elab.add(RequestId::Int(45), 1, Some(16));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(45),
                         method: "textDocument/codeAction".into(),
                         params_json: ca_params.into(),
                     }).unwrap();
-                    // Edit on line 0 (above line 1) invalidates the hold immediately.
-                    holds_elab.invalidate_from(2, Position { line: 0, character: 9 });
+                    // Edit on line 0 (byte 9, above line 1 byte 16) invalidates the hold immediately.
+                    holds_elab.record_edit(2, PendingEdit { min_byte: 9, starts_trivia: false });
                     latest_elab.store(2, Ordering::Release);
                     tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
@@ -2229,7 +2397,7 @@ mod tests {
                     })).unwrap();
                     assert!(is_cancelled(), "edit above codeAction range must cancel v1 immediately");
                     let _ = poll_action(0);
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled { valid_end: 0, interrupted_request: None };
                 } else if v == 2 {
                     tx_done.send(WorkerEvent::Exit).unwrap();
                 }
@@ -2262,9 +2430,9 @@ mod tests {
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action, _send_response| {
+            on_elab: Box::new(move |v, is_cancelled, _emit, _on_cmd, poll_action, _send_response| {
                 if v == 1 {
-                    holds_elab.add(RequestId::Int(50), 1, Some(Position { line: 0, character: 8 }));
+                    holds_elab.add(RequestId::Int(50), 1, Some(8));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(50),
                         method: "textDocument/codeAction".into(),
@@ -2279,7 +2447,7 @@ mod tests {
                     tx_elab.send(WorkerEvent::Cancel(RequestId::Int(50))).unwrap();
                     let _ = poll_action(5);
                     assert!(is_cancelled(), "cancelling codeAction 50 must immediately cancel v1 for v2");
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled { valid_end: 0, interrupted_request: None };
                 } else if v == 2 {
                     tx_done.send(WorkerEvent::Exit).unwrap();
                 }
@@ -2312,11 +2480,11 @@ mod tests {
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action, _send_response| {
+            on_elab: Box::new(move |v, is_cancelled, _emit, _on_cmd, poll_action, _send_response| {
                 if v == 1 {
                     // v1 codeAction, then edit to v2, then v2 codeAction, then edit to v3, then v3 hover —
                     // all arriving while v1 is still elaborating.
-                    holds_elab.add(RequestId::Int(60), 1, Some(Position { line: 0, character: 8 }));
+                    holds_elab.add(RequestId::Int(60), 1, Some(8));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(60),
                         method: "textDocument/codeAction".into(),
@@ -2327,7 +2495,7 @@ mod tests {
                         text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
                         content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
                     })).unwrap();
-                    holds_elab.add(RequestId::Int(61), 2, Some(Position { line: 0, character: 8 }));
+                    holds_elab.add(RequestId::Int(61), 2, Some(8));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(61),
                         method: "textDocument/codeAction".into(),
@@ -2411,19 +2579,120 @@ mod tests {
         );
 
         let mut fm = FileMap::new("def a := 1\ndef b := 2\n");
-        let p1 = apply_changes_earliest_pos(
+        let e1 = apply_changes_earliest_edit(
             &mut fm,
             &[TextDocumentContentChangeEvent { range: None, text: "def a := 1\ndef b := 9\n".into() }],
         );
-        assert_eq!(p1, Some(Position { line: 1, character: 9 }));
-        let p2 = apply_changes_earliest_pos(
+        assert_eq!(e1, Some(PendingEdit { min_byte: 20, starts_trivia: false }));
+        let e2 = apply_changes_earliest_edit(
             &mut fm,
             &[TextDocumentContentChangeEvent {
                 range: Some(Range { start: Position { line: 0, character: 9 }, end: Position { line: 0, character: 10 } }),
                 text: "7".into(),
             }],
         );
-        assert_eq!(p2, Some(Position { line: 0, character: 9 }));
+        assert_eq!(e2, Some(PendingEdit { min_byte: 9, starts_trivia: false }));
         assert_eq!(fm.text(), "def a := 7\ndef b := 9\n");
+    }
+
+    #[test]
+    fn command_boundary_rules_cancel_same_command_edit_and_preserve_unchanged_end_pos() {
+        // 1. Edit after codeAction range but inside the same command (`def a := foo + bar\n`,
+        //    codeAction on `foo` [9..12], edit on `bar` at byte 15, command [0..18, 19)):
+        //    (a) when edit arrives before command parses, `enter_command` cancels immediately.
+        let holds = CodeActionHolds::default();
+        holds.add(RequestId::Int(70), 1, Some(12));
+        holds.record_edit(2, PendingEdit { min_byte: 15, starts_trivia: false });
+        assert!(holds.holds_version(1), "before command bounds are known, hold waits for parser");
+        assert!(!holds.enter_command(1, 18, 19), "edit inside the same command must drop the hold before elaboration");
+        assert!(holds.is_empty());
+
+        //    (b) when edit arrives mid-elaboration of the command, `record_edit` cancels immediately.
+        holds.add(RequestId::Int(71), 1, Some(12));
+        assert!(holds.enter_command(1, 18, 19));
+        holds.record_edit(2, PendingEdit { min_byte: 15, starts_trivia: false });
+        assert!(!holds.holds_version(1), "edit inside the active command must drop the hold immediately");
+        holds.clear_active_command();
+
+        // 2. Edit starting exactly at `end_byte` when the command ends in whitespace (`token_end < raw_end`)
+        //    and the edit edits the next command (`!starts_trivia`): hold is preserved.
+        holds.add(RequestId::Int(72), 1, Some(19));
+        holds.record_edit(2, PendingEdit { min_byte: 19, starts_trivia: false });
+        assert!(holds.holds_version(1), "edit at exact end_byte of next command must keep hold");
+        assert!(holds.enter_command(1, 18, 19), "unchanged command ending at 19 must keep hold");
+        holds.clear_active_command();
+        holds.remove(&RequestId::Int(72));
+
+        // 3. Edit at exact `end_byte` with no trailing whitespace (EOF) or with leading trivia
+        //    invalidates the command.
+        holds.add(RequestId::Int(73), 1, Some(18));
+        holds.record_edit(2, PendingEdit { min_byte: 18, starts_trivia: false });
+        assert!(!holds.enter_command(1, 18, 18), "edit at token_end == raw_end must invalidate command");
+        holds.clear_active_command();
+
+        holds.add(RequestId::Int(74), 1, Some(19));
+        holds.record_edit(2, PendingEdit { min_byte: 19, starts_trivia: true });
+        assert!(!holds.holds_version(1), "trivia edit at exact end_byte must invalidate hold");
+    }
+
+    #[test]
+    fn interrupted_coop_request_answers_cancel_ahead_of_deferred_did_change() {
+        let buf = SharedBuf::default();
+        let (mut l, tx, latest, _exiting, holds) = test_loop_with_holds(&buf);
+        l.file_map = FileMap::new("def a := 1\ndef b := 2\n");
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let latest_elab = latest.clone();
+        let holds_elab = holds.clone();
+        let tx_done = tx.clone();
+        let mock = MidElabSession {
+            log: log.clone(),
+            on_elab: Box::new(move |v, _is_cancelled, _emit, _on_cmd, poll_action, _send_response| {
+                if v == 1 {
+                    let ca_params = r#"{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}}"#;
+                    holds_elab.add(RequestId::Int(80), 1, Some(5));
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(80),
+                        method: "textDocument/codeAction".into(),
+                        params_json: ca_params.into(),
+                    }).unwrap();
+                    latest_elab.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 1\ndef b := 9\n".into() }],
+                    })).unwrap();
+                    // Take request 80 cooperatively (leaving DidChange(v2) in deferred_events).
+                    let req = match poll_action(11) {
+                        Some(CooperativeAction::Request { id, method, params_json }) => (id, method, params_json),
+                        _ => panic!("expected cooperative request 80"),
+                    };
+                    // Cancel arrives mid-drain (after DidChange is already deferred).
+                    holds_elab.remove(&RequestId::Int(80));
+                    tx_elab.send(WorkerEvent::Cancel(RequestId::Int(80))).unwrap();
+                    return ElaborateOutcome::Cancelled {
+                        valid_end: 0,
+                        interrupted_request: Some(req),
+                    };
+                } else if v == 2 {
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+                ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
+            }),
+            on_dispatch: Box::new(|_, _| {}),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+        assert!(holds.is_empty());
+
+        let msgs = read_all_messages(&buf);
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                Message::ResponseError { id: RequestId::Int(80), code, .. }
+                    if *code == ErrorCode::RequestCancelled as i32
+            )),
+            "expected RequestCancelled for interrupted codeAction 80, got {msgs:?}"
+        );
     }
 }
