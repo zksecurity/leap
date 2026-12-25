@@ -195,8 +195,9 @@ pub struct Out {
     pub ranges: Vec<(Name, Syntax, Syntax)>,
     /// Syntax node kinds deprecated by `@[deprecated]` on `syntax`/`notation`/`macro`/`elab` (`deprecatedSyntaxExt`).
     pub deprecated_syntaxes: Vec<(Name, Option<Stx>, Option<Stx>)>,
-    /// Binder `TermInfo`s (`addPreDefInfo`) for explicit user-written parser declaration names (`syntax (name := ...)`
-    /// and `syntax foo := ...`).
+    /// Binder `TermInfo`s (`addPreDefInfo`) for parser declaration names (explicit `syntax (name := ...)` /
+    /// `syntax foo := ...` identifiers and synthetic keyword/command spans for unnamed `syntax`, `macro`, `notation`,
+    /// `mixfix`, `elab`, and `declare_syntax_cat` commands).
     pub binder_infos: Vec<(Name, Stx)>,
 }
 
