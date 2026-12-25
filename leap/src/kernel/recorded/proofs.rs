@@ -129,17 +129,28 @@ pub(super) enum Nodes<'a> {
 
 /// The fingerprints of some of a listing's nodes, each with the doubt about the constants in it. Without a constant for a
 /// name, or of what no proof has, a fingerprint says nothing.
-pub(super) struct Prints(ById<(u128, Doubt)>);
+pub(super) enum Prints {
+    /// Of all nodes up to one, in two tables: a pair of them would take almost twice the memory.
+    All(Vec<u128>, Vec<Doubt>),
+    Few(FxHashMap<u32, (u128, Doubt)>),
+}
 
 impl Prints {
+    fn get(&self, node: u32) -> Option<(u128, Doubt)> {
+        match self {
+            Self::All(prints, doubts) => Some((*prints.get(node as usize)?, doubts[node as usize])),
+            Self::Few(prints) => prints.get(&node).copied(),
+        }
+    }
+
     /// Whether the term `node` has the fingerprint `recorded`, and the doubt about its constants; none for no node.
     pub(super) fn is(&self, node: u32, recorded: u128) -> Option<(bool, Doubt)> {
-        let (print, doubt) = self.0.get(node)?;
+        let (print, doubt) = self.get(node)?;
         Some((doubt != Doubt::Missing && print == recorded, doubt))
     }
 
     #[cfg(test)]
-    pub(super) fn of(&self, node: u32) -> u128 { self.0.get(node).expect("a node").0 }
+    pub(super) fn of(&self, node: u32) -> u128 { self.get(node).expect("a node").0 }
 }
 
 /// The fingerprints of the listing's `nodes`, by those of its `levels` and the places of its names.
@@ -150,7 +161,7 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
         ById::Few(places) => ById::Few(places.iter().map(|(&id, &place)| (id, constant(place))).collect()),
     };
     const NOTHING: (u128, Doubt) = (0, Doubt::Missing);
-    let print = |node: u32, prints: &ById<(u128, Doubt)>| {
+    let print = |node: u32, prints: &Prints| {
         // A node is after those it has.
         let of = |child: crate::expr::Expr| prints.get(child.0).unwrap_or(NOTHING);
         let named = |name: crate::name::Name| constants.get(name.0).unwrap_or(NOTHING);
@@ -182,21 +193,23 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
     match nodes {
         Nodes::UpTo(last) => {
             let count = listing.total_node_count().min(last as usize + 1);
-            let mut prints = ById::All(Vec::with_capacity(count));
+            let mut made = Prints::All(Vec::with_capacity(count), Vec::with_capacity(count));
             for node in 0..count as u32 {
-                let made = print(node, &prints);
-                let ById::All(prints) = &mut prints else { unreachable!() };
-                prints.push(Some(made));
+                let (print, doubt) = print(node, &made);
+                let Prints::All(prints, doubts) = &mut made else { unreachable!() };
+                prints.push(print);
+                doubts.push(doubt);
             }
-            Prints(prints)
+            made
         }
         Nodes::These(nodes) => {
-            let mut prints = ById::Few(FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default()));
+            let mut made = Prints::Few(FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default()));
             for &node in nodes {
-                let made = print(node, &prints);
-                prints.set(node, made);
+                let print = print(node, &made);
+                let Prints::Few(prints) = &mut made else { unreachable!() };
+                prints.insert(node, print);
             }
-            Prints(prints)
+            made
         }
     }
 }

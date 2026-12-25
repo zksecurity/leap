@@ -699,6 +699,8 @@ fn judge(listing: &ConstSection<'_>, levels: &[u128], proofs: &[(u32, u128)], ow
         for &i in &left {
             let (node, recorded) = proofs[i];
             let (nodes, named) = proofs::reached(listing, [node]);
+            // Of its own names only: each choice has all of them absorbed again.
+            let mut places = ById::Few(named.iter().filter_map(|&id| Some((id, places.get(id)?))).collect());
             let several: Vec<(u32, &[(std::rc::Rc<ImportRows>, u32)])> = named.into_iter()
                 .filter_map(|id| found.get(&id).filter(|found| found.len() > 1).map(|found| (id, &found[..]))).collect();
             const TRIED: usize = 256;
