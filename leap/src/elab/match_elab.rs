@@ -44,6 +44,11 @@ impl<C: Core> Elab<C> {
             let term = self.expand_syntax_match(stx)?;
             return self.elab(&term, expected);
         }
+        if stx.arg(5).arg(0).args().iter().any(|alt| alt.arg(1).nargs() > 1) {
+            // `expandMatchAlts?`: the `match` with one alternative for each group of patterns is elaborated as a term of
+            // its own.
+            self.command_scope = self.fresh_macro_scope();
+        }
         let discrs: Vec<Syntax> = stx.arg(3).args().iter().filter(|d| d.kind() == self.k.match_discr).cloned().collect();
         let motive = stx.arg(2);
         // `match d with | y => rhs` with `y` a pattern variable: `let y := d; rhs`.
@@ -255,7 +260,9 @@ impl<C: Core> Elab<C> {
         let decl = Syntax::node(self.k.let_id_decl, vec![id, null(self, vec![]), null(self, vec![]), Syntax::atom(":="), d.clone()]);
         let decl = Syntax::node(self.k.let_decl, vec![decl]);
         let stx = Syntax::node(self.k.let_, vec![Syntax::atom("let"), self.empty_let_config(), decl, Syntax::atom(";"), rhs.clone()]);
-        self.elab_let(&stx, expected, super::binders::LetConfig::default())
+        // The `let` is elaborated as a term of its own.
+        let scope = self.fresh_macro_scope();
+        self.with_macro_scope(scope, |me| me.elab_let(&stx, expected, super::binders::LetConfig::default()))
     }
 
     /// Lean's `waitExpectedType`.
@@ -548,9 +555,16 @@ impl<C: Core> Elab<C> {
             return Ok((discrs, mt, is_dep));
         }
         let mut discrs = Vec::new();
+        let mut names = Vec::new();
         for d in discr_stxs {
             let e = self.elab(&d.arg(1), None)?;
             let e = self.m.instantiate_mvars(e);
+            // `mkUserNameFor`.
+            let name = match self.m.st_ref().get(e) {
+                E::FVar(x) => self.m.local_name(self.m.lctx(), x),
+                _ => self.m.n("x"),
+            };
+            names.push(self.inaccessible(name));
             let h = if d.arg(0).nargs() == 0 {
                 None
             } else {
@@ -564,7 +578,7 @@ impl<C: Core> Elab<C> {
         }
         let mut mt = expected;
         let mut is_dep = false;
-        for d in discrs.iter().rev() {
+        for (d, name) in discrs.iter().zip(names).rev() {
             let body = self.m.kabstract(mt, d.expr, &Occurrences::All)?;
             if self.m.st_ref().has_loose_bvar(body, 0) {
                 is_dep = true;
@@ -572,16 +586,6 @@ impl<C: Core> Elab<C> {
             let dt = self.m.infer(d.expr)?;
             let dt = self.m.instantiate_mvars(dt);
             let dt = self.drop_unused_lets(dt);
-            let name = match self.m.st_ref().get(d.expr) {
-                E::FVar(x) => {
-                    let n = self.m.local_name(self.m.lctx(), x);
-                    self.inaccessible(n)
-                }
-                _ => {
-                    let x = self.m.n("x");
-                    self.inaccessible(x)
-                }
-            };
             mt = self.m.st().pi(name, BI::Default, dt, body);
         }
         Ok((discrs, mt, is_dep))

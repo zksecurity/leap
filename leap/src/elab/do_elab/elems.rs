@@ -375,7 +375,6 @@ impl<C: Core> Elab<C> {
                     }
                     Syntax::node(s.kind(), args)
                 });
-                let term = me.expand_term_macros(&term)?;
                 me.elab_ensuring(&term, Some(mg))
             });
         }

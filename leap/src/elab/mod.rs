@@ -757,6 +757,8 @@ pub struct Elab<C: Core> {
     /// The scopes the declaring command's quotations took when its syntax was made, which the declaration's quotation
     /// context takes on entry (`with_declaration_syntax`).
     quotation_scopes: usize,
+    /// How many `simp` arguments have been given an identifier (`simp_arg_id`).
+    simp_arg_ids: u64,
     /// Declarations whose class reducibility is checked after compilation-time attributes.
     class_def_checks: Vec<(Name, Syntax)>,
     /// The declarations given an inline attribute (the kind as `InlineAttributeKind` numbers them), set before the
@@ -1164,6 +1166,7 @@ impl<C: Core> Elab<C> {
             after_compile_ranges: Default::default(),
             decl_quotation: None,
             quotation_scopes: 0,
+            simp_arg_ids: 0,
             class_def_checks: Vec::new(),
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),

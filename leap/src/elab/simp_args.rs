@@ -255,7 +255,9 @@ impl<C: Core> Elab<C> {
 
     /// The identifier of a term argument's origin (`mkFreshId`).
     fn simp_arg_id(&mut self) -> Name {
-        self.macro_scoped("_simp_arg")
+        let base = self.m.n("_simp_arg");
+        self.simp_arg_ids += 1;
+        self.m.st().names.num(base, self.simp_arg_ids)
     }
 
     /// Lean's `resolveSimpIdTheorem?`: an identifier as a local or constant, a simproc, a builtin simproc or a simp
