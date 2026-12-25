@@ -7657,6 +7657,19 @@ mod tests {
             result
         };
         assert_eq!(submit(&st, &listed), Ok(()));
+        // It is the constant the module sees that stands for the other: not the other way round, nor a name below a copy's,
+        // which displays another constant's.
+        {
+            let k = &mut kernel.input;
+            let [first, second] = [k.str_name(0, "same"), k.str_name(0, "Tag")];
+            let seen = k.visible_constant(first);
+            assert_ne!(seen, first, "the module sees the second import's");
+            assert!(super::super::same_constant(k, seen, first) && !super::super::same_constant(k, first, seen) && !super::super::same_constant(k, second, first));
+            let [below_seen, below_first] = [seen, first].map(|n| k.str_name(n, "x"));
+            assert_ne!(below_seen, below_first);
+            assert_eq!(k.display_name(below_seen), k.display_name(below_first));
+            assert!(!super::super::same_constant(k, below_seen, below_first));
+        }
         let recursors: Vec<usize> = (0..listed.len()).filter(|&i| matches!(listed[i].kind, Kind::Rec { .. })).collect();
         assert_eq!(recursors.len(), 2);
         let of_same = st.cnst(same, &[]);
