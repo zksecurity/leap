@@ -1259,7 +1259,7 @@ pub struct CachedPkgConfig {
     pub src_dir: String,
     pub build_dir: String,
     pub lean_lib_dir: String,
-    /// Absent from package configurations cached before `irDir` was recorded: Lake's default, `ir`.
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `ir`.
     #[serde(default = "default_ir_dir")]
     pub ir_dir: String,
     pub native_lib_dir: String,

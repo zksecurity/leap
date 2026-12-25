@@ -1890,7 +1890,7 @@ impl WorkspaceLib {
 
     /// Source file path (`Lake.Module.leanFile`) for `module` in this library.
     pub fn src_file(&self, module: &str) -> PathBuf {
-        mod_to_file_path(&self.src_dir, &split_lean_name(module))
+        mod_to_file_path(&self.src_dir, module, "lean")
     }
 }
 
@@ -2090,25 +2090,12 @@ fn find_ws_lib_by_src<'a>(abs_file: &'a Path, parsed_libs: &[ParsedLib<'_>], cwd
 }
 
 /// `Lean.modToFilePath dir mod_name ext`.
-pub fn mod_to_file_path_ext(dir: &Path, module: &str, ext: &str) -> PathBuf {
+pub fn mod_to_file_path(dir: &Path, module: &str, ext: &str) -> PathBuf {
     let mod_parts = split_lean_name(module);
     let mut path = dir.to_path_buf();
     for (i, part) in mod_parts.iter().enumerate() {
         if i + 1 == mod_parts.len() {
             path.push(format!("{part}.{ext}"));
-        } else {
-            path.push(part);
-        }
-    }
-    path
-}
-
-/// `Lean.modToFilePath src_dir mod_name "lean"`.
-fn mod_to_file_path(src_dir: &Path, mod_parts: &[&str]) -> PathBuf {
-    let mut path = src_dir.to_path_buf();
-    for (i, part) in mod_parts.iter().enumerate() {
-        if i + 1 == mod_parts.len() {
-            path.push(format!("{part}.lean"));
         } else {
             path.push(part);
         }
@@ -2232,10 +2219,7 @@ fn resolve_from_meta_with_kept(
     let file_of = |name: &str, mref: ModRef| -> PathBuf {
         match mref {
             ModRef::Seed(i) => meta.seed_modules[i].file.clone(),
-            ModRef::Lib(i) => {
-                let parts = split_lean_name(name);
-                mod_to_file_path(&meta.libs[i].src_dir, &parts)
-            }
+            ModRef::Lib(i) => mod_to_file_path(&meta.libs[i].src_dir, name, "lean"),
         }
     };
 

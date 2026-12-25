@@ -5199,9 +5199,7 @@ impl Workspace {
                 log_progress(cfg, &format!("Workspace modules up to date ({n} {noun} cached)."));
             }
             let total = replayed_count + unbuilt.len();
-            let compile_trace = (cfg.out_level == LogLevel::Trace
-                || cfg.fail_level == LogLevel::Trace
-                || hits.iter().any(|(_, e, _)| !e.messages.is_empty())
+            let compile_trace = (hits.iter().any(|(_, e, _)| !e.messages.is_empty())
                 || plan.modules.iter().any(|m| !m.warnings.is_empty()))
                 .then(|| CompileTraceContext::from_plan(plan, &self.prefix))
                 .flatten();
@@ -5302,6 +5300,20 @@ impl Workspace {
                     let base_stand_ins = base_on_stand_ins(&base_set, plan);
                     let mut ws_on_stand_ins: rustc_hash::FxHashSet<&str> =
                         base_stand_ins.iter().map(String::as_str).collect();
+                    let ws_trace = exact_hits
+                        .iter()
+                        .any(|&(m, entry)| {
+                            ws.covered.contains(m)
+                                && (!entry.messages.is_empty() || plan_warnings.contains_key(m))
+                        })
+                        .then(|| {
+                            CompileTraceContext::from_modules(
+                                &plan.workspace,
+                                &self.prefix,
+                                plan.modules.iter().filter(|pm| ws.covered.contains(pm.name.as_str())),
+                            )
+                        })
+                        .flatten();
                     for &(m, entry) in &exact_hits {
                         if !ws.covered.contains(m) {
                             continue;
@@ -5335,11 +5347,6 @@ impl Workspace {
                             || plan_warnings.contains_key(m)
                             || cfg.is_verbose()
                         {
-                            let ws_trace = CompileTraceContext::from_modules(
-                                &plan.workspace,
-                                &self.prefix,
-                                plan.modules.iter().filter(|pm| pm.name == m),
-                            );
                             for failed_mod in emit_status_row_with_messages(
                                 &self.dir,
                                 &files,
@@ -8608,7 +8615,8 @@ fn settings_postpone_compile(settings: &serde_json::value::RawValue) -> bool {
 /// Compact, lazy formatter for Lake's `compileLeanModule` command trace
 /// (`Lake/Build/Module.lean:1177-1186`, `Lake/Build/Actions.lean:42-77`,
 /// `Lake/Util/Proc.lean:14-19`). Built once before `plan.modules` is dropped and formatted on demand
-/// only when a module row fails or trace-level logging is enabled.
+/// only when a module row fails (verbose `-v` / `--log-level=trace` / `--fail-level=trace` build
+/// traces are tracked in #897).
 struct CompileTraceContext {
     lean_bin: PathBuf,
     /// `Workspace.leanPath`: workspace packages' `leanLibDir`s in reverse package order, `:`-joined.
@@ -8673,16 +8681,14 @@ impl CompileTraceContext {
         })
     }
 
-    fn has_module(&self, module: &str) -> bool {
-        self.workspace.module_pkg(module).is_some()
-    }
-
+    /// Format `compileLeanModule`'s `trace: .> LEAN_PATH=...` line for `module`.
+    /// `-b <bcFile>` is omitted because stock Lean 4.37.0 has no LLVM backend (`bc?` is `none`).
     fn format_for(&self, module: &str, abs_file: &Path) -> Option<String> {
         let pkg = self.workspace.module_pkg(module)?;
         let (args_idx, postpone) = self.overrides.get(module).copied().unwrap_or((0, false));
-        let olean = crate::build::plan::mod_to_file_path_ext(Path::new(&pkg.lean_lib_dir), module, "olean");
-        let ilean = crate::build::plan::mod_to_file_path_ext(Path::new(&pkg.lean_lib_dir), module, "ilean");
-        let setup_file = crate::build::plan::mod_to_file_path_ext(Path::new(&pkg.ir_dir), module, "setup.json");
+        let olean = crate::build::plan::mod_to_file_path(Path::new(&pkg.lean_lib_dir), module, "olean");
+        let ilean = crate::build::plan::mod_to_file_path(Path::new(&pkg.lean_lib_dir), module, "ilean");
+        let setup_file = crate::build::plan::mod_to_file_path(Path::new(&pkg.ir_dir), module, "setup.json");
         let mut cmd = format!("trace: .> LEAN_PATH={} {}", self.lean_path, self.lean_bin.display());
         for arg in &self.arg_sets[args_idx] {
             cmd.push(' ');
@@ -8695,7 +8701,7 @@ impl CompileTraceContext {
             ilean.display()
         ));
         if !postpone {
-            let c_file = crate::build::plan::mod_to_file_path_ext(Path::new(&pkg.ir_dir), module, "c");
+            let c_file = crate::build::plan::mod_to_file_path(Path::new(&pkg.ir_dir), module, "c");
             cmd.push_str(&format!(" -c {}", c_file.display()));
         }
         cmd.push_str(&format!(" --setup {} --json", setup_file.display()));
@@ -8934,11 +8940,9 @@ fn emit_status_row_ref_to_writers(
         let file = file_of(m);
         lines.extend(lake_messages(messages, &file));
     }
-    let has_trace = compile_trace.is_some_and(|c| c.has_module(m));
     let max_lv = lines
         .iter()
         .map(|(severity, _)| LogLevel::of_severity(severity))
-        .chain(has_trace.then_some(LogLevel::Trace))
         .max();
     let has_error = max_lv == Some(LogLevel::Error);
     let cached = row.cached;
@@ -8992,7 +8996,7 @@ fn emit_status_row_ref_to_writers(
     writeln!(w, "{styled_header}").expect("write the build's log");
     if has_output {
         let min_msg_lv = if row_failed { LogLevel::Trace } else { cfg.out_level };
-        let trace_line = (has_trace && min_msg_lv <= LogLevel::Trace)
+        let trace_line = row_failed
             .then(|| compile_trace.and_then(|c| abs_file.and_then(|f| c.format_for(m, f))))
             .flatten();
         for (severity, line) in &lines[..plan_warning_count] {
@@ -18056,7 +18060,7 @@ package dep
     }
 
     #[test]
-    fn compile_trace_matches_lake_on_failure_verbose_and_postpone_compile() {
+    fn compile_trace_matches_lake_on_failure_and_postpone_compile() {
         let dir = std::path::Path::new("/ws");
         let layout = crate::build::plan::WorkspaceLayout {
             packages: vec![
@@ -18194,7 +18198,22 @@ package dep
         let e_pos = out_s.find("error: App/Bad.lean:1:0: boom").expect(&out_s);
         assert!(w_pos < t_pos && t_pos < e_pos, "expected warning < trace < error, got:\n{out_s}");
 
-        // 3. Verbose build (`-v`): emits trace line on clean success too.
+        // 3. `--wfail` failure on a warning-only build emits warning then trace.
+        let mut opts_wfail = super::CliOptions::default();
+        opts_wfail.fail_level = Some(super::LogLevel::Warning);
+        let mut cfg_wfail = super::BuildCfg::new(super::LogStream::Build, &opts_wfail);
+        cfg_wfail.use_ansi = false;
+        let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+        let failed = super::emit_status_row_to_writers(
+            dir, &files, &plan_warnings, Some(&ctx), &row_ok, "", 1, 1, cfg_wfail, false, &scope, &mut out_buf, &mut err_buf,
+        );
+        assert_eq!(failed, ["App.Bad"]);
+        let out_s = String::from_utf8(out_buf).unwrap();
+        let w_pos = out_s.find("warning: App/Bad.lean: import warning").expect(&out_s);
+        let t_pos = out_s.find("trace: .> LEAN_PATH=").expect(&out_s);
+        assert!(w_pos < t_pos, "expected warning < trace on --wfail, got:\n{out_s}");
+
+        // 4. Verbose build (`-v`) on clean success does not emit partial trace lines (tracked in #897).
         let mut opts_v = super::CliOptions::default();
         opts_v.verbosity = super::Verbosity::Verbose;
         let mut cfg_v = super::BuildCfg::new(super::LogStream::Build, &opts_v);
@@ -18206,6 +18225,6 @@ package dep
         );
         assert!(failed.is_empty());
         let out_s = String::from_utf8(out_buf).unwrap();
-        assert!(out_s.starts_with("ℹ [1/1] Built App.Bad\ntrace: .> LEAN_PATH="), "{out_s}");
+        assert!(!out_s.contains("trace: .> LEAN_PATH="), "{out_s}");
     }
 }
