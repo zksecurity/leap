@@ -13,12 +13,12 @@ fn setup() -> (Meta, u32, Expr, [Expr; 3]) {
 fn overwrite_restores_prior_assignment_and_invalidates_cached_instantiation() {
     let (mut m, id, mv, [p, q, _]) = setup();
     let empty = m.save();
-    m.set_assignment(id, p);
+    m.assign(id, p);
     assert_eq!(m.instantiate_mvars(mv), p);
     assert_eq!(m.whnf(mv).unwrap(), p);
     let assigned = m.save();
     let (epoch, undo) = (m.assign_epoch, m.undo_epoch);
-    m.set_assignment(id, q);
+    m.assign(id, q);
     assert!(m.assign_epoch > epoch && m.undo_epoch > undo);
     assert_eq!(m.instantiate_mvars(mv), q);
     assert_eq!(m.whnf(mv).unwrap(), q);
@@ -33,12 +33,12 @@ fn overwrite_restores_prior_assignment_and_invalidates_cached_instantiation() {
 #[test]
 fn overwrite_snapshot_replay_invalidates_parent_caches() {
     let (mut m, id, mv, [p, q, r]) = setup();
-    m.set_assignment(id, p);
+    m.assign(id, p);
     let base = m.save();
-    m.set_assignment(id, q);
+    m.assign(id, q);
     let parent = m.snapshot(&base);
     m.goto(&base, &parent);
-    m.set_assignment(id, r);
+    m.assign(id, r);
     let child = m.snapshot(&base);
     m.goto(&base, &parent);
     assert_eq!(m.instantiate_mvars(mv), q);
@@ -61,7 +61,7 @@ fn applied_instantiation_tracks_assignments_and_restores_shared_prefixes() {
     let applied = m.st.app(prefix, prefix);
     let base = m.save();
     for value in [p, q] {
-        m.set_assignment(id, value);
+        m.assign(id, value);
         let prefix = m.st.app(f, value);
         let expected = m.st.app(prefix, prefix);
         assert_eq!(m.instantiate_mvars(applied), expected);
@@ -72,7 +72,7 @@ fn applied_instantiation_tracks_assignments_and_restores_shared_prefixes() {
     let prop = m.st.prop();
     let body = m.st.bvar(0);
     let identity = m.st.lam(Name::ANON, BI::Default, prop, body);
-    m.set_assignment(id, identity);
+    m.assign(id, identity);
     assert_eq!(m.instantiate_mvars(arg), p);
 }
 
@@ -304,7 +304,7 @@ fn held_points_return_after_the_trail_leaves_them() {
     assert!(!m.goto_point(&start));
     assert_eq!((m.assignment(id), m.assignment(other)), (None, None));
     assert_eq!(m.points.len(), 1);
-    m.set_assignment(id, r);
+    m.assign(id, r);
     let third = m.point();
     assert!(m.goto_point(&second));
     assert_eq!((m.assignment(id), m.assignment(other)), (Some(p), Some(q)));
@@ -490,7 +490,7 @@ fn two_pass_normalizes_direct_assignments_without_compressing_delayed() {
     // `restore` rolls back Pass 1 write-back and invalidates `imv_memo`.
     m.restore(saved);
     assert_eq!(m.assignment(outer_id), Some(raw_body));
-    m.set_assignment(direct_id, b);
+    m.assign(direct_id, b);
     let exp_bb = m.st.apps(f, &[b, b]);
     let exp_db = m.st.apps(f, &[d_app, b]);
     assert_eq!(m.instantiate_mvars(m_outer), exp_bb);
@@ -835,4 +835,31 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     assert_eq!(b_cleared.delayed.get(&did).and_then(|o| o.as_ref()).map(|d| d.pending), None);
     assert_eq!(b_cleared.decls.get(&pid).map(|d| d.depth), Some(u32::MAX));
     assert_eq!(b_cleared.level_depths.get(&uid).copied(), Some(u32::MAX));
+}
+
+#[test]
+fn assign_overwrite_invalidates_grew_since_and_restores_prior_value() {
+    let (mut m, id, mv, [p, q, _]) = setup();
+    let empty = m.save();
+    m.assign(id, p);
+    let assigned = m.save();
+    let undone = m.undone_below(&assigned);
+
+    // Re-assigning the identical value is a no-op and keeps `grew_since` true.
+    m.assign(id, p);
+    assert!(m.grew_since(&assigned, &undone));
+    assert_eq!(m.assignment(id), Some(p));
+
+    // Overwriting with a new value invalidates `grew_since` and restores `p` on rollback.
+    m.assign(id, q);
+    assert!(!m.grew_since(&assigned, &undone));
+    assert_eq!(m.assignment(id), Some(q));
+    assert_eq!(m.instantiate_mvars(mv), q);
+
+    m.restore(assigned);
+    assert_eq!(m.assignment(id), Some(p));
+    assert_eq!(m.instantiate_mvars(mv), p);
+
+    m.restore(empty);
+    assert_eq!(m.assignment(id), None);
 }
