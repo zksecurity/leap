@@ -3113,11 +3113,13 @@ mod tests {
                     src_dir: tmp.join("other"),
                     roots: vec!["Other".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
+                    should_precompile_imports: false,
                 }],
                 exe_roots: vec![crate::build::plan::WorkspaceExe {
                     pkg_key_name: "app".into(),
                     root: "Tool".into(),
                     src_file: tmp.join("ws/Tool.lean"),
+                    should_precompile_imports: false,
                 }],
             },
         };
