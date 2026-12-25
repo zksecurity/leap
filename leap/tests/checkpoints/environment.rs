@@ -5098,6 +5098,8 @@ fn lsp_missing_import_match_stock() {
     let populate = |dir: &std::path::Path| {
         let dep_dir = dir.join("dep");
         fs::create_dir_all(dir.join("App")).unwrap();
+        fs::create_dir_all(dir.join("PreApp")).unwrap();
+        fs::create_dir_all(dir.join("PreImpApp")).unwrap();
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::create_dir_all(dir.join("Shared")).unwrap();
         fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
@@ -5136,6 +5138,14 @@ path = \"dep\"
 name = \"App\"
 
 [[lean_lib]]
+name = \"PreApp\"
+precompileModules = true
+
+[[lean_lib]]
+name = \"PreImpApp\"
+precompileImports = true
+
+[[lean_lib]]
 name = \"Sub\"
 roots = [\"Sub.A\"]
 
@@ -5163,6 +5173,12 @@ root = \"Tool\"
         fs::write(dir.join("App/Cyc3A.lean"), "import App.Cyc3B\n").unwrap();
         fs::write(dir.join("App/Cyc3B.lean"), "import App.Cyc3C\n").unwrap();
         fs::write(dir.join("App/Cyc3C.lean"), "import App.Cyc3A\n").unwrap();
+        fs::write(dir.join("PreApp/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("PreApp/CycA.lean"), "import PreApp.CycB\ndef a := 1\n").unwrap();
+        fs::write(dir.join("PreApp/CycB.lean"), "import PreApp.CycA\ndef b := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/CycA.lean"), "import PreImpApp.CycB\ndef a := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/CycB.lean"), "import PreImpApp.CycA\ndef b := 1\n").unwrap();
         fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
     };
     populate(&stock_proj);
@@ -5574,4 +5590,204 @@ theorem macroRCases (b : Bool) : b = b := by myRCases b <;> rfl
     let leap_binders = extract(&leap_out);
     assert!(stock_binders.len() >= 6, "expected >= 6 SYNTH_BINDERS lines from stock:\n{stock_out}");
     assert_eq!(leap_binders, stock_binders, "leap synthetic binder infos differ from stock Lean 4.37");
+}
+
+/// Re-registering an imported namespace via Lean `addDecl` / `registerNamespace` must emit a
+/// `namespace` record whenever the import was private (private `import` in a `module` file, or any
+/// import in a non-`module` file) and omit it when already publicly imported, matching stock's
+/// `namespacesExt` export (`SMap.map₂`).
+#[test]
+fn reregistered_imported_namespaces_exported_match_stock() {
+    use std::process::Command;
+
+    let fixture = Project::temporary("reregistered_imported_namespaces");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let lakefile = r#"name = "nsre"
+defaultTargets = ["Check", "CheckMod"]
+
+[[lean_lib]]
+name = "Base"
+[[lean_lib]]
+name = "ModPriv"
+[[lean_lib]]
+name = "ModPub"
+[[lean_lib]]
+name = "NonMod"
+[[lean_lib]]
+name = "CheckMod"
+[[lean_lib]]
+name = "Check"
+"#;
+
+    let base_src = r#"module
+namespace PrivNs
+public def x : Nat := 0
+end PrivNs
+namespace UntouchedPrivNs
+public def u : Nat := 0
+end UntouchedPrivNs
+namespace PubNs
+public def y : Nat := 0
+end PubNs
+namespace PlainNs
+public def z : Nat := 0
+end PlainNs
+namespace Deep.Inner
+public def w : Nat := 0
+end Deep.Inner
+"#;
+
+    let mod_priv_src = r#"module
+import Base
+meta import Lean
+
+open Lean in
+run_meta do
+  addDecl (.thmDecl {
+    name := `PrivNs.Sub.bar
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+  addDecl (.thmDecl {
+    name := `Deep.Inner.Sub.v
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+"#;
+
+    let mod_pub_src = r#"module
+public import Base
+meta import Lean
+
+open Lean in
+run_meta do
+  addDecl (.thmDecl {
+    name := `PubNs.Sub.baz
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+"#;
+
+    let non_mod_src = r#"import Base
+import Lean
+
+open Lean in
+run_meta do
+  addDecl (.thmDecl {
+    name := `PlainNs.Sub.qux
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+  addDecl (.thmDecl {
+    name := `Deep.Inner.Sub2.u
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+"#;
+
+    let check_mod_src = r#"module
+public import ModPriv
+meta import Lean
+
+open PrivNs in
+#check Sub.bar
+
+open Deep.Inner in
+#check Sub.v
+
+open Lean in
+run_cmd do
+  let env ← getEnv
+  if env.isNamespace `UntouchedPrivNs then
+    throwError "UntouchedPrivNs should not be exported by ModPriv"
+"#;
+
+    let check_src = r#"import ModPriv
+import ModPub
+import NonMod
+import Lean
+
+open PlainNs in
+#check Sub.qux
+
+open Deep.Inner in
+#check Sub2.u
+
+open Lean in
+unsafe def dumpNs (env : Environment) (modName : Name) : IO String := do
+  let some idx := env.getModuleIdx? modName | throw <| IO.userError s!"missing {modName}"
+  let some ext := (← persistentEnvExtensionsRef.get).find? (·.name.toString == "_private.Lean.Namespace.0.Lean.namespacesExt")
+    | throw <| IO.userError "missing namespacesExt"
+  let entries : Array Name := unsafeCast (ext.getModuleEntries env idx)
+  return s!"NS_EXPORT:{modName}:{entries}"
+
+open Lean in
+run_cmd do
+  let env ← getEnv
+  for m in #[`ModPriv, `ModPub, `NonMod] do
+    logInfo (← unsafe dumpNs env m)
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>, lanes: Option<&str>| -> Vec<String> {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(dir.join("lakefile.toml"), lakefile).unwrap();
+        std::fs::write(dir.join("Base.lean"), base_src).unwrap();
+        std::fs::write(dir.join("ModPriv.lean"), mod_priv_src).unwrap();
+        std::fs::write(dir.join("ModPub.lean"), mod_pub_src).unwrap();
+        std::fs::write(dir.join("NonMod.lean"), non_mod_src).unwrap();
+        std::fs::write(dir.join("CheckMod.lean"), check_mod_src).unwrap();
+        std::fs::write(dir.join("Check.lean"), check_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            let cache_dir = dir.join(".leap-cache");
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", &cache_dir)
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        if let Some(l) = lanes {
+            cmd.env("LEAP_BUILD_LANES", l);
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+            .lines()
+            .filter_map(|line| line.find("NS_EXPORT:").map(|i| line[i..].trim().to_string()))
+            .collect()
+    };
+
+    let stock_ns = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
+    let leap1_ns = run(&root.join("leap1"), &leap, Some(&leap_home), Some("1"));
+    let leap2_ns = run(&root.join("leap2"), &leap, Some(&leap_home), Some("2"));
+    assert_eq!(stock_ns.len(), 3, "expected 3 NS_EXPORT lines from stock: {stock_ns:?}");
+    assert!(
+        stock_ns[0].contains("PrivNs") && stock_ns[0].contains("Deep.Inner") && stock_ns[0].contains("Deep"),
+        "unexpected stock ModPriv exports: {:?}", stock_ns[0],
+    );
+    assert!(
+        stock_ns[1].contains("PubNs.Sub") && !stock_ns[1].contains("[PubNs,") && !stock_ns[1].contains(" PubNs,") && !stock_ns[1].contains(" PubNs]"),
+        "unexpected stock ModPub exports: {:?}", stock_ns[1],
+    );
+    assert!(
+        stock_ns[2].contains("PlainNs") && stock_ns[2].contains("Deep.Inner") && stock_ns[2].contains("Deep"),
+        "unexpected stock NonMod exports: {:?}", stock_ns[2],
+    );
+    assert_eq!(leap1_ns, stock_ns, "leap (-j 1) exported namespaces differ from stock Lean 4.37");
+    assert_eq!(leap2_ns, stock_ns, "leap (-j 2) exported namespaces differ from stock Lean 4.37");
 }
