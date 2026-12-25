@@ -3525,6 +3525,18 @@ pub fn register_namespace<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, n: Obj<Name>) 
     rt.call_stub(585, (env, n, ))
 }
 
+/// `Lean.NameSet.contains : Lean.NameSet → Lean.Name → Bool`
+#[inline(always)]
+pub fn name_set_contains<H: Host>(rt: &mut Rt<H>, s: Ref<'_, TreeImpl<Name, Any>>, n: Ref<'_, Name>) -> R<bool> {
+    rt.call_stub(586, (s, n, ))
+}
+
+/// `Lean.NameSet.insert : Lean.NameSet → Lean.Name → Lean.NameSet`
+#[inline(always)]
+pub fn name_set_insert<H: Host>(rt: &mut Rt<H>, s: Obj<TreeImpl<Name, Any>>, n: Obj<Name>) -> R<Obj<TreeImpl<Name, Any>>> {
+    rt.call_stub(587, (s, n, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4113,4 +4125,6 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Linter.isDeprecated", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Meta.LazyDiscrTree.PreDiscrTree.push", Sig { params: &[<Erased as Param>::PASS, <Obj<LazyPreDiscrTree<Any>> as Param>::PASS, <Obj<LazyDiscrKey> as Param>::PASS, <Obj<Prod<Array<Expr>, Prod<Prod<LocalContext, Array<LocalInstance>>, Any>>> as Param>::PASS], result: <Obj<LazyPreDiscrTree<Any>> as Param>::PASS }),
     ("Lean.Environment.registerNamespace", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
+    ("Lean.NameSet.contains", Sig { params: &[<Ref<'static, TreeImpl<Name, Any>> as Param>::PASS, <Ref<'static, Name> as Param>::PASS], result: <bool as Param>::PASS }),
+    ("Lean.NameSet.insert", Sig { params: &[<Obj<TreeImpl<Name, Any>> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<TreeImpl<Name, Any>> as Param>::PASS }),
 ];

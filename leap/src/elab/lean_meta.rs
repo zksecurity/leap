@@ -164,6 +164,35 @@ pub struct HostFns {
 /// also recorded, as stock's records hold them: the `[term_elab]` and `[macro]` tables.
 const KEPT_RECORDED_EXTENSIONS: &[&str] = &["Lean.Elab.Term.termElabAttribute", "Lean.Elab.macroAttribute"];
 
+/// The quotation contexts of a Lean command state. Those that the running commands had taken when its command began
+/// (`running` of them) and earlier ones are not in it, unless `liftCommandElabM` made it (`lifted`): such a state is in no
+/// context and knows of none.
+#[derive(Clone, Default)]
+struct QuotationFrame {
+    running: usize,
+    lifted: bool,
+    /// The state, once Lean code of the command has taken a context. The contexts it has are the command's: Lean code can
+    /// restore an earlier state, and the cell keeps the state the command ends in.
+    state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CommandState>>>,
+}
+
+impl QuotationFrame {
+    /// Drop the contexts that the command's state no longer has.
+    fn reconcile<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<()> {
+        let Some(state) = &self.state else { return Ok(()) };
+        let used = state.borrow().get_owned().borrow().used_quot_ctxts().to_owned();
+        let module = rt.elab().module;
+        let mut kept = Vec::new();
+        for idx in super::hygiene::running_contexts(self.running) {
+            let context = super::hygiene::context_name(&mut rt.elab().m.st().names, module, idx);
+            let context = syntax::lean_name_owned(&mut rt.host, context);
+            if lean_rt::calls::name_set_contains(rt, used.borrow(), context.borrow())? { kept.push(idx); }
+        }
+        super::hygiene::set_running_contexts(self.running, kept);
+        Ok(())
+    }
+}
+
 /// The interpreter's host: the elaborator it runs on behalf of.
 pub struct MetaHost<C: Core> {
     elab: lend::ElabSlot<C>,
@@ -338,6 +367,8 @@ pub struct MetaHost<C: Core> {
     realizing: Vec<Option<crate::name::Name>>,
     /// Whether a command elaborator runs: `addDecl` adds the module's constants.
     command: bool,
+    /// The quotation contexts of the Lean command state in use (`Command.withInitQuotContext`).
+    quotation_frame: QuotationFrame,
     /// Active non-command Lean frames (`run_term`, `run_tactic`, `messages::run_frame`, `do` handlers,
     /// snapshot forcing): their environment reads select record layers as a Lean command's do.
     lean_frames: usize,
@@ -3013,6 +3044,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         forward_depth: 0,
         applied_parser_effects: Vec::new(),
         lean_commands: 0,
+        quotation_frame: QuotationFrame::default(),
         forwarding_parser_entries: false,
         file_setup: None,
         frontend_option_decls: None,
@@ -3842,12 +3874,19 @@ impl<C: Core> Meta<C> {
             (None, None, None, None)
         };
         rt.host.lean_commands += 1;
+        let quotation_frame = std::mem::replace(&mut rt.host.quotation_frame, QuotationFrame { running: super::hygiene::running_count(), ..QuotationFrame::default() });
         let r = run(rt, spec);
         let snap1_raw = match &before {
             Some(before) if r.is_ok() => force_new_snapshot_tasks(rt, before.tasks.as_ref().map_or(0, |t| t.borrow().len())),
             _ => Ok(None),
         };
         rt.host.lean_commands -= 1;
+        let ended = std::mem::replace(&mut rt.host.quotation_frame, quotation_frame);
+        // An elaborator that declines the syntax leaves no state.
+        let accepted = r.as_ref().is_ok_and(|r| matches!(r.borrow().view(), lean_rt::views::EstOutView::Ok(v) if v.field0().get().is_some()));
+        if !accepted { super::hygiene::set_running_contexts(ended.running, Vec::new()); }
+        let r = r.and_then(|out| ended.reconcile(rt).map(|()| out));
+        if rt.host.lean_commands == 0 { super::hygiene::settle_running_contexts(); }
         rt.host.parsing.parsed_header = None;
         let scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
         rt.host.exts.frames_epoch = frames0;

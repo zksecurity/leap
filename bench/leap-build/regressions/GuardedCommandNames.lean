@@ -59,3 +59,121 @@ auxiliaries
 theorem guarded (p : Nat × Nat) : p = p := by
   have := p
   rfl
+
+/-! `withInitQuotContext` itself: the hint is a `UInt32`, the indices after it are not; the context is in the state's set,
+and one that a restored state doesn't have is free again. -/
+
+/-- The index of the current context, and whether the state's set has it. -/
+def index : CommandElabM String := do
+  let some ctx@(.str (.num _ idx) "_hygCtx") := (← read).quotContext? | return "none"
+  return s!"{idx} {(← get).usedQuotCtxts.contains ctx}"
+
+def indexFor (hint : Option UInt64) : CommandElabM String := do
+  let out ← IO.mkRef ""
+  withInitQuotContext hint do out.set (← index)
+  out.get
+
+/--
+info: 4294967295 true, 4294967296 true, 0 true, 7 true
+-/
+#guard_msgs in
+run_cmd logInfo m!"{← indexFor (some 4294967295)}, {← indexFor (some 4294967295)}, {← indexFor (some 4294967296)}, {← indexFor (some 4294967303)}"
+
+/--
+info: 23 true, 23 true, 24 true, false
+-/
+#guard_msgs in
+run_cmd do
+  let saved ← get
+  let first ← indexFor (some 23)
+  set saved
+  let again ← indexFor (some 23)
+  logInfo m!"{first}, {again}, {← indexFor (some 23)}, {(← get).usedQuotCtxts.contains (mkPrivateName (← getEnv) `other)}"
+
+-- Later commands have the contexts of earlier ones.
+/--
+info: 25 true, 4294967297 true
+-/
+#guard_msgs in
+run_cmd logInfo m!"{← indexFor (some 23)}, {← indexFor (some 4294967295)}"
+
+/--
+info: 42 true, 50 true
+---
+info: 40 true, 41 true, 43 true, 51 true
+-/
+#guard_msgs in
+run_cmd withInitQuotContext (some 40) do
+  let inner ← indexFor (some 40)
+  elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 40)}, {← indexFor (some 50)}"))
+  logInfo m!"{← index}, {inner}, {← indexFor (some 40)}, {← indexFor (some 50)}"
+
+-- A state of its own (`liftCommandElabM`) knows of no context.
+/--
+info: 60 true; none; 60 true, 61 true; 61 true
+-/
+#guard_msgs in
+run_cmd do
+  let outer ← indexFor (some 60)
+  let lifted ← liftCoreM <| liftCommandElabM do
+    let start ← index
+    let first ← indexFor (some 60)
+    let second ← indexFor (some 60)
+    return s!"{start}; {first}, {second}"
+  logInfo m!"{outer}; {lifted}; {← indexFor (some 60)}"
+
+/--
+info: stop, true, 71 true
+-/
+#guard_msgs in
+run_cmd do
+  let outer ← getCurrMacroScope
+  let failed ← try withInitQuotContext (some 70) (throwError "stop"); pure "" catch e => e.toMessageData.toString
+  logInfo m!"{failed}, {outer == (← getCurrMacroScope)}, {← indexFor (some 70)}"
+
+/--
+info: 1, 3
+---
+info: 0
+-/
+#guard_msgs in
+run_cmd do
+  let next := (← get).nextMacroScope
+  withInitQuotContext (some 80) do
+    discard <| withFreshMacroScope getCurrMacroScope
+    logInfo m!"{← getCurrMacroScope}, {(← get).nextMacroScope}"
+  logInfo m!"{(← get).nextMacroScope - next}"
+
+-- An elaborator that declines the syntax leaves nothing behind, and a restored state counts for later commands.
+syntax (name := attempt) "test_attempt" : command
+@[command_elab attempt] def attemptLast : CommandElab := fun _ => do logInfo m!"{← indexFor (some 90)}"
+@[command_elab attempt] def attemptFirst : CommandElab := fun _ => do
+  discard <| indexFor (some 90)
+  throwUnsupportedSyntax
+
+/--
+info: 90 true
+-/
+#guard_msgs in
+test_attempt
+
+/--
+info: 100 true
+-/
+#guard_msgs in
+run_cmd do
+  let saved ← get
+  discard <| indexFor (some 100)
+  set saved
+  elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 100)}"))
+  let saved ← get
+  discard <| indexFor (some 110)
+  discard <| indexFor (some 120)
+  set saved
+  discard <| indexFor (some 120)
+
+/--
+info: 101 true, 110 true, 121 true
+-/
+#guard_msgs in
+run_cmd logInfo m!"{← indexFor (some 100)}, {← indexFor (some 110)}, {← indexFor (some 120)}"

@@ -15,14 +15,17 @@ use std::rc::Rc;
 /// Lean's `firstFrontendMacroScope`: the scope of the frontend outside a command's elaboration (its linters).
 pub(crate) const FRONTEND_SCOPE: u64 = 1;
 /// `firstFrontendMacroScope + 1`, where a fresh context's counter starts.
-pub(super) const FIRST_SCOPE: u64 = FRONTEND_SCOPE + 1;
+pub(crate) const FIRST_SCOPE: u64 = FRONTEND_SCOPE + 1;
 
 #[derive(Clone, Default)]
 struct Quot {
     module: Option<Name>,
-    /// The indices the module's contexts have taken (Lean's `usedQuotCtxts`).
-    used: std::rc::Rc<rustc_hash::FxHashSet<u32>>,
-    idx: Option<u32>,
+    /// The indices the module's contexts have taken (Lean's `usedQuotCtxts`), but for those in `running`.
+    used: std::rc::Rc<rustc_hash::FxHashSet<u64>>,
+    /// The indices that `withInitQuotContext`, run by the Lean code of the running commands, has taken: they are in those
+    /// commands' Lean states, and taken for good once the outermost command ends (`settle_running_contexts`).
+    running: Vec<u64>,
+    idx: Option<u64>,
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
     handlers: Option<Rc<Cell<u64>>>,
@@ -32,7 +35,7 @@ struct Quot {
 
 /// The quotation context, counter and scope a declaration's context was entered from.
 pub(crate) struct DeclQuotOuter {
-    idx: Option<u32>,
+    idx: Option<u64>,
     next: u64,
     handlers: Option<Rc<Cell<u64>>>,
     scope: u64,
@@ -41,13 +44,58 @@ pub(crate) struct DeclQuotOuter {
 /// The quotation context and macro scope in which a declaration queued a handler.
 #[derive(Clone)]
 pub(super) struct HandlerQuotation {
-    index: Option<u32>,
+    index: Option<u64>,
     next: Rc<Cell<u64>>,
     scope: u64,
 }
 
 thread_local! {
     static QUOT: RefCell<Quot> = RefCell::new(Quot::default());
+}
+
+/// The first index `withInitQuotContext` tries for the hint `hint`.
+pub(super) fn first_index(hint: u64) -> u64 {
+    u64::from(hint as u32)
+}
+
+/// Whether a context of the current module has the index `idx`, of those that the first `running` contexts of the running
+/// commands and all earlier commands took.
+pub(super) fn index_taken(idx: u64, running: usize) -> bool {
+    QUOT.with(|q| {
+        let q = q.borrow();
+        q.used.contains(&idx) || q.running[..running].contains(&idx)
+    })
+}
+
+/// How many contexts the running commands' Lean code has taken, and those after the first `from`.
+pub(super) fn running_count() -> usize {
+    QUOT.with(|q| q.borrow().running.len())
+}
+
+pub(super) fn running_contexts(from: usize) -> Vec<u64> {
+    QUOT.with(|q| q.borrow().running[from..].to_vec())
+}
+
+pub(super) fn add_running_context(idx: u64) {
+    QUOT.with(|q| q.borrow_mut().running.push(idx));
+}
+
+/// Leave `kept` of the contexts after the first `from`.
+pub(super) fn set_running_contexts(from: usize, kept: Vec<u64>) {
+    QUOT.with(|q| {
+        let running = &mut q.borrow_mut().running;
+        running.truncate(from);
+        running.extend(kept);
+    });
+}
+
+/// The outermost command has ended: what its Lean code has taken is taken for the rest of the module.
+pub(super) fn settle_running_contexts() {
+    QUOT.with(|q| {
+        let mut q = q.borrow_mut();
+        let running = std::mem::take(&mut q.running);
+        if !running.is_empty() { std::rc::Rc::make_mut(&mut q.used).extend(running); }
+    });
 }
 
 /// The command's macro scope counter (Lean's `Command.State.nextMacroScope`, threaded into `Core` and `Term`): the
@@ -84,12 +132,15 @@ pub(crate) fn quot_context(names: &mut Names, module: Name) -> Name {
         return Name::ANON;
     }
     match idx {
-        Some(i) => {
-            let n = names.num(module, i as u64);
-            names.str(n, "_hygCtx")
-        }
+        Some(i) => context_name(names, module, i),
         None => module,
     }
+}
+
+/// The name of the quotation context `idx` of `module`.
+pub(super) fn context_name(names: &mut Names, module: Name, idx: u64) -> Name {
+    let n = names.num(module, idx);
+    names.str(n, "_hygCtx")
 }
 
 /// Account for scopes taken by Lean code in this quotation context.
@@ -112,7 +163,7 @@ pub(crate) fn set_next_scope(n: u64) {
 #[derive(Clone, Copy)]
 pub(crate) struct SavedQuotScope {
     module: Option<Name>,
-    idx: Option<u32>,
+    idx: Option<u64>,
     next: u64,
     realizing: bool,
 }
@@ -180,7 +231,7 @@ impl<C: Core> Elab<C> {
 
     /// Enter a quotation context of `module` with the hint `hint` (`withInitQuotContext`): its index past those the
     /// module has used, its current scope and fresh-scope counter starting afresh.
-    fn enter_quot_context(&mut self, hint: u64) -> (Option<u32>, u64, Option<Rc<Cell<u64>>>, u64) {
+    fn enter_quot_context(&mut self, hint: u64) -> (Option<u64>, u64, Option<Rc<Cell<u64>>>, u64) {
         let scope = std::mem::replace(&mut self.command_scope, FRONTEND_SCOPE);
         let module = self.module;
         QUOT.with(|q| {
@@ -188,9 +239,9 @@ impl<C: Core> Elab<C> {
             if q.module != Some(module) {
                 *q = Quot { module: Some(module), ..Quot::default() };
             }
-            let mut idx = hint as u32;
-            while q.used.contains(&idx) {
-                idx = idx.wrapping_add(1);
+            let mut idx = first_index(hint);
+            while q.used.contains(&idx) || q.running.contains(&idx) {
+                idx += 1;
             }
             std::rc::Rc::make_mut(&mut q.used).insert(idx);
             let outer = (q.idx.replace(idx), q.next, q.handlers.take(), scope);
@@ -199,13 +250,23 @@ impl<C: Core> Elab<C> {
         })
     }
 
-    /// `withInitQuotContext` run by Lean code: enter the context, and leave it for the enclosing one.
-    pub(super) fn enter_init_quot_context(&mut self, hint: u64) -> DeclQuotOuter {
-        let (idx, next, handlers, scope) = self.enter_quot_context(hint);
-        DeclQuotOuter { idx, next, handlers, scope }
+    /// Enter the quotation context `idx` of the module, which `withInitQuotContext` run by Lean code has chosen: the
+    /// enclosing one, for `leave_chosen_quot_context`.
+    pub(super) fn enter_chosen_quot_context(&mut self, idx: u64) -> DeclQuotOuter {
+        let scope = std::mem::replace(&mut self.command_scope, FRONTEND_SCOPE);
+        let module = self.module;
+        QUOT.with(|q| {
+            let mut q = q.borrow_mut();
+            if q.module != Some(module) {
+                *q = Quot { module: Some(module), ..Quot::default() };
+            }
+            let outer = DeclQuotOuter { idx: q.idx.replace(idx), next: q.next, handlers: q.handlers.take(), scope };
+            q.next = FIRST_SCOPE;
+            outer
+        })
     }
 
-    pub(super) fn leave_init_quot_context(&mut self, outer: DeclQuotOuter) {
+    pub(super) fn leave_chosen_quot_context(&mut self, outer: DeclQuotOuter) {
         self.command_scope = outer.scope;
         QUOT.with(|q| {
             let mut q = q.borrow_mut();

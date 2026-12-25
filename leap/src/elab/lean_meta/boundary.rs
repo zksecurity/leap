@@ -3081,6 +3081,9 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let suppress = cctx.suppress_elab_errors();
     let check_deprecated = crate::elab::DeprecationCheck::of_lean_index(cctx.check_deprecated());
     csref.with_value(rt, |st| super::advance_macro_scope(st.next_macro_scope()))?;
+    let frame = rt.host.quotation_frame.clone();
+    frame.reconcile(rt)?;
+    let running = crate::elab::hygiene::running_count();
     // The Lean caller's state, which it goes on with whatever the command does (its declarations keep the engine's
     // terms: `Elab::reset` defers to the command the Lean code runs in).
     let outer = rt.host.sync.suspend_command();
@@ -3134,8 +3137,19 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         Ok(l) => (Ok(()), Some(l)),
         Err(e) => (Err(e), None),
     };
+    // The quotation contexts that Lean code of the command has taken.
+    let mut used = csref.with_value(rt, |st| st.used_quot_ctxts().to_owned());
+    let taken = crate::elab::hygiene::running_contexts(running);
+    if !taken.is_empty() && !frame.lifted { rt.host.quotation_frame.state = Some(csref.to_owned()); }
+    for idx in taken {
+        let module = rt.elab().module;
+        let context = crate::elab::hygiene::context_name(&mut rt.elab().m.st().names, module, idx);
+        let context = super::syntax::lean_name_owned(&mut rt.host, context);
+        used = lean_rt::calls::name_set_insert(rt, used, context)?;
+    }
     csref.modify(rt, |st| {
         let mut st = st.into_mut();
+        st.set_used_quot_ctxts(used);
         st.set_next_macro_scope(Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize));
         if let Some(l) = set { st.set_scopes(l); }
         (st.into_obj(), ())
@@ -4479,32 +4493,57 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
-    /// `Command.withInitQuotContext (hint?) (act)` in `CommandElabM`: the native elaborator's quotation context, its index
-    /// among those the module has used, is the one `act` runs in.
+    /// `Command.withInitQuotContext (hint?) (act)` in `CommandElabM`. A command's Lean state has only the contexts taken
+    /// since the command began: those the module took before are the native elaborator's, which has `act`'s commands in the
+    /// chosen context as well.
     fn with_init_quot_context[C: Core](rt: H<C>) for lean_rt::overrides::CommandWithInitQuotContext => (hint, act, cctx, csref, w) -> Obj<IoResult<Any>> {
+        use crate::elab::hygiene;
         if !elaborates_command_in(rt, csref) { return rt.fallback_fn((hint, act, cctx, csref, w)); }
         let Some(hint) = hint.borrow().get().map(|n| lean_rt::interp::unbox_scalar_ref(&lean_rt::ir::Ty::U64, n.erase())) else {
             return rt.apply_obj(act, [cctx.to_owned().erase(), csref.to_owned().erase(), Obj::scalar(0)]);
         };
+        // A state that `liftCommandElabM` made is in no context.
+        let mut frame = rt.host.quotation_frame.clone();
+        let lifted = frame.lifted || cctx.quot_context().get().is_none();
+        if !lifted {
+            frame.reconcile(rt)?;
+            frame.state = Some(csref.to_owned());
+        }
+        let module = rt.elab().module;
+        let mut idx = hygiene::first_index(hint);
+        let (context, used) = loop {
+            let context = hygiene::context_name(&mut rt.elab().m.st().names, module, idx);
+            let context = super::syntax::lean_name_owned(&mut rt.host, context);
+            let used = csref.with_value(rt, |st| st.used_quot_ctxts().to_owned());
+            if (lifted || !hygiene::index_taken(idx, frame.running)) && !lean_rt::calls::name_set_contains(rt, used.borrow(), context.borrow())? {
+                break (context, used);
+            }
+            idx += 1;
+        };
+        let used = lean_rt::calls::name_set_insert(rt, used, context.clone())?;
         let next = csref.with_value(rt, |st| st.next_macro_scope().to_owned());
         super::advance_macro_scope(next.borrow())?;
-        let outer = rt.elab().enter_init_quot_context(hint);
-        let set_next = |rt: &mut Rt<H<C>>, next| csref.modify(rt, |st| {
+        csref.modify(rt, |st| {
+            let mut st = st.into_mut();
+            st.set_used_quot_ctxts(used);
+            st.set_next_macro_scope(Obj::<Nat>::small(hygiene::FIRST_SCOPE as usize));
+            (st.into_obj(), ())
+        })?;
+        if !lifted { hygiene::add_running_context(idx); }
+        let mut inner = cctx.to_owned().into_mut();
+        inner.set_quot_context(Obj::some(context));
+        inner.set_curr_macro_scope(Obj::<Nat>::small(hygiene::FRONTEND_SCOPE as usize));
+        let inner_frame = if lifted { super::QuotationFrame { lifted, ..Default::default() } } else { frame.clone() };
+        rt.host.quotation_frame = inner_frame;
+        let outer = rt.elab().enter_chosen_quot_context(idx);
+        let result = rt.apply_obj(act, [inner.into_obj().erase(), csref.to_owned().erase(), Obj::scalar(0)]);
+        rt.elab().leave_chosen_quot_context(outer);
+        rt.host.quotation_frame = frame;
+        csref.modify(rt, |st| {
             let mut st = st.into_mut();
             st.set_next_macro_scope(next);
             (st.into_obj(), ())
-        });
-        let result = set_next(rt, Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize)).and_then(|()| {
-            let module = rt.elab().module;
-            let context = crate::elab::hygiene::quot_context(&mut rt.elab().m.st().names, module);
-            let context = super::syntax::lean_name_owned(&mut rt.host, context);
-            let mut inner = cctx.to_owned().into_mut();
-            inner.set_quot_context(Obj::some(context));
-            inner.set_curr_macro_scope(Obj::<Nat>::small(crate::elab::hygiene::FRONTEND_SCOPE as usize));
-            rt.apply_obj(act, [inner.into_obj().erase(), csref.to_owned().erase(), Obj::scalar(0)])
-        });
-        rt.elab().leave_init_quot_context(outer);
-        set_next(rt, next)?;
+        })?;
         result
     }
 }
