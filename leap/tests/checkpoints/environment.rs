@@ -1530,14 +1530,69 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
             assert_eq!(run(name, bin, &["env", "lean", "Direct.lean"]), (Some(0), "4\n".to_owned(), String::new()), "{name} without {gone:?}");
         }
     }
-    // The builds of a package that the workspace has no more are not there for it.
-    for (name, bin) in [("stock", &stock), ("leap", &leap)] {
-        fs::write(root.join(name).join("lakefile.toml"), package).unwrap();
-        let (code, out, err) = run(name, &stock, &["update"]);
-        assert_eq!(code, Some(0), "{out}\n{err}");
-        let (code, out, err) = run(name, bin, &["env", "lean", "Direct.lean"]);
-        assert!(code == Some(1) && out.starts_with("Direct.lean:1:0: error: unknown module prefix 'Dep'\n"), "{name}: {code:?}\n{out}\n{err}");
+    // The builds of a package that the workspace has no more are not there for it, whether another one takes its name and has a library
+    // of the same name or none does. Those of a library that a package has no more are.
+    for name in ["stock", "leap"] {
+        let other = root.join(format!("{name}-other"));
+        fs::create_dir(&other).unwrap();
+        for file in ["lean-toolchain", "lakefile.toml"] { fs::copy(root.join(format!("{name}-dep")).join(file), other.join(file)).unwrap(); }
     }
+    let unbuilt_library = "name = \"p\"\n[[lean_lib]]\nname = \"Unbuilt\"\n";
+    let require = |name: &str, dir: &str| format!("[[require]]\nname = \"dep\"\npath = \"../{name}-{dir}\"\n");
+    for (config, dependency) in [(package, Some("other")), (package, None), (unbuilt_library, Some("dep"))] {
+        let mut said = Vec::new();
+        for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+            let text = format!("{config}{}", dependency.map(|dir| require(name, dir)).unwrap_or_default());
+            fs::write(root.join(name).join("lakefile.toml"), text).unwrap();
+            let (code, out, err) = run(name, &stock, &["update"]);
+            assert_eq!(code, Some(0), "{out}\n{err}");
+            let there = dependency == Some("dep");
+            let files = if there { &["Direct.lean", "Script.lean"][..] } else { &["Direct.lean"] };
+            for file in files {
+                let (code, out, _) = run(name, bin, &["env", "lean", file]);
+                assert_eq!(code, Some(i32::from(!there)), "{name}, {dependency:?}: {out}");
+                said.push((name, out.lines().next().unwrap_or_default().to_owned()));
+            }
+        }
+        let of = |name: &str| said.iter().filter(|(n, _)| *n == name).map(|(_, line)| line.as_str()).collect::<Vec<_>>();
+        assert_eq!(of("stock"), of("leap"), "{config}, {dependency:?}");
+    }
+}
+
+/// The set that a file is checked over is a new one, also where a killed command that had the same process ID left its own.
+#[test]
+fn lean_checks_a_file_over_no_set_of_a_killed_command() {
+    use std::fs;
+    let fixture = Project::temporary("lean-left-set");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let dir = root.join("p");
+    fs::create_dir(&dir).unwrap();
+    for (path, text) in [("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")), ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n"),
+        ("Lib.lean", "def value := 5\n"), ("Script.lean", "import Lib\n#eval value\n")] {
+        fs::write(dir.join(path), text).unwrap();
+    }
+    let run = |bin: &str, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).env("LEAP", &leap).current_dir(&dir).args(args)
+            .env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let leap = leap.to_str().unwrap();
+    assert_eq!(run(leap, &["build"]).0, Some(0));
+    assert_eq!(run("cp", &["-al", ".lake/leap/set", "left"]).0, Some(0));
+    fs::write(dir.join("Lib.lean"), "def value := 99\n").unwrap();
+    assert_eq!(run(leap, &["build"]).0, Some(0));
+    fs::rename(dir.join("Lib.lean"), dir.join("Lib.txt")).unwrap();
+    let left = "export LEAP_CACHE_EVICT=$PWD/evict; for n in $(seq 0 40); do cp -al left .lake/leap/build-$$-$n; done; echo $$ > pid; exec \"$LEAP\" env lean Script.lean";
+    for args in [&["-c", "exec \"$LEAP\" env lean Script.lean"][..], &["-c", left]] {
+        let (code, out, err) = run("bash", args);
+        assert_eq!((code, out.as_str()), (Some(0), "99\n"), "{err}");
+    }
+    // They were in its way, for as long as the command keeps its process ID; the next build takes them away.
+    let pid = fs::read_to_string(dir.join("pid")).unwrap();
+    assert!(dir.join(format!(".lake/leap/build-{}-0", pid.trim())).exists());
 }
 
 /// A script over a dependency that `lake update` has moved to another revision runs the build of the old one, which is there, as with
