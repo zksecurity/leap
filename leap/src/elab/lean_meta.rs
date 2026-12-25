@@ -831,7 +831,7 @@ impl<C: Core> Host for MetaHost<C> {
         let name = rt.fns[f as usize].name().to_owned();
         let (module, native) = (rt.elab().module, syntax::native_name_ref(&mut rt.host, name.borrow().erase()));
         if let Some(definer) = env::ir_definer(rt, module, native)?
-            && core_module(&rt.elab().m.st_ref().names.module_text(definer))
+            && in_toolchain(&rt.elab().m.st_ref().names.module_text(definer))
         {
             return Ok(None);
         }
@@ -6301,6 +6301,15 @@ pub(crate) fn toolchain_module(name: &str) -> bool {
     core_module(name) || name.split('.').next() == Some("LeapMeta")
 }
 
+/// Whether the toolchain leap runs has the module `name`. A project's module can begin with the name of a toolchain's
+/// library too ([`toolchain_module`]), `Lake.Extra` for example.
+fn in_toolchain(name: &str) -> bool {
+    match toolchain_set() {
+        Some(set) if set.contains_key("LeapMeta") => set.contains_key(name),
+        _ => toolchain_module(name),
+    }
+}
+
 /// This machine's cache of what leap prepares from content: native libraries (`native/`), the interpreter's
 /// prepared code (`prepared/`) and image hashes.
 pub(crate) fn cache_dir() -> std::path::PathBuf {
@@ -7740,7 +7749,7 @@ pub(self) fn artifact_ir(module: &str) -> bool {
 /// The hash of the artifact whose IR is `module`'s image's.
 fn artifact_ir_hash(module: &str) -> Option<[u8; 32]> {
     if let Some(hash) = toolchain_set().and_then(|t| t.get(module).map(|d| d.hash)) { return Some(hash); }
-    if toolchain_module(module) { return None; }
+    if in_toolchain(module) { return None; }
     DEPENDENCY_IMAGES.with(|d| d.borrow().get(module).map(|d| d.hash))
 }
 

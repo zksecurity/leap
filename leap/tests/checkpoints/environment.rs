@@ -5486,10 +5486,14 @@ fn missing_extern_message_matches_stock() {
             dir.join("lakefile.toml"),
             "\
 name = \"my-root\"
-defaultTargets = [\"Root\"]
+defaultTargets = [\"Root\", \"UserFFI\"]
 
 [[lean_lib]]
 name = \"Root\"
+
+[[lean_lib]]
+name = \"UserFFI\"
+roots = [\"Lake.UserFFI\"]
 ",
         )
         .unwrap();
@@ -5548,6 +5552,33 @@ open Lean Elab Command in
             "import Root\ndef main : IO Unit := IO.println (rootC 6)\n",
         )
         .unwrap();
+        // 5. A project's module under the name of a library of Lean's own.
+        fs::create_dir_all(dir.join("Lake")).unwrap();
+        fs::write(
+            dir.join("Lake/UserFFI.lean"),
+            "\
+@[extern \"user_c\"] opaque userC (n : UInt32) : UInt32
+@[extern \"user_k\"] opaque userK : UInt32
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Prefix.lean"),
+            "\
+import Lean
+import Lake.UserFFI
+#eval userC 6
+#eval userK
+def pureCall : UInt32 := userC 6
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  match unsafe env.evalConst UInt32 (← getOptions) `pureCall with
+  | .ok v => IO.println s!\"OK {v}\"
+  | .error e => IO.println s!\"EVAL_ERR: {e}\"
+",
+        )
+        .unwrap();
     };
     populate(&stock_proj);
     populate(&leap_proj);
@@ -5569,7 +5600,7 @@ call
     let mut stock_build = Command::new(&stock_lake);
     stock_build
         .current_dir(&stock_proj)
-        .args(["build", "Root"])
+        .args(["build"])
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env_remove("LEAN_PATH")
@@ -5577,7 +5608,7 @@ call
     let out = run_fixture_command(&mut stock_build);
     assert!(
         out.status.success(),
-        "stock lake build Root:\n{}\n{}",
+        "stock lake build:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -5597,10 +5628,10 @@ call
             .env_remove("LEAP_LEAN_PATH");
         run_fixture_command(&mut command)
     };
-    let out = leap_command(&["build", "--no-olean", "Root"]);
+    let out = leap_command(&["build", "--no-olean"]);
     assert!(
         out.status.success(),
-        "leap build Root:\n{}\n{}",
+        "leap build:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -5617,6 +5648,7 @@ call
         ("Mangle.lean", &["env", "lean", "Mangle.lean"][..], 1),
         ("EvalConst.lean", &["env", "lean", "EvalConst.lean"][..], 0),
         ("RunMain.lean", &["env", "lean", "--run", "RunMain.lean"][..], 1),
+        ("Prefix.lean", &["env", "lean", "Prefix.lean"][..], 1),
     ] {
         let mut s_cmd = Command::new(&stock_lake);
         s_cmd
