@@ -2793,6 +2793,10 @@ fn run_leap_lean(
                     built: imports[..k].to_vec() };
                 return Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg));
             }
+            if let Some(import) = ws.dropped_import(plan, &imports) {
+                let missing = MissingImport { import, known: false, plan: plan.clone(), built: imports };
+                return Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg));
+            }
         }
         ws.allow(work);
         None
@@ -8074,7 +8078,8 @@ impl Workspace {
         let dir = self.set();
         if !crate::build::deps::DependencySet::is_complete(&dir) { return None; }
         let (set, toolchain) = (load_set(&dir), load_set(&self.base));
-        let modules = set.closure_over(&toolchain, imports.iter().map(|i| i.module.as_str()), |name| workspace.module_lean_lib_dir(name).is_some())?;
+        if set.toolchain_key() != toolchain.toolchain_key() { return None; }
+        let modules = set.closure_over(&toolchain, imports.iter().map(|i| i.module.as_str()), |name| workspace.module_lean_lib_dir(name).is_some()).ok()?;
         let own = self.own_set();
         crate::build::deps::DependencySet::write_from_stores(&own, &toolchain, &[&dir.join("artifacts")], &modules, &toolchain.dir.join("head.jsonl"),
             Some(crate::build::deps::Layers::over(&toolchain))).unwrap_or_else(|e| fail(&e));
@@ -8103,6 +8108,22 @@ impl Workspace {
         })
     }
 
+    /// The first module that `lean` does not find below the imports `imports` of a file, though it finds these: what a module of `plan`
+    /// imports that neither the plan nor the toolchain has, as when the workspace has dropped its package.
+    fn dropped_import(&self, plan: &Plan, imports: &[String]) -> Option<String> {
+        let toolchain = load_manifest(&self.base);
+        let toolchain: rustc_hash::FxHashSet<&str> = toolchain.names().collect();
+        let modules: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> = plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
+        let mut seen: rustc_hash::FxHashSet<&str> = Default::default();
+        let mut todo: Vec<&str> = imports.iter().rev().map(String::as_str).collect();
+        while let Some(name) = todo.pop() {
+            if toolchain.contains(name) || !seen.insert(name) { continue; }
+            let Some(module) = modules.get(name) else { return Some(name.to_owned()) };
+            todo.extend(module.imports.iter().rev().map(|i| i.module.as_str()));
+        }
+        None
+    }
+
     /// Whether the dependency modules of `plan` are built for this workspace: the user's cache has each one, of its source as it is,
     /// over the native parts that the workspace linked last ([`Workspace::natives_as_linked`]).
     fn is_dependency_built(&self, plan: &Plan, cfg: BuildCfg) -> bool {
@@ -8129,9 +8150,13 @@ impl Workspace {
             }
             planned => {
                 let plan = self.planned(planned, imports);
-                match built_only.then(|| self.unbuilt_import(&plan, imports, cfg)).flatten() {
+                if !built_only { return Ok(plan); }
+                match self.unbuilt_import(&plan, imports, cfg) {
                     Some(k) => Err(missing(k, true, plan)),
-                    None => Ok(plan),
+                    None => match self.dropped_import(&plan, imports) {
+                        Some(import) => Err(Box::new(MissingImport { import, built: imports.to_vec(), known: false, plan })),
+                        None => Ok(plan),
+                    },
                 }
             }
         }
@@ -12072,6 +12097,18 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let mut base = toolchain;
     if let Some((_, set)) = &set && crate::build::deps::DependencySet::is_complete(set) { base = set.clone(); }
     let mut missing = lacks(&base);
+    // The set may still have builds of a package that the workspace has dropped, which `lean` does not find.
+    if missing.is_empty() && let Some((dir, set)) = &set && base == *set {
+        let ws = opened.get_or_insert_with(|| open(dir));
+        let plan = ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
+        let (built, toolchain) = (load_set(set), load_set(&ws.base));
+        if built.toolchain_key() == toolchain.toolchain_key()
+            && let Err(import) = built.closure_over(&toolchain, imports.iter().map(|i| i.module.as_str()), |name| plan.workspace.module_lean_lib_dir(name).is_some())
+        {
+            let found = imports.iter().map(|i| i.module.clone()).filter(|i| *i != import).collect();
+            return ws.unknown_import(&MissingImport { import, built: found, known: false, plan }, file, &source, "", cfg);
+        }
+    }
     // The missing ones alone, as a build that is there is what `lean` reads, whatever its source is by now. Then all of them if that
     // build changed what another one imports, which the set then no longer has.
     for whole in [false, true] {

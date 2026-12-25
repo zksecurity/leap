@@ -1540,6 +1540,67 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
     }
 }
 
+/// A library that imports a package after the workspace has dropped it fails with Lean's error on that import, and so does a file over
+/// the library, whether it is checked, run or built first. What does not import it is built.
+#[test]
+fn lean_reports_an_import_of_a_dropped_package() {
+    use std::fs;
+    let fixture = Project::temporary("lean-dropped-package");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    let package = "name = \"p\"\ndefaultTargets = [\"Lib\", \"Apart\"]\n[[lean_lib]]\nname = \"Lib\"\n[[lean_lib]]\nname = \"Apart\"\n";
+    let run = |name: &str, bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(root.join(name).join("p")).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&root.join(name).display().to_string(), "ROOT");
+        (output.status.code(), text(&output.stdout), text(&output.stderr))
+    };
+    for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+        for (path, text) in [
+            ("dep/lean-toolchain", toolchain),
+            ("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n"),
+            ("dep/Dep.lean", "def dep := 4\n"),
+            ("p/lean-toolchain", toolchain),
+            ("p/lakefile.toml", &format!("{package}[[require]]\nname = \"dep\"\npath = \"../dep\"\n")),
+            ("p/Lib/Uses.lean", "-- Over the dependency.\nimport Dep\ndef uses := dep\n"),
+            ("p/Lib.lean", "import Lib.Uses\ndef value := uses\n"),
+            ("p/Apart.lean", "def apart := 1\n"),
+            ("p/Script.lean", "import Lib\n#eval value\ndef main : IO Unit := IO.println value\n"),
+        ] {
+            let path = root.join(name).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        for (bin, args) in [(&stock, "update"), (bin, "build")] {
+            let (code, out, err) = run(name, bin, &[args]);
+            assert_eq!(code, Some(0), "{args}\n{out}\n{err}");
+        }
+        fs::write(root.join(name).join("p/lakefile.toml"), package).unwrap();
+        fs::write(root.join(name).join("p/Apart.lean"), "def apart := 2\n#eval apart\n").unwrap();
+        let (code, out, err) = run(name, &stock, &["update"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+    }
+    for args in [&["env", "lean", "Script.lean"][..], &["env", "lean", "--run", "Script.lean"]] {
+        let expected = run("stock", &stock, args);
+        assert!(expected.0 == Some(1) && expected.1.starts_with("Script.lean:1:0: error: unknown module prefix 'Dep'\n"), "{expected:?}");
+        assert_eq!(run("leap", &leap, args), expected, "{args:?}");
+    }
+    for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+        for args in [&["lean", "Script.lean"][..], &["build"]] {
+            let (code, out, err) = run(name, bin, args);
+            let text = format!("{out}{err}");
+            assert!(code == Some(1) && text.contains("error: Lib/Uses.lean:2:0: unknown module prefix 'Dep'\n\nNo directory 'Dep' or file 'Dep.olean' in the search path entries:\nROOT/p/.lake/build/lib/lean\n"),
+                "{name} {args:?}: {code:?}\n{text}");
+            assert!(!text.contains("panicked"), "{name} {args:?}\n{text}");
+            assert!(args[0] != "build" || text.contains("Apart.lean:2:0: 2"), "{name} {args:?}\n{text}");
+        }
+    }
+}
+
 /// A script over a dependency that `lake update` has moved to another revision runs the build of the old one, which is there, as with
 /// stock's `lean`: whether the build's trace names its source or, as of a fetched build, does not.
 #[test]

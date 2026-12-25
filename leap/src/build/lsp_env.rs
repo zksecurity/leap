@@ -472,7 +472,7 @@ fn build_session_layout(
         module: module_flags,
         deps,
         dep_end: deps,
-        unbuildable: FxHashMap::default(),
+        unbuildable: FxHashMap::default(), missing: Default::default(),
         oleans: vec![None; sourceless.len()],
         sourceless,
     })
@@ -1007,7 +1007,7 @@ fn base_layout(base: &DependencySet) -> Layout {
         module: vec![false; deps],
         deps,
         dep_end: deps,
-        unbuildable: FxHashMap::default(),
+        unbuildable: FxHashMap::default(), missing: Default::default(),
         sourceless: vec![false; deps],
         oleans: vec![None; deps],
         names,

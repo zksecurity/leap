@@ -7150,7 +7150,7 @@ mod tests {
             names: ["Public", "Private", "Client", "Other"].map(String::from).to_vec(),
             imports: vec![vec![], vec![], vec![(1, "a"), (0, "")], vec![]],
             stock: vec![0; 4], files: vec![PathBuf::new(); 4], module: vec![true; 4],
-            unbuildable: Default::default(), sourceless: vec![false; 4], oleans: vec![None; 4],
+            unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; 4], oleans: vec![None; 4],
         };
         let set = super::super::deps::DependencySet { dir: PathBuf::new(), modules: vec![], layers: None, lossy_modules: vec![], reader_lease: None };
         let mut modules = crate::modules::Modules::empty();
@@ -7188,7 +7188,7 @@ mod tests {
             stock: vec![0; 5],
             files: vec![PathBuf::new(); 5],
             module: vec![false; 5],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 5],
             oleans: vec![None; 5],
         };
@@ -7477,7 +7477,7 @@ mod tests {
         let stripe = Stripe::lane(dir.clone(), 0, 1);
         let n = 3;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(); n], stock: vec![usize::MAX; n],
-            files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+            files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
         let mut lane = Lane::new(&stripe, &layout, &[true; 3], &[false; 3]);
         lane.publish(&stripe, 1, &serde_json::json!({"module": "M1"}));
         assert!(lane.is_published(1));
@@ -7502,7 +7502,7 @@ mod tests {
         let n = 4;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![vec![], vec![(0, "")], vec![(1, "")], vec![(2, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
-            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+            unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
         let row = |m: &str| serde_json::json!({"module": m});
         let writer = Stripe::lane(dir.clone(), 0, 1);
         let reader = Stripe::lane(dir.clone(), 0, 1);
@@ -7596,7 +7596,7 @@ mod tests {
         let n = 2;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(), vec![(0, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
-            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+            unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
         let builder = Stripe::lane(dir.clone(), 0, 2);
         assert!(builder.claim(0));
         builder.publish(0, &serde_json::json!({"module": "M0"}));
@@ -7638,7 +7638,7 @@ mod tests {
             module: vec![false; n],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -7821,7 +7821,7 @@ mod tests {
             module: vec![false; n],
             deps: 1,
             dep_end: 1,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -7867,7 +7867,7 @@ mod tests {
         let layout = |module: &[bool], imports: &[&[(usize, &'static str)]]| {
             let n = module.len();
             Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
-                files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(),
+                files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(),
                 sourceless: vec![false; n], oleans: vec![None; n] }
         };
         let check = |module: &[bool], imports: &[&[(usize, &'static str)]], unpublished: &[usize], expected: &[usize]| {
@@ -7933,7 +7933,7 @@ mod tests {
         let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
             let n = names.len();
             let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
-                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
             resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
         };
         for private in [false, true] {
@@ -8011,7 +8011,7 @@ mod tests {
             module: vec![true; n],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -8271,7 +8271,7 @@ mod tests {
             stock: vec![usize::MAX; n],
             files: vec![PathBuf::new(); n],
             module: vec![false; n],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -8385,7 +8385,7 @@ mod tests {
             module: vec![false; n],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -9041,7 +9041,7 @@ mod stand_in_validation_tests {
             stock: vec![0; 3],
             files: vec![file_a.clone(), file_b.clone(), file_c.clone()],
             module: vec![true; 3],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 3],
             oleans: vec![None; 3],
         };
@@ -9167,7 +9167,7 @@ mod stand_in_validation_tests {
             stock: vec![0; 2],
             files: vec![file_a.clone(), file_b.clone()],
             module: vec![false; 2],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 2],
             oleans: vec![None; 2],
         };
@@ -9267,7 +9267,7 @@ mod stand_in_validation_tests {
             stock: vec![0; 8],
             files: vec![PathBuf::new(); 8],
             module: vec![true; 8],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 8],
             oleans: vec![None; 8],
         };
@@ -9591,7 +9591,7 @@ mod stand_in_validation_tests {
             module: vec![false; 4],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 4],
             oleans: vec![None; 4],
         };
