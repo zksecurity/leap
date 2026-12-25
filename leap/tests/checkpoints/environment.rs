@@ -1062,6 +1062,99 @@ fn lean_runs_files_named_like_built_modules() {
     assert!(code == Some(0) && out == "_private._unknown.0.f\n", "{code:?}\n{out}\n{err}");
 }
 
+/// The files below `dir` with their contents, but leap's own state and the manifest, which Lake makes too.
+fn project_files(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with(".lake/leap") || path.ends_with("lake-manifest.json") { continue; }
+            if path.is_dir() { dirs.push(path); } else { files.insert(path.clone(), std::fs::read(path).unwrap()); }
+        }
+    }
+    files
+}
+
+/// Until every import of a file is known to be there, the commands that check it run no job of the project and write no file of
+/// it, however they get to one: a default target, what a library of the project or of a path dependency needs, a package's extra
+/// target, a native library, a module. Each command is the first in a project of its own, whose jobs all leave a file.
+#[test]
+fn lean_runs_no_job_before_its_imports_are_there() {
+    use std::fs;
+    let fixture = Project::temporary("lean-jobs");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    // A project named NAME with its dependency beside it.
+    let make = |name: &str| {
+        let lakefile = |package: &str, library: &str, more: &str| format!("import Lake\nopen Lake DSL\n\
+            package {package} where\n  extraDepTargets := #[`{library}Extra]\n{more}\
+            @[default_target]\ntarget {library}Other pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-default\") \"\"\n  return pure ()\n\
+            target {library}Extra pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-extra\") \"\"\n  return pure ()\n\
+            target {library}Gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-needs\") \"\"\n  return pure ()\n\
+            target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") \"\"\n  \
+              buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
+            @[default_target]\nlean_lib {library} where\n  needs := #[{library}Gen]\n  precompileModules := true\n  moreLinkObjs := #[{library}Obj]\n");
+        let dir = root.join(name);
+        for (path, source) in [
+            ("p/lean-toolchain", toolchain.to_owned()),
+            ("p/lakefile.lean", lakefile(&format!("«{name}»"), "Root", &format!("require «{name}-dep» from \"..\"/\"dep\"\n"))),
+            ("p/c.c", "int root_c(void) { return 1; }\n".to_owned()),
+            ("p/Root.lean", "import Root.Sub\n".to_owned()),
+            ("p/Root/Sub.lean", "def answer : Nat := 42\n".to_owned()),
+            ("p/Missing.lean", "import Nowhere\n".to_owned()),
+            ("p/Local.lean", "import Root\ndef main : IO Unit := IO.println answer\n".to_owned()),
+            ("p/Dependency.lean", "import Far\n".to_owned()),
+            ("p/Both.lean", "import Root\nimport Far\nimport Nowhere\n".to_owned()),
+            ("dep/lean-toolchain", toolchain.to_owned()),
+            ("dep/lakefile.lean", lakefile(&format!("«{name}-dep»"), "Far", "")),
+            ("dep/c.c", "int far_c(void) { return 1; }\n".to_owned()),
+            ("dep/Far.lean", "def far := 1\n".to_owned()),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        dir
+    };
+    let run = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(dir.join("p")).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        let place = dir.display().to_string();
+        let lines = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&place, "ROOT").replace("\n\nHint: `leap", "\nHint: `leap").lines()
+            .filter(|l| !l.starts_with("Hint: `leap")).map(str::to_owned).collect::<Vec<_>>();
+        (output.status.code(), lines(&output.stdout), lines(&output.stderr))
+    };
+    let raw = ["Missing.lean", "Local.lean", "Dependency.lean", "Both.lean", "Root.lean"];
+    let commands = raw.iter().flat_map(|file| [vec!["env", "lean", file], vec!["env", "lean", "--run", file]])
+        .chain([vec!["lean", "Missing.lean"], vec!["lean", "Both.lean"]]);
+    for (i, args) in commands.enumerate() {
+        let (ours, theirs) = (make(&format!("leap{i}")), make(&format!("stock{i}")));
+        for dir in [&ours, &theirs] {
+            let (code, out, err) = run(dir, &stock, &["update"]);
+            assert_eq!(code, Some(0), "{out:?} {err:?}");
+        }
+        let before = project_files(&ours);
+        let got = run(&ours, &leap, &args);
+        let after = project_files(&ours);
+        let changed: Vec<_> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(*bytes)).map(|(path, _)| path).collect();
+        assert!(changed.is_empty() && after.len() == before.len(), "{args:?} wrote {changed:?}: {got:?}");
+        assert_eq!(got.0, Some(1), "{args:?}: {got:?}");
+        // Lake builds the other imports of a file that `lake lean` then refuses.
+        if args != ["lean", "Both.lean"] { assert_eq!(got, run(&theirs, &stock, &args), "{args:?}"); }
+    }
+    // With its imports there, what they need runs.
+    let dir = make("built");
+    let (code, out, err) = run(&dir, &leap, &["lean", "Local.lean"]);
+    assert!(code == Some(0) && dir.join("p/ran-needs").exists(), "{out:?} {err:?}");
+    let (code, out, err) = run(&dir, &leap, &["env", "lean", "--run", "Local.lean"]);
+    assert!(code == Some(0) && out == ["42"], "{out:?} {err:?}");
+}
+
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
 /// `main`, an import of no package or one that is not built, in a workspace without a manifest too. leap's own are the jobs'
 /// numbers and times and a hint below Lean's message.
@@ -1182,27 +1275,6 @@ fn lean_prints_what_stock_prints() {
     for args in [&["env", "lean", "Scratch.lean"][..], &["env", "lean", "--run", "Scratch.lean"], &["lean", "Scratch.lean"]] {
         let (expected, got) = (run("bare-stock", &stock, args, ""), run("bare-leap", &leap, args, ""));
         if got != expected { differ.push(format!("{args:?} without its default target\n  stock: {expected:#?}\n  leap: {got:#?}")); }
-    }
-    // Nor do the default targets' own jobs run for the error's sake.
-    for name in ["jobs-stock", "jobs-leap"] {
-        let dir = root.join(name).join("p");
-        fs::create_dir_all(&dir).unwrap();
-        for (path, source) in [
-            ("lean-toolchain", toolchain),
-            ("lakefile.lean", "import Lake\nopen Lake DSL\npackage ws\n@[default_target]\ntarget other _pkg : Unit := do\n  return pure ()\n\
-                target gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"called\") \"ran\"\n  return pure ()\n\
-                @[default_target]\nlean_lib Root where\n  needs := #[gen]\n"),
-            ("Root.lean", "def answer : Nat := 42\n"),
-            ("Scratch.lean", "import Missing\n"),
-        ] {
-            fs::write(dir.join(path), source).unwrap();
-        }
-        assert_eq!(run(name, &stock, &["update"], "").0, Some(0));
-    }
-    for args in [&["env", "lean", "Scratch.lean"][..], &["env", "lean", "--run", "Scratch.lean"], &["lean", "Scratch.lean"]] {
-        let (expected, got) = (run("jobs-stock", &stock, args, ""), run("jobs-leap", &leap, args, ""));
-        if got != expected { differ.push(format!("{args:?} beside default targets with jobs\n  stock: {expected:#?}\n  leap: {got:#?}")); }
-        for name in ["jobs-stock", "jobs-leap"] { assert!(!root.join(name).join("p/called").exists(), "{name} {args:?} ran a job"); }
     }
     // leap reads what stock built.
     let (code, ..) = run("built", &stock, &["build"], "");

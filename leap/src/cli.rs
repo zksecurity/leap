@@ -2775,21 +2775,26 @@ fn run_leap_lean(
         }).ok()
     };
 
-    // `lean` reads the builds its imports have, and makes none.
-    let unbuilt = |ws: &Workspace, plan: &Plan| {
-        let (_, imports) = raw_header.as_ref()?;
-        let base = load_manifest(&ws.base);
-        let names: rustc_hash::FxHashSet<&str> = base.names().collect();
-        let imports: Vec<String> = imports.iter().filter(|i| !names.contains(i.module.as_str())).map(|i| i.module.clone()).collect();
-        let k = ws.unbuilt_import(plan, &imports, cfg)?;
-        let missing = MissingImport { import: imports[k].clone(), known: plan.modules.iter().any(|m| m.name == imports[k]), plan: plan.clone(),
-            built: imports[..k].to_vec() };
-        Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg))
+    // Whether the plan's file may be built: `lean` reads the builds its imports have, and makes none.
+    let refused = |ws: &Workspace, plan: &Plan| {
+        if let Some((_, imports)) = &raw_header {
+            let base = load_manifest(&ws.base);
+            let names: rustc_hash::FxHashSet<&str> = base.names().collect();
+            let imports: Vec<String> = imports.iter().filter(|i| !names.contains(i.module.as_str())).map(|i| i.module.clone()).collect();
+            if let Some(k) = ws.unbuilt_import(plan, &imports, cfg) {
+                let missing = MissingImport { import: imports[k].clone(), known: plan.modules.iter().any(|m| m.name == imports[k]), plan: plan.clone(),
+                    built: imports[..k].to_vec() };
+                return Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg));
+            }
+        }
+        ws.release_jobs();
+        None
     };
 
     if has_lakefile(&ws_abs) {
         check_lean_toolchain(&ws_abs);
         let ws = Workspace::new(ws_abs.clone());
+        ws.hold_jobs();
         if mode == LeanInvocationMode::RawLean && !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
@@ -2801,7 +2806,7 @@ fn run_leap_lean(
             if let Some(mut plan) = ws.try_cached_plan(std::slice::from_ref(&file_spec), cfg)
                 && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
             {
-                if let Some(status) = unbuilt(&ws, &plan) { return status; }
+                if let Some(status) = refused(&ws, &plan) { return status; }
                 let modules = plan_modules(&plan);
                 if mode == LeanInvocationMode::LakeSetup {
                     for m in &modules { plan.strip_target_weak_lean_args(m); }
@@ -2838,7 +2843,7 @@ fn run_leap_lean(
                     .map(|m| (m.name.clone(), m.package == plan.root))
                 && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
             {
-                if let Some(status) = unbuilt(&ws, &plan) { return status; }
+                if let Some(status) = refused(&ws, &plan) { return status; }
                 let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
                     plan.strip_target_weak_lean_args(&target_name)
                 } else {
@@ -2855,7 +2860,7 @@ fn run_leap_lean(
             }
             match ws.try_plan_inner(std::slice::from_ref(&file_spec), cfg, &mut announced_resolving) {
                 Ok(mut plan) => {
-                    if let Some(status) = unbuilt(&ws, &plan) { return status; }
+                    if let Some(status) = refused(&ws, &plan) { return status; }
                     let modules = plan_modules(&plan);
                     if mode == LeanInvocationMode::LakeSetup {
                         for m in &modules { plan.strip_target_weak_lean_args(m); }
@@ -2920,6 +2925,7 @@ fn run_leap_lean(
             Ok(plan) => plan,
             Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
+        ws.release_jobs();
         let base_set = load_manifest(&ws.base);
         let baseline = ws.baseline_modules();
         let synth_name = invocation_module_name(&file_in_ws, mode, |name| {
@@ -3351,6 +3357,8 @@ struct Workspace {
     plan_store: std::cell::RefCell<JoinOnDrop>,
     /// In-flight background region-pack prewarm started alongside the resolver, joined before spawning the build.
     pack_prewarm: std::cell::RefCell<JoinOnDrop>,
+    /// Whether the project's own jobs are held back ([`Workspace::hold_jobs`]).
+    jobs_held: std::cell::Cell<bool>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
     _query_scope: plan_cache::QueryScope,
@@ -3392,8 +3400,20 @@ impl Workspace {
             inline_stock: Default::default(),
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
+            jobs_held: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         }
+    }
+
+    /// Hold back every job of the project, whatever asks for it: its targets of its own, what its libraries need, their native
+    /// parts and its modules, in planning too, until [`Workspace::release_jobs`]. A command that checks a file has it so until it
+    /// knows that every import is there: Lean's error on one leaves the project as it was.
+    fn hold_jobs(&self) {
+        self.jobs_held.set(true);
+    }
+
+    fn release_jobs(&self) {
+        self.jobs_held.set(false);
     }
 
     fn flush_plan_store(&self) {
@@ -3913,6 +3933,8 @@ impl Workspace {
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
     /// `announced_resolving` ensures `"Resolving workspace..."` is logged at most once across fallback attempts.
     fn try_plan_inner(&self, targets: &[String], cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, PlanError> {
+        // A plan with no job in it; what is needed of them runs with the build ([`Workspace::natives`]).
+        let cfg = BuildCfg { olean_only: cfg.olean_only || self.jobs_held.get(), ..cfg };
         let diag_plan_path = self.state.join("plan.json");
         // Lake's resolver is a program of leap's own, run as leap-elab (`IO.appPath`).
         let leap = std::env::current_exe().expect("this executable");
@@ -4544,6 +4566,7 @@ impl Workspace {
         link_exes: bool,
         lean_file: Option<LeanFile<'_>>,
     ) -> bool {
+        assert!(!self.jobs_held.get(), "a build before the command may run the project's jobs");
         let (native_files, verified_natives) = if cfg.olean_only {
             self.available_natives(plan)
         } else {
@@ -5859,6 +5882,7 @@ impl Workspace {
         if plan.natives.is_empty() {
             return Vec::new();
         }
+        if self.jobs_held.get() { return self.available_natives(plan).0; }
         let inline = self.inline_natives.borrow_mut().take();
         let has_inline_for = |n: &crate::build::plan::Natives| {
             inline.as_ref().is_some_and(|rows| {
@@ -5980,6 +6004,7 @@ impl Workspace {
     /// Run any custom Lake `target` declarations requested directly (e.g. `leap build auditModules`).
     fn custom_targets(&self, plan: &Plan, cfg: BuildCfg) {
         if plan.custom_targets.is_empty() { return; }
+        assert!(!self.jobs_held.get(), "a target of the project before the command may run its jobs");
         let list = self.state.join(format!("custom-targets-{}.txt", unique_suffix()));
         let _list_guard = TempPath::new(list.clone());
         let lines: String = plan.custom_targets.iter().map(|t| format!("{} {}\n", t.package, t.target)).collect();
@@ -7485,9 +7510,9 @@ impl Workspace {
     }
 
     /// The plan of the workspace's default targets, made apart from this command's own plan and what goes with it, and without
-    /// the jobs that Lake runs for the targets (`olean_only`).
+    /// the jobs of the project.
     fn default_plan(&self) -> Result<Plan, PlanError> {
-        let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, olean_only: true, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
+        let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
         // Not `Workspace::new`, which claims the workspace for the process, once and before it has threads.
         let apart = Workspace {
             dir: self.dir.clone(),
@@ -7500,6 +7525,7 @@ impl Workspace {
             inline_stock: Default::default(),
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
+            jobs_held: std::cell::Cell::new(true),
             _query_scope: plan_cache::QueryScope::enter(),
         };
         apart.try_plan_inner(&[], quiet, &mut false)
@@ -7791,11 +7817,16 @@ impl Workspace {
             // Its own imports alone: the file may be a dependency's too, with settings of this command.
             let mut plan = plan.clone();
             restrict_plan_to_module(&mut plan, import, false);
-            let natives = self.natives(&plan, cfg);
-            let verified = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
-            let keys = plan.native_fingerprints(&natives, &verified);
-            self.dependency_set(&plan, &keys, cfg.no_olean, true).is_none()
+            !self.is_dependency_built(&plan, cfg)
         })
+    }
+
+    /// Whether the user's cache has all dependency modules of `plan`, found out without a build of their native libraries: one
+    /// that none was built for yet counts as one that links nothing, whose modules have the same keys.
+    fn is_dependency_built(&self, plan: &Plan, cfg: BuildCfg) -> bool {
+        let (natives, verified) = self.available_natives(plan);
+        let keys = optimistic_native_fingerprints(plan, &natives, &verified, true);
+        self.dependency_set(plan, &keys, cfg.no_olean, true).is_some()
     }
 
     /// The plan of `imports`, modules outside the toolchain that a file imports, or the first that `lean` does not find: one that
@@ -7853,9 +7884,7 @@ impl Workspace {
             let one = plan.dependencies_unordered().into_iter().map(|m| m.name.clone()).find(|name| same(&name.as_str()));
             if let Some(one) = one {
                 restrict_plan_to_module(&mut plan, &one, false);
-                let (natives, verified) = self.available_natives(&plan);
-                let keys = plan.native_fingerprints(&natives, &verified);
-                if self.dependency_set(&plan, &keys, cfg.no_olean, true).is_some() { dirs.extend(dir(&one)); }
+                if self.is_dependency_built(&plan, cfg) { dirs.extend(dir(&one)); }
             }
         }
         dirs.sort();
@@ -10260,7 +10289,7 @@ pub(crate) fn lsp_workspace_modules(
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
-    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
+    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), jobs_held: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
     try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
         |_| (Vec::new(), Vec::new(), Vec::new()),
         |plan| {
@@ -11677,7 +11706,12 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let workspace = workspace.filter(|dir| has_lakefile(dir));
     // Opened once, and only for a script that needs it.
     let mut opened = None;
-    if let Some(dir) = workspace && !has_manifest(dir) { opened.insert(Workspace::new(dir.to_path_buf())).make_manifest(cfg); }
+    let open = |dir: &Path| {
+        let ws = Workspace::new(dir.to_path_buf());
+        ws.hold_jobs();
+        ws
+    };
+    if let Some(dir) = workspace && !has_manifest(dir) { opened.insert(open(dir)).make_manifest(cfg); }
     // An open workspace has its toolchain in use, and may be storing its plan by a thread of its own.
     let toolchain = opened.as_ref().map(|ws: &Workspace| ws.base.clone()).unwrap_or_else(|| {
         let set = toolchain_set();
@@ -11705,12 +11739,13 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     if let Some((_, set)) = &set && crate::build::deps::DependencySet::is_complete(set) { base = set.clone(); }
     let mut missing = lacks(&base);
     if !missing.is_empty() && let Some((dir, set)) = &set {
-        let ws = opened.get_or_insert_with(|| Workspace::new(dir.to_path_buf()));
+        let ws = opened.get_or_insert_with(|| open(dir));
         let mut plan = match ws.plan_imports(&missing, true, cfg, &mut false) {
             Ok(plan) => plan,
             Err(missing) => return ws.unknown_import(&missing, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),
         };
         // Built by stock, or a dependency's modules from the cache: the set takes them in.
+        ws.release_jobs();
         if ws.build(&mut plan, &missing, cfg, true) { return 1; }
         release_loaded_sets();
         base = set.clone();
@@ -12670,7 +12705,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
     }
     let ws = Workspace {
-        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), jobs_held: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     };
 
     let file_lex = clean_lexical_path(&file_path);
@@ -13918,6 +13953,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
+            jobs_held: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
 
@@ -16507,6 +16543,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
+            jobs_held: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
         let mut plan = super::Plan {
