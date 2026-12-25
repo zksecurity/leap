@@ -1510,3 +1510,29 @@ theorem use_modify_env (n : Nat) : myTag n = myTag n := by
     assert!(out.status.success(), "leap build failed\n{text}");
     assert!(text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected leap output:\n{text}");
 }
+
+/// `addDecl` from Lean code (`register_decl_name_prefixes`) inside a `Core.State` callback (`normalizeEqn` -> `simp`)
+/// must not empty the `Core.State` cell while `registerNamespace` builds `namespacesExt` via `build_module_environment`.
+#[test]
+fn add_decl_inside_eqns_normalize_does_not_hit_empty_core_state() {
+    check_project(&[(
+        "AeneasMeta",
+        r#"module
+import Lean
+public meta import Lean.Meta.Tactic.Refl
+import all Lean.Elab.PreDefinition.Eqns
+
+open Lean Meta Elab
+
+def literalMatcher (x : Nat) : Nat := match x with | 5 => 1 | _ => 2
+
+run_meta do
+  let info ← getConstInfoDefn ``literalMatcher
+  lambdaTelescope info.value fun xs body => do
+    withLocalDeclD `hx (mkNot (← mkEq xs[0]! (mkNatLit 5))) fun _ => do
+      let lhs ← mkFreshExprMVar (← inferType body)
+      let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq lhs body)
+      discard <| Lean.Elab.Eqns.normalizeEqn goal.mvarId!
+"#,
+    )]);
+}
