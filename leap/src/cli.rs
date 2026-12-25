@@ -2871,6 +2871,13 @@ fn run_leap_lean(
                     // Standalone scratch file (or file outside declared library roots): build against workspace imports below.
                 }
                 Err(PlanError::Failed(output)) => {
+                    if let Some((_, imports)) = &raw_header {
+                        let base = load_manifest(&ws.base);
+                        let imports: Vec<String> = imports.iter().map(|i| i.module.clone()).filter(|m| !base.names().any(|name| name == m)).collect();
+                        if let Err(missing) = ws.plan_imports(&imports, true, cfg, &mut announced_resolving) {
+                            return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg);
+                        }
+                    }
                     let formatted = format_resolver_output(&output);
                     let _ = std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes());
                     return 1;
@@ -2913,8 +2920,9 @@ fn run_leap_lean(
             Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
         let base_set = load_manifest(&ws.base);
+        let baseline = ws.baseline_modules();
         let synth_name = invocation_module_name(&file_in_ws, mode, |name| {
-            plan.modules.iter().any(|m| m.name == name) || base_set.names().any(|n| n == name)
+            plan.modules.iter().any(|m| m.name == name) || base_set.names().any(|n| n == name) || baseline.iter().any(|n| n == name)
         });
         let settings = plan
             .root_lean_options
@@ -7418,7 +7426,9 @@ impl Workspace {
 
     /// The baseline set the workspace selected ([`BaselineSelection`]), when it selected one, checked against the plan:
     /// refused, naming what changed, when the plan's dependency modules or their packages, their pinned revisions,
-    /// the toolchain set or the artifact format are not those it was taken for, or its set is not complete.
+    /// the toolchain set or the artifact format are not those it was taken for, or its set is not complete. A plan of some of
+    /// its modules alone, a file's that imports no more, has the baseline too, which is then checked against the plan it was
+    /// taken for, the workspace's default one.
     fn baseline_set(&self, plan: &Plan) -> Option<PathBuf> {
         let path = self.baseline_selection();
         let bytes = match std::fs::read(&path) {
@@ -7434,10 +7444,23 @@ impl Workspace {
         if selection.format != crate::artifact::hex(&crate::artifact::toolchain()) { again("of another artifact format"); }
         let base = load_set(&self.base);
         if selection.toolchain != crate::artifact::hex(&base.key()) { again("over another toolchain set"); }
-        let modules: Vec<(String, String)> = plan.dependencies().iter().map(|m| (m.name.clone(), m.package.clone().unwrap_or_default())).collect();
-        if !modules.iter().map(|(m, p)| (m, p)).eq(selection.modules.iter().map(|(m, p, _)| (m, p))) {
-            again("of other dependency modules than the workspace's");
+        let taken: Vec<(&str, &str)> = selection.modules.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        fn dependencies(plan: &Plan) -> Vec<(&str, &str)> {
+            plan.dependencies().into_iter().map(|m| (m.name.as_str(), m.package.as_deref().unwrap_or_default())).collect()
         }
+        let own = dependencies(plan);
+        let default;
+        let plan = if own == taken {
+            plan
+        } else {
+            let all: rustc_hash::FxHashSet<(&str, &str)> = taken.iter().copied().collect();
+            // Nor for a dependency's file with settings of this command, which the baseline has built with the package's.
+            let overridden = plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override());
+            if overridden || !own.iter().all(|m| all.contains(m)) { again("of other dependency modules than the workspace's"); }
+            default = self.default_plan();
+            &default
+        };
+        if dependencies(plan) != taken { again("of other dependency modules than the workspace's"); }
         let producer = crate::build::dependency_cache::Producer { build_id: selection.producer.clone(), base_key: selection.base_key.clone(), core_id: String::new() };
         let packages: Vec<(String, String)> = self.baseline_packages(plan, &producer).unwrap_or_else(|e| again(&e))
             .into_iter().map(|(p, _, k)| (p, crate::artifact::hex(&k))).collect();
@@ -7450,6 +7473,19 @@ impl Workspace {
         let dir = self.baselines().join(&selection.set);
         check_baseline_set(&dir, &base, &artifacts).unwrap_or_else(|e| again(&format!("its set {} is damaged ({e})", dir.display())));
         Some(dir)
+    }
+
+    /// The names of the modules of the baseline the workspace selected, none when it selected none ([`Workspace::baseline_set`]
+    /// checks it).
+    fn baseline_modules(&self) -> Vec<String> {
+        let selection = std::fs::read(self.baseline_selection()).ok().and_then(|bytes| serde_json::from_slice::<BaselineSelection>(&bytes).ok());
+        selection.map_or(Vec::new(), |s| s.modules.into_iter().map(|(m, _, _)| m).collect())
+    }
+
+    /// The plan of the workspace's default targets, made apart from this command's own plan and what goes with it.
+    fn default_plan(&self) -> Plan {
+        let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
+        Workspace::new(self.dir.clone()).plan(&[], quiet)
     }
 
     /// The marker that archives this workspace's builds admitted hold partial artifacts not yet completed
@@ -7726,14 +7762,13 @@ impl Workspace {
     fn unbuilt_import(&self, plan: &Plan, imports: &[String], cfg: BuildCfg) -> Option<usize> {
         let set = crate::build::deps::DependencySet::is_complete(&self.set()).then(|| load_manifest(&self.set()));
         let search_path = plan_olean_search_path(Some(plan), None);
-        // The baseline is one of all the workspace's dependencies, checked against the plan it was taken for.
+        // One of all the plan's dependencies.
         let mut baseline = None;
         imports.iter().position(|import| {
             if set.as_ref().is_some_and(|set| set.names().any(|name| name == import)) { return false; }
             if crate::build::lsp_env::find_olean(import, &search_path).is_some_and(|olean| olean.is_file()) { return false; }
             if !plan.modules.iter().any(|m| m.name == *import && m.package != plan.root) { return true; }
-            let taken = || self.baseline_selection().exists().then(|| self.baseline_set(&self.plan(&[], cfg))).flatten();
-            if let Some(set) = baseline.get_or_insert_with(|| taken().map(|dir| load_manifest(&dir))) {
+            if let Some(set) = baseline.get_or_insert_with(|| self.baseline_set(plan).map(|dir| load_manifest(&dir))) {
                 return !set.names().any(|name| name == import);
             }
             // Its own imports alone: the file may be a dependency's too, with settings of this command.
@@ -7751,15 +7786,17 @@ impl Workspace {
     fn plan_imports(&self, imports: &[String], built_only: bool, cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, Box<MissingImport>> {
         let missing = |k: usize, known: bool, plan: Plan| Box::new(MissingImport { import: imports[k].clone(), built: imports[..k].to_vec(), known, plan });
         match self.try_plan_inner(imports, cfg, announced_resolving) {
-            Err(PlanError::UnknownTarget) => {
+            // No package has a module, or one's source is not there, which is Lake's error when it would build it.
+            Err(error) if built_only || matches!(error, PlanError::UnknownTarget) => {
                 for (k, import) in imports.iter().enumerate() {
                     match self.try_plan_inner(std::slice::from_ref(import), cfg, announced_resolving) {
                         Ok(plan) if !built_only || self.unbuilt_import(&plan, std::slice::from_ref(import), cfg).is_none() => {}
                         Ok(plan) => return Err(missing(k, true, plan)),
+                        Err(PlanError::Failed(output)) if !built_only => { self.planned(Err(PlanError::Failed(output)), imports); }
                         Err(_) => return Err(missing(k, false, self.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, announced_resolving))),
                     }
                 }
-                fail(&format!("unknown target `{}` in {}", imports.join(", "), self.dir.display()))
+                Ok(self.planned(Err(error), imports))
             }
             planned => {
                 let plan = self.planned(planned, imports);
@@ -7791,9 +7828,16 @@ impl Workspace {
     /// `.olean` files, stock's would be under their package's entry of `search_path`.
     fn olean_beside(&self, missing: &MissingImport, search_path: &[String], cfg: BuildCfg) -> Option<PathBuf> {
         fn root(name: &str) -> Option<&str> { crate::name::module_parts(name).next() }
+        let same = |name: &&str| root(name) == root(&missing.import);
         let set = crate::build::deps::DependencySet::is_complete(&self.set()).then(|| load_manifest(&self.set()));
-        let beside = set.iter().flat_map(|set| set.names()).chain(missing.built.iter().map(String::as_str))
-            .find(|name| root(name) == root(&missing.import))?.to_owned();
+        let baseline = self.baseline_modules();
+        let built = set.iter().flat_map(|set| set.names()).chain(missing.built.iter().chain(&baseline).map(String::as_str)).find(same).map(str::to_owned);
+        // Else the workspace's dependencies, when they are all there.
+        let beside = built.or_else(|| {
+            let plan = self.default_plan();
+            let one = plan.dependencies_unordered().into_iter().map(|m| m.name.as_str()).find(same)?.to_owned();
+            self.unbuilt_import(&plan, std::slice::from_ref(&one), cfg).is_none().then_some(one)
+        })?;
         let file = |plan: &Plan| plan.modules.iter().find(|m| m.name == beside).map(|m| m.file.clone());
         let file = file(&missing.plan).or_else(|| file(&self.try_plan_inner(std::slice::from_ref(&beside), cfg, &mut true).ok()?))?;
         let dir = search_path.iter().map(Path::new).find(|dir| dir.ancestors().nth(4).is_some_and(|package| file.starts_with(package)))?;
