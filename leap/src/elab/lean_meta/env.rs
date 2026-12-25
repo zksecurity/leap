@@ -2307,8 +2307,9 @@ fn build_module_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name, with_async
         return Ok((env, false));
     }
     // A frame entered for the Lean code the native elaborator runs for shares that code's constants.
-    let own = rt.host.core_state().map(|state| {
-        state.borrow().with_value(rt, |st| Env::lean(st.env()).constants().to_owned())
+    // The cell may be empty while Lean code holds the Core state out of its `ST.Ref` (e.g. inside `modifyEnv`).
+    let own = rt.host.core_state().and_then(|state| {
+        state.borrow().try_with_value(rt, |st| Env::lean(st.env()).constants().to_owned())
     });
     let header = header(rt, module)?.into_obj();
     let consts = match own {
@@ -17366,16 +17367,11 @@ fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: Co
         .into_iter()
         .map(|p| super::syntax::lean_name_owned(&mut rt.host, p))
         .collect();
-    state.take_with(rt, |rt, st| {
-        let mut env = st.borrow().env().to_owned();
-        let mut st = st.into_mut();
-        st.set_env(Obj::scalar(0));
-        for ns in lean_prefixes {
-            env = lean_rt::calls::register_namespace(rt, env, ns)?;
-        }
-        st.set_env(env);
-        Ok((st.into_obj(), ()))
-    })
+    let mut env = state.with_value(rt, |st| st.env().to_owned());
+    for ns in lean_prefixes {
+        env = lean_rt::calls::register_namespace(rt, env, ns)?;
+    }
+    update_state_environment(rt, state, |_, _| env)
 }
 
 fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, lean::Options>, async_check: bool, nested_frontend: bool) -> R<Obj<lean_rt::view::IoResult<Any>>> {
