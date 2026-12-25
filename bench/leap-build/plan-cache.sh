@@ -111,6 +111,18 @@ PY
 git -C "$checkout" restore --staged --worktree README
 expect hit "a restored checkout"
 check_warning 0
+# The index as a checkout leaves it, no newer than HEAD, is refreshed, once.
+touch -r "$checkout/.git/HEAD" "$checkout/.git/index"
+for want in "status diff" diff; do
+  rm -f "$work/git.json"
+  GIT_TRACE2_EVENT="$work/git.json" run Extra
+  check_warning 0
+  python3 - "$work/git.json" $want <<'PY'
+import json, sys
+queries = [r["argv"][1] for r in map(json.loads, open(sys.argv[1])) if r["event"] == "start"]
+assert queries == sys.argv[2:], queries
+PY
+done
 git -C "$checkout" remote set-url origin "$work/wrong"
 expect miss "a changed remote"
 [ "$(git -C "$checkout" remote get-url origin)" = "$work/gdep" ]
