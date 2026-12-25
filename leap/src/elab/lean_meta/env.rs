@@ -13767,25 +13767,27 @@ pub(super) fn zygote_pack_used_range() -> Option<lean_rt::region::RegionRange> {
     })
 }
 
-/// Map module `id`'s deferred `Section::Ir` if it has not been mapped yet, without mutating inherited zygote maps.
-pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
-    if rt.host.exts.artifacts.module_ir_entries.get(&id).is_some() {
-        return;
-    }
-    let Some(mut pending) = rt.host.exts.artifacts.pending_module_ir.get(&id).cloned() else { return };
-    pending.path = crate::build::partial::with_section(&pending.path, pending.offset as u64, pending.len as u64);
-    let file = std::fs::File::open(&pending.path)
-        .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
-    let (region, immutable) = if !rt.host.exts.lane_mode
-        && pending.immutable != Some(false)
-        && let Some(reg) = zygote_pack_append(&file, pending.offset, pending.len, &pending.hash)
-    {
-        (reg, true)
-    } else {
-        let region = lean_rt::region::map_section(&pending.path, &file, pending.offset, pending.len, &pending.hash)
-            .unwrap_or_else(|e| panic!("{}: mapping its IR: {e}", rt.host.exts.module_name(id)));
-        let immutable = pending.immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
-        (region, immutable)
+/// Map a deferred section of module `id`'s artifact at `path`, `what` it holds in messages, at the place `(offset, len, hash)`: into
+/// the zygote's pack, or a mapping of its own, one without mutable cells (`immutable`, when known) registered as exported.
+/// A partial artifact that lacks the section is completed first, and one that cannot be read is given up
+/// (`build::partial`).
+fn map_pending_section<C: Core>(
+    rt: &mut Rt<H<C>>, id: ModuleId, what: &str, path: std::path::PathBuf, (offset, len, hash): (usize, usize, [u8; 32]), immutable: Option<bool>,
+) -> lean_rt::region::Region {
+    let path = crate::build::partial::with_section(&path, offset as u64, len as u64);
+    let refused = |cause: String| -> ! {
+        let artifact = crate::artifact::hash_of(&path).expect("an artifact named by its hash");
+        crate::build::partial::refused(&artifact, Some(&rt.host.exts.module_name(id).to_string()), &cause)
+    };
+    let file = std::fs::File::open(&path).unwrap_or_else(|e| refused(format!("{}: {e}", path.display())));
+    let packed = if !rt.host.exts.lane_mode && immutable != Some(false) { zygote_pack_append(&file, offset, len, &hash) } else { None };
+    let (region, immutable) = match packed {
+        Some(region) => (region, true),
+        None => {
+            let region = lean_rt::region::map_section(&path, &file, offset, len, &hash)
+                .unwrap_or_else(|e| refused(format!("mapping its {what}: {e}")));
+            (region, immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region)))
+        }
     };
     if immutable {
         rt.host.hs.register_export(region);
@@ -13793,6 +13795,16 @@ pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
             rt.host.exts.mapped_build_regions.push(region);
         }
     }
+    region
+}
+
+/// Map module `id`'s deferred `Section::Ir` if it has not been mapped yet, without mutating inherited zygote maps.
+pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
+    if rt.host.exts.artifacts.module_ir_entries.get(&id).is_some() {
+        return;
+    }
+    let Some(pending) = rt.host.exts.artifacts.pending_module_ir.get(&id).cloned() else { return };
+    let region = map_pending_section(rt, id, "IR", pending.path, (pending.offset, pending.len, pending.hash), pending.immutable);
     let part = compact_entries(&mut rt.host.exts.artifacts.ext_names, region.root());
     let was_unknown = rt.host.exts.artifacts.pending_module_ir_unknown.contains(&id)
         && rt.host.exts.artifacts.resolved_ir_unknown.insert(id);
@@ -13926,27 +13938,8 @@ pub(super) fn ensure_module_entries_by_id<C: Core>(rt: &mut Rt<H<C>>, id: Module
     if rt.host.exts.artifacts.module_entries.get(&id).is_some() {
         return;
     }
-    let Some(mut pending) = rt.host.exts.artifacts.pending_module_entries.get(&id).cloned() else { return };
-    pending.path = crate::build::partial::with_section(&pending.path, pending.offset as u64, pending.len as u64);
-    let file = std::fs::File::open(&pending.path)
-        .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
-    let (region, immutable) = if !rt.host.exts.lane_mode
-        && pending.immutable != Some(false)
-        && let Some(reg) = zygote_pack_append(&file, pending.offset, pending.len, &pending.hash)
-    {
-        (reg, true)
-    } else {
-        let region = lean_rt::region::map_section(&pending.path, &file, pending.offset, pending.len, &pending.hash)
-            .unwrap_or_else(|e| panic!("{}: mapping its entries: {e}", rt.host.exts.module_name(id)));
-        let immutable = pending.immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
-        (region, immutable)
-    };
-    if immutable {
-        rt.host.hs.register_export(region);
-        if !rt.host.exts.lane_mode && region.begin == region.base {
-            rt.host.exts.mapped_build_regions.push(region);
-        }
-    }
+    let Some(pending) = rt.host.exts.artifacts.pending_module_entries.get(&id).cloned() else { return };
+    let region = map_pending_section(rt, id, "entries", pending.path, (pending.offset, pending.len, pending.hash), pending.immutable);
     let parts = compact_module_entries_parts(&mut rt.host.exts.artifacts.ext_names, region.root());
     rt.host.exts.artifacts.module_entries.insert(id, parts);
 }
@@ -13956,28 +13949,8 @@ pub(super) fn ensure_module_cold_entries_by_id<C: Core>(rt: &mut Rt<H<C>>, id: M
     if rt.host.exts.artifacts.module_cold_entries.get(&id).is_some() {
         return;
     }
-    let Some(mut pending) = rt.host.exts.artifacts.pending_module_cold_entries.get(&id).cloned() else { return };
-    // A partial artifact lacks its cold entries until it is completed.
-    pending.path = crate::build::partial::with_section(&pending.path, pending.offset as u64, pending.len as u64);
-    let file = std::fs::File::open(&pending.path)
-        .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
-    let (region, immutable) = if !rt.host.exts.lane_mode
-        && pending.immutable != Some(false)
-        && let Some(reg) = zygote_pack_append(&file, pending.offset, pending.len, &pending.hash)
-    {
-        (reg, true)
-    } else {
-        let region = lean_rt::region::map_section(&pending.path, &file, pending.offset, pending.len, &pending.hash)
-            .unwrap_or_else(|e| panic!("{}: mapping its cold entries: {e}", rt.host.exts.module_name(id)));
-        let immutable = pending.immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
-        (region, immutable)
-    };
-    if immutable {
-        rt.host.hs.register_export(region);
-        if !rt.host.exts.lane_mode && region.begin == region.base {
-            rt.host.exts.mapped_build_regions.push(region);
-        }
-    }
+    let Some(pending) = rt.host.exts.artifacts.pending_module_cold_entries.get(&id).cloned() else { return };
+    let region = map_pending_section(rt, id, "cold entries", pending.path, (pending.offset, pending.len, pending.hash), pending.immutable);
     let parts = compact_module_entries_parts(&mut rt.host.exts.artifacts.ext_names, region.root());
     rt.host.exts.artifacts.module_cold_entries.insert(id, parts);
 }
