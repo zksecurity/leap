@@ -802,7 +802,7 @@ impl Meta {
         let (names, modules) = (&self.st.names, self.modules.as_ref());
         crate::elab::lean_meta::log_record(|| {
             let modules = modules.expect("log_entry outside a module");
-            names.display(modules.name(modules.current.expect("log_entry outside a module"))).to_string()
+            names.module_text(modules.name(modules.current.expect("log_entry outside a module")))
         }, r, self.record_layer);
         if self.record_layer != crate::record::MODULE_LAYER {
             self.layer_used = true;
@@ -1102,7 +1102,7 @@ impl Meta {
         self.root_kernels.close();
         self.entries_changed();
         let modules = self.modules.as_mut().expect("enter_module without the snapshot's modules");
-        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.display(module)));
+        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.module_text(module)));
         modules.current = Some(m);
         self.kernel_pending.clear();
         let rank = modules.import_rank(m);
@@ -1162,7 +1162,7 @@ impl Meta {
         self.root_kernels.close();
         self.entries_changed();
         let modules = self.modules.as_mut().expect("enter_module_for_stand_in without the snapshot's modules");
-        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.display(module)));
+        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.module_text(module)));
         modules.current = Some(m);
         self.kernel_pending.clear();
         let rank = modules.import_rank(m);
@@ -1231,7 +1231,7 @@ impl Meta {
         self.root_kernels.close();
         self.entries_changed();
         let modules = self.modules.as_mut().expect("enter_module_for_restore without the snapshot's modules");
-        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.display(module)));
+        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.module_text(module)));
         modules.current = Some(m);
         self.import_rank = Default::default();
         self.kernel_pending.clear();
@@ -1436,7 +1436,7 @@ impl Meta {
         let (_, owner, name, first) = conflicts.into_iter().min_by_key(|&(r, _, n, _)| (r, self.st.names.display(n)))?;
         let names = &self.st.names;
         Some(format!("import {} failed, environment already contains '{}' from {}",
-            names.display(modules.name(owner)), names.display(name), names.display(modules.name(first))))
+            names.module_text(modules.name(owner)), names.display(name), names.module_text(modules.name(first))))
     }
 
     /// Lean's `subsumesInfo`: whether importing `a` over `b`, of one name, keeps `a` without a conflict. The types
