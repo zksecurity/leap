@@ -6442,9 +6442,9 @@ fn report_panic_to(parent: i32, fd: &str) {
     std::panic::set_hook(Box::new(move |info| {
         if let Ok(mut pipe) = pipe.try_lock() && let Some(mut pipe) = pipe.take() {
             let place = info.location().map_or(String::new(), |at| format!(" ({at})"));
-            let mut message = info.payload_as_str().unwrap_or("no message").to_owned();
-            message.truncate(message.floor_char_boundary(PANIC_BYTES - place.len()));
-            let _ = pipe.write_all((message + &place).as_bytes());
+            let message = info.payload_as_str().unwrap_or("no message");
+            let message = &message[..message.floor_char_boundary(PANIC_BYTES - place.len())];
+            let _ = pipe.write_all(format!("{message}{place}").as_bytes());
         }
         report(info);
     }));

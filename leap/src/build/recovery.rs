@@ -465,8 +465,11 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     // The kernel process the lane used ended: the lane runs again, and the module builds again, unless it was the
     // module's request that ended a kernel process of its own.
     let lost = match &cause {
-        Cause::Panic(message) if message.contains(LOST_IN_REQUEST) => Some(true),
-        Cause::Panic(message) if message.contains(LOST_IDLE) => Some(false),
+        Cause::Panic(message) => {
+            // What follows is the kernel process's own text.
+            let loss = message.split(KERNEL_ENDED).next().unwrap_or_default();
+            if loss.contains(LOST_IN_REQUEST) { Some(true) } else { loss.contains(LOST_IDLE).then_some(false) }
+        }
         _ => None,
     };
     let bytes = match fs::read(active_file) {
@@ -2298,11 +2301,13 @@ mod tests {
             runs out: a check in this module may need more memory than there is"));
 
         // A process that ends while no request runs is charged after [`KERNEL_LOSSES`], and how it ended may be unknown.
-        let aborted = format!("signal: 6 (SIGABRT){KERNEL_PANICKED}two\nlines (kernel/src/nbe.rs:1:2)");
+        // The text of its panic does not decide which loss it was.
+        let panic = format!("two\nlines, {LOST_IN_REQUEST} (kernel/src/nbe.rs:1:2)");
+        let (aborted, panicked) = (format!("signal: 6 (SIGABRT){KERNEL_PANICKED}{panic}"), format!(". The last one panicked: {panic}"));
         for (ended, end, last) in [
             ("", "", ""),
             (KERNEL_ENDED, "exit status: 3", ". The last one ended with exit status: 3"),
-            (KERNEL_ENDED, &aborted, ". The last one panicked: two\nlines (kernel/src/nbe.rs:1:2)"),
+            (KERNEL_ENDED, &aborted, &panicked),
         ] {
             let mut idle = Failures::new();
             fs::write(&panic_file, format!("{LOST_IDLE}: broken pipe{ended}{end}")).unwrap();
