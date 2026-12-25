@@ -5584,11 +5584,12 @@ impl Workspace {
         let search_path = plan_olean_search_path(Some(plan), None);
         let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).filter(|m| script || !cached.contains(*m)).collect();
         let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
+        let (checkouts, dir) = (plan.git_checkouts.as_slice(), self.dir.as_path());
         let found = crate::build::par::map(&modules, |m| {
             let olean = stock_built_olean(m, &search_path)?;
             // The plan has the build itself for a module whose source is gone ([`crate::build::plan::Headers`]).
             let current = m.file == olean || if script {
-                crate::build::plan::built_from(&m.name, &m.file, &olean, &plan.git_checkouts, &self.dir)
+                crate::build::plan::built_from(&m.name, &m.file, &olean, checkouts, dir)
             } else {
                 crate::build::plan::source_traced(&m.name, &m.file, &olean)
             };
