@@ -1183,6 +1183,27 @@ fn lean_prints_what_stock_prints() {
         let (expected, got) = (run("bare-stock", &stock, args, ""), run("bare-leap", &leap, args, ""));
         if got != expected { differ.push(format!("{args:?} without its default target\n  stock: {expected:#?}\n  leap: {got:#?}")); }
     }
+    // Nor do the default targets' own jobs run for the error's sake.
+    for name in ["jobs-stock", "jobs-leap"] {
+        let dir = root.join(name).join("p");
+        fs::create_dir_all(&dir).unwrap();
+        for (path, source) in [
+            ("lean-toolchain", toolchain),
+            ("lakefile.lean", "import Lake\nopen Lake DSL\npackage ws\n@[default_target]\ntarget other _pkg : Unit := do\n  return pure ()\n\
+                target gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"called\") \"ran\"\n  return pure ()\n\
+                @[default_target]\nlean_lib Root where\n  needs := #[gen]\n"),
+            ("Root.lean", "def answer : Nat := 42\n"),
+            ("Scratch.lean", "import Missing\n"),
+        ] {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        assert_eq!(run(name, &stock, &["update"], "").0, Some(0));
+    }
+    for args in [&["env", "lean", "Scratch.lean"][..], &["env", "lean", "--run", "Scratch.lean"], &["lean", "Scratch.lean"]] {
+        let (expected, got) = (run("jobs-stock", &stock, args, ""), run("jobs-leap", &leap, args, ""));
+        if got != expected { differ.push(format!("{args:?} beside default targets with jobs\n  stock: {expected:#?}\n  leap: {got:#?}")); }
+        for name in ["jobs-stock", "jobs-leap"] { assert!(!root.join(name).join("p/called").exists(), "{name} {args:?} ran a job"); }
+    }
     // leap reads what stock built.
     let (code, ..) = run("built", &stock, &["build"], "");
     assert_eq!(code, Some(0));

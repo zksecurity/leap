@@ -7484,9 +7484,10 @@ impl Workspace {
         selection.map_or(Vec::new(), |s| s.modules.into_iter().map(|(m, _, _)| m).collect())
     }
 
-    /// The plan of the workspace's default targets, made apart from this command's own plan and what goes with it.
+    /// The plan of the workspace's default targets, made apart from this command's own plan and what goes with it, and without
+    /// the jobs that Lake runs for the targets (`olean_only`).
     fn default_plan(&self) -> Result<Plan, PlanError> {
-        let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
+        let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, olean_only: true, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
         // Not `Workspace::new`, which claims the workspace for the process, once and before it has threads.
         let apart = Workspace {
             dir: self.dir.clone(),
