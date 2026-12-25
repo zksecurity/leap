@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::ExitStatus;
 use std::time::Duration;
-use crate::kernel::worker::{LOST_IDLE, LOST_IN_REQUEST};
+use crate::kernel::worker::{KERNEL_ENDED, LOST_IDLE, LOST_IN_REQUEST};
 
 const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 
@@ -40,11 +40,14 @@ pub(super) enum Cause {
     Panic(String),
     Signal(i32),
     OutOfMemory,
+    /// The kernel process checking the module ended, again and again: how often, whether the last one was the module's
+    /// own, and the exit status of that one.
+    KernelLost { times: u32, own: bool, status: Option<String> },
 }
 
 impl Cause {
     pub fn stage(&self) -> &'static str {
-        match self { Self::Panic(_) => "panic", Self::Signal(_) => "crash", Self::OutOfMemory => "oom" }
+        match self { Self::Panic(_) => "panic", Self::Signal(_) | Self::KernelLost { .. } => "crash", Self::OutOfMemory => "oom" }
     }
 
     pub fn reason(&self) -> String {
@@ -53,6 +56,21 @@ impl Cause {
             Self::Panic(message) => message.clone(),
             Self::Signal(sig) => format!("build worker terminated by {}", leap_sys::process::wait_status(*sig)),
             Self::OutOfMemory => "build worker ran out of memory".into(),
+            Self::KernelLost { times, own, status } => {
+                let mut reason = if *own {
+                    "the kernel process checking this module ended before it was done, and so did one started for this module alone".into()
+                } else {
+                    format!("the kernel process checking this module ended {times} times before it was done")
+                };
+                match status {
+                    Some(s) if s.contains("SIGKILL") => {
+                        reason += ". The last one was killed (SIGKILL), as the system does when memory runs out: a check in this module may need more memory than there is";
+                    }
+                    Some(s) => reason += &format!(". The last one ended with {s}"),
+                    None => {}
+                }
+                reason
+            }
         }
     }
 }
@@ -484,6 +502,14 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         remove_outputs(out, &module)?;
         return Ok(None);
     }
+    let cause = match cause {
+        Cause::Panic(message) if lost.is_some() => Cause::KernelLost {
+            times: failure.kernel_losses + 1,
+            own: failure.kernel_lost,
+            status: message.split_once(KERNEL_ENDED).map(|(_, status)| status.lines().next().unwrap_or_default().to_owned()),
+        },
+        cause => cause,
+    };
     let (slot, stage) = match phase {
         Phase::Build => (&mut failure.build, "build"),
         Phase::Restore => (&mut failure.restore, "checkpoint restore"),
@@ -2260,8 +2286,26 @@ mod tests {
         assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
         assert!(kfail["M"].kernel_lost && kfail["M"].build.is_none());
         // Second LOST_IN_REQUEST with own kernel becomes permanent build failure (not infinite retry).
+        fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{LOST_IN_REQUEST}: end of file{KERNEL_ENDED}signal: 9 (SIGKILL)\n")).unwrap();
         assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
-        assert!(kfail["M"].build.is_some());
+        let cause = kfail["M"].build.as_ref().unwrap();
+        assert_eq!((cause.stage(), cause.reason().as_str()), ("crash", "the kernel process checking this module ended before it was \
+            done, and so did one started for this module alone. The last one was killed (SIGKILL), as the system does when memory \
+            runs out: a check in this module may need more memory than there is"));
+
+        // A process that ends while no request runs is charged after [`KERNEL_LOSSES`], and how it ended may be unknown.
+        for (ended, end) in [("", ""), (KERNEL_ENDED, "exit status: 3")] {
+            let mut idle = Failures::new();
+            fs::write(&panic_file, format!("{LOST_IDLE}: broken pipe{ended}{end}")).unwrap();
+            for _ in 0..KERNEL_LOSSES {
+                assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut idle, &mut outside, &out).unwrap(), None);
+                assert!(idle["M"].build.is_none());
+            }
+            assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut idle, &mut outside, &out).unwrap(), None);
+            let reason = idle["M"].build.as_ref().unwrap().reason();
+            let last = if end.is_empty() { String::new() } else { format!(". The last one ended with {end}") };
+            assert_eq!(reason, format!("the kernel process checking this module ended 4 times before it was done{last}"));
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
