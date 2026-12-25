@@ -78,4 +78,46 @@ theorem ReplayChoice.origin {s : parse.Input} {raw actual : env.Decl} {rows : U3
     exact ⟨.shared _ kind safe total,
       .inr ⟨key, prior, Result.ok_injective ((before.map key).symm.trans found), rfl⟩⟩
 
+/-- A published type comes from the decoded block or a previously installed row.
+This includes chains of copies encountered within the same block. -/
+def ReplayTypeOrigins (prior : U32 → Option env.Decl) (decoded installed : List env.Decl) : Prop :=
+  ∀ P : U32 → Prop, (∀ key d, prior key = some d → P d.ty) →
+    (∀ d ∈ decoded, P d.ty) → ∀ d ∈ installed, P d.ty
+
+/-- The head is inserted before the tail is replayed. A later row may reuse
+the head's handle, whose source must then be traced back one step further. -/
+theorem ReplayTypeOrigins.cons {prior : U32 → Option env.Decl} {raw actual : env.Decl}
+    {rest later : List env.Decl}
+    (tail : ReplayTypeOrigins (Function.update prior actual.name (some actual)) rest later)
+    (origin : actual = raw ∨ ∃ key d, prior key = some d ∧ actual.ty = d.ty) :
+    ReplayTypeOrigins prior (rest ++ [raw]) (actual :: later) := by
+  intro P old decoded d member
+  have head : P actual.ty := by
+    rcases origin with same | ⟨key, priorRow, read, eq⟩
+    · rw [same]
+      exact decoded raw (by simp)
+    · rw [eq]
+      exact old key priorRow read
+  rcases List.mem_cons.mp member with rfl | more
+  · exact head
+  · refine tail P ?_ (fun r mem => decoded r (List.mem_append_left _ mem)) d more
+    intro key r atKey
+    by_cases hit : key = actual.name
+    · subst key
+      rw [Function.update_self] at atKey
+      exact Option.some.inj atKey ▸ head
+    · exact old key r (by rwa [Function.update_of_ne hit] at atKey)
+
+theorem ReplayRow.decodedOfOther {decoded actual : List env.Decl}
+    (aligned : List.Forall₂ ReplayRow decoded actual) {d : env.Decl} (mem : d ∈ actual)
+    (other : d.kind ≠ .Opaque) : d ∈ decoded := by
+  obtain ⟨raw, atRaw, shape⟩ := List.Forall₂.mem_right aligned d mem
+  rwa [shape.of_nonopaque other]
+
+theorem ReplayRow.decodedOfPartial {decoded actual : List env.Decl}
+    (aligned : List.Forall₂ ReplayRow decoded actual) {d : env.Decl} (mem : d ∈ actual)
+    (flag : d.«partial» = true) : d ∈ decoded := by
+  obtain ⟨raw, atRaw, shape⟩ := List.Forall₂.mem_right aligned d mem
+  rwa [shape.of_partial flag]
+
 end Layered.Check.ModuleCodec

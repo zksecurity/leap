@@ -39,4 +39,24 @@ theorem replayChoicePacked {s : parse.Input} {rows : U32 → Option env.Decl} {r
     exact ⟨⟨bounds.names, ⟨bound, bounds.handles.2⟩, bounds.quotTag⟩,
       fun _ h => replayTypeDenotes before.terms.phys.store.terms.store fresh equal h⟩
 
+/-- At each decoded key, publication stores a row with the same identity and meaning.
+A successful comparison may change the physical type witness of a theorem. -/
+def PublishedRow (input output : parse.Input) (rows : U32 → Option env.Decl)
+    (raw : env.Decl) : Prop :=
+  ∃ actual, rows raw.name = some actual ∧ ReplayRow raw actual ∧
+    ∀ r, DenotesRow input raw r → DenotesRow output actual r
+
+theorem PublishedRow.prepend {s t u : parse.Input} {rows : U32 → Option env.Decl}
+    {d : env.Decl} (pub : PublishedRow t u rows d) (grow : ArenasExtend s t) :
+    PublishedRow s u rows d := by
+  obtain ⟨actual, read, shape, transfer⟩ := pub
+  exact ⟨actual, read, shape, fun r h => transfer r (h.mono grow)⟩
+
+theorem PublishedRow.ofChoice {s t : parse.Input} {rows : U32 → Option env.Decl}
+    {raw actual : env.Decl} (shape : ReplayRow raw actual)
+    (transfer : ∀ r, DenotesRow s raw r → DenotesRow s actual r)
+    (stored : rows actual.name = some actual) (grow : ArenasExtend s t) :
+    PublishedRow s t rows raw :=
+  ⟨actual, by rwa [← shape.nameEq], shape, fun r h => (transfer r h).mono grow⟩
+
 end Layered.Stateful
