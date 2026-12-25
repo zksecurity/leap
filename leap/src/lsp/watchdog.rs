@@ -1798,6 +1798,7 @@ mod tests {
             query_cancels: FxHashMap::default(),
             pending_wait_for_ileans: Vec::new(),
             next_gen: 2,
+            next_server_req_id: 1,
             incremental_diagnostic_support: true,
             silent_diagnostic_support: false,
             has_widgets: false,

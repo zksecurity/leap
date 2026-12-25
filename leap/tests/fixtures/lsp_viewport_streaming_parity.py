@@ -30,12 +30,24 @@ theorem tailProof : slowTail = 20000 := by
 """
 
 BASE_PREFIX = """\
-import Init
+import Lean.Elab.Command
 
-set_option autoImplicit true
+-- Emit a custom `Lean.Elab.InlayHint` directly so this fixture exercises LSP
+-- `InlayHintState` caching, edit shifting, and refresh independently of #928
+-- (native auto-bound implicit inlay hints).
+elab "#emit_hint" : command => do
+  let ref ← Lean.getRef
+  let some pos := ref.getTailPos? | return
+  Lean.Elab.pushInfoLeaf <| .ofCustomInfo ({
+    position := pos
+    label := .name " : hint"
+    kind? := some .type
+    textEdits := #[{ range := ⟨pos, pos⟩, newText := " : hint" }]
+    lctx := {}
+    : Lean.Elab.InlayHint
+  }).toCustomInfo
 
-inductive MyBox (x : α) : Type
-  | mk
+#emit_hint
 
 def topVal (x y : Nat) : Nat :=
   x + y + x
@@ -86,7 +98,7 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         client.did_open(main_uri, V1_SRC, version=1)
         client.wait_for_diagnostics(main_uri, 1)
 
-        # 1. Baseline responses on v1 (complete document), including real auto-implicit inlay hint.
+        # 1. Baseline responses on v1 (complete document), including a real inlay hint.
         v1_lines = V1_SRC.count("\n")
         inlay_v1 = client.request(
             "textDocument/inlayHint",
@@ -97,29 +109,37 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         )
         assert "error" not in inlay_v1, (label, inlay_v1)
         inlay_v1_res = inlay_v1.get("result") or []
-        assert len(inlay_v1_res) > 0, (label, "expected autoImplicit inlayHint on MyBox", inlay_v1_res)
+        assert len(inlay_v1_res) == 1, (label, "expected inlayHint from #emit_hint", inlay_v1_res)
 
-        # Scroll query on a sub-range that excludes MyBox (should reuse cached hints).
+        # Scroll query on a sub-range that excludes `#emit_hint` (should reuse cached hints).
+        top_val_line = pos_of(V1_SRC, "def topVal")["line"]
         inlay_scroll = client.request(
             "textDocument/inlayHint",
             {
                 "textDocument": {"uri": main_uri},
-                "range": {"start": {"line": 7, "character": 0}, "end": {"line": v1_lines, "character": 0}},
+                "range": {"start": {"line": top_val_line, "character": 0}, "end": {"line": v1_lines, "character": 0}},
             },
         )
         assert "error" not in inlay_scroll, (label, inlay_scroll)
 
-        # 2. Range didChange inserting a line above `MyBox`: the first `inlayHint` after the edit
-        #    must immediately return the shifted `oldInlayHints` (matching stock) and arm
+        # 2. Range didChange inserting a line above `#emit_hint` and swapping in `SLOW_TAIL`:
+        #    the first `inlayHint` after the edit must immediately return the shifted hint at
+        #    line + 1 (matching stock) while the tail is still elaborating, and arm
         #    `workspace/inlayHint/refresh`.
         srv_mark_v2 = len(client.server_requests)
         inserted = "-- shifted line\n"
-        v2_src = V1_SRC.replace("set_option autoImplicit true\n", inserted + "set_option autoImplicit true\n", 1)
-        insert_pos = pos_of(V1_SRC, "set_option autoImplicit true")
+        v2_fast_src = V1_SRC.replace("#emit_hint\n", inserted + "#emit_hint\n", 1)
+        v2_src = v2_fast_src.replace(FAST_TAIL, SLOW_TAIL, 1)
+        insert_pos = pos_of(V1_SRC, "#emit_hint")
+        tail_start_v2 = pos_of(v2_fast_src, "def tailVal")
+        tail_end_v2 = {"line": v2_fast_src.count("\n"), "character": 0}
         client.did_change(
             main_uri,
             2,
-            [{"range": {"start": insert_pos, "end": insert_pos}, "text": inserted}],
+            [
+                {"range": {"start": insert_pos, "end": insert_pos}, "text": inserted},
+                {"range": {"start": tail_start_v2, "end": tail_end_v2}, "text": SLOW_TAIL},
+            ],
         )
         inlay_v2_first = client.request(
             "textDocument/inlayHint",
@@ -132,10 +152,11 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         saw_inlay_refresh = wait_server_request(client, "workspace/inlayHint/refresh", srv_mark_v2, timeout=5.0)
         client.wait_for_diagnostics(main_uri, 2)
 
-        # 3. Replace the tail below the reused prefix with `SLOW_TAIL` (v3) and immediately send
+        # 3. Replace `SLOW_TAIL` with another slow tail (`SLOW_TAIL_3`, v3) and immediately send
         #    viewport/cursor requests on the reused prefix: documentHighlight, semanticTokens/range,
         #    codeAction, and completionItem/resolve. All four must answer BEFORE v3 finishes!
-        v3_src = v2_src.replace(FAST_TAIL, SLOW_TAIL, 1)
+        slow_tail_3 = SLOW_TAIL.replace("20000", "20002")
+        v3_src = v2_fast_src.replace(FAST_TAIL, slow_tail_3, 1)
         hl_pos = pos_of(v3_src, "x + y + x", 0)
         simp_pos = pos_of(v3_src, "simp?", 0)
         simp_end = pos_of(v3_src, "simp?", 5)
@@ -151,12 +172,12 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         )
         assert succ_item_v3 is not None, (label, comp_v2)
 
-        tail_start = pos_of(v2_src, "def tailVal")
+        tail_start = pos_of(v2_src, "def slowTail")
         tail_end = {"line": v2_src.count("\n"), "character": 0}
         client.did_change(
             main_uri,
             3,
-            [{"range": {"start": tail_start, "end": tail_end}, "text": SLOW_TAIL}],
+            [{"range": {"start": tail_start, "end": tail_end}, "text": slow_tail_3}],
         )
         id_hl, q_hl = client.request_async(
             "textDocument/documentHighlight",
@@ -197,7 +218,7 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         # 4. semanticTokens/full interrupted by a didChange must return a non-error partial
         #    SemanticTokens result (not ContentModified) and arm workspace/semanticTokens/refresh.
         srv_mark_v4 = len(client.server_requests)
-        v4_src = v2_src.replace(FAST_TAIL, SLOW_TAIL.replace("20000", "20001"), 1)
+        v4_src = v2_fast_src.replace(FAST_TAIL, SLOW_TAIL.replace("20000", "20001"), 1)
         client.did_change(main_uri, 4, [{"text": v4_src}])
         id_sf, q_sf = client.request_and_notify(
             "textDocument/semanticTokens/full",
@@ -205,7 +226,7 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
             "textDocument/didChange",
             lambda _rid: {
                 "textDocument": {"uri": main_uri, "version": 5},
-                "contentChanges": [{"text": v2_src}],
+                "contentChanges": [{"text": v2_fast_src}],
             },
         )
         r_sf = client.await_response("textDocument/semanticTokens/full", id_sf, q_sf)

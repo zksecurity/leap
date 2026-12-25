@@ -2460,7 +2460,7 @@ mod tests {
                     // Whole-file request queued BEFORE interactive goal request.
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(20),
-                        method: "textDocument/semanticTokens/full".into(),
+                        method: "textDocument/documentSymbol".into(),
                         params_json: "{}".into(),
                     }).unwrap();
                     tx_elab.send(WorkerEvent::Request {
@@ -2472,7 +2472,7 @@ mod tests {
             }),
             on_dispatch: Box::new(move |method| {
                 if method == "$/lean/plainGoal" {
-                    // A new edit arrives right as plainGoal finishes: semanticTokens must get ContentModified.
+                    // A new edit arrives right as plainGoal finishes: documentSymbol must get ContentModified.
                     latest_disp.store(2, Ordering::Release);
                     tx_disp.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
@@ -2493,7 +2493,7 @@ mod tests {
         assert_eq!(
             events,
             vec!["elab:v1", "req:$/lean/plainGoal", "elab:v2", "refs_step:1:v2", "refs_step:2:v2"],
-            "plainGoal must run ahead of semanticTokens, and DidChange must cancel semanticTokens and v1 moduleRefs"
+            "plainGoal must run ahead of documentSymbol, and DidChange must cancel documentSymbol and v1 moduleRefs"
         );
         let msgs = read_all_messages(&buf);
         assert!(msgs.iter().any(|m| matches!(
