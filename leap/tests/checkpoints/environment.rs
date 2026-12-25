@@ -1059,7 +1059,284 @@ fn lean_runs_files_named_like_built_modules() {
         assert!(code == Some(0) && out.ends_with(expected), "{args:?}: {code:?}\n{out}\n{err}");
     }
     let (code, out, err) = run(&["lean", "scripts/Init.lean"]);
-    assert!(code == Some(0) && format!("{out}{err}").contains("_private._unknown.0.f"), "{code:?}\n{out}\n{err}");
+    assert!(code == Some(0) && out == "_private._unknown.0.f\n", "{code:?}\n{out}\n{err}");
+}
+
+/// The files below `dir` with their contents, but leap's own state and the manifest, which Lake makes too.
+fn project_files(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with(".lake/leap") || path.ends_with("lake-manifest.json") { continue; }
+            if path.is_dir() { dirs.push(path); } else { files.insert(path.clone(), std::fs::read(path).unwrap()); }
+        }
+    }
+    files
+}
+
+/// Until every import of a file is known to be there, the commands that check it run no job of the project and write no file of
+/// it, however they get to one: a default target, what a library of the project or of a path dependency needs, a package's extra
+/// target, a native library, a module. Each command is the first in a project of its own, whose jobs all leave a file.
+#[test]
+fn lean_runs_no_job_before_its_imports_are_there() {
+    use std::fs;
+    let fixture = Project::temporary("lean-jobs");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    // A project named NAME with its dependency beside it.
+    let make = |name: &str| {
+        let lakefile = |package: &str, library: &str, more: &str| format!("import Lake\nopen Lake DSL\n\
+            package {package} where\n  extraDepTargets := #[`{library}Extra]\n{more}\
+            @[default_target]\ntarget {library}Other pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-default\") \"\"\n  return pure ()\n\
+            target {library}Extra pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-extra\") \"\"\n  return pure ()\n\
+            target {library}Gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-needs\") \"\"\n  return pure ()\n\
+            target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") ((← IO.getEnv \"SAMPLE\").getD \"\")\n  \
+              buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
+            @[default_target]\nlean_lib {library} where\n  needs := #[{library}Gen]\n  precompileModules := true\n  moreLinkObjs := #[{library}Obj]\n");
+        let dir = root.join(name);
+        for (path, source) in [
+            ("p/lean-toolchain", toolchain.to_owned()),
+            ("p/lakefile.lean", lakefile(&format!("«{name}»"), "Root", &format!("require «{name}-dep» from \"..\"/\"dep\"\n"))),
+            ("p/c.c", "int root_c(void) { return 1; }\n".to_owned()),
+            ("p/Root.lean", "import Root.Sub\n".to_owned()),
+            ("p/Root/Sub.lean", "def answer : Nat := 42\n".to_owned()),
+            ("p/Missing.lean", "import Nowhere\n".to_owned()),
+            ("p/Local.lean", "import Root\ndef main : IO Unit := IO.println answer\n".to_owned()),
+            ("p/Dependency.lean", "import Far\n".to_owned()),
+            ("p/Both.lean", "import Root\nimport Far\nimport Nowhere\n".to_owned()),
+            ("dep/lean-toolchain", toolchain.to_owned()),
+            ("dep/lakefile.lean", lakefile(&format!("«{name}-dep»"), "Far", "")),
+            ("dep/c.c", "int far_c(void) { return 1; }\n".to_owned()),
+            ("dep/Far.lean", "def far := 1\n".to_owned()),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        dir
+    };
+    // Each command has an environment of its own, which the native parts' jobs read: no answer from before holds for it.
+    let count = std::cell::Cell::new(0);
+    let run = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
+        count.set(count.get() + 1);
+        let mut command = Command::new(bin);
+        command.env("SAMPLE", count.get().to_string()).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(dir.join("p")).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        let place = dir.display().to_string();
+        let lines = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&place, "ROOT").replace("\n\nHint: `leap", "\nHint: `leap").lines()
+            .filter(|l| !l.starts_with("Hint: `leap")).map(str::to_owned).collect::<Vec<_>>();
+        (output.status.code(), lines(&output.stdout), lines(&output.stderr))
+    };
+    let raw = ["Missing.lean", "Local.lean", "Dependency.lean", "Both.lean", "Root.lean"];
+    let commands = raw.iter().flat_map(|file| [vec!["env", "lean", file], vec!["env", "lean", "--run", file]])
+        .chain([vec!["lean", "Missing.lean"], vec!["lean", "Both.lean"]]);
+    let unchanged = |dir: &std::path::Path, args: &[&str]| {
+        let before = project_files(dir);
+        let got = run(dir, &leap, args);
+        let after = project_files(dir);
+        let changed: Vec<_> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(*bytes)).map(|(path, _)| path).collect();
+        assert!(changed.is_empty() && after.len() == before.len(), "{args:?} wrote {changed:?}: {got:?}");
+        assert_eq!(got.0, Some(1), "{args:?}: {got:?}");
+        got
+    };
+    for (i, args) in commands.enumerate() {
+        let (ours, theirs) = (make(&format!("leap{i}")), make(&format!("stock{i}")));
+        for dir in [&ours, &theirs] {
+            let (code, out, err) = run(dir, &stock, &["update"]);
+            assert_eq!(code, Some(0), "{out:?} {err:?}");
+        }
+        let got = unchanged(&ours, &args);
+        // Lake builds the other imports of a file that `lake lean` then refuses.
+        if args != ["lean", "Both.lean"] { assert_eq!(got, run(&theirs, &stock, &args), "{args:?}"); }
+    }
+    // Nor in a project where leap or stock has built one library and not the other.
+    for (name, bin, args) in [("built", &leap, ["lean", "Local.lean"]), ("built-by-stock", &stock, ["build", "Root"])] {
+        let dir = make(name);
+        // With its imports there, what they need runs.
+        let (code, out, err) = run(&dir, bin, &args);
+        assert!(code == Some(0) && dir.join("p/ran-needs").exists(), "{out:?} {err:?}");
+        // leap links the native part to run the library's code; Lake leaves it to who imports the library.
+        assert!(name == "built-by-stock" || dir.join("p/ran-native").exists(), "{out:?} {err:?}");
+        for args in [&["env", "lean", "Both.lean"][..], &["env", "lean", "--run", "Both.lean"], &["env", "lean", "Dependency.lean"],
+            &["env", "lean", "--run", "Dependency.lean"], &["lean", "Missing.lean"], &["lean", "Both.lean"]]
+        {
+            // The command plans anew.
+            let _ = fs::remove_dir_all(dir.join("p/.lake/leap/plans"));
+            unchanged(&dir, args);
+        }
+        let (code, out, err) = run(&dir, &leap, &["env", "lean", "--run", "Local.lean"]);
+        assert!(code == Some(0) && out == ["42"], "{name}: {out:?} {err:?}");
+    }
+}
+
+/// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
+/// `main`, an import of no package or one that is not built, in a workspace without a manifest too. leap's own are the jobs'
+/// numbers and times and a hint below Lean's message.
+#[test]
+fn lean_prints_what_stock_prints() {
+    use std::fs;
+    let fixture = Project::temporary("lean-output");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    for name in ["stock", "leap", "built"] {
+        for (path, source) in [
+            ("dep/lean-toolchain", toolchain),
+            ("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n[[lean_lib]]\nname = \"Far\"\n"),
+            ("dep/Dep.lean", "def dep := 1\n"),
+            ("dep/Dep/Other.lean", "def other := 1\n"),
+            ("dep/Far.lean", "def far := 1\n"),
+            ("p/lean-toolchain", toolchain),
+            ("p/lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Lib\"]\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n[[lean_lib]]\nname = \"Lib\"\n"),
+            ("p/Lib/Sub.lean", "import Dep\ndef sub := dep\n#eval sub\n"),
+            ("p/Lib.lean", "import Lib.Sub\ndef main : IO Unit := IO.println s!\"lib {sub}\"\n"),
+            ("p/scripts/Over.lean", "/-! Over the library. -/\nimport Lib\nimport Nope\n"),
+            ("p/scripts/Uses.lean", "-- Uses it.\nimport Lib.Sub\n#eval sub + 1\ndef main : IO Unit := IO.println s!\"uses {sub}\"\n"),
+            ("p/scripts/Other.lean", "import Dep\nimport Dep.Other\n"),
+            ("p/scripts/Gone.lean", "import Dep.Gone\n#check doesNotExist\n"),
+            ("p/scripts/DepGone.lean", "import Dep\nimport Dep.Gone\n"),
+            ("p/Lib/Gone.lean", "import Lib.Sub\nimport Dep.Gone\n"),
+            ("p/scripts/Far.lean", "import Far\n#eval far\n"),
+            ("p/scripts/Missing.lean", "import Nope.Such\ndef main : IO Unit := pure ()\n"),
+            ("p/scripts/Says.lean", "#eval 7\ndef unused (n : Nat) : Nat := 1\ndef main (args : List String) : IO UInt32 := do IO.println s!\"ran {args}\"; return 3\n"),
+            ("p/scripts/Err.lean", "#eval 7\n#check nope\ndef main : IO Unit := IO.println \"ran\"\n"),
+            ("p/scripts/NoMain.lean", "#eval 7\n"),
+            ("p/scripts/Env.lean", "#eval IO.getEnv \"SAMPLE\"\ndef main : IO Unit := pure ()\n"),
+            ("p/scripts/Spawn.lean", "#eval do IO.print (← IO.Process.run { cmd := \"sh\", args := #[\"-c\", \"echo $SAMPLE\"] })\ndef main : IO Unit := pure ()\n"),
+            ("p/scripts/Writes.lean", "#eval IO.FS.writeFile \"written.txt\" \"x\"\ndef main : IO Unit := pure ()\n"),
+            ("p/scripts/Pure.lean", "#eval 7654320 + 1\n"),
+            ("p/scripts/Reads.lean", "#eval IO.FS.readFile \"sample.txt\"\ndef main : IO Unit := IO.println \"read\"\n"),
+        ] {
+            let path = root.join(name).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+    }
+    let run = |name: &str, bin: &std::path::Path, args: &[&str], sample: &str| {
+        let mut command = Command::new(bin);
+        command.env("SAMPLE", sample).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
+            .current_dir(root.join(name).join("p")).args(args).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false")
+            .env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        let place = root.join(name).display().to_string();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&place, "ROOT").replace("\n\nHint: `leap", "\nHint: `leap");
+        let lines = |text: String| text.lines().filter(|l| !l.starts_with("Hint: `leap") && !l.contains("] Built ") && !l.contains("] Replayed ")).map(str::to_owned).collect::<Vec<_>>();
+        (output.status.code(), lines(text(&output.stdout)), lines(text(&output.stderr)))
+    };
+    // Lake says that it makes a manifest where there is none.
+    let without_manifest = [
+        &["env", "lean", "--run", "scripts/Says.lean", "x", "y"][..],
+        &["env", "lean", "--run", "scripts/Missing.lean"],
+        &["env", "lean", "scripts/Missing.lean"],
+        &["env", "lean", "scripts/Uses.lean"],
+    ];
+    let mut differ = Vec::new();
+    for (args, manifest) in [
+        &["env", "lean", "scripts/Says.lean"][..],
+        &["env", "lean", "scripts/Over.lean"],
+        &["env", "lean", "scripts/Uses.lean"],
+        &["env", "lean", "Lib.lean"],
+        &["env", "lean", "--run", "scripts/Uses.lean"],
+        &["env", "lean", "scripts/Missing.lean"],
+        &["env", "lean", "--run", "scripts/Missing.lean"],
+        &["lean", "scripts/Missing.lean"],
+        &["lean", "scripts/Uses.lean"],
+        &["env", "lean", "scripts/Uses.lean"],
+        &["env", "lean", "--run", "scripts/Uses.lean"],
+        &["env", "lean", "scripts/Other.lean"],
+        &["env", "lean", "--run", "scripts/Other.lean"],
+        &["env", "lean", "scripts/Gone.lean"],
+        &["env", "lean", "--run", "scripts/Gone.lean"],
+        &["env", "lean", "scripts/DepGone.lean"],
+        &["env", "lean", "--run", "scripts/DepGone.lean"],
+        &["env", "lean", "Lib/Gone.lean"],
+        &["lean", "scripts/Far.lean"],
+        &["env", "lean", "scripts/Uses.lean"],
+        &["lean", "scripts/Uses.lean"],
+        &["lean", "scripts/Over.lean"],
+        &["lean", "Lib/Sub.lean"],
+        &["lean", "scripts/Err.lean"],
+        &["lean", "scripts/Says.lean"],
+        &["lean", "scripts/Says.lean", "--", "-DprintMessageEndPos=true"],
+        &["env", "lean", "scripts/Uses.lean"],
+        &["env", "lean", "scripts/Err.lean"],
+        &["env", "lean", "--run", "scripts/Uses.lean"],
+        &["env", "lean", "--run", "scripts/Says.lean", "x", "y"],
+        &["env", "lean", "--run", "scripts/Says.lean"],
+        &["env", "lean", "--run", "scripts/Err.lean"],
+        &["env", "lean", "--run", "scripts/NoMain.lean"],
+    ].into_iter().map(|args| (args, true)).chain(without_manifest.into_iter().map(|args| (args, false))) {
+        if !manifest {
+            for name in ["stock", "leap"] { fs::remove_file(root.join(name).join("p/lake-manifest.json")).unwrap(); }
+        }
+        let (expected, got) = (run("stock", &stock, args, ""), run("leap", &leap, args, ""));
+        if got != expected { differ.push(format!("{args:?}\n  stock: {expected:#?}\n  leap: {got:#?}")); }
+    }
+    // A default target that cannot be planned is not the file's error.
+    for name in ["bare-stock", "bare-leap"] {
+        let dir = root.join(name).join("p");
+        fs::create_dir_all(&dir).unwrap();
+        for (path, source) in [
+            ("lean-toolchain", toolchain),
+            ("lakefile.toml", "name = \"ws\"\ndefaultTargets = [\"Root\"]\n[[lean_lib]]\nname = \"Root\"\n"),
+            ("Scratch.lean", "import Missing\n"),
+        ] {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        assert_eq!(run(name, &stock, &["update"], "").0, Some(0));
+    }
+    for args in [&["env", "lean", "Scratch.lean"][..], &["env", "lean", "--run", "Scratch.lean"], &["lean", "Scratch.lean"]] {
+        let (expected, got) = (run("bare-stock", &stock, args, ""), run("bare-leap", &leap, args, ""));
+        if got != expected { differ.push(format!("{args:?} without its default target\n  stock: {expected:#?}\n  leap: {got:#?}")); }
+    }
+    // leap reads what stock built.
+    let (code, ..) = run("built", &stock, &["build"], "");
+    assert_eq!(code, Some(0));
+    for args in [&["env", "lean", "--run", "scripts/Uses.lean"][..], &["env", "lean", "scripts/Uses.lean"], &["env", "lean", "--run", "Lib.lean"]] {
+        let (expected, got) = (run("built", &stock, args, ""), run("built", &leap, args, ""));
+        if got != expected { differ.push(format!("{args:?} over stock's build\n  stock: {expected:#?}\n  leap: {got:#?}")); }
+    }
+    // A script that has run before is elaborated again when what its elaboration reads has changed.
+    for (file, sample, text) in [("Env", "A", "one"), ("Env", "B", "one"), ("Spawn", "A", "one"), ("Spawn", "B", "one"), ("Reads", "", "one"), ("Reads", "", "one"), ("Reads", "", "two")] {
+        for name in ["stock", "leap"] { fs::write(root.join(name).join("p/sample.txt"), text).unwrap(); }
+        let file = format!("scripts/{file}.lean");
+        for args in [&["env", "lean", "--run", &file][..], &["env", "lean", &file], &["lean", &file]] {
+            let (expected, got) = (run("stock", &stock, args, sample), run("leap", &leap, args, sample));
+            if got != expected { differ.push(format!("{args:?} {sample} {text}\n  stock: {expected:#?}\n  leap: {got:#?}")); }
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    // What a file does outside the process it does each time.
+    for args in [&["env", "lean", "scripts/Writes.lean"][..], &["env", "lean", "--run", "scripts/Writes.lean"], &["lean", "scripts/Writes.lean"]] {
+        for _ in 0..2 {
+            let (code, out, err) = run("leap", &leap, args, "");
+            assert_eq!(code, Some(0), "{out:?} {err:?}");
+            fs::remove_file(root.join("leap/p/written.txt")).unwrap_or_else(|e| panic!("{args:?} wrote nothing: {e}"));
+        }
+    }
+    // The result of one that only computes is kept, whatever leap itself reads while it elaborates a file: a later run prints
+    // what the cache has, here with a mark.
+    let pure = &["env", "lean", "scripts/Pure.lean"];
+    let (code, out, _) = run("leap", &leap, pure, "");
+    assert_eq!((code, out), (Some(0), vec!["7654321".to_owned()]));
+    let mut marked = 0;
+    for entry in fs::read_dir(leap_home.join(".cache/leap/index")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        if text.contains("7654321") {
+            fs::write(&path, text.replace("7654321", "7654321 kept")).unwrap();
+            marked += 1;
+        }
+    }
+    assert!(marked > 0, "no cache entry of the file");
+    let (code, out, _) = run("leap", &leap, pure, "");
+    assert_eq!((code, out), (Some(0), vec!["7654321 kept".to_owned()]));
 }
 
 /// A lanes build whose kernel worker restages after every module it installs (`LEAP_KERNEL_RESTAGE_BYTES`) builds
@@ -4821,6 +5098,8 @@ fn lsp_missing_import_match_stock() {
     let populate = |dir: &std::path::Path| {
         let dep_dir = dir.join("dep");
         fs::create_dir_all(dir.join("App")).unwrap();
+        fs::create_dir_all(dir.join("PreApp")).unwrap();
+        fs::create_dir_all(dir.join("PreImpApp")).unwrap();
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::create_dir_all(dir.join("Shared")).unwrap();
         fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
@@ -4859,6 +5138,14 @@ path = \"dep\"
 name = \"App\"
 
 [[lean_lib]]
+name = \"PreApp\"
+precompileModules = true
+
+[[lean_lib]]
+name = \"PreImpApp\"
+precompileImports = true
+
+[[lean_lib]]
 name = \"Sub\"
 roots = [\"Sub.A\"]
 
@@ -4886,6 +5173,12 @@ root = \"Tool\"
         fs::write(dir.join("App/Cyc3A.lean"), "import App.Cyc3B\n").unwrap();
         fs::write(dir.join("App/Cyc3B.lean"), "import App.Cyc3C\n").unwrap();
         fs::write(dir.join("App/Cyc3C.lean"), "import App.Cyc3A\n").unwrap();
+        fs::write(dir.join("PreApp/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("PreApp/CycA.lean"), "import PreApp.CycB\ndef a := 1\n").unwrap();
+        fs::write(dir.join("PreApp/CycB.lean"), "import PreApp.CycA\ndef b := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/CycA.lean"), "import PreImpApp.CycB\ndef a := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/CycB.lean"), "import PreImpApp.CycA\ndef b := 1\n").unwrap();
         fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
     };
     populate(&stock_proj);
@@ -5297,4 +5590,405 @@ theorem macroRCases (b : Bool) : b = b := by myRCases b <;> rfl
     let leap_binders = extract(&leap_out);
     assert!(stock_binders.len() >= 6, "expected >= 6 SYNTH_BINDERS lines from stock:\n{stock_out}");
     assert_eq!(leap_binders, stock_binders, "leap synthetic binder infos differ from stock Lean 4.37");
+}
+
+/// Re-registering an imported namespace via Lean `addDecl` / `registerNamespace` must emit a
+/// `namespace` record whenever the import was private (private `import` in a `module` file, or any
+/// import in a non-`module` file) and omit it when already publicly imported, matching stock's
+/// `namespacesExt` export (`SMap.map₂`).
+#[test]
+fn reregistered_imported_namespaces_exported_match_stock() {
+    use std::process::Command;
+
+    let fixture = Project::temporary("reregistered_imported_namespaces");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let lakefile = r#"name = "nsre"
+defaultTargets = ["Check", "CheckMod"]
+
+[[lean_lib]]
+name = "Base"
+[[lean_lib]]
+name = "ModPriv"
+[[lean_lib]]
+name = "ModPub"
+[[lean_lib]]
+name = "NonMod"
+[[lean_lib]]
+name = "CheckMod"
+[[lean_lib]]
+name = "Check"
+"#;
+
+    let base_src = r#"module
+namespace PrivNs
+public def x : Nat := 0
+end PrivNs
+namespace UntouchedPrivNs
+public def u : Nat := 0
+end UntouchedPrivNs
+namespace PubNs
+public def y : Nat := 0
+end PubNs
+namespace PlainNs
+public def z : Nat := 0
+end PlainNs
+namespace Deep.Inner
+public def w : Nat := 0
+end Deep.Inner
+"#;
+
+    let mod_priv_src = r#"module
+import Base
+meta import Lean
+
+open Lean in
+run_meta do
+  addDecl (.thmDecl {
+    name := `PrivNs.Sub.bar
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+  addDecl (.thmDecl {
+    name := `Deep.Inner.Sub.v
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+"#;
+
+    let mod_pub_src = r#"module
+public import Base
+meta import Lean
+
+open Lean in
+run_meta do
+  addDecl (.thmDecl {
+    name := `PubNs.Sub.baz
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+"#;
+
+    let non_mod_src = r#"import Base
+import Lean
+
+open Lean in
+run_meta do
+  addDecl (.thmDecl {
+    name := `PlainNs.Sub.qux
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+  addDecl (.thmDecl {
+    name := `Deep.Inner.Sub2.u
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+"#;
+
+    let check_mod_src = r#"module
+public import ModPriv
+meta import Lean
+
+open PrivNs in
+#check Sub.bar
+
+open Deep.Inner in
+#check Sub.v
+
+open Lean in
+run_cmd do
+  let env ← getEnv
+  if env.isNamespace `UntouchedPrivNs then
+    throwError "UntouchedPrivNs should not be exported by ModPriv"
+"#;
+
+    let check_src = r#"import ModPriv
+import ModPub
+import NonMod
+import Lean
+
+open PlainNs in
+#check Sub.qux
+
+open Deep.Inner in
+#check Sub2.u
+
+open Lean in
+unsafe def dumpNs (env : Environment) (modName : Name) : IO String := do
+  let some idx := env.getModuleIdx? modName | throw <| IO.userError s!"missing {modName}"
+  let some ext := (← persistentEnvExtensionsRef.get).find? (·.name.toString == "_private.Lean.Namespace.0.Lean.namespacesExt")
+    | throw <| IO.userError "missing namespacesExt"
+  let entries : Array Name := unsafeCast (ext.getModuleEntries env idx)
+  return s!"NS_EXPORT:{modName}:{entries}"
+
+open Lean in
+run_cmd do
+  let env ← getEnv
+  for m in #[`ModPriv, `ModPub, `NonMod] do
+    logInfo (← unsafe dumpNs env m)
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>, lanes: Option<&str>| -> Vec<String> {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(dir.join("lakefile.toml"), lakefile).unwrap();
+        std::fs::write(dir.join("Base.lean"), base_src).unwrap();
+        std::fs::write(dir.join("ModPriv.lean"), mod_priv_src).unwrap();
+        std::fs::write(dir.join("ModPub.lean"), mod_pub_src).unwrap();
+        std::fs::write(dir.join("NonMod.lean"), non_mod_src).unwrap();
+        std::fs::write(dir.join("CheckMod.lean"), check_mod_src).unwrap();
+        std::fs::write(dir.join("Check.lean"), check_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            let cache_dir = dir.join(".leap-cache");
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", &cache_dir)
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        if let Some(l) = lanes {
+            cmd.env("LEAP_BUILD_LANES", l);
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+            .lines()
+            .filter_map(|line| line.find("NS_EXPORT:").map(|i| line[i..].trim().to_string()))
+            .collect()
+    };
+
+    let stock_ns = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
+    let leap1_ns = run(&root.join("leap1"), &leap, Some(&leap_home), Some("1"));
+    let leap2_ns = run(&root.join("leap2"), &leap, Some(&leap_home), Some("2"));
+    assert_eq!(stock_ns.len(), 3, "expected 3 NS_EXPORT lines from stock: {stock_ns:?}");
+    assert!(
+        stock_ns[0].contains("PrivNs") && stock_ns[0].contains("Deep.Inner") && stock_ns[0].contains("Deep"),
+        "unexpected stock ModPriv exports: {:?}", stock_ns[0],
+    );
+    assert!(
+        stock_ns[1].contains("PubNs.Sub") && !stock_ns[1].contains("[PubNs,") && !stock_ns[1].contains(" PubNs,") && !stock_ns[1].contains(" PubNs]"),
+        "unexpected stock ModPub exports: {:?}", stock_ns[1],
+    );
+    assert!(
+        stock_ns[2].contains("PlainNs") && stock_ns[2].contains("Deep.Inner") && stock_ns[2].contains("Deep"),
+        "unexpected stock NonMod exports: {:?}", stock_ns[2],
+    );
+    assert_eq!(leap1_ns, stock_ns, "leap (-j 1) exported namespaces differ from stock Lean 4.37");
+    assert_eq!(leap2_ns, stock_ns, "leap (-j 2) exported namespaces differ from stock Lean 4.37");
+}
+
+/// Imported non-core tactic macros (including scoped `macro_rules` on `get_elem_tactic`,
+/// `get_elem_tactic_extensible`, `trivial`, `conv` tactics, and sub-tactics such as `assumption`)
+/// must run ahead of native fast paths and fall back to core handlers when they decline,
+/// matching stock Lean in both single-lane and multi-lane builds.
+#[test]
+fn imported_scoped_tactic_macros_match_stock() {
+    let fixture = Project::temporary("imported_tactic_macros");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let rule_src = r#"module
+
+public import Lean
+
+namespace Extra
+
+scoped macro_rules
+  | `(tactic| get_elem_tactic) => `(tactic| grind)
+
+end Extra
+
+namespace ExtRule
+
+scoped macro_rules
+  | `(tactic| get_elem_tactic_extensible) => `(tactic| grind)
+
+end ExtRule
+
+namespace TrivRule
+
+scoped macro_rules
+  | `(tactic| trivial) => `(tactic| grind)
+
+end TrivRule
+
+namespace ConvRule
+
+scoped macro_rules
+  | `(conv| skip) => `(conv| rw [Nat.add_zero])
+
+end ConvRule
+
+namespace SubRule
+
+scoped macro_rules
+  | `(tactic| assumption) => `(tactic| grind)
+
+end SubRule
+
+namespace FallbackRule
+
+scoped macro_rules
+  | `(tactic| get_elem_tactic) => Lean.Macro.throwUnsupported
+
+end FallbackRule
+"#;
+
+    let main_src = r#"module
+
+public import Repro.Rule
+
+-- Without opening `Extra`, default `get_elem_tactic` cannot discharge `x.toNat < 256`.
+/--
+error: failed to prove index is valid, possible solutions:
+  - Use `have`-expressions to prove the index is valid
+  - Use `a[i]!` notation instead, runtime check is performed, and 'Panic' error message is produced if index is not valid
+  - Use `a[i]?` notation instead, result is an `Option` type
+  - Use `a[i]'h` notation instead, where `h` is a proof that index is valid
+a : Vector Nat 256
+x : UInt8
+⊢ x.toNat < 256
+-/
+#guard_msgs in
+public def getByteWithoutScope (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+
+-- Exact #799 repro: imported scoped `macro_rules` on `get_elem_tactic`.
+section
+open scoped Extra
+public def getByte (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `macro_rules` on `get_elem_tactic_extensible`.
+section
+open scoped ExtRule
+public def getByteExt (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `macro_rules` on `trivial` (direct and via `exists`).
+section
+open scoped TrivRule
+theorem trivDirect (x : UInt8) : x.toNat < 256 := by
+  trivial
+
+theorem trivViaExists (x : UInt8) : ∃ n : Nat, x.toNat < n + 256 := by
+  exists 0
+end
+
+-- Imported scoped `macro_rules` overriding a native `conv` tactic (`skip`).
+section
+open scoped ConvRule
+theorem convOverride (n : Nat) : n + 0 = n := by
+  conv =>
+    lhs
+    skip
+end
+
+-- Module-local `macro_rules` overriding a natively handled `conv` tactic (`skip`).
+section
+local macro_rules
+  | `(conv| skip) => `(conv| rw [Nat.add_zero])
+
+theorem localConvOverride (n : Nat) : n + 0 = n := by
+  conv =>
+    lhs
+    skip
+end
+
+-- Imported scoped `macro_rules` on a sub-tactic (`assumption`) reached inside `trivial` and `get_elem_tactic`.
+section
+open scoped SubRule
+theorem subViaTrivial (x : UInt8) : x.toNat < 256 := by
+  trivial
+
+public def subViaGetElem (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `macro_rules` that declines (`throwUnsupported`) must fall back to core `get_elem_tactic`.
+section
+open scoped FallbackRule
+public def fallbackOk (a : Vector Nat 256) : Nat :=
+  a[0]
+end
+
+-- Cache invalidation across local `macro_rules` added mid-file and popped by `end`.
+theorem beforeLocalTriv : True := by
+  trivial
+
+section
+local macro_rules
+  | `(tactic| trivial) => `(tactic| grind)
+
+theorem insideLocalTriv (x : UInt8) : x.toNat < 256 := by
+  trivial
+end
+
+/-- error: No goals to be solved -/
+#guard_msgs in
+theorem afterLocalTrivPopped (x : UInt8) : True := by
+  trivial
+  trivial
+
+/--
+error: Tactic `assumption` failed
+
+x : UInt8
+⊢ x.toNat < 256
+-/
+#guard_msgs in
+theorem afterLocalTrivGone (x : UInt8) : x.toNat < 256 := by
+  trivial
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>, lanes: Option<&str>| -> String {
+        std::fs::create_dir_all(dir.join("Repro")).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"repro\"\ndefaultTargets = [\"Repro\"]\n[[lean_lib]]\nname = \"Repro\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("Repro/Rule.lean"), rule_src).unwrap();
+        std::fs::write(dir.join("Repro.lean"), main_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", lanes.unwrap_or("1"))
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let _stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
+    let _leap_j1 = run(&root.join("leap-j1"), &leap, Some(&leap_home), Some("1"));
+    let _leap_j2 = run(&root.join("leap-j2"), &leap, Some(&leap_home), Some("2"));
 }

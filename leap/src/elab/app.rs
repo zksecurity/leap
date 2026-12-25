@@ -543,8 +543,7 @@ impl<C: Core> Elab<C> {
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.extra_mod_uses_of.clear();
         self.simp_const_thms.clear();
         self.simp_const_thms_decl.clear();

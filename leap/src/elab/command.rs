@@ -1045,8 +1045,7 @@ impl<C: Core> Elab<C> {
         self.realization_matcher_skip = (0, 0);
         self.realization_aux_lemma_skip = (0, 0);
         self.extra_mod_uses_of.clear();
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.native_tactic_unhandled = false;
         self.effects = CommandEffects::default();
         self.module_records = Vec::new();
