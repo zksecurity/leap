@@ -177,3 +177,77 @@ info: 101 true, 110 true, 121 true
 -/
 #guard_msgs in
 run_cmd logInfo m!"{← indexFor (some 100)}, {← indexFor (some 110)}, {← indexFor (some 120)}"
+
+-- A state restored later has its contexts again, for nested and for later commands.
+/--
+info: 311 true
+---
+info: 312 true, 330 true
+-/
+#guard_msgs in
+run_cmd do
+  let initial ← get
+  discard <| indexFor (some 310)
+  let chosen ← get
+  set initial
+  discard <| indexFor (some 330)
+  set chosen
+  elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 310)}"))
+  logInfo m!"{← indexFor (some 310)}, {← indexFor (some 330)}"
+
+#guard_msgs in
+run_cmd do
+  let initial ← get
+  discard <| indexFor (some 350)
+  let chosen ← get
+  set initial
+  discard <| indexFor (some 370)
+  set chosen
+
+/--
+info: 313 true, 331 true, 351 true, 370 true
+-/
+#guard_msgs in
+run_cmd logInfo m!"{← indexFor (some 310)}, {← indexFor (some 330)}, {← indexFor (some 350)}, {← indexFor (some 370)}"
+
+-- Commands in a lifted state know only its contexts, and leave the outer command's alone.
+/--
+info: none, 410 true
+---
+info: 411 true
+---
+info: 412 true
+---
+info: 421 true, 413 true
+---
+info: 410 true, 411 true, 420 true
+-/
+#guard_msgs in
+run_cmd do
+  let outer ← indexFor (some 410)
+  liftCoreM <| liftCommandElabM do
+    elabCommand (← `(run_cmd logInfo m!"{← index}, {← indexFor (some 410)}"))
+    elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 410)}"))
+    logInfo m!"{← indexFor (some 410)}"
+    withInitQuotContext (some 420) do
+      elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 420)}, {← indexFor (some 410)}"))
+  logInfo m!"{outer}, {← indexFor (some 410)}, {← indexFor (some 420)}"
+
+/--
+info: 412 true, 421 true
+-/
+#guard_msgs in
+run_cmd logInfo m!"{← indexFor (some 410)}, {← indexFor (some 420)}"
+
+macro "lifted_auxiliary" : command => `(def auxLifted := 1)
+elab "lift " c:command : command => liftCoreM <| liftCommandElabM <| elabCommand c
+
+lift lifted_auxiliary
+
+/--
+info: [(1, [4])]
+-/
+#guard_msgs in
+run_cmd do
+  let names := (← getEnv).constants.map₂.toList.map (·.1) |>.filter (·.eraseMacroScopes == `auxLifted)
+  logInfo m!"{names.map fun n => ((n.toString.splitOn "_hygCtx").length, (extractMacroScopes n).scopes)}"

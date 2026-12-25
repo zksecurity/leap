@@ -80,13 +80,39 @@ pub(super) fn add_running_context(idx: u64) {
     QUOT.with(|q| q.borrow_mut().running.push(idx));
 }
 
-/// Leave `kept` of the contexts after the first `from`.
-pub(super) fn set_running_contexts(from: usize, kept: Vec<u64>) {
+/// Make `taken` the contexts after the first `from`.
+pub(super) fn set_running_contexts(from: usize, taken: Vec<u64>) {
     QUOT.with(|q| {
         let running = &mut q.borrow_mut().running;
         running.truncate(from);
-        running.extend(kept);
+        running.extend(taken);
     });
+}
+
+/// The module's quotation contexts while a command runs in a Lean state that knows of none of them.
+pub(super) struct ModuleContexts(Quot);
+
+/// Go over to a state that has only the contexts `used` and, without a context of its own (`!inside`), is in none.
+pub(super) fn enter_separate_contexts(used: &[u64], inside: bool) -> ModuleContexts {
+    QUOT.with(|q| {
+        let mut q = q.borrow_mut();
+        let separate = Quot {
+            module: q.module, used: Rc::new(used.iter().copied().collect()), running: Vec::new(),
+            idx: if inside { q.idx } else { None }, next: q.next, handlers: None, realizing: q.realizing,
+        };
+        ModuleContexts(std::mem::replace(&mut *q, separate))
+    })
+}
+
+/// Return to the module's contexts, with the scopes taken meanwhile: all contexts the separate state has now.
+pub(super) fn leave_separate_contexts(module: ModuleContexts) -> Vec<u64> {
+    QUOT.with(|q| {
+        let mut q = q.borrow_mut();
+        let next = q.next;
+        let separate = std::mem::replace(&mut *q, module.0);
+        q.next = next;
+        separate.used.iter().copied().chain(separate.running).collect()
+    })
 }
 
 /// The outermost command has ended: what its Lean code has taken is taken for the rest of the module.

@@ -171,26 +171,34 @@ const KEPT_RECORDED_EXTENSIONS: &[&str] = &["Lean.Elab.Term.termElabAttribute", 
 struct QuotationFrame {
     running: usize,
     lifted: bool,
-    /// The state, once Lean code of the command has taken a context. The contexts it has are the command's: Lean code can
-    /// restore an earlier state, and the cell keeps the state the command ends in.
+    /// The state, once Lean code of the command has taken a context. The contexts in it are the command's, whichever
+    /// states Lean code restores, and the cell keeps the one the command ends in.
     state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CommandState>>>,
 }
 
 impl QuotationFrame {
-    /// Drop the contexts that the command's state no longer has.
+    /// The contexts the command has taken are those in its state.
     fn reconcile<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<()> {
         let Some(state) = &self.state else { return Ok(()) };
-        let used = state.borrow().get_owned().borrow().used_quot_ctxts().to_owned();
-        let module = rt.elab().module;
-        let mut kept = Vec::new();
-        for idx in super::hygiene::running_contexts(self.running) {
-            let context = super::hygiene::context_name(&mut rt.elab().m.st().names, module, idx);
-            let context = syntax::lean_name_owned(&mut rt.host, context);
-            if lean_rt::calls::name_set_contains(rt, used.borrow(), context.borrow())? { kept.push(idx); }
-        }
-        super::hygiene::set_running_contexts(self.running, kept);
+        let taken = context_indices(state.borrow().get_owned().borrow().used_quot_ctxts())?;
+        super::hygiene::set_running_contexts(self.running, taken);
         Ok(())
     }
+}
+
+/// The indices of the quotation contexts `used` (`Command.State.usedQuotCtxts`): `module.idx._hygCtx`.
+fn context_indices(used: Ref<'_, lean_rt::views::TreeImpl<lean_rt::views::Name, lean_rt::obj::Any>>) -> lean_rt::interp::R<Vec<u64>> {
+    use lean_rt::views::{NameView, TreeImplView};
+    let mut found = Vec::new();
+    let mut todo = vec![used];
+    while let Some(tree) = todo.pop() {
+        let TreeImplView::Inner(node) = tree.view() else { continue };
+        todo.extend([node.l(), node.r()]);
+        let NameView::Str(context) = node.k().view() else { continue };
+        let NameView::Num(index) = context.pre().view() else { continue };
+        found.push(index.i().to_machine().ok_or_else(|| Trap("quotation context out of range".into()))?);
+    }
+    Ok(found)
 }
 
 /// The interpreter's host: the elaborator it runs on behalf of.
@@ -3905,10 +3913,10 @@ impl<C: Core> Meta<C> {
         };
         rt.host.lean_commands -= 1;
         let ended = std::mem::replace(&mut rt.host.quotation_frame, quotation_frame);
-        // An elaborator that declines the syntax leaves no state.
+        let r = r.and_then(|out| ended.reconcile(rt).map(|()| out));
+        // An elaborator that declines the syntax leaves no state, whatever it has taken.
         let accepted = r.as_ref().is_ok_and(|r| matches!(r.borrow().view(), lean_rt::views::EstOutView::Ok(v) if v.field0().get().is_some()));
         if !accepted { super::hygiene::set_running_contexts(ended.running, Vec::new()); }
-        let r = r.and_then(|out| ended.reconcile(rt).map(|()| out));
         if rt.host.lean_commands == 0 { super::hygiene::settle_running_contexts(); }
         rt.host.parsing.parsed_header = None;
         let scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
