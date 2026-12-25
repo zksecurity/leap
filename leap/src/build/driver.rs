@@ -46,7 +46,7 @@ fn load_preferred_stand_ins(leap_only: bool) -> FxHashMap<String, crate::artifac
     };
     let mut out = FxHashMap::default();
     for line in text.lines() {
-        let Some((module, hex)) = line.split_once(' ') else { continue };
+        let Some((module, hex)) = line.rsplit_once(' ') else { continue };
         let Ok(hash) = crate::artifact::of_hex(hex) else { continue };
         out.insert(module.to_owned(), hash);
     }
@@ -496,9 +496,26 @@ fn build_with(
             (0..full_deps).filter(|&j| imported[j]).map(|j| layout.names[j].clone()).collect()
         }
     };
-    let (roots, direct_fallback, startup_roots) = if run_main.is_some() {
+    let header_roots = || -> Vec<String> {
+        let mut seen = vec![false; full_deps];
+        let mut out = Vec::new();
+        for &k in &order {
+            for &(j, _) in &layout.imports[k] {
+                if j < full_deps && !std::mem::replace(&mut seen[j], true) {
+                    out.push(layout.names[j].clone());
+                }
+            }
+        }
+        out
+    };
+    let (roots, direct_fallback, startup_roots, program_roots) = if run_main.is_some() {
         crate::elab::lean_meta::set_running_program();
-        (layout.names[..full_deps].to_vec(), None, direct_roots())
+        (
+            layout.names[..full_deps].to_vec(),
+            None,
+            crate::elab::lean_meta::STOCK_STARTUP_ROOTS.map(String::from).to_vec(),
+            Some(header_roots()),
+        )
     } else {
         let direct = direct_roots();
         let (roots, fallback) = if program_extra.is_empty()
@@ -520,7 +537,7 @@ fn build_with(
         } else {
             (direct, None)
         };
-        (roots, fallback, crate::elab::lean_meta::STOCK_STARTUP_ROOTS.map(String::from).to_vec())
+        (roots, fallback, crate::elab::lean_meta::STOCK_STARTUP_ROOTS.map(String::from).to_vec(), None)
     };
     output::write(deps.join("roots.txt"), roots.iter().map(|n| format!("{n}\n")).collect::<String>());
     // The meta layer imports the dependencies alone; the project's modules are the build's own.
@@ -803,6 +820,7 @@ fn build_with(
         ));
     }
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
+    crate::elab::lean_meta::set_program_roots(program_roots);
     crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
     if lanes.is_none() {
         set_digests.clear();
@@ -1580,7 +1598,8 @@ fn build_with(
                     && !batch_has_more
                     && run_main.is_none()
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
+                let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
+                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
@@ -1681,7 +1700,7 @@ fn build_with(
                 json!({"module": m, "status": "built", "compatible": compatible, "firstDifference": first_difference, "irCompatible": ir_compatible, "irDifference": ir_difference,
                     "artifact": crate::artifact::hex(&cx.artifacts.hash(k))})
             }
-            Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": crate::artifact::hex(&cx.artifacts.hash(k))}),
+            Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": cx.artifacts.artifact(k).map(|h| crate::artifact::hex(&h))}),
             Status::Incompatible { first_difference } => {
                 json!({"module": m, "status": "built", "compatible": false, "firstDifference": first_difference, "irCompatible": null, "irDifference": null})
             }
@@ -3955,7 +3974,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, defer_program_inits: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -4011,6 +4030,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     // Lean's environment construction finds a declaration two imports both define, once the header is processed.
     if let Some(reason) = e.m.import_conflict() {
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
+    }
+    // Header-only `--run-main` wrappers (`RunMain.lean`: `import Main\n`, from `cli::run_program_core`)
+    // have no commands to elaborate: prepare header options without building the environment or running
+    // imported initializers in the parent, so both happen once inside the forked program process.
+    if defer_program_inits && cx.reference.is_none() && fe.file.pos as usize >= text.len() {
+        if let Err(reason) = crate::elab::lean_meta::prepare_program_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
+            return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
+        }
+        return Status::Built { compared: None };
     }
     let i0 = crate::instr::count_with_workers();
     if let Some(kernel) = &mut cx.e.m.kernel {
@@ -5372,7 +5400,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     // holds; a command that asks the kernel for a check or query fails the verification.
     let kernel = cx.e.m.kernel.take();
     cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, false, stages, Some(last));
+    let s = module(cx, file, m, k, stock, start, settings, false, false, false, stages, Some(last));
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
@@ -5955,7 +5983,7 @@ fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer
 }
 
 fn stock_files(cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
-    let module = cx.e.m.st.names.display(definer).to_string();
+    let module = cx.e.m.st.names.module_text(definer);
     let file = sources[&definer];
     match crate::build::plan::lake_olean(&module, file) {
         Some(olean) if crate::build::plan::source_traced(&module, file, &olean) => crate::elab::lean_meta::StockFiles::of(&olean),

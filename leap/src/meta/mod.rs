@@ -3886,16 +3886,14 @@ impl Meta {
         };
         self.state_ids.push(next);
     }
+    /// Assign `m := v`, matching Lean's `MVarId.assign`: replaces any existing assignment and
+    /// preserves the previous value (and delayed write-back marker) on rollback and snapshot replay.
     pub fn assign(&mut self, m: u32, v: Expr) {
+        self.set_assignment_opt(m, Some(v));
+    }
+    fn assign_fresh(&mut self, m: u32, v: Expr) {
         debug_assert!(self.massign[m as usize].is_none());
-        if self.massign[m as usize].is_some() {
-            self.undo_epoch += 1;
-            self.compressed_from.clear();
-            self.reassigned_m.clear();
-            self.reassigned_l.clear();
-        } else {
-            self.compressed_from.remove(&m);
-        }
+        self.compressed_from.remove(&m);
         self.assign_epoch += 1;
         self.delayed_wb_prev.remove(&m);
         self.massign[m as usize] = Some(v);
@@ -3903,16 +3901,12 @@ impl Meta {
         self.push_trail(Undo::Assign(m), true);
         self.mark_m(m);
     }
-    /// Set an assignment from Lean's metavariable context, preserving overwritten values on rollback.
-    pub fn set_assignment(&mut self, m: u32, v: Expr) {
-        self.set_assignment_opt(m, Some(v));
-    }
-    /// Set or clear a direct expression assignment from Lean's metavariable context, preserving
-    /// overwritten or cleared values on rollback.
+    /// Set or clear a direct expression assignment, preserving overwritten or cleared values on
+    /// rollback and snapshot replay.
     pub fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>) {
         match (self.massign[m as usize], v) {
             (None, None) => {},
-            (None, Some(v)) => self.assign(m, v),
+            (None, Some(v)) => self.assign_fresh(m, v),
             (Some(old), Some(v)) if old == v => {
                 if let Some(prev) = self.delayed_wb_prev.remove(&m) {
                     self.wb_prev_undo.push(prev);

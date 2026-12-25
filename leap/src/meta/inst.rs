@@ -948,7 +948,7 @@ impl Meta {
         self.mvars[n_id as usize].num_scope_args = nscope;
         if decl.kind != MKind::SyntheticOpaque {
             let result_fvars = self.apply_reverted_fvars(nm, &applied_fvars, xs, lower_bound);
-            self.set_assignment(m, result_fvars);
+            self.assign(m, result_fvars);
         } else {
             let (pending, nested) = match self.dassign.get(&m) {
                 Some(d) => (d.pending, d.fvars.clone()),
@@ -1290,7 +1290,7 @@ impl Meta {
         let nscope = decl.num_scope_args + self.st.app_nargs(result) as u32;
         self.mvars[n_id as usize].num_scope_args = nscope;
         if decl.kind != MKind::SyntheticOpaque {
-            self.set_assignment(m, result);
+            self.assign(m, result);
         } else {
             let (pending, nested) = match self.dassign.get(&m) {
                 Some(d) => (d.pending, d.fvars.clone()),
