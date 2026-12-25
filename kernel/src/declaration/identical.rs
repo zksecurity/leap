@@ -121,7 +121,7 @@ impl Equal {
 /// universe handles. The level memo records every comparison of distinct handles.
 pub(crate) fn same_replay_type(t: &Terms, prior: Expr, incoming: Expr) -> bool {
     let mut equal = Equal::default();
-    equal.expr(t, prior, incoming) && equal.levels.is_empty()
+    equal.expr(t, prior, incoming) && equal.levels.len() == 0
 }
 
 /// The structural fingerprint of the closed expression `e`: 128 bits folded
