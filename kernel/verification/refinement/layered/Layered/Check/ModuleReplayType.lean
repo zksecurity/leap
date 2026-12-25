@@ -1,4 +1,5 @@
 import Layered.Check.ModuleDirectory
+import Layered.Check.Unwind
 
 /-! # The row installed by artifact replay -/
 
@@ -72,6 +73,81 @@ inductive ReplayChoice (s : parse.Input) (raw : env.Decl) : env.Decl → Prop wh
       (fresh : declaration.identical.Equal.Insts.CoreDefaultDefault.default = .ok initial)
       (equal : declaration.identical.Equal.expr initial s.t prior.ty raw.ty = .ok (true, final)) :
       ReplayChoice s raw { raw with ty := prior.ty }
+
+private theorem replayComparison {s : parse.Input} {raw prior : env.Decl} {key : U32}
+    (theoremRow : parse.views.is_theorem raw = .ok true)
+    (safe : raw.unsafe_ = false) (total : raw.«partial» = false)
+    (found : Leap.EndStatement.lookupDeclInMap s.env.decls key = .ok (some prior))
+    (same : declaration.identical.same_replay_type s.t prior.ty raw.ty = .ok true) :
+    ReplayChoice s raw { raw with ty := prior.ty } := by
+  unfold declaration.identical.same_replay_type at same
+  obtain ⟨initial, fresh, same⟩ := bind_eq_ok same
+  obtain ⟨⟨accepted, final⟩, equal, same⟩ := bind_eq_ok same
+  cases accepted with
+  | false => cases Result.ok_injective same
+  | true => exact .shared key prior initial final theoremRow safe total found fresh equal
+
+private theorem replayAmong (s : parse.Input) (raw : env.Decl) (xs : Slice U32)
+    (theoremRow : parse.views.is_theorem raw = .ok true)
+    (safe : raw.unsafe_ = false) (total : raw.«partial» = false) :
+    ∀ i out, parse.views.Input.share_replayed_type_among_loop xs s raw i = .ok out →
+      ReplayChoice s raw out := by
+  partial_induct parse.views.Input.share_replayed_type_among_loop
+  intro f ih i out call
+  dsimp only at call
+  split at call
+  · simp only [env.Environment.impl.decls, bind_ok] at call
+    obtain ⟨key, _, call⟩ := bind_eq_ok call
+    obtain ⟨candidate, found, call⟩ := bind_eq_ok call
+    change Leap.EndStatement.lookupDeclInMap s.env.decls key = .ok candidate at found
+    obtain ⟨step, selected, call⟩ := bind_eq_ok call
+    have result : step = Sum.inl raw ∨ ∃ d, step = Sum.inr d ∧ ReplayChoice s raw d := by
+      cases candidate with
+      | none => exact .inl (Result.ok_injective selected).symm
+      | some prior =>
+        simp only [alloc.sync.Arc.deref, lift, bind_ok] at selected
+        unwind selected
+        all_goals cases Result.ok_injective selected
+        all_goals try exact .inl rfl
+        right
+        refine ⟨_, rfl, replayComparison theoremRow safe total found ?_⟩
+        subst_vars
+        assumption
+    rcases result with rfl | ⟨d, rfl, shared⟩
+    · simp only [lift, bind_ok] at call
+      exact ih _ _ call
+    · cases Result.ok_injective call
+      exact shared
+  · cases Result.ok_injective call
+    exact .unchanged
+
+/-- The publishing loop keeps the decoded row or shares a type certified by the
+kernel's own expression comparison against an installed declaration. -/
+theorem shareReplayChoice {s : parse.Input} {raw actual : env.Decl} {display : U32}
+    (call : parse.views.Input.share_replayed_type s raw display = .ok actual) :
+    ReplayChoice s raw actual := by
+  unfold parse.views.Input.share_replayed_type at call
+  obtain ⟨theoremRow, checked, call⟩ := bind_eq_ok call
+  cases theoremRow with
+  | false =>
+    cases Result.ok_injective call
+    exact .unchanged
+  | true =>
+    cases safe : raw.unsafe_ <;> cases total : raw.«partial» <;>
+      simp only [safe, total, Bool.false_eq_true, ↓reduceIte] at call
+    all_goals try exact Result.ok_injective call ▸ ReplayChoice.unchanged
+    obtain ⟨bucket, _, call⟩ := bind_eq_ok call
+    cases bucket with
+    | none =>
+      dsimp only at call
+      split at call
+      · obtain ⟨xs, _, call⟩ := bind_eq_ok call
+        exact replayAmong s raw xs checked safe total _ _ call
+      · cases Result.ok_injective call
+        exact .unchanged
+    | some copies =>
+      obtain ⟨xs, _, call⟩ := bind_eq_ok call
+      exact replayAmong s raw xs checked safe total _ _ call
 
 theorem ReplayChoice.origin {s : parse.Input} {raw actual : env.Decl} {rows : U32 → Option env.Decl}
     (choice : ReplayChoice s raw actual) (before : EnvRows s.env rows) :
