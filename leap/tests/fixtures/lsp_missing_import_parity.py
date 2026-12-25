@@ -24,14 +24,10 @@ BUILD_TIME_RE = re.compile(r"^(\u2716 \[K/N\] Building .+?) \(\d+(?:\.\d+)?m?s\)
 
 
 def normalize_setup_msg(msg: str, project_dir: Path) -> list[str]:
-    """Normalize polling-dependent `[k/n]` job counters, wall-clock build durations, the project
-    path, and stock Lake's `trace: .> LEAN_PATH=...` command line (tracked in #844)."""
+    """Normalize polling-dependent `[k/n]` job counters, wall-clock build durations, and the
+    project path."""
     out = []
     for line in msg.splitlines():
-        # Tracked in #844: stock Lake prints its `lean` command line in failing dependency blocks;
-        # Leap's in-process build does not emit a `trace: .> LEAN_PATH=...` line.
-        if line.startswith("trace: .> LEAN_PATH="):
-            continue
         line = JOB_COUNTER_RE.sub(r"\1[K/N]\2", line)
         line = BUILD_TIME_RE.sub(r"\1", line)
         out.append(line.replace(str(project_dir), "<PROJ>"))
@@ -73,6 +69,7 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 ("transitive_missing", check_file, "import App.Mid\ndef x := 1\n"),
                 ("transitive_missing_2hop", check_file, "import App.Mid2\ndef x := 1\n"),
                 ("missing_plus_bad", check_file, "import App.Missing\nimport App.Bad\ndef x := 1\n"),
+                ("missing_plus_bad_postpone", check_file, "import App.Missing\nimport Post.BadMod\ndef x := 1\n"),
                 ("outside_missing", outside_file, "import App.Missing\ndef x := 1\n"),
                 ("two_missing", check_file, "import App.MissingA\nimport App.MissingB\ndef x := 1\n"),
                 ("nonexistent_plus_buildable", check_file, "import NoSuch.Mod\nimport App.Missing\ndef x := 1\n"),
@@ -164,9 +161,10 @@ def canonicalize_concurrent_jobs(lines: list[str]) -> tuple[list[str], list[list
 
 
 for key in sorted(stock_res):
-    if key == "always:missing_plus_bad":
-        # Stock Lake runs `App.Bad` and `setup-file` concurrently so their completion order varies
-        # between runs; compare range/severity and every line of every block verbatim modulo block order.
+    if key in ("always:missing_plus_bad", "always:missing_plus_bad_postpone"):
+        # Stock Lake runs the failing dependency and `setup-file` concurrently so their completion
+        # order varies between runs; compare range/severity and every line of every block verbatim
+        # modulo block order.
         assert len(leap_res[key]) == len(stock_res[key]) == 1, (stock_res[key], leap_res[key])
         assert leap_res[key][0][:3] == stock_res[key][0][:3], (stock_res[key], leap_res[key])
         assert canonicalize_concurrent_jobs(leap_res[key][0][3]) == canonicalize_concurrent_jobs(
@@ -231,6 +229,17 @@ assert any(
     line == "\u2716 [K/N] Building App.Bad"
     for line in leap_res["always:missing_plus_bad"][0][3]
 ), leap_res["always:missing_plus_bad"]
+assert any(
+    line.startswith("trace: .> LEAN_PATH=") and " -c <PROJ>/.lake/build/ir/App/Bad.c " in line
+    for line in leap_res["always:missing_plus_bad"][0][3]
+), leap_res["always:missing_plus_bad"]
+assert any(
+    line.startswith("trace: .> LEAN_PATH=")
+    and " -DrelaxedAutoImplicit=false -Dpp.all=true " in line
+    and " -c " not in line
+    and "--setup <PROJ>/.lake/build/ir/Post/BadMod.setup.json --json" in line
+    for line in leap_res["always:missing_plus_bad_postpone"][0][3]
+), leap_res["always:missing_plus_bad_postpone"]
 assert any(
     "error: App/Mid.lean: bad import 'App.Missing'" in line
     for line in leap_res["always:transitive_missing"][0][3]

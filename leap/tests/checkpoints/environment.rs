@@ -3778,8 +3778,9 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
     let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
-        std::fs::write(dir.join("lakefile.toml"), "name = \"exprov\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"Check\"\n").unwrap();
+        std::fs::write(dir.join("lakefile.toml"), "name = \"exprov\"\ndefaultTargets = [\"Check\", \"Kinds\"]\n[[lean_lib]]\nname = \"Check\"\n[[lean_lib]]\nname = \"Kinds\"\n").unwrap();
         std::fs::write(dir.join("Check.lean"), src).unwrap();
+        std::fs::write(dir.join("Kinds.lean"), include_str!("../fixtures/provisional_inductives.lean")).unwrap();
         let mut cmd = Command::new(bin);
         cmd.current_dir(dir)
             .args(["build"])
@@ -3809,6 +3810,14 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         assert!(stock_out.contains(expected), "stock missing `{expected}`:\n{stock_out}");
         assert!(leap_out.contains(expected), "leap missing `{expected}`:\n{leap_out}");
     }
+    let kinds = |out: &str| {
+        let (_, text) = out.split_once("BEGIN\n").unwrap_or_else(|| panic!("no kinds:\n{out}"));
+        text.split_once("END").unwrap().0.to_owned()
+    };
+    let expected = kinds(&stock_out);
+    assert!(expected.contains("_nested.Prod_1: induct np=0 ni=0 all=[T, _nested.Prod_1] ctors=[_nested.Prod_1.mk] nested=1 rec=true refl=true"),
+        "{expected}");
+    assert_eq!(kinds(&leap_out), expected);
 }
 
 /// `bench/term-elab/TermElab.lean meta` reads constant attributes and metadata from each module's own
@@ -5315,6 +5324,7 @@ fn lsp_missing_import_match_stock() {
         fs::create_dir_all(dir.join("App")).unwrap();
         fs::create_dir_all(dir.join("PreApp")).unwrap();
         fs::create_dir_all(dir.join("PreImpApp")).unwrap();
+        fs::create_dir_all(dir.join("Post")).unwrap();
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::create_dir_all(dir.join("Shared")).unwrap();
         fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
@@ -5361,6 +5371,12 @@ name = \"PreImpApp\"
 precompileImports = true
 
 [[lean_lib]]
+name = \"Post\"
+moreLeanArgs = [\"-Dpp.all=true\"]
+weakLeanArgs = [\"-DrelaxedAutoImplicit=false\"]
+leanOptions.compiler.postponeCompile = true
+
+[[lean_lib]]
 name = \"Sub\"
 roots = [\"Sub.A\"]
 
@@ -5382,6 +5398,7 @@ root = \"Tool\"
         fs::write(dir.join("App/SelfDisk.lean"), "import App.SelfDisk\ndef s := 1\n").unwrap();
         fs::write(dir.join("App/SelfMissing.lean"), "import App.Missing\ndef sm := 1\n").unwrap();
         fs::write(dir.join("App/Bad.lean"), "def bad : Nat := \"oops\"\n").unwrap();
+        fs::write(dir.join("Post/BadMod.lean"), "module\ndef bad : Nat := \"oops\"\n").unwrap();
         fs::write(dir.join("App/CycA.lean"), "import App.CycB\ndef cycA := 1\n").unwrap();
         fs::write(dir.join("App/CycB.lean"), "import App.CycA\ndef cycB := 1\n").unwrap();
         fs::write(dir.join("App/CycTail.lean"), "import App.CycA\ndef cycTail := 1\n").unwrap();

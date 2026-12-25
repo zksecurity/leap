@@ -3085,11 +3085,13 @@ mod tests {
                         key_name: "app".into(),
                         dir: tmp.join("ws"),
                         lean_lib_dir: ws_lib.display().to_string(),
+                        ir_dir: tmp.join("ws/ir").display().to_string(),
                     },
                     crate::build::plan::WorkspacePkg {
                         key_name: "other".into(),
                         dir: tmp.join("other"),
                         lean_lib_dir: "/other/lib/lean".into(),
+                        ir_dir: "/other/ir".into(),
                     },
                 ],
                 libraries: vec![crate::build::plan::WorkspaceLib {
