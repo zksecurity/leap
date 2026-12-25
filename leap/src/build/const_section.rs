@@ -1337,18 +1337,19 @@ impl<'a> ConstSection<'a> {
         c.take(len)
     }
 
-    /// The nodes of constant `idx`'s terms, but for a theorem's proof.
-    pub(crate) fn terms(&self, idx: usize) -> crate::kernel::recorded::Terms {
+    /// The nodes of constant `idx`'s terms, but for a theorem's proof, a rule's constructor by its name's node.
+    pub(crate) fn terms(&self, idx: usize) -> crate::kernel::recorded::Terms<u32> {
         let RecordHead { ty, flags, rest: mut c, .. } = self.record_head(idx);
-        let mut terms = crate::kernel::recorded::Terms { ty, ..Default::default() };
+        let mut terms = crate::kernel::recorded::Terms { ty, value: None, rules: Vec::new() };
         match flags & 0xff {
             1 | 3 => terms.value = Some(c.u32()),
             7 => {
                 c.take(4 * 4);
                 c.u32s();
                 terms.rules = (0..c.u32()).map(|_| {
-                    c.take(2 * 4);
-                    c.u32()
+                    let constructor = c.u32();
+                    c.u32();
+                    (constructor, c.u32())
                 }).collect();
             }
             _ => {}

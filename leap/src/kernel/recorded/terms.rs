@@ -9,12 +9,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
 /// The terms of a constant, as nodes or rows of the section that has it: its type, the value of a definition or an opaque
-/// constant, and the right sides of a recursor's rules.
-#[derive(Debug, Default)]
-pub(crate) struct Terms {
+/// constant, and a recursor's rules, each its constructor's name and its right side.
+#[derive(Debug)]
+pub(crate) struct Terms<N> {
     pub(crate) ty: u32,
     pub(crate) value: Option<u32>,
-    pub(crate) rules: Vec<u32>,
+    pub(crate) rules: Vec<(N, u32)>,
 }
 
 /// The modules a module's kernel section can refer to.
@@ -25,7 +25,7 @@ pub(crate) trait Imports {
 
 const NONE: u32 = u32::MAX;
 
-/// The comparison of the terms of one module. What was found the same is not looked at again: terms, universe levels and
+/// The comparison of the terms of one module, which ends with its first difference. What was found the same is not looked at again: terms, universe levels and
 /// constants, each by its pair. A node of the listing can stand for two terms of the kernel's, which differ in the module
 /// a constant is of.
 pub(super) struct Walk<'a, 's, F> {
@@ -68,25 +68,28 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
             _ => return Ok(Some("value")),
         }
         if listed.rules.len() != recorded.rules.len() { return Ok(Some("rule")); }
-        for (&a, &b) in listed.rules.iter().zip(&recorded.rules) {
-            if !self.same(a, b)? { return Ok(Some("rule")); }
+        for (&(name, a), &(row, b)) in listed.rules.iter().zip(&recorded.rules) {
+            if !self.same_constant(name, row)? || !self.same(a, b)? { return Ok(Some("rule")); }
         }
         Ok(None)
     }
 
-    /// The node `node` without the metadata on it.
-    fn bare(&mut self, node: u32) -> u32 {
-        let E::MData(..) = self.listing.expr_view(node) else { return node };
+    /// The node `node` without the metadata on it; none when it, or the metadata, is among the nodes that end the listing,
+    /// which only a theorem's proof has.
+    fn bare(&mut self, node: u32) -> Option<u32> {
         let mut chain = smallvec::SmallVec::<[u32; 4]>::new();
         let mut at = node;
         let end = loop {
-            if let Some(&end) = self.bare.get(&at) { break end; }
+            if at as usize >= self.first.len() { return None; }
             let E::MData(_, inner) = self.listing.expr_view(at) else { break at };
+            if let Some(&end) = self.bare.get(&at) { break end; }
+            // A node is after those it has.
+            if inner.0 >= at { return None; }
             chain.push(at);
             at = inner.0;
         };
         self.bare.extend(chain.into_iter().map(|at| (at, end)));
-        end
+        Some(end)
     }
 
     /// Whether the listing's `node` is the kernel's `term`.
@@ -94,9 +97,8 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
         self.todo.clear();
         self.todo.push((node, term));
         while let Some((node, term)) = self.todo.pop() {
-            let node = self.bare(node);
-            // Only a theorem's proof has the nodes that end the listing.
-            let Some(first) = self.first.get_mut(node as usize) else { return Ok(false) };
+            let Some(node) = self.bare(node) else { return Ok(false) };
+            let first = &mut self.first[node as usize];
             if *first == term { continue; }
             if *first == NONE { *first = term; } else if !self.others.insert((node, term)) { continue; }
             let kernel = self.kernel;
@@ -177,6 +179,25 @@ fn same_number(a: &[u8], b: &[u8]) -> bool {
     a[..digits(a)] == b[..digits(b)]
 }
 
+/// Whether the terms of the listing's constant at `position`, but for a theorem's proof, have none of the nodes that end the
+/// listing, which only a proof has: a partial artifact doesn't have them.
+pub(super) fn in_prefix(listing: &ConstSection<'_>, position: usize) -> bool {
+    let Terms { ty, value, rules } = listing.terms(position);
+    let mut todo: Vec<u32> = [ty].into_iter().chain(value).chain(rules.into_iter().map(|(_, side)| side)).collect();
+    let mut seen = FxHashSet::default();
+    while let Some(node) = todo.pop() {
+        if node as usize >= listing.non_proof_node_count() { return false; }
+        if !seen.insert(node) { continue; }
+        match listing.expr_view(node) {
+            E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => todo.extend([a.0, b.0]),
+            E::Let(_, a, b, c, _) => todo.extend([a.0, b.0, c.0]),
+            E::Proj(_, _, a) | E::MData(_, a) => todo.push(a.0),
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Which of the terms of two constants of `st`, of the same kind, differ but for what the kernel doesn't have, if one does. A
 /// theorem's proof is not among them.
 pub(super) fn different_terms(st: &Store, a: &Const, b: &Const) -> Option<&'static str> {
@@ -190,8 +211,9 @@ pub(super) fn different_terms(st: &Store, a: &Const, b: &Const) -> Option<&'stat
             match (st.ex.get(a), st.ex.get(b)) {
                 (E::App(a, b), E::App(c, d)) | (E::Lam(_, _, a, b), E::Lam(_, _, c, d)) | (E::Pi(_, _, a, b), E::Pi(_, _, c, d)) => todo.extend([(a, c), (b, d)]),
                 (E::Let(_, a, b, c, _), E::Let(_, x, y, z, _)) => todo.extend([(a, x), (b, y), (c, z)]),
-                (E::Proj(n, i, a), E::Proj(m, j, b)) if (n, i) == (m, j) => todo.push((a, b)),
-                // Other nodes are the same only as one.
+                (E::Proj(n, i, a), E::Proj(m, j, b)) if n == m && st.ex.proj_index_eq(i, j) => todo.push((a, b)),
+                // Equal ones can be two, one of them decoded for good.
+                (a, b) if st.same_leaf(a, b) => {}
                 _ => return false,
             }
         }

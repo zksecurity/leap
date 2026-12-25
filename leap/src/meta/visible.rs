@@ -1023,15 +1023,27 @@ impl Meta {
         }
     }
 
-    /// The constant named `n` that module `m` sees of its imports, by its position in the environment.
-    pub(crate) fn imported_copy(&self, m: u32, n: Name) -> Option<usize> {
+    /// The constant named `n` that module `m` can have from its imports.
+    pub(crate) fn imported_constant(&self, m: u32, n: Name) -> Option<&Const> {
         let modules = self.modules.as_ref().expect("the build's modules");
         let i = self.loaded_copy_in(m, &modules.loaded(m), &modules.visible(m), n)?;
-        (!modules.is_same_module(modules.of_const(i), m)).then_some(i)
+        (!modules.is_same_module(modules.of_const(i), m)).then(|| self.env.at(&self.st, i))
     }
 
-    /// The constants named `n` that module `m`'s imports installed, with their positions in the environment.
-    pub(crate) fn imported_constants(&self, m: u32, n: Name) -> Vec<(usize, &Const)> {
+    /// Whether `c`, listed by module `m`, can stand for the constant of its name that `m`'s imports have, as [`Meta::adopt_const`] and
+    /// [`Meta::adopt_stand_in_const`] compare them: its type and its value, but for a theorem's proof. The import's theorem
+    /// can be `c`'s axiom here.
+    pub(crate) fn is_imported_constant(&mut self, m: u32, c: &Const, lossy: bool) -> bool {
+        let modules = self.modules.as_ref().expect("the build's modules");
+        let (loaded, visible) = (modules.loaded(m), modules.visible(m));
+        let Some(i) = self.loaded_copy_in(m, &loaded, &visible, c.name) else { return false };
+        if self.modules.as_ref().is_some_and(|modules| modules.is_same_module(modules.of_const(i), m)) { return false; }
+        self.can_adopt_const_at_in(Some(m), Some(&loaded), i, c)
+            || matches!(self.check_stand_in_adoption(m, &loaded, &visible, c, Exported::Absent, false, lossy), Ok(Some(_)))
+    }
+
+    /// The constants named `n` that module `m`'s imports installed.
+    pub(crate) fn imported_constants(&self, m: u32, n: Name) -> Vec<&Const> {
         let modules = self.modules.as_ref().expect("the build's modules");
         let Some(i) = self.env.index_of(n) else { return Vec::new() };
         let loaded = modules.loaded(m);
@@ -1040,7 +1052,7 @@ impl Meta {
             .filter(|&i| {
                 let owner = modules.of_const(i);
                 loaded.contains(owner) && !modules.is_same_module(owner, m)
-            }).map(|i| (i, self.env.at(&self.st, i))).collect()
+            }).map(|i| self.env.at(&self.st, i)).collect()
     }
 
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the

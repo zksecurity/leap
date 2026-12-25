@@ -755,7 +755,8 @@ pub(crate) mod tests {
         let header = crate::artifact::Header { module: "P".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::kernel::recorded::store_for_test(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold),
-            (Section::Rows, &[2, 0, 0, 0, 0, 0, 0, 0])]).unwrap()
+            // Its two rows the other way round: `hidden`, then `thm`.
+            (Section::Rows, &[2u32, 2, 0, 1, 1, 0].map(u32::to_le_bytes).concat())]).unwrap()
     }
 
     /// Frames of a deferred pack each beginning where the one before ends make one run, fetched by one range request.
@@ -882,6 +883,54 @@ pub(crate) mod tests {
         (cache, hash)
     }
 
+    /// The comparison of a listing with its kernel section finds the constants of the modules the module's imports import too,
+    /// a toolchain's among them, in a partial artifact's prefix, and of each module in the artifact it has at the time.
+    #[test]
+    fn rows_are_named_by_a_partial_artifact_s_prefix_and_by_a_stand_in() {
+        use crate::kernel::recorded::row_is;
+        in_home("build::partial::tests::rows_are_named_by_a_partial_artifact_s_prefix_and_by_a_stand_in", 0, &[], || {
+            let (cache, hash) = user_cache_with_artifact();
+            let (path, whole, _) = install(&cache, &hash, "http://127.0.0.1:1/none", false);
+            let (header, directory) = Artifact::header(&path, &hash).unwrap();
+            // N imports W, which imports the toolchain's module P.
+            let layout = crate::build::layout::Layout {
+                deps: 1, dep_end: 1, names: ["P", "W", "N"].map(String::from).to_vec(), imports: vec![vec![], vec![(0, "p")], vec![(1, "p")]],
+                stock: vec![0; 3], files: vec![PathBuf::new(); 3], module: vec![true; 3], unbuildable: Default::default(), sourceless: vec![false; 3], oleans: vec![None; 3],
+            };
+            let set = crate::build::deps::DependencySet {
+                dir: cache.clone(), modules: vec![crate::build::deps::Module { header, hash, path: path.clone(), directory }], layers: None, lossy_modules: vec![], reader_lease: None,
+            };
+            assert_eq!(set.toolchain_len(), 1);
+            let build = cache.join("build");
+            let mut artifacts = crate::build::artifacts::Artifacts::new(build.clone(), &set, &layout, vec![], Default::default());
+            let kernel = *blake3::hash(b"kernel").as_bytes();
+            let is = |artifacts: &crate::build::artifacts::Artifacts, module: &str, row, name: &str| row_is(&mut artifacts.imports(2), module, &kernel, row, name);
+            for (row, name) in [(0, "hidden"), (1, "thm")] {
+                assert_eq!(is(&artifacts, "P", row, name), Ok(true));
+                assert_eq!(is(&artifacts, "P", 1 - row, name), Ok(false));
+            }
+            assert!(is(&artifacts, "P", 2, "thm").unwrap_err().ends_with("which has no such row"));
+            assert!(row_is(&mut artifacts.imports(2), "P", &[0; 32], 0, "hidden").unwrap_err().contains("another kernel section of P"));
+            assert!(is(&artifacts, "Q", 0, "thm").unwrap_err().ends_with("which the module doesn't import"));
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), Artifact::map(&path, &hash).unwrap().section_prefix(Section::Constants).unwrap().len() as u64
+                + Artifact::map(&path, &hash).unwrap().place(Section::Constants).unwrap().0 as u64);
+            assert!((std::fs::metadata(&path).unwrap().len() as usize) < whole.len(), "nothing completed it");
+
+            // W, and then its stand-in, whose rows are at other positions.
+            let mut st = Store::empty();
+            let constants = ["a", "b"].map(|n| { let name = st.names.of(n); Const { name, lparams: vec![], ty: st.prop(), unsafe_: false, kind: Kind::Axiom } });
+            let constants = super::super::const_section::write(&st, &constants.iter().collect::<Vec<_>>(), &Env::new(vec![]));
+            let mut store = |origin, rows: &[u32]| {
+                let rows: Vec<u8> = rows.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let hash = crate::kernel::recorded::store_for_test(&build, &artifacts.header(1, origin), &[], &[(Section::Constants, &constants), (Section::Kernel, b"kernel"), (Section::Rows, &rows)]).unwrap();
+                artifacts.set(1, hash, origin);
+                ["a", "b"].map(|name| is(&artifacts, "W", 0, name))
+            };
+            assert_eq!(store(crate::artifact::Origin::Built, &[2, 0]), [Ok(true), Ok(false)]);
+            assert_eq!(store(crate::artifact::Origin::StandIn, &[2, 2, 0, 1, 1, 0]), [Ok(false), Ok(true)]);
+        });
+    }
+
     /// The readers of a partial artifact read what its prefix has and refuse what lies past its cut, and only the prefix
     /// its record names is admitted, wherever a link puts it.
     #[test]
@@ -898,7 +947,6 @@ pub(crate) mod tests {
             }
             let (offset, _, _) = a.place(Section::Constants).unwrap();
             assert_eq!(a.section_prefix(Section::Constants).unwrap().len(), prefix_len - offset);
-            assert!(crate::kernel::recorded::ImportRows::open(&cache.join("artifacts"), &hash, "P").is_ok());
             assert!(a.contains_bytes(b"records").is_err());
             assert!(a.verify().is_err(), "a prefix is not the artifact");
             let record = record(&cache, &hash).unwrap().unwrap();

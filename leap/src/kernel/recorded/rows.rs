@@ -121,6 +121,9 @@ mod tests {
         let rows = Rows::of([None, Some(0), Some(2), Some(1), None, Some(3)].into_iter());
         assert_eq!(rows, Rows { count: 4, moved: vec![(0, 1), (1, 3), (3, 5)] });
         assert_eq!([0, 1, 2, 3, 4].map(|row| rows.position(row)), [Some(1), Some(3), Some(2), Some(5), None]);
+        // The section's bytes, which are not among the encodings of `artifact::FORMAT`: others need another version.
+        let words = [4u32, 3, 0, 1, 1, 3, 3, 5];
+        assert_eq!(rows.encode(), words.map(u32::to_le_bytes).concat());
         assert_eq!(Rows::decode(&rows.encode(), 6), Ok(rows));
         let plain = Rows::of([Some(0), Some(1), None].into_iter());
         assert_eq!(plain.encode().len(), 8);
