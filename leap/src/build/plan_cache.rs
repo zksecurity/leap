@@ -1016,7 +1016,8 @@ pub fn invalidate_query_cache() {
 ///
 /// Lake's query is `git diff`, which hashes every file as new as the index again, on every run: after a checkout often
 /// thousands of Mathlib's. `git status` does so once, as it refreshes the index, so it is asked first. Where it lists
-/// nothing, there is no difference. It also lists some that Lake's query does not count.
+/// nothing, there is no difference: the plan these checkouts are from holds only while their HEAD is the revision it
+/// names. It also lists some that Lake's query does not count.
 pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<bool>> {
     let cache = current_query_cache();
     super::par::map(checkouts, |(_, dir)| {
@@ -3086,6 +3087,17 @@ mod tests {
         assert_eq!(dirty(), Some(vec![true]), "a staged change");
         std::fs::write(&file, "one\n").unwrap();
         assert_eq!(dirty(), Some(vec![false]), "a staged change undone in the working tree, which `git status` lists");
+
+        // `git status` leaves a submodule's untracked files out by default, where Lake's query can count them.
+        git(&["reset", "-q", "--hard"]);
+        git(&["init", "-q", "source"]);
+        git(&["-C", "source", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "source", "--allow-empty"]);
+        git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "./source", "sub"]);
+        git(&["commit", "-qm", "sub"]);
+        git(&["config", "diff.ignoreSubmodules", "none"]);
+        assert_eq!(dirty(), Some(vec![false]));
+        std::fs::write(d.join("sub/untracked"), "").unwrap();
+        assert_eq!(dirty(), Some(vec![true]), "an untracked file of a submodule");
 
         std::fs::rename(d.join(".git/objects"), d.join("objects")).unwrap();
         assert_eq!(dirty(), None);
