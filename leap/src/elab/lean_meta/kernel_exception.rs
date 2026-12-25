@@ -361,6 +361,7 @@ struct BlockType {
     name: Name,
     nindices: u32,
     ctors: Vec<(Name, Expr)>,
+    flags: crate::env::InductFlags,
 }
 
 /// The kinds of the types and constructors that the kernel installs for the inductive declaration with the type `first`,
@@ -375,9 +376,9 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name, ins
         let first = decl(first)?;
         let Kind::Induct { nparams, all, .. } = &first.kind else { return None };
         let types = all.iter().map(|&name| {
-            let Kind::Induct { nindices, ctors, .. } = &decl(name)?.kind else { return None };
+            let Kind::Induct { nindices, ctors, flags, .. } = &decl(name)?.kind else { return None };
             let ctors = ctors.iter().map(|&c| Some((c, decl(c)?.ty))).collect::<Option<_>>()?;
-            Some(BlockType { name, nindices: *nindices, ctors })
+            Some(BlockType { name, nindices: *nindices, ctors, flags: *flags })
         }).collect::<Option<Vec<_>>>()?;
         Some((*nparams, first.lparams.clone(), first.unsafe_, types))
     })();
@@ -393,8 +394,7 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name, ins
         Some(domain)
     });
     let mut fields = types.iter().flat_map(|t| &t.ctors).flat_map(|&(_, ty)| domains(ty));
-    let is_rec = fields.clone().any(mentions);
-    let reflexive = fields.any(|d| matches!(st.get(d), E::Pi(..)) && mentions(d));
+    let is_rec = fields.any(mentions);
     if !all[own..].iter().any(|t| installed.contains(t)) { all.truncate(own); }
     let mut kinds = FxHashMap::default();
     for t in &types {
@@ -403,7 +403,7 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name, ins
             kinds.insert(name, (Kind::Ctor { induct: t.name, cidx: cidx as u32, nparams, nfields }, unsafe_));
         }
         let ctors = t.ctors.iter().map(|&(name, _)| name).collect();
-        kinds.insert(t.name, (Kind::Induct { nparams, nindices: t.nindices, all: all.clone(), ctors, is_rec, reflexive,
+        kinds.insert(t.name, (Kind::Induct { nparams, nindices: t.nindices, all: all.clone(), ctors, is_rec, flags: t.flags,
             nnested: (types.len() - own) as u32 }, unsafe_));
     }
     kinds
@@ -491,7 +491,8 @@ fn eliminate_nested(m: &mut impl Core, nparams: u32, lparams: &[Name], types: &m
                             return Some(e);
                         };
                         let nindices = std::iter::successors(Some(own), |&ty| match st.get(ty) { E::Pi(_, _, _, b) => Some(b), _ => None }).count() - 1;
-                        types.push(BlockType { name: aux, nindices: nindices as u32, ctors });
+                        let flags = match t.kind { Kind::Induct { flags, .. } => flags, _ => Default::default() };
+                        types.push(BlockType { name: aux, nindices: nindices as u32, ctors, flags });
                     }
                 }
                 let &(_, aux) = known.iter().find(|&&(k, _)| st.expr_eqv(k, occurrence)).expect("a type of its own declaration");
