@@ -52,13 +52,14 @@ class Tests(unittest.TestCase):
     def test_a_test_that_fails_twice_fails(self) -> None:
         self.shard(0, ("a",))
         self.shard(1, ())
-        self.shard(0, ("a",), "tests/again", ["a"])
+        self.shard(0, ("a",), "tests/again/1", ["a"])
         self.assertEqual(self.judge(), ([("tests", "elab/a.lean", "failed: a broke")], []))
 
     def test_a_test_that_passes_alone_is_unsteady(self) -> None:
         self.shard(0, ("a",))
         self.shard(1, ("b",))
-        self.shard(0, ("b",), "tests/again", ["a", "b"])
+        self.shard(0, (), "tests/again/1", ["a"])
+        self.shard(0, ("b",), "tests/again/2", ["b"])
         self.assertEqual(self.judge(), ([("tests", "elab/b.lean", "failed: b broke")], ["elab/a.lean: failed: a broke"]))
 
     def test_a_shard_that_lacks_a_test_fails(self) -> None:

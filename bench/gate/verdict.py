@@ -212,7 +212,7 @@ def lsp(out, failures):
 
 def tests(out, failures):
     """The Lean tests: each one's row (run.py's OUT/tests/ours-K.jsonl), all of them present. Returns the unsteady ones: a
-    test that failed beside the others and passed alone (shard-core-tests.sh's OUT/tests/again)."""
+    test that failed beside the others and passed alone (shard-core-tests.sh's OUT/tests/again/N)."""
     import run
     deviations = dict(line.split('\t', 1) for line in (REPO / 'bench/lean-tests/deviations.tsv').read_text().splitlines())
     # The tests the run was asked to run (OUT/tests.txt), or all that stock passes.
@@ -220,7 +220,7 @@ def tests(out, failures):
     targets = {run.target_rel(t) for k in (0, 1) for t in run.shard_targets(run.PREP, k, 2, files)}
     if files and len(targets) != len(set(files)):
         failures.append(('tests', '', f"{len(set(files)) - len(targets)} of the {len(set(files))} listed tests are no test stock passes"))
-    again = {run.test_rel(r['dir'], r['name']) for r in rows(out / 'tests/again/ours-0.jsonl') or [] if r['pass']}
+    again = {run.test_rel(r['dir'], r['name']) for f in (out / 'tests/again').glob('*/ours-0.jsonl') for r in rows(f) if r['pass']}
     unsteady = []
     for k in (0, 1):
         ours = rows(out / 'tests' / f'ours-{k}.jsonl')
