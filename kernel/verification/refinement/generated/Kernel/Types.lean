@@ -586,7 +586,7 @@ structure parse.artifact.Installed where
   rows : parse.artifact.InstalledRows
 
 /-- [leap_kernel::parse::views::ModuleViews]
-    Source: 'src/parse/views.rs', lines 30:0-78:1 -/
+    Source: 'src/parse/views.rs', lines 32:0-80:1 -/
 structure parse.views.ModuleViews where
   modules : storage.Map Std.U32 Std.U32
   ordinals_by_name : storage.Map (alloc.sync.Arc Str) Std.U32
@@ -1199,12 +1199,12 @@ def declaration.Input.declare.closure_1 :=
 def parse.Input.settle_batch.closure_1 := term.Terms
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure#1}]
-    Source: 'src/parse/views.rs', lines 778:22-778:87 -/
+    Source: 'src/parse/views.rs', lines 921:22-921:87 -/
 def parse.views.Input.enter_module_view.closure_1 :=
   parse.views.ModuleViews × Bool × Slice Std.U32
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure#2}]
-    Source: 'src/parse/views.rs', lines 779:22-779:68 -/
+    Source: 'src/parse/views.rs', lines 922:22-922:68 -/
 def parse.views.Input.enter_module_view.closure_2 :=
   term.Terms × env.Environment × parse.views.ModuleViews
 
@@ -1554,7 +1554,7 @@ structure error.Importer where
 def storage.packed.OwnerMap.owner.closure := Unit
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::includes::{closure}]
-    Source: 'src/parse/views.rs', lines 341:53-341:85 -/
+    Source: 'src/parse/views.rs', lines 343:53-343:85 -/
 @[reducible]
 def parse.views.ModuleViews.includes.closure := Std.U32
 
@@ -2768,7 +2768,7 @@ def quotient.single_constant.closure (T0 : Type _) := T0
 def quotient.family.closure := Unit
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{closure}]
-    Source: 'src/parse/views.rs', lines 968:61-968:89 -/
+    Source: 'src/parse/views.rs', lines 1111:61-1111:89 -/
 def parse.views.Input.display.closure := storage.Map Std.U32 Std.U32 × Std.U32
 
 /-- [leap_kernel::scope_backend::StorageCheckpoint]
@@ -3540,7 +3540,7 @@ def parse.Input.mutual_definitions.closure_1 := Unit
 def parse.Input.mutual_definitions.closure := Unit
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::is_opaque_def::{closure}]
-    Source: 'src/parse/views.rs', lines 252:49-252:67 -/
+    Source: 'src/parse/views.rs', lines 254:49-254:67 -/
 @[reducible]
 def parse.views.ModuleViews.is_opaque_def.closure := Std.U32
 
@@ -3568,23 +3568,37 @@ def declaration.identical.Input.identical_mutual_definitions.closure := Unit
 @[reducible]
 def declaration.identical.Input.identical_redeclaration.closure := Std.U128
 
-/-- [leap_kernel::parse::views::subsumes::{closure}]
-    Source: 'src/parse/views.rs', lines 572:18-575:5 -/
-@[reducible]
-def parse.views.subsumes.closure := Unit
+/-- [leap_kernel::parse::views::TheoremPairs]
+    Source: 'src/parse/views.rs', lines 576:0-580:1 -/
+structure parse.views.TheoremPairs where
+  expressions : std.collections.hash.map.HashMap (Std.U32 × Std.U32) Bool
+    rustc_hash.FxBuildHasher alloc.alloc.Global
+  declarations : std.collections.hash.map.HashMap (Std.U32 × Std.U32) Bool
+    rustc_hash.FxBuildHasher alloc.alloc.Global
+  buckets : std.collections.hash.map.HashMap Std.U32 Bool
+    rustc_hash.FxBuildHasher alloc.alloc.Global
+
+/-- [leap_kernel::parse::views::Compare]
+    Source: 'src/parse/views.rs', lines 582:0-587:1 -/
+@[discriminant isize]
+inductive parse.views.Compare where
+| Expression : Std.U32 → Std.U32 → parse.views.Compare
+| Declaration : Std.U32 → Std.U32 → parse.views.Compare
+| FinishExpression : Std.U32 → Std.U32 → parse.views.Compare
+| FinishDeclaration : Std.U32 → Std.U32 → parse.views.Compare
 
 /-- [leap_kernel::parse::views::axiom_form::{closure}]
-    Source: 'src/parse/views.rs', lines 555:97-555:118 -/
+    Source: 'src/parse/views.rs', lines 565:97-565:118 -/
 @[reducible]
 def parse.views.axiom_form.closure := Std.U32
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}::{closure}]
-    Source: 'src/parse/views.rs', lines 382:76-382:105 -/
+    Source: 'src/parse/views.rs', lines 392:76-392:105 -/
 @[reducible]
 def parse.views.ModuleViews.select.closure.closure' := alloc.vec.Vec Std.Usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::select::{closure}]
-    Source: 'src/parse/views.rs', lines 382:35-382:106 -/
+    Source: 'src/parse/views.rs', lines 392:35-392:106 -/
 def parse.views.ModuleViews.select.closure :=
   parse.views.ModuleViews × alloc.vec.Vec Std.Usize
 
@@ -3875,7 +3889,7 @@ structure flat.writer.Writer (W : Type _) where
 def parse.artifact.io.bootstrap.is_seen.closure := Std.Usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::views::ModuleViews}::add_module::{closure}]
-    Source: 'src/parse/views.rs', lines 215:65-215:87 -/
+    Source: 'src/parse/views.rs', lines 217:65-217:87 -/
 @[reducible]
 def parse.views.ModuleViews.add_module.closure := Unit
 
@@ -3910,7 +3924,7 @@ structure parse.artifact.SectionHasher (Self : Type _) where
   hash : Self → Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::views::ViewsMark]
-    Source: 'src/parse/views.rs', lines 81:0-91:1 -/
+    Source: 'src/parse/views.rs', lines 83:0-93:1 -/
 structure parse.views.ViewsMark where
   closures : Std.Usize
   base : Std.Usize
@@ -3969,7 +3983,7 @@ structure parse.artifact.Section where
   hash : Array Std.U8 32#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{closure}]
-    Source: 'src/parse/views.rs', lines 1045:39-1045:98 -/
+    Source: 'src/parse/views.rs', lines 1188:39-1188:98 -/
 def parse.views.Input.current_module_is.closure := parse.Input × Std.U32
 
 /-- [leap_kernel::verified_arena::ArenaLease]
@@ -4213,7 +4227,7 @@ def storage.packed.MappedArtifactRows.from_owned.closure_1 := Std.Usize
 def storage.packed.MappedArtifactRows.from_owned.closure := Std.Usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::enter_module_view::{closure}]
-    Source: 'src/parse/views.rs', lines 770:55-770:82 -/
+    Source: 'src/parse/views.rs', lines 913:55-913:82 -/
 @[reducible]
 def parse.views.Input.enter_module_view.closure := Str
 
@@ -4233,7 +4247,7 @@ def parse.transaction.next_checkpoint.closure_1 := Unit
 def parse.transaction.next_checkpoint.closure := Unit
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}]
-    Source: 'src/parse/views.rs', lines 1171:42-1171:99 -/
+    Source: 'src/parse/views.rs', lines 1314:42-1314:99 -/
 @[reducible]
 def parse.views.Input.register_installed.closure :=
   storage.Base (Option (alloc.sync.Arc Str))

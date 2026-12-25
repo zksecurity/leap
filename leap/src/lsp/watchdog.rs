@@ -70,7 +70,6 @@ enum Event {
         id: RequestId,
         uri: String,
         generation: u64,
-        version: i64,
         cancel: Arc<QueryCancel>,
         finish_method: String,
         finish_params: Value,
@@ -515,16 +514,6 @@ impl Watchdog {
             "textDocument/didChange" => {
                 if let Ok(change) = serde_json::from_value::<DidChangeTextDocumentParams>(params.clone()) {
                     let uri = change.text_document.uri.clone();
-                    // Cancel any background `query_module` scan computed for an older document version
-                    // so stale codeAction edits are never paired against the new document.
-                    for id in self.cancel_query_modules_for_uri(&uri) {
-                        self.pending_requests.remove(&id);
-                        self.write_client(&Message::error(
-                            id,
-                            ErrorCode::ContentModified,
-                            "Document changed while computing unknown identifier code actions",
-                        ))?;
-                    }
                     let mut restart = None;
                     if let Some(worker) = self.workers.get_mut(&uri) {
                         worker.doc.apply_changes(&change.content_changes);
@@ -596,9 +585,12 @@ impl Watchdog {
                     if let Some(pos) = self.pending_wait_for_ileans.iter().position(|(id, _, _)| *id == cancel.id) {
                         let (id, _, _) = self.pending_wait_for_ileans.remove(pos);
                         let _ = self.write_client(&Message::error(id, ErrorCode::RequestCancelled, ""));
-                    } else if let Some((_, qcancel)) = self.query_cancels.remove(&cancel.id) {
+                    } else if let Some((uri, qcancel)) = self.query_cancels.remove(&cancel.id) {
                         qcancel.cancel();
                         self.pending_requests.remove(&cancel.id);
+                        if let Some(worker) = self.workers.get_mut(&uri) {
+                            let _ = worker.send(&Message::notification(method, params));
+                        }
                         let _ = self.write_client(&Message::error(cancel.id, ErrorCode::RequestCancelled, ""));
                     } else if let Some(req) = self.pending_requests.get_mut(&cancel.id) {
                         req.cancelled = true;
@@ -1290,6 +1282,11 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                 Ok(v) => v,
                                 Err(err) => {
                                     wd.pending_requests.remove(&req_id);
+                                    if let Some(w) = wd.workers.get_mut(&req_uri)
+                                        && w.generation == generation
+                                    {
+                                        let _ = w.send(&Message::notification("$/cancelRequest", json!({ "id": req_id })));
+                                    }
                                     if wd.write_client(&Message::error(req_id, ErrorCode::InternalError, err)).is_err() {
                                         wd.close_all_workers();
                                         return 1;
@@ -1297,21 +1294,10 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                     continue;
                                 }
                             };
-                            let latest_version = wd.workers.get(&req_uri).map(|w| w.latest_version);
-                            if latest_version != Some(version) {
-                                wd.pending_requests.remove(&req_id);
-                                if wd.write_client(&Message::error(
-                                    req_id,
-                                    ErrorCode::ContentModified,
-                                    "Document changed while computing unknown identifier code actions",
-                                )).is_err() {
-                                    wd.close_all_workers();
-                                    return 1;
-                                }
-                                continue;
-                            }
                             // Keep the original client request in `pending_requests` so a header-change
-                            // restart replays it cleanly into the fresh worker.
+                            // restart replays it cleanly into the fresh worker. Stock `checkCancelled`
+                            // ignores `didChange` (`Lean/Server/Requests.lean:179-182`), so a non-header
+                            // edit lets the query finish against the pre-edit document snapshot.
                             let cancel = Arc::new(QueryCancel::default());
                             if let Some((_, old)) =
                                 wd.query_cancels.insert(req_id.clone(), (req_uri.clone(), cancel.clone()))
@@ -1335,7 +1321,6 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                         id: req_id,
                                         uri: req_uri,
                                         generation,
-                                        version,
                                         cancel,
                                         finish_method: String::new(),
                                         finish_params: Value::Null,
@@ -1350,7 +1335,6 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                         id: req_id,
                                         uri: req_uri,
                                         generation,
-                                        version,
                                         cancel,
                                         finish_method: String::new(),
                                         finish_params: Value::Null,
@@ -1382,7 +1366,6 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                     id: req_id,
                                     uri: req_uri,
                                     generation,
-                                    version,
                                     cancel,
                                     finish_method,
                                     finish_params,
@@ -1421,7 +1404,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
-            Event::QueryModuleDone { id, uri, generation, version, cancel, finish_method, finish_params, cancelled } => {
+            Event::QueryModuleDone { id, uri, generation, cancel, finish_method, finish_params, cancelled } => {
                 remove_query_cancel_if_same(&mut wd.query_cancels, &id, &cancel);
                 if cancelled || !wd.pending_requests.contains_key(&id) {
                     continue;
@@ -1430,18 +1413,6 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     continue;
                 };
                 if w.generation != generation {
-                    continue;
-                }
-                if w.latest_version != version {
-                    wd.pending_requests.remove(&id);
-                    if wd.write_client(&Message::error(
-                        id,
-                        ErrorCode::ContentModified,
-                        "Document changed while computing unknown identifier code actions",
-                    )).is_err() {
-                        wd.close_all_workers();
-                        return 1;
-                    }
                     continue;
                 }
                 if let Err(e) = w.send(&Message::request(id.clone(), finish_method, finish_params)) {

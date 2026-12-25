@@ -29,5 +29,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.nbe.string_s
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.Input.params_within_fast
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.arena.Encoder.term
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.decls.read_directory_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.views.ModuleViews.select_all
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.views.ModuleViews.select
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L010_0
