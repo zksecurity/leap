@@ -1,4 +1,4 @@
-import Lean
+import Lean.Elab.BuiltinEvalCommand
 open Lean
 
 -- Each pair of lambdas shares its body. The leaf uses three distant proofs
