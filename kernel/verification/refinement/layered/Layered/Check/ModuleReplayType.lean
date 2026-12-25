@@ -8,11 +8,11 @@ open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 
 namespace Layered.Check.ModuleCodec
 
-/-- Only an opaque row can acquire a different type handle during publication.
+/-- Only a safe, non-partial theorem can acquire a new type handle during publication.
 The replacement retains the decoded identity, including the theorem fingerprint. -/
 inductive ReplayRow (raw : env.Decl) : env.Decl → Prop where
   | unchanged : ReplayRow raw raw
-  | shared (ty : U32) (opaqueKind : raw.kind = .Opaque)
+  | shared (ty : U32) (theoremRow : parse.views.is_theorem raw = .ok true)
       (safe : raw.unsafe_ = false) (total : raw.«partial» = false) :
       ReplayRow raw { raw with ty }
 
@@ -30,7 +30,12 @@ theorem of_nonopaque (h : ReplayRow raw installed) (other : installed.kind ≠ .
     installed = raw := by
   cases h with
   | unchanged => rfl
-  | shared _ kind _ _ => exact (other kind).elim
+  | shared _ theoremRow _ _ =>
+    unfold parse.views.is_theorem at theoremRow
+    cases kind : raw.kind with
+    | Opaque => exact (other kind).elim
+    | Axiom | Definition _ _ | Inductive _ _ _ _ _ _ _ _ _ | Constructor _ _ _ | Recursor _ _ _ _ _ _ _ | Quot _ =>
+      simp [kind] at theoremRow
 
 theorem of_partial (h : ReplayRow raw installed) (flag : installed.«partial» = true) :
     installed = raw := by
@@ -62,7 +67,7 @@ comparison starts with a fresh memo and puts the prior type on the left. -/
 inductive ReplayChoice (s : parse.Input) (raw : env.Decl) : env.Decl → Prop where
   | unchanged : ReplayChoice s raw raw
   | shared (key : U32) (prior : env.Decl) (initial final : declaration.identical.Equal)
-      (opaqueKind : raw.kind = .Opaque) (safe : raw.unsafe_ = false) (total : raw.«partial» = false)
+      (theoremRow : parse.views.is_theorem raw = .ok true) (safe : raw.unsafe_ = false) (total : raw.«partial» = false)
       (found : Leap.EndStatement.lookupDeclInMap s.env.decls key = .ok (some prior))
       (fresh : declaration.identical.Equal.Insts.CoreDefaultDefault.default = .ok initial)
       (equal : declaration.identical.Equal.expr initial s.t prior.ty raw.ty = .ok (true, final)) :
@@ -74,8 +79,8 @@ theorem ReplayChoice.origin {s : parse.Input} {raw actual : env.Decl} {rows : U3
       (actual = raw ∨ ∃ key prior, rows key = some prior ∧ actual.ty = prior.ty) := by
   cases choice with
   | unchanged => exact ⟨.unchanged, .inl rfl⟩
-  | shared key prior _ _ kind safe total found _ _ =>
-    exact ⟨.shared _ kind safe total,
+  | shared key prior _ _ theoremRow safe total found _ _ =>
+    exact ⟨.shared _ theoremRow safe total,
       .inr ⟨key, prior, Result.ok_injective ((before.map key).symm.trans found), rfl⟩⟩
 
 /-- A published type comes from the decoded block or a previously installed row.
