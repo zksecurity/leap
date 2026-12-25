@@ -5293,6 +5293,12 @@ root = \"Tool\"
         fs::write(dir.join("App/SelfDisk.lean"), "import App.SelfDisk\ndef s := 1\n").unwrap();
         fs::write(dir.join("App/SelfMissing.lean"), "import App.Missing\ndef sm := 1\n").unwrap();
         fs::write(dir.join("App/Bad.lean"), "def bad : Nat := \"oops\"\n").unwrap();
+        fs::write(dir.join("App/CycA.lean"), "import App.CycB\ndef cycA := 1\n").unwrap();
+        fs::write(dir.join("App/CycB.lean"), "import App.CycA\ndef cycB := 1\n").unwrap();
+        fs::write(dir.join("App/CycTail.lean"), "import App.CycA\ndef cycTail := 1\n").unwrap();
+        fs::write(dir.join("App/Cyc3A.lean"), "import App.Cyc3B\n").unwrap();
+        fs::write(dir.join("App/Cyc3B.lean"), "import App.Cyc3C\n").unwrap();
+        fs::write(dir.join("App/Cyc3C.lean"), "import App.Cyc3A\n").unwrap();
         fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
     };
     populate(&stock_proj);
