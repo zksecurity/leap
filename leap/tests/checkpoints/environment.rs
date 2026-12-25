@@ -1431,6 +1431,55 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// A file is checked and run over the builds of its imports though a source of these is gone: that of an import, or of what one
+/// imports, for a script and for a file of the library.
+#[test]
+fn lean_checks_a_file_over_builds_without_their_sources() {
+    use std::fs;
+    let fixture = Project::temporary("lean-gone-sources");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let check = "#eval value\ndef main : IO Unit := IO.println s!\"main {value}\"\n";
+    for name in ["stock", "leap"] {
+        for (path, source) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n"),
+            ("Lib.lean", "import Lib.Sub\ndef value := sub + 1\n"),
+            ("Lib/Sub.lean", "def sub := 4\n"),
+            ("Script.lean", &format!("import Lib\n{check}")),
+            ("Lib/User.lean", &format!("import Lib\n{check}")),
+        ] {
+            let path = root.join(name).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+    }
+    let run = |name: &str, bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(root.join(name)).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+        let (code, out, err) = run(name, bin, &["build"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+    }
+    for gone in [None, Some("Lib/Sub.lean"), Some("Lib.lean")] {
+        if let Some(gone) = gone {
+            for name in ["stock", "leap"] { fs::rename(root.join(name).join(gone), root.join(name).join(gone).with_extension("txt")).unwrap(); }
+        }
+        for file in ["Script.lean", "Lib/User.lean"] {
+            for (args, text) in [(&["env", "lean", file][..], "5\n"), (&["env", "lean", "--run", file], "5\nmain 5\n")] {
+                for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+                    assert_eq!(run(name, bin, args), (Some(0), text.to_owned(), String::new()), "{name} without {gone:?}: {args:?}");
+                }
+            }
+        }
+    }
+}
+
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
 /// `main`, an import of no package or one that is not built, in a workspace without a manifest too. leap's own are the jobs'
 /// numbers and times and a hint below Lean's message.

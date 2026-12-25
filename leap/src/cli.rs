@@ -2806,6 +2806,19 @@ fn run_leap_lean(
             ws.headers.set(crate::build::plan::Headers::SourcesElseBuilds);
             if !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
         }
+        // The file's imports have no plan, as when the source of one is gone. `lean` still finds their builds, which are leap's in the
+        // workspace's set when that has each: the file is checked over those, else its error is that `missing` is not there.
+        let over_set = |missing: &MissingImport, is_module: bool, imports: &[crate::build::plan::Import]| {
+            let set = ws.set();
+            if mode == LeanInvocationMode::RawLean && crate::build::deps::DependencySet::is_complete(&set) {
+                let names = load_manifest(&set);
+                let names: rustc_hash::FxHashSet<&str> = names.names().collect();
+                if imports.iter().all(|i| names.contains(i.module.as_str())) {
+                    return build_standalone_file(&set, &file_in_ws, &ws.dir, lean_file, is_module, imports, cfg, defines, mode, None, &[]);
+                }
+            }
+            ws.unknown_import(missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg)
+        };
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
         if file_in_ws.starts_with(&ws_abs) || file_canon.starts_with(&ws_abs) {
@@ -2887,11 +2900,11 @@ fn run_leap_lean(
                     // Standalone scratch file (or file outside declared library roots): build against workspace imports below.
                 }
                 Err(PlanError::Failed(output)) => {
-                    if let Some((_, imports)) = &raw_header {
+                    if let Some((is_module, header)) = &raw_header {
                         let base = load_manifest(&ws.base);
-                        let imports: Vec<String> = imports.iter().map(|i| i.module.clone()).filter(|m| !base.names().any(|name| name == m)).collect();
+                        let imports: Vec<String> = header.iter().map(|i| i.module.clone()).filter(|m| !base.names().any(|name| name == m)).collect();
                         if let Err(missing) = ws.plan_imports(&imports, true, cfg, &mut announced_resolving) {
-                            return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg);
+                            return over_set(&missing, *is_module, header);
                         }
                     }
                     let formatted = format_resolver_output(&output);
@@ -2933,7 +2946,7 @@ fn run_leap_lean(
         }
         let mut plan = match ws.plan_imports(&ws_imports, mode == LeanInvocationMode::RawLean, cfg, &mut announced_resolving) {
             Ok(plan) => plan,
-            Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
+            Err(missing) => return over_set(&missing, is_module, &imports),
         };
         ws.allow(work);
         let base_set = load_manifest(&ws.base);
