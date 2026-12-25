@@ -16038,17 +16038,14 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
     rt.initializing += 1;
     let loop_res: R<()> = (|| {
         for (image, inits) in program_inits {
-            rt.host.pending_inits.remove(&image);
-            let name = rt.host.im.module_name(image);
-            let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
-            let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
-            super::io_value(rt, out, "the program's initializers")?;
+            let mut ran_image = false;
             let mut completed = Vec::new();
             for f in inits {
                 if already_ran.contains(&f) {
                     continue;
                 }
                 ran_any = true;
+                ran_image = true;
                 match rt.run_pending_init(f)? {
                     Ok(()) => completed.push(f),
                     Err(e) => {
@@ -16058,7 +16055,19 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
                 }
             }
             if !completed.is_empty() {
+                if let Some(pending) = rt.host.pending_inits.get_mut(&image) {
+                    pending.retain(|f| !completed.contains(f));
+                    if pending.is_empty() {
+                        rt.host.pending_inits.remove(&image);
+                    }
+                }
                 std::sync::Arc::make_mut(&mut rt.host.initialized_images).push((image, completed));
+            }
+            if ran_image || !rt.host.pending_inits.contains_key(&image) {
+                let name = rt.host.im.module_name(image);
+                let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
+                let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
+                super::io_value(rt, out, "the program's initializers")?;
             }
         }
         Ok(())
