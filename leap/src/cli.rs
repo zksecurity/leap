@@ -3380,8 +3380,8 @@ struct Workspace {
     /// The set that the command's script runs over when one of the modules it takes has an `.olean` of stock's build
     /// ([`Workspace::take_oleans_as_is`]): these modules, and those of the workspace's set. It is this command's alone. The
     /// workspace's set holds the builds made for the workspace, which a script finds without a plan, while each run over stock's build
-    /// looks what this is now.
-    over_stock: std::cell::RefCell<Option<TempPath>>,
+    /// looks what this is now. The lock goes after the directory.
+    over_stock: std::cell::RefCell<Option<(TempPath, Option<BuildRunLock>)>>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
     _query_scope: plan_cache::QueryScope,
@@ -5551,8 +5551,13 @@ impl Workspace {
         let mut oleans: rustc_hash::FxHashMap<String, (PathBuf, bool)> = modules.iter().zip(found).filter_map(|(m, found)| Some((m.name.clone(), found?))).collect();
         if oleans.is_empty() { return false; }
         let taken: rustc_hash::FxHashSet<String> = if script {
-            // Named as a build's directory, for what a killed command leaves to go as such a one does ([`sweep_abandoned_build_dirs_in`]).
-            self.over_stock.borrow_mut().get_or_insert_with(|| TempPath::new(self.state.join(format!("build-{}", unique_suffix()))));
+            // Named and locked as a build's directory, for what a killed command leaves to go as such a one does
+            // ([`sweep_abandoned_build_dirs_in`]).
+            self.over_stock.borrow_mut().get_or_insert_with(|| {
+                let dir = self.state.join(format!("build-{}", unique_suffix()));
+                let lock = BuildRunLock::acquire(&dir);
+                (TempPath::new(dir), lock)
+            });
             // Those of another source, and what imports them.
             let mut old: rustc_hash::FxHashSet<&str> = oleans.iter().filter(|(_, (_, current))| !current).map(|(m, _)| m.as_str()).collect();
             loop {
@@ -8010,7 +8015,7 @@ impl Workspace {
 
     /// The set that takes in what the command builds: the workspace's, or its own over stock's build.
     fn built_set(&self) -> PathBuf {
-        self.over_stock.borrow().as_ref().map_or_else(|| self.set(), |own| own.path().to_path_buf())
+        self.over_stock.borrow().as_ref().map_or_else(|| self.set(), |(own, _)| own.path().to_path_buf())
     }
 
     /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
@@ -12006,7 +12011,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     // The missing ones alone, as a build that is there is what `lean` reads, whatever its source is by now. Then all of them if that
     // build changed what another one imports, which the set then no longer has.
     for whole in [false, true] {
-        let Some((dir, set)) = set.as_ref().filter(|_| !missing.is_empty()) else { break };
+        let Some((dir, _)) = set.as_ref().filter(|_| !missing.is_empty()) else { break };
         let ws = opened.get_or_insert_with(|| open(dir));
         if whole { missing = lacks(&ws.base); }
         let mut plan = match ws.plan_imports(&missing, true, cfg, &mut false) {

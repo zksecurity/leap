@@ -1385,7 +1385,7 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
         });
     }
     let left: Vec<_> = fs::read_dir(dir.join(".lake/leap")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("build-") && dir.join(".lake/leap").join(name).is_dir()).collect();
+        .filter(|name| name.starts_with("build-")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
 
