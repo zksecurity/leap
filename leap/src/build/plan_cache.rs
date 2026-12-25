@@ -1013,18 +1013,24 @@ pub fn invalidate_query_cache() {
 /// excluding untracked files. Use the same query scope as plan and native validation.
 /// Only exit code 1 means a difference. On any other failure let Lake
 /// materialize the workspace and diagnose the underlying Git error.
+///
+/// Lake's query is `git diff`, which hashes every file as new as the index again, on every run: after a checkout often
+/// thousands of Mathlib's. `git status` does so once, as it refreshes the index, so it is asked first. Where it lists
+/// nothing, there is no difference. It also lists some that Lake's query does not count.
 pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<bool>> {
     let cache = current_query_cache();
     super::par::map(checkouts, |(_, dir)| {
-        let diff = Spawn {
+        let git = |args: &[&str], capture_stdout| run_query(&Spawn {
             cmd: "git".into(),
-            args: vec!["diff".into(), "--exit-code".into(), "HEAD".into()],
+            args: args.iter().map(|&a| a.into()).collect(),
             cwd: dir.clone(),
             env: Vec::new(),
             inherit_env: true,
-            capture_stdout: false,
-        };
-        match run_query(&diff, cache.as_deref()).0 {
+            capture_stdout,
+        }, cache.as_deref());
+        let (status, listed) = git(&["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], true);
+        if status == Some(0) && listed == blake3::hash(b"").to_hex().as_str() { return Some(false); }
+        match git(&["diff", "--exit-code", "HEAD"], false).0 {
             Some(0) => Some(false),
             Some(1) => Some(true),
             _ => None,
@@ -3045,6 +3051,44 @@ mod tests {
         for args in [&["diff", "--exit-code", "--output=x", "HEAD"][..], &["fetch"], &["checkout", "--detach", "HEAD"], &["clone", "a", "b"]] {
             assert!(!is_query(&git(args)), "{args:?}");
         }
+    }
+
+    /// The answers are Lake's `git diff --exit-code HEAD`'s, and asking leaves an index that Git trusts for every file.
+    #[test]
+    fn dirty_checkouts_answers_as_lake_and_refreshes_the_index() {
+        let dir = Dir::new("dirty-checkouts");
+        let d = dir.path();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(d).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let (file, index) = (d.join("a"), d.join(".git/index"));
+        let time = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let set_time = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        let dirty = || dirty_checkouts(&[("dep".into(), d.to_owned())]);
+        std::fs::write(&file, "one\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        set_time(&file, old);
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+
+        // An index as old as a file, as a checkout leaves it.
+        set_time(&index, old);
+        assert_eq!(dirty(), Some(vec![false]));
+        assert!(time(&index) > time(&file), "the index was not refreshed");
+        std::fs::write(d.join("untracked"), "").unwrap();
+        assert_eq!(dirty(), Some(vec![false]));
+
+        std::fs::write(&file, "two\n").unwrap();
+        assert_eq!(dirty(), Some(vec![true]));
+        git(&["add", "a"]);
+        assert_eq!(dirty(), Some(vec![true]), "a staged change");
+        std::fs::write(&file, "one\n").unwrap();
+        assert_eq!(dirty(), Some(vec![false]), "a staged change undone in the working tree, which `git status` lists");
+
+        std::fs::rename(d.join(".git/objects"), d.join("objects")).unwrap();
+        assert_eq!(dirty(), None);
     }
 
     #[test]
