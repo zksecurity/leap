@@ -139,6 +139,53 @@ expect miss "the kept dependencies" -- Extra
 grep -q '"Dep"' .lake/leap/plan.json || { echo "plan-cache: the plan of Extra lacks the kept Dep" >&2; fails=$((fails + 1)); }
 expect hit "the earlier targets' entry" -- Extra Root
 expect hit "these targets' entry" -- Extra
+# A TOML root with two pinned siblings. Only the reached packages are checked
+# out. A plan cached after the checkouts must describe the materialized tree.
+mkdir "$work/pinned"
+cp lean-toolchain "$work/pinned/"
+cd "$work/pinned"
+printf 'name = "pinned"\n[[lean_lib]]\nname = "Pinned"\n' >lakefile.toml
+for pkg in left right; do
+  dir="$work/$pkg"
+  git init -q -b main "$dir"
+  printf 'name = "%s"\n[[lean_lib]]\nname = "%s"\n' "$pkg" "$pkg" > "$dir/lakefile.toml"
+  echo "def ${pkg}Value := 1" > "$dir/$pkg.lean"
+  git -C "$dir" add .
+  git -C "$dir" -c user.name=t -c user.email=t@t commit -qm "$pkg"
+  printf '[[require]]\nname = "%s"\ngit = "%s"\nrev = "main"\n' "$pkg" "$dir" >>lakefile.toml
+done
+printf 'import left\nimport right\nexample : leftValue = rightValue := rfl\n' > Pinned.lean
+lake update
+rm -rf .lake
+python3 - <<'PY'
+import json
+path = "lake-manifest.json"
+manifest = json.load(open(path))
+manifest["packages"].append(dict(manifest["packages"][0], name="unused", url="/missing"))
+with open(path, "w") as out:
+    json.dump(manifest, out)
+PY
+for format in toml lean; do
+  if [ "$format" = lean ]; then
+    rm -rf .lake
+    printf 'import Lake\nopen Lake DSL\npackage pinned\nlean_lib Pinned\n' >lakefile.lean
+    for pkg in left right; do
+      printf 'require %s from git "%s" @ "main"\n' "$pkg" "$work/$pkg" >>lakefile.lean
+    done
+  fi
+  python3 "$here/checkout-lock.py" "$leap"
+  expect miss "pinned siblings ($format)" -- --offline Pinned
+  for pkg in left right; do
+    test "$(git -C ".lake/packages/$pkg" rev-parse HEAD)" = "$(git -C "$work/$pkg" rev-parse HEAD)"
+  done
+  test ! -e .lake/packages/unused
+  expect hit "after pinned checkouts ($format)" -- --offline Pinned
+  # Fetching a missing sibling still reports local changes in the existing one.
+  echo '-- local edit' >> .lake/packages/left/left.lean
+  rm -rf .lake/packages/right
+  run --offline Pinned
+  test "$(grep -cFx 'warning: left: repository has local changes:' "$work/build.log")" = 1 || { cat "$work/build.log" >&2; exit 1; }
+done
 # A TOML workspace with a package below the repository root. Lake checks
 # the whole checkout, including tracked files outside the package.
 mkdir -p "$work/sub/lean" "$work/toml"
