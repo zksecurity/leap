@@ -180,3 +180,28 @@ def batchedWhileDeferredMVar (xs ys : Array Nat) (limit : Nat) : Id (Array Nat) 
   return acc
 
 #guard (batchedWhileDeferredMVar #[10, 20, 30] #[1, 2] 4).run == #[10, 1, 20, 2]
+
+-- Batched `let mut` / reassignments whose values carry assigned `OfNat`/`HAdd` instance
+-- metavariables and a `for` loop over many mutable variables (`close_batch_do_lets` fast path).
+def batchedManyMutAssignedMVars (ys : List Nat) : StateM Nat Nat := do
+  let mut x0 : Nat := 0
+  let mut x1 : Nat := 0
+  let mut x2 : Nat := 0
+  let mut x3 : Nat := 0
+  for y in ys do
+    x0 := x0 + y
+    x1 := x1 + y + 1
+    x2 := x2 + x0
+    x3 := x3 + x1
+  pure (x0 + x1 + x2 + x3)
+
+-- Assigned metavariable in a batched `let` value resolved by a later unification.
+def batchedLetAssignedValMVar (n : Nat) : StateM Nat Nat := do
+  let a : Nat := _
+  let b : Nat := n + 1
+  let c : Nat := a + b
+  have : a = n := rfl
+  pure (a + b + c)
+
+#guard ((batchedManyMutAssignedMVars [1, 2, 3]).run' 0).run == 41
+#guard ((batchedLetAssignedValMVar 5).run' 0).run == 22
