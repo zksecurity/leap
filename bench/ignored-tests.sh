@@ -3,8 +3,8 @@
 # a test module, which a plain `cargo test` skips (#[ignore]), or with TESTs those of them so named. Each runs in a process
 # of its own (the images and imports it loads are the process's), by its test executable from its package's directory as
 # cargo runs it, over CompPoly: its shared snapshot as the imported environment, its packages' and the toolchain's
-# libraries with TREE's LeapMeta build (RealizeTests built for the realization tests) as the Lean path, and Batteries'
-# Lake build as the tree lean-rt's verifier reads. The test executables are cargo's release test builds of TREE/leap's
+# libraries with TREE's LeapMeta build (RealizeTests built for the realization tests) as the Lean path, and that build
+# as the tree lean-rt's verifier reads. The test executables are cargo's release test builds of TREE/leap's
 # leap-elab (library and binaries) and lean-rt, in cargo's target directory (CARGO_TARGET_DIR when set). Into OUT:
 # ignored.txt (a line `DIR EXECUTABLE TEST` per test), ignored/TEST.log (each test's output in libtest's form: a test
 # whose process ended without its result line, a crash or the 30-minute limit, failed) and ignored.jsonl (a row per
@@ -48,7 +48,7 @@ fi
 ignored_test() {
   local log=$out/ignored/$3.log status=0
   (cd "$1" && LEAP_LEAN_PATH="$lib:$image" LEAP_PROOF_SNAPSHOT=$snap LEAP_TEST_SNAPSHOT=$snap \
-    LEAP_VERIFY_LIB=$s/projects/CompPoly/.lake/packages/batteries/.lake/build/lib/lean TMPDIR=$tmp timeout 1800 "$2" --ignored --exact "$3") > "$log" 2>&1 || status=$?
+    LEAP_VERIFY_LIB=$image TMPDIR=$tmp timeout 1800 "$2" --ignored --exact "$3") > "$log" 2>&1 || status=$?
   grep -qE "^test $3 \.\.\. (ok|FAILED)$" "$log" ||
     { tail -40 "$log" > "$log.tail"; printf 'test %s ... FAILED\n---- %s stdout ----\nexit %s, no result:\n' "$3" "$3" "$status";
       cat "$log.tail"; echo 'failures:'; rm "$log.tail"; } >> "$log"

@@ -21,7 +21,8 @@
 #                 CompStark's and Aeneas's guard modules (bench/gate/shard-projects.sh) with the same release build,
 #                 over the projects' published baseline when it fits (bench/ci/baseline.sh), judged together by verdict.py
 #   unit          the checks job's work, and beside it the elaborator's, lean-rt's, lean-native's and the kernel's unit
-#                 tests (bench/gate/unit-tests.sh), judged by verdict.py
+#                 tests (bench/gate/unit-tests.sh), then the elaborator's ignored tests (bench/ignored-tests.sh), judged
+#                 by verdict.py
 #   fixtures      the elaborator's checkpoint and fixture tests (bench/gate/shard-fixtures.sh) with a release build;
 #                 a test that stops only for want of stock's export of a new fixture is unchecked until validation
 #                 makes that export
@@ -67,7 +68,7 @@ needs() {
     # stand-ins use.
     fixtures) mapfile -t paths < <(bash bench/gate/inputs.sh checks lmkey="$(lmkey)"; by_core comppoly aeneas) ;;
     # The unit tests read the Lean core sets and sources core-tests reads.
-    unit) native=false; mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)") ;;
+    unit) native=false; mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)"; bash bench/gate/inputs.sh ignored) ;;
     core-tests)
       mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)"; bash bench/gate/inputs.sh projects lmkey="$(lmkey)")
       # The projects' checkouts without their builds and histories (30 GB -> 22 MB): the dependency sets, or the
@@ -187,13 +188,14 @@ run() {
       verdict core-tests "$status" projects "$projects"
       ;;
     unit)
-      local tests
+      local tests ignored=0
       # Beside the checks, whose failure ends the job at once. An error of the data's is the job's result, too.
       (inputs && bash bench/gate/unit-tests.sh "$out/unit") & tests=$!
       checks
       wait "$tests" || status=$?
       [ ! -e "$out/status.json" ] || exit 0
-      verdict unit "$status"
+      bash bench/ignored-tests.sh . "$out/ignored" || ignored=$?
+      verdict unit "$status" ignored "$ignored"
       ;;
     fixtures)
       build
