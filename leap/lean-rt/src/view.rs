@@ -402,18 +402,29 @@ impl<'a> Ref<'a, Str> {
 }
 
 impl<'a, T> Ref<'a, StRef<T>> {
+    /// Lend the cell's own value during `f` for a local cell, without taking a reference, or `None` while the cell is
+    /// empty (a taken local cell, or a shared cell taken by this thread). A full shared cell lends an owned snapshot,
+    /// since another thread may replace its value while `f` runs.
+    #[inline(always)]
+    pub fn try_with_value<H: Host, U>(self, rt: &Rt<H>, f: impl for<'b> FnOnce(Ref<'b, T>) -> U) -> Option<U> {
+        let cell = self.erase_any();
+        if cell.is_shared_cell() {
+            if rt.taken.contains_key(&cell.addr()) {
+                return None;
+            }
+            let value = self.get_owned();
+            Some(f(value.borrow()))
+        } else {
+            let value = self.try_get(rt)?;
+            Some(f(value))
+        }
+    }
+
     /// Lend the cell's own value during `f` for a local cell, without taking a reference. A shared cell lends an
     /// owned snapshot, since another thread may replace its value while `f` runs.
     #[inline(always)]
     pub fn with_value<H: Host, U>(self, rt: &Rt<H>, f: impl for<'b> FnOnce(Ref<'b, T>) -> U) -> U {
-        let cell = self.erase_any();
-        if cell.is_shared_cell() {
-            let value = self.get_owned();
-            f(value.borrow())
-        } else {
-            let value = self.get(rt);
-            f(value)
-        }
+        self.try_with_value(rt, f).expect("an empty reference")
     }
 
     /// Read an owned value as `ST.Ref.get` does, including for a shared cell.
@@ -423,11 +434,17 @@ impl<'a, T> Ref<'a, StRef<T>> {
         unsafe { self.erase_any().read_ref_cell(false).cast() }
     }
 
+    /// The value of a thread-local reference, borrowed while its runtime is, or `None` while the cell is empty.
+    #[inline(always)]
+    pub fn try_get<'r, H: Host>(self, _rt: &'r Rt<H>) -> Option<Ref<'r, T>> where 'a: 'r {
+        // SAFETY: a local `StRef<T>` cell holds values of type `T`.
+        self.erase_any().try_local_ref_borrow().map(|v| unsafe { v.cast() })
+    }
+
     /// The value of a thread-local reference, borrowed while its runtime is.
     #[inline(always)]
-    pub fn get<'r, H: Host>(self, _rt: &'r Rt<H>) -> Ref<'r, T> where 'a: 'r {
-        // SAFETY: a local `StRef<T>` cell holds values of type `T`.
-        unsafe { self.erase_any().local_ref_borrow().cast() }
+    pub fn get<'r, H: Host>(self, rt: &'r Rt<H>) -> Ref<'r, T> where 'a: 'r {
+        self.try_get(rt).expect("an empty reference")
     }
 
     /// The native context the cell belongs to ([`crate::interp::Host::cell_context`]).
@@ -830,5 +847,57 @@ mod tests {
         assert_eq!(unchanged.borrow().addr(), original);
         drop(unchanged);
         assert_eq!(count(), 1);
+    }
+
+    struct NoHost;
+    impl Host for NoHost {
+        fn can_hold_local_handles(&self) -> bool { false }
+        fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+        fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+        fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+    }
+
+    #[test]
+    fn st_ref_try_reads_return_none_while_taken() {
+        let mut rt = Rt::new(NoHost);
+        let cell = Obj::<StRef<Any>>::unattached(Obj::scalar(42));
+        assert_eq!(cell.borrow().try_with_value(&rt, |v| v.unbox()), Some(42));
+        assert_eq!(cell.borrow().erase_any().try_local_ref_borrow().map(|v| v.unbox()), Some(42));
+        let taken = cell.borrow().erase_any().take_local_ref();
+        assert!(cell.borrow().erase_any().try_local_ref_borrow().is_none());
+        assert!(cell.borrow().try_get(&rt).is_none());
+        assert!(cell.borrow().try_with_value(&rt, |v| v.unbox()).is_none());
+        cell.borrow().erase_any().restore_local_ref(taken);
+        assert_eq!(cell.borrow().with_value(&rt, |v| v.unbox()), 42);
+
+        // A shared cell taken by this thread reports `None` rather than spinning forever.
+        let shared = Obj::<StRef<Any>>::unattached(Obj::scalar(7));
+        shared.mark_mt();
+        assert!(shared.borrow().erase_any().is_shared_cell());
+        let seen = shared.borrow().take_with(&mut rt, |rt, v| {
+            assert!(shared.borrow().try_with_value(rt, |x| x.unbox()).is_none());
+            Ok((v, ()))
+        });
+        assert!(seen.is_ok());
+        assert_eq!(shared.borrow().try_with_value(&rt, |v| v.unbox()), Some(7));
+    }
+
+    #[test]
+    #[should_panic(expected = "an empty reference")]
+    fn local_ref_borrow_panics_on_empty_cell() {
+        let cell = Obj::<StRef<Any>>::unattached(Obj::scalar(1));
+        let taken = cell.borrow().erase_any().take_local_ref();
+        let _ = cell.borrow().erase_any().local_ref_borrow();
+        cell.borrow().erase_any().restore_local_ref(taken);
+    }
+
+    #[test]
+    #[should_panic(expected = "an empty reference")]
+    fn with_value_panics_on_empty_cell() {
+        let rt = Rt::new(NoHost);
+        let cell = Obj::<StRef<Any>>::unattached(Obj::scalar(1));
+        let taken = cell.borrow().erase_any().take_local_ref();
+        let _ = cell.borrow().with_value(&rt, |v| v.unbox());
+        cell.borrow().erase_any().restore_local_ref(taken);
     }
 }

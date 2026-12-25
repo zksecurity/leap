@@ -2307,8 +2307,9 @@ fn build_module_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name, with_async
         return Ok((env, false));
     }
     // A frame entered for the Lean code the native elaborator runs for shares that code's constants.
-    let own = rt.host.core_state().map(|state| {
-        state.borrow().with_value(rt, |st| Env::lean(st.env()).constants().to_owned())
+    // The cell may be empty while Lean code holds the Core state out of its `ST.Ref` (e.g. inside `modifyEnv`).
+    let own = rt.host.core_state().and_then(|state| {
+        state.borrow().try_with_value(rt, |st| Env::lean(st.env()).constants().to_owned())
     });
     let header = header(rt, module)?.into_obj();
     let consts = match own {
@@ -8728,6 +8729,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 Some(cell) => cell.borrow().with_value(rt, |st| State::of(st.env())),
                 None => environment(rt, module)?,
             };
+            let orig_addr = env0.ref_handle().addr();
             let v0 = exts_version(Env::of(env0.ref_handle())?.exts())?;
             let env1 = lean_rt::calls::register_namespace(rt, env0.into_obj(), lean_ns)?;
             let env1_ref = Env::of(env1.borrow())?;
@@ -8735,7 +8737,10 @@ impl<C: Core> crate::elab::Elab<C> {
                 return Ok(());
             }
             if let Some(cell) = rt.host.core_state() {
-                update_state_environment(rt, cell.borrow(), |_, _| env1.clone())?;
+                update_state_environment(rt, cell.borrow(), |_, cur| {
+                    debug_assert_eq!(cur.addr(), orig_addr, "Core.State.env changed during registerNamespace");
+                    env1.clone()
+                })?;
             }
             carry(rt, env1_ref, &[ns_idx])?;
             rt.host.exts.clear_envs();
@@ -17472,15 +17477,14 @@ fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: Co
         .into_iter()
         .map(|p| super::syntax::lean_name_owned(&mut rt.host, p))
         .collect();
-    state.take_with(rt, |rt, st| {
-        let mut env = st.borrow().env().to_owned();
-        let mut st = st.into_mut();
-        st.set_env(Obj::scalar(0));
-        for ns in lean_prefixes {
-            env = lean_rt::calls::register_namespace(rt, env, ns)?;
-        }
-        st.set_env(env);
-        Ok((st.into_obj(), ()))
+    let mut env = state.with_value(rt, |st| st.env().to_owned());
+    let orig_addr = env.borrow().addr();
+    for ns in lean_prefixes {
+        env = lean_rt::calls::register_namespace(rt, env, ns)?;
+    }
+    update_state_environment(rt, state, |_, cur| {
+        debug_assert_eq!(cur.addr(), orig_addr, "Core.State.env changed during registerNamespace");
+        env
     })
 }
 

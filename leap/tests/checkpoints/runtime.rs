@@ -1724,3 +1724,110 @@ def main : IO Unit := do
         "trans-rt-rt\ntrans-rt-meta\ntrans-meta-rt\ntrans-meta-meta\nruntime-dep-rt\nruntime-dep-val\nruntime-dep-meta\nruntime-dep-meta-val\nlegacy-main\nlegacy-main:11\n"
     );
 }
+
+/// Ordinary Lean code in `modifyEnv fun env => …` takes `Core.State` out of its `ST.Ref` before invoking the closure;
+/// reading an extension whose imported state has not been built yet enters `build_module_environment`, which must
+/// succeed while the `Core.State` cell is empty and match stock Lean.
+#[test]
+fn modify_env_reads_unbuilt_extension_while_core_state_is_taken() {
+    use std::fs;
+    let fixture = Project::temporary("modify-env-unbuilt-ext");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let proj = root.join("proj");
+    fs::create_dir_all(proj.join("Proj")).unwrap();
+    fs::write(proj.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(proj.join("lakefile.toml"),
+        "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\n").unwrap();
+    fs::write(proj.join("Proj.lean"), "import Proj.Ext\nimport Proj.Mid\nimport Proj.Use\n").unwrap();
+    fs::write(proj.join("Proj/Ext.lean"), "\
+import Lean
+open Lean
+
+initialize myExt : SimplePersistentEnvExtension Name (Array Name) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := fun as => as.foldl (init := #[]) fun acc a => acc ++ a
+    addEntryFn := fun s n => s.push n
+    asyncMode := .local
+  }
+").unwrap();
+    fs::write(proj.join("Proj/Mid.lean"), "\
+import Lean
+import Proj.Ext
+open Lean Elab Command Meta Simp
+
+run_cmd liftCoreM do
+  modifyEnv fun env => myExt.addEntry env `fromMid
+
+def myTag (n : Nat) : Nat := n
+
+simproc_decl mySimproc (myTag _) := fun _ => do
+  let declName ← Lean.mkAuxDeclName `triggerClear
+  addDecl <| .defnDecl {
+    name := declName
+    levelParams := []
+    type := .const ``Nat []
+    value := .lit (.natVal 1)
+    hints := .regular 0
+    safety := .safe
+  }
+  modifyEnv fun env =>
+    let entries := myExt.getState env
+    myExt.addEntry (env.registerNamespace `ModifyEnvNs) (Name.mkSimple s!\"seen_{entries.size}\")
+  let env ← getEnv
+  let entries := myExt.getState env
+  logInfo m!\"entries={entries.toList} ns={env.isNamespace `ModifyEnvNs}\"
+  return .continue
+").unwrap();
+    fs::write(proj.join("Proj/Use.lean"), "\
+import Proj.Mid
+
+theorem use_modify_env (n : Nat) : myTag n = myTag n := by
+  simp only [mySimproc]
+").unwrap();
+
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let mut stock = Command::new(&stock_lake);
+    stock.env("ELAN_HOME", &elan).current_dir(&proj).args(["build", "Proj.Use"]);
+    let stock_out = run_fixture_command(&mut stock);
+    let stock_text = format!("{}\n{}", String::from_utf8_lossy(&stock_out.stdout), String::from_utf8_lossy(&stock_out.stderr));
+    assert!(stock_out.status.success(), "stock lake build failed\n{stock_text}");
+    assert!(stock_text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected stock output:\n{stock_text}");
+
+    fs::remove_dir_all(proj.join(".lake")).unwrap();
+    let mut cmd = Command::new(&leap);
+    cmd.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH")
+        .current_dir(&proj).args(["build", "--no-olean", "Proj.Use"]);
+    let out = run_fixture_command(&mut cmd);
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "leap build failed\n{text}");
+    assert!(text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected leap output:\n{text}");
+}
+
+/// `addDecl` from Lean code (`register_decl_name_prefixes`) inside a `Core.State` callback (`normalizeEqn` -> `simp`)
+/// must not empty the `Core.State` cell while `registerNamespace` builds `namespacesExt` via `build_module_environment`.
+#[test]
+fn add_decl_inside_eqns_normalize_does_not_hit_empty_core_state() {
+    check_project(&[(
+        "AeneasMeta",
+        r#"module
+import Lean
+public meta import Lean.Meta.Tactic.Refl
+import all Lean.Elab.PreDefinition.Eqns
+
+open Lean Meta Elab
+
+def literalMatcher (x : Nat) : Nat := match x with | 5 => 1 | _ => 2
+
+run_meta do
+  let info ← getConstInfoDefn ``literalMatcher
+  lambdaTelescope info.value fun xs body => do
+    withLocalDeclD `hx (mkNot (← mkEq xs[0]! (mkNatLit 5))) fun _ => do
+      let lhs ← mkFreshExprMVar (← inferType body)
+      let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq lhs body)
+      discard <| Lean.Elab.Eqns.normalizeEqn goal.mvarId!
+"#,
+    )]);
+}
