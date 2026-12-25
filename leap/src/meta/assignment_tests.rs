@@ -887,7 +887,8 @@ fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
     let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
     let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
     let gx = m.st.app(g, x);
-    let alias = m.push_local_alias(m.lctx, m.fvar_id(x), prop, None, false);
+    let original = m.lctx;
+    let alias = m.push_local_alias(original, m.fvar_id(x), prop, None, false);
     let ga = m.st.app(g, alias);
     let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
     let both = m.st.apps(pair, &[gx, ga]);
@@ -921,7 +922,9 @@ fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
     // With only y in scope, the cached bound lets us skip the entire term.
     let independent = delayed(&mut m, y, both);
     let unchanged = m.st.app(independent, b);
-    assert_eq!(m.instantiate_mvars(unchanged), both);
+    // The receiving context then maps both occurrences back to the original x.
+    let original_body = m.st.apps(pair, &[gx, gx]);
+    assert_eq!(m.instantiate_mvars_in(original, unchanged), original_body);
 
     // Substituting a second alias must reach the first, lifting the open argument
     // under the inner binder even when the same term was just visited outside it.
