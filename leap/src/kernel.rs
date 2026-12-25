@@ -803,15 +803,22 @@ impl ToKernel {
     }
 }
 
-/// Whether two of the kernel's constants display one name.
-fn same_constant(k: &mut Input, a: kt::Name, b: kt::Name) -> bool {
-    a == b || k.display_name(a) == k.display_name(b)
+/// Whether the constant `ours`, as a module has it, is the constant `made` of what the kernel made, or the one the module sees
+/// of the name `made` displays. Only the kernel's side is known to be declared: a name of ours is read, not looked up.
+fn same_constant(k: &mut Input, ours: kt::Name, made: kt::Name) -> bool {
+    ours == made || {
+        let display = k.display_name(made);
+        ours == k.visible_constant(display)
+    }
 }
 
-/// Whether the kernel's terms of each pair are the same one, a constant by the name it displays. Those of one input are
-/// mostly one handle, but an imported term need not be the one the same nodes make here. And of a name that modules outside
-/// each other's import closures declare, a recursor can have another one than the module sees: that of the constructor it is
-/// made of. The kernel enters a module only where such copies stand for each other.
+/// Whether each pair's first term, a module's own, is the second, which the kernel made. Those of one input are mostly one
+/// handle, but an imported term need not be the one the same nodes make here.
+///
+/// Modules outside each other's import closures can declare one name, and the kernel can have made a term with another one's
+/// constant than the module sees ([`same_constant`]): a nested type's recursors have those of the container's constructor. That
+/// one is of the module's closure too, as what an import's terms name is. And of the constants of a name in its closure the
+/// module sees the one that can stand for each other one, or the kernel doesn't enter it.
 fn same_terms(k: &mut Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut levels = Vec::new();
