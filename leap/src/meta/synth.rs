@@ -1188,7 +1188,8 @@ impl Meta {
         Ok(out)
     }
 
-    /// `(class, number of arguments)` when every argument of `body` is an unassigned metavariable.
+    /// `(class, number of arguments)` when every argument of `body` is an unassigned metavariable
+    /// (requiring `stuck_ex` whenever arguments are present).
     fn star_key(&mut self, body: Expr) -> Option<(Name, usize)> {
         let b = self.instantiate_mvars(body);
         let (f, args) = self.st.app_args(b);
