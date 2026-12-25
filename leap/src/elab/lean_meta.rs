@@ -6050,6 +6050,17 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     Ok((stock, ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }, StockImages { olean, parts: n, ir_view }, consumed))
 }
 
+/// The header of the module whose `.olean` of stock's build is `olean`, as its build had it: whether it is a `module`, and its imports.
+pub fn stock_header(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
+    let files = StockFiles::of(olean)?;
+    let (path, hash) = &files.olean[0];
+    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &STOCK_TOOLCHAIN).map_err(|r| r.0)?;
+    let data = image.module_data(0)?;
+    let imports = data.imports().iter().map(|i| crate::build::plan::Import {
+        module: crate::name::lean_module_text(i.module()), import_all: i.import_all(), is_exported: i.is_exported(), is_meta: i.is_meta() }).collect();
+    Ok((data.is_module(), imports))
+}
+
 /// The `.olean` image of a module of stock's build, kept for the process as [`stock_module`]'s are: names and terms
 /// converted from its objects are cached by their addresses.
 #[derive(Clone, Copy)]
