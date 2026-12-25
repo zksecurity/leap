@@ -4,6 +4,8 @@ open Lean
 /-! What the environment of a `Kernel.Exception` has of the inductive declaration the kernel refused: the constants it had
 installed by then, auxiliary types of nested occurrences among them, as `ConstantInfo`s. -/
 
+inductive Ph (α : Type) (n : Nat) : Type | mk : α → Ph α n
+
 def describe (c : ConstantInfo) : String := match c with
   | .inductInfo v => s!"induct np={v.numParams} ni={v.numIndices} all={v.all} ctors={v.ctors} nested={v.numNested} rec={v.isRec} refl={v.isReflexive} unsafe={v.isUnsafe}"
   | .ctorInfo v => s!"ctor of={v.induct} cidx={v.cidx} np={v.numParams} nf={v.numFields} unsafe={v.isUnsafe}"
@@ -49,7 +51,10 @@ def refusals : StateT String CoreM Unit := do
   -- fields of a container that become functions into the type
   tryIt "reflexive through a container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (mkApp2 (mkConst ``Prod [.zero, .zero]) (arr (c0 ``Nat) tE) (c0 ``Nat)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T] ++ aux ++ [`_nested.Prod_1, `_nested.Prod_1.mk])
   tryIt "function to a container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (arr (c0 ``Nat) (lst tE)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T] ++ aux)
+  tryIt "one container, two binder names" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (lst (mkForall `x .default (c0 ``Nat) tE)) (arr (lst (mkForall `y .implicit (c0 ``Nat) tE)) (arr (mkApp tE tE) tE))⟩]⟩] false) ([`T, `T.a] ++ aux)
   tryIt "index container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (mkApp2 (mkConst ``Vector [.zero]) tE (mkRawNatLit 2)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T, `_nested.Vector_1, `_nested.Vector_1.mk, `_nested.Array_2, `_nested.Array_2.mk, `_nested.List_3, `_nested.List_3.cons] ++ aux)
+  -- refused once the nested types are restored, for an argument of the container
+  tryIt "bad argument of a container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (mkApp2 (c0 ``Ph) (c0 `U) (mkApp (c0 ``Nat) (c0 ``Nat))) tE⟩]⟩, ⟨`U, ty, [⟨`U.a, arr tE (c0 `U)⟩]⟩] false) [`T, `U, `_nested.Ph_1]
 
 run_cmd
   let (_, text) ← Elab.Command.liftCoreM (refusals.run "")

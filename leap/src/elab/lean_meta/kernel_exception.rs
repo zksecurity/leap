@@ -210,7 +210,10 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Res
     let aux = rt.elab().m.aux_len();
     let mut provisional = Vec::with_capacity(rep.provisional.len());
     let mut kinds = match rep.provisional.first() {
-        Some(&(first, ..)) => provisional_kinds(&mut rt.elab().m, source, r.names[first as usize]),
+        Some(&(first, ..)) => {
+            let installed: Vec<Name> = rep.provisional.iter().map(|&(n, ..)| r.names[n as usize]).collect();
+            provisional_kinds(&mut rt.elab().m, source, r.names[first as usize], &installed)
+        }
         None => FxHashMap::default(),
     };
     for (n, ps, ty) in &rep.provisional {
@@ -358,9 +361,11 @@ struct BlockType {
 
 /// The kinds of the types and constructors that the kernel installs for the inductive declaration with the type `first`,
 /// auxiliary ones of nested occurrences among them, and whether they are unsafe: what Lean's `add_inductive_fn` gives
-/// them (`declare_inductive_types`, `declare_constructors`, `src/kernel/inductive.cpp`). None when `source` does not have
-/// the declaration.
-fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name) -> FxHashMap<Name, (Kind, bool)> {
+/// them (`declare_inductive_types`, `declare_constructors`, `src/kernel/inductive.cpp`). `installed` has the names of all
+/// constants the kernel had installed. Without auxiliary types, it had come to installing the declaration itself with its
+/// nested occurrences restored, whose types name only each other (`environment::add_inductive`). None when `source` does
+/// not have the declaration.
+fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name, installed: &[Name]) -> FxHashMap<Name, (Kind, bool)> {
     let block = (|| {
         let decl = |name: Name| source.decls.iter().find(|c| c.name == name);
         let first = decl(first)?;
@@ -375,7 +380,7 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name) -> 
     let Some((nparams, lparams, unsafe_, mut types)) = block else { return FxHashMap::default() };
     let own = types.len();
     if eliminate_nested(m, nparams, &lparams, &mut types).is_none() { return FxHashMap::default() }
-    let all: Vec<Name> = types.iter().map(|t| t.name).collect();
+    let mut all: Vec<Name> = types.iter().map(|t| t.name).collect();
     let st = m.st_ref();
     let mentions = |e: Expr| st.find_const(e, &mut |n| all.contains(&n)).is_some();
     let domains = |mut ty: Expr| std::iter::from_fn(move || {
@@ -386,6 +391,7 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name) -> 
     let mut fields = types.iter().flat_map(|t| &t.ctors).flat_map(|&(_, ty)| domains(ty));
     let is_rec = fields.clone().any(mentions);
     let reflexive = fields.any(|d| matches!(st.get(d), E::Pi(..)) && mentions(d));
+    if !all[own..].iter().any(|t| installed.contains(t)) { all.truncate(own); }
     let mut kinds = FxHashMap::default();
     for t in &types {
         for (cidx, &(name, ty)) in t.ctors.iter().enumerate() {
@@ -426,7 +432,8 @@ impl Container {
 fn eliminate_nested(m: &mut impl Core, nparams: u32, lparams: &[Name], types: &mut Vec<BlockType>) -> Option<()> {
     let nested = m.st().names.str(Name::ANON, "_nested");
     let levels: Vec<Level> = lparams.iter().map(|&p| m.st().lv.param(p)).collect();
-    // Each `I As`, with the declaration's parameters loose, and its auxiliary type.
+    // Each `I As`, with the declaration's parameters loose, and its auxiliary type. As in Lean, `I As` is the same with
+    // other binder names.
     let mut known: Vec<(Expr, Name)> = Vec::new();
     let mut containers: FxHashMap<Name, Option<Container>> = FxHashMap::default();
     let mut at = 0;
@@ -454,7 +461,7 @@ fn eliminate_nested(m: &mut impl Core, nparams: u32, lparams: &[Name], types: &m
                 }
                 let of: Vec<Expr> = of.iter().map(|&a| st.lower_loose(a, 0, depth)).collect();
                 let occurrence = st.apps(f, &of);
-                if !known.iter().any(|&(k, _)| k == occurrence) {
+                if !known.iter().any(|&(k, _)| st.expr_eqv(k, occurrence)) {
                     let us = st.lv.list_get(us).to_vec();
                     // Its type or a constructor's over the occurrence's parameters.
                     let instantiate = |st: &mut Store, c: &Const| {
@@ -483,7 +490,7 @@ fn eliminate_nested(m: &mut impl Core, nparams: u32, lparams: &[Name], types: &m
                         types.push(BlockType { name: aux, nindices: nindices as u32, ctors });
                     }
                 }
-                let &(_, aux) = known.iter().find(|&&(k, _)| k == occurrence).expect("a type of its own declaration");
+                let &(_, aux) = known.iter().find(|&&(k, _)| st.expr_eqv(k, occurrence)).expect("a type of its own declaration");
                 let mut replaced = st.cnst(aux, &levels);
                 for p in (0..nparams).rev() {
                     let p = st.bvar(depth + p);
