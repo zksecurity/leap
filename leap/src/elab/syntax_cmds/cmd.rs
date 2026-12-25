@@ -157,11 +157,24 @@ pub struct SyntaxCmd {
     pub unnamed_binder_span: (Stx, Stx, bool),
 }
 
-fn synth_ident(start: &Stx, end: &Stx, name: Name, canonical: bool) -> Option<Stx> {
+/// Lean's `mkIdentFrom` / `SourceInfo.fromRef`: canonical only when requested and both head and tail
+/// positions are original or canonical synthetic; non-canonical synthetic when positioned otherwise;
+/// `Info::None` when unpositioned.
+fn synth_ident(start: &Stx, end: &Stx, name: Name, canonical: bool) -> Stx {
     use crate::parse::stx::Info;
-    let pos = start.head_info().and_then(Info::pos)?;
-    let end = end.tail_info().and_then(Info::end)?;
-    Some(Stx::Ident(Info::Synth { pos, end, canonical }, (0, 0), name, Vec::new()))
+    let is_canon = |i: Info| matches!(i, Info::Orig { .. } | Info::Synth { canonical: true, .. });
+    let info = match (start.head_info(), end.tail_info()) {
+        (Some(h), Some(t)) => match (h.pos(), t.end()) {
+            (Some(pos), Some(end)) => Info::Synth {
+                pos,
+                end,
+                canonical: canonical && is_canon(h) && is_canon(t),
+            },
+            _ => Info::None,
+        },
+        _ => Info::None,
+    };
+    Stx::Ident(info, (0, 0), name, Vec::new())
 }
 
 /// `elabSyntax` on a `syntax` command.
@@ -310,7 +323,8 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     out.add_meta_def(h, cst, exported);
     if !is_none(h, &named) {
         out.binder_infos.push((decl, arg(&arg(&named, 0), 3)));
-    } else if let Some(id) = synth_ident(&c.unnamed_binder_span.0, &c.unnamed_binder_span.1, name, c.unnamed_binder_span.2) {
+    } else {
+        let id = synth_ident(&c.unnamed_binder_span.0, &c.unnamed_binder_span.1, name, c.unnamed_binder_span.2);
         out.binder_infos.push((decl, id));
     }
     out.decorate(h, decl, &c.doc, &c.attrs);
@@ -411,9 +425,7 @@ pub fn elab_declare_syntax_cat<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> 
     let (c, exported) = def(h, cat_decl, "Lean.Parser.Category", value, &Stx::Missing);
     out.add_meta_def(h, c, exported);
     let cat_id = arg(stx, 2);
-    if let Some(id) = synth_ident(&cat_id, &cat_id, cat_decl, true) {
-        out.binder_infos.push((cat_decl, id));
-    }
+    out.binder_infos.push((cat_decl, synth_ident(&cat_id, &cat_id, cat_decl, true)));
     out.decorate(h, cat_decl, &arg(stx, 0), &Stx::Missing);
     Ok(())
 }

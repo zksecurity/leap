@@ -4925,6 +4925,17 @@ local prefix:100 "u_pfx2" => id
 infixl:65 " +++u " => Nat.add
 elab "u_elb1" : term => return Lean.mkNatLit 0
 /-- doc -/ elab "u_elb2" : term => return Lean.mkNatLit 0
+
+macro "genStx" : command => `(syntax "u_gen_stx" : term)
+genStx
+macro "genElab" : command => `(elab "u_gen_elab" : $(Lean.mkIdent `term) => return Lean.mkNatLit 0)
+genElab
+macro "genCat" : command => do
+  let id := Lean.mkIdentFrom (← Lean.getRef) `uGenCat
+  `(declare_syntax_cat $id)
+genCat
+macro "genCatNoPos" : command => `(declare_syntax_cat $(Lean.mkIdent `uGenCatNoPos))
+genCatNoPos
 "#;
 
     let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
@@ -4967,6 +4978,6 @@ elab "u_elb1" : term => return Lean.mkNatLit 0
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
     let stock_info = extract(&stock_out);
     let leap_info = extract(&leap_out);
-    assert_eq!(stock_info.len(), 16, "expected 16 BINDER_INFO lines from stock:\n{stock_out}");
+    assert_eq!(stock_info.len(), 24, "expected 24 BINDER_INFO lines from stock:\n{stock_out}");
     assert_eq!(leap_info, stock_info, "leap synthetic binder TermInfos differ from stock Lean 4.37");
 }
