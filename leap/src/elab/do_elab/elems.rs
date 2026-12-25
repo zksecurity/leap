@@ -4,7 +4,7 @@ use super::super::Elab;
 use super::super::binders::LetConfig;
 use super::{DoCont, DoCtx, DoK, MutVar};
 use crate::core::Core;
-use crate::expr::{BI, Expr};
+use crate::expr::{BI, E, Expr};
 use crate::meta::{R, err};
 use crate::name::Name;
 use crate::syntax::{Node, Syntax};
@@ -22,6 +22,15 @@ pub(super) struct BatchDoLet {
     kind: LetKind,
     raw_decl: Syntax,
     vars: Vec<Syntax>,
+}
+
+/// One batched `let`/`have`/reassignment entry plus the synthetic `continueWithUnit` binder
+/// (`__r : PUnit := PUnit.unit`) pushed into `lctx` before the following element.
+pub(super) struct BatchDoLetEntry {
+    pub(super) x_id: u32,
+    pub(super) r_id: u32,
+    pub(super) lctx_with_x: crate::meta::Ctx,
+    pub(super) lctx_with_r: crate::meta::Ctx,
 }
 
 impl<C: Core> Elab<C> {
@@ -474,15 +483,17 @@ impl<C: Core> Elab<C> {
         Ok(Some(BatchDoLet { kind, raw_decl, vars }))
     }
 
-    /// Elaborate one [`BatchDoLet`] inside an already-entered `with_do_elem_frame`, pushing its binder into the
-    /// current local context so consecutive bindings can be closed in one `mk_let_fvars` call instead of `O(n²)`
-    /// single-variable abstractions.
+    /// Elaborate one [`BatchDoLet`] inside an already-entered `with_do_elem_frame`, pushing its binder and the
+    /// following `continueWithUnit` binder into the current local context so consecutive bindings match stock's
+    /// local context while still closing in one `mk_let_fvars` pass when no metavariable or reference depends on
+    /// the synthetic unit binders.
     pub(super) fn elab_batch_do_let(
         &mut self,
         ctx: &DoCtx<C>,
         stx: &Syntax,
         candidate: &BatchDoLet,
-        batch_ids: &mut Vec<u32>,
+        unit: (Name, Expr, Expr),
+        batch_entries: &mut Vec<BatchDoLetEntry>,
     ) -> R<DoCtx<C>> {
         let (ty, val, name, nondep) = self.with_deprecation_context_for_syntax(stx, |me| {
             match candidate.kind {
@@ -503,8 +514,94 @@ impl<C: Core> Elab<C> {
         if let Some(ident) = candidate.vars.first() {
             self.add_local_var_info(ident, x);
         }
-        batch_ids.push(self.m.fvar_id(x));
-        self.apply_do_let_ctx(ctx, candidate.kind, &candidate.vars)
+        let next_ctx = self.apply_do_let_ctx(ctx, candidate.kind, &candidate.vars)?;
+        let x_id = self.m.fvar_id(x);
+        let lctx_with_x = self.m.lctx();
+        let r = self.m.push_binder(unit.0, unit.1, Some(unit.2), BI::Default, true);
+        let r_id = self.m.fvar_id(r);
+        let lctx_with_r = self.m.lctx();
+        batch_entries.push(BatchDoLetEntry { x_id, r_id, lctx_with_x, lctx_with_r });
+        Ok(next_ctx)
+    }
+
+    /// Close a batch of [`BatchDoLetEntry`] bindings around `body`.
+    ///
+    /// When neither `body` nor any binder's type/value has an unassigned metavariable or references any synthetic
+    /// unit binder `r_id`, one `mk_let_fvars` call over all `x_id`s produces the same term in linear time.
+    /// Otherwise we close from innermost to outermost with `map_let_decl_zeta` + `mk_let_fvars`, matching stock's
+    /// metavariable-dependency elimination on each synthetic unit binder.
+    pub(super) fn close_batch_do_lets(
+        &mut self,
+        batch_entries: &[BatchDoLetEntry],
+        mut body: Expr,
+        punit_unit: Expr,
+    ) -> R<Expr> {
+        if batch_entries.is_empty() {
+            return Ok(body);
+        }
+        let any_mvar = self.m.st_ref().ex.has_mvar(body)
+            || batch_entries.iter().any(|e| {
+                let d = self.m.fdecl(e.x_id);
+                self.m.st_ref().ex.has_mvar(d.ty)
+                    || d.val.is_some_and(|v| self.m.st_ref().ex.has_mvar(v))
+            });
+        if !any_mvar && !self.batch_uses_unit_binders(batch_entries, body) {
+            let x_ids: Vec<u32> = batch_entries.iter().map(|e| e.x_id).collect();
+            return self.m.mk_let_fvars(&x_ids, body, false);
+        }
+        for e in batch_entries.iter().rev() {
+            self.m.set_lctx(e.lctx_with_r);
+            body = self.m.elim_mvar_deps(&[e.r_id], body)?;
+            body = self.m.st().abstract_fvars(body, &[e.r_id]);
+            body = self.m.st().instantiate1(body, punit_unit);
+            self.m.set_lctx(e.lctx_with_x);
+            body = self.m.mk_let_fvars(&[e.x_id], body, false)?;
+        }
+        Ok(body)
+    }
+
+    fn batch_uses_unit_binders(&self, batch_entries: &[BatchDoLetEntry], body: Expr) -> bool {
+        let st = self.m.st_ref();
+        let mut r_ids = rustc_hash::FxHashSet::default();
+        let mut min_lb = u32::MAX;
+        for e in batch_entries {
+            r_ids.insert(st.fvar_root(e.r_id));
+            min_lb = min_lb.min(st.fvar_lower_bound(e.r_id));
+        }
+        let mut stack = Vec::with_capacity(batch_entries.len() * 2 + 1);
+        stack.push(body);
+        for e in batch_entries {
+            let d = self.m.fdecl(e.x_id);
+            stack.push(d.ty);
+            if let Some(v) = d.val {
+                stack.push(v);
+            }
+        }
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(e) = stack.pop() {
+            if e.0 < min_lb || !st.ex.has_fvar(e) || !seen.insert(e) {
+                continue;
+            }
+            match st.get(e) {
+                E::FVar(id) => {
+                    if r_ids.contains(&st.fvar_root(id)) {
+                        return true;
+                    }
+                }
+                E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(t);
+                    stack.push(v);
+                    stack.push(b);
+                }
+                E::Proj(_, _, x) | E::MData(_, x) => stack.push(x),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `pushTypeIntoReassignment`: a reassignment's declaration with the type of the variables it assigns.

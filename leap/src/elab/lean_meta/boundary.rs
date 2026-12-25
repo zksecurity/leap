@@ -3197,12 +3197,8 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
                     // In the caller's environment's scope, public when it `isExporting` (`withExporting`).
                     let exporting = el.exporting();
                     let outer = std::mem::replace(&mut el.command_exporting, command_exporting);
-                    // The forwarded command publishes its own namespaces to the caller's environment.
-                    let mut outer_namespaces = std::mem::take(&mut el.new_namespaces);
                     let r = elaborate_forwarded(rt, cctx, csref, stx, entry).map_err(crate::meta::Ex::trap);
                     let el = rt.elab();
-                    outer_namespaces.append(&mut el.new_namespaces);
-                    el.new_namespaces = outer_namespaces;
                     el.command_exporting = outer;
                     // The elaborator's own flag before the forwarded command (in a public scope its view with it).
                     el.set_exporting(exporting);
@@ -5867,7 +5863,7 @@ mod expression_tests {
                 //    must invalidate `rt.host.reducibility`.
                 assert_eq!(reducibility_status_cached(rt, env.borrow(), red_name_lean.borrow()).unwrap(), 1);
                 let env_addr = env.borrow().addr();
-                let mod_str = rt.elab().m.st_ref().names.display(module).to_string();
+                let mod_str = rt.elab().m.st_ref().names.module_text(module);
                 super::super::log_record(|| mod_str.clone(), &crate::record::Record::Reducibility {
                     name: red_name,
                     status: "reducible".to_string(),

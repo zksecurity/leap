@@ -108,7 +108,7 @@ impl<C: Core> Elab<C> {
             }
             None => (1, 0),
         };
-        let module = self.m.st_ref().names.display(self.module).to_string();
+        let module = self.m.st_ref().names.module_text(self.module);
         let arg = stx.arg(1);
         let (line, col) = (self.ds_num(line as u64), self.ds_num(col as u64));
         let m = self.ds_str(&module);

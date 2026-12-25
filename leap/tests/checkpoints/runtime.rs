@@ -1429,3 +1429,140 @@ fn an_unwritable_cache_folder_is_a_plain_error() {
         if broken { fs::remove_file(&dir).unwrap(); }
     }
 }
+
+/// An imported module's `initialize` runs inside the program's own process rather than before `run_module_main`
+/// forks: a child process spawned in an imported initializer can be communicated with and waited on from `main`
+/// (#746), initializer stdout/stderr appears in topological import order before `main`, a `BaseIO.asTask` started
+/// during initialization survives into `main`, and an uncaught initializer exception aborts before `main` with exit
+/// status 1 — matching stock `lake exe`.
+#[test]
+fn leap_exe_imported_initializer_child_process_matches_stock() {
+    use std::fs;
+    let fixture = Project::temporary("exe-init-child");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = "\
+name = \"repro\"
+[[lean_lib]]
+name = \"A\"
+[[lean_lib]]
+name = \"B\"
+[[lean_lib]]
+name = \"Dep\"
+[[lean_lib]]
+name = \"FailDep\"
+[[lean_exe]]
+name = \"repro\"
+root = \"Main\"
+[[lean_exe]]
+name = \"failrepro\"
+root = \"FailMain\"
+";
+    let mod_a = "initialize IO.println \"a-init\"\n";
+    let mod_b = "initialize IO.println \"b-init\"\n";
+    let dep = "\
+initialize IO.println \"dep-init\"
+
+initialize child : Option (IO.Process.Child { stdin := .piped }) ←
+  some <$> IO.Process.spawn { cmd := \"sh\", args := #[\"-c\", \"read line\"], stdin := .piped }
+
+initialize bgTask : Task (Except IO.Error Nat) ←
+  IO.asTask (do IO.sleep 20; return 7)
+";
+    let main = "\
+import B
+import A
+import Dep
+
+initialize IO.println \"main-init\"
+
+def main : IO Unit := do
+  let some p := child | throw <| IO.userError \"no child\"
+  p.stdin.putStrLn \"done\"
+  p.stdin.flush
+  IO.println (← p.wait)
+  IO.println (← IO.ofExcept (← IO.wait bgTask))
+";
+    let fail_dep = "\
+initialize do
+  if (← IO.getEnv \"FAIL_INIT\").isSome then
+    IO.println \"fail-dep-before\"
+    throw (IO.userError \"dep-boom\")
+";
+    let fail_main = "\
+import FailDep
+
+def main : IO Unit := IO.println \"unreachable\"
+";
+    let files = [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", lakefile),
+        ("A.lean", mod_a),
+        ("B.lean", mod_b),
+        ("Dep.lean", dep),
+        ("Main.lean", main),
+        ("FailDep.lean", fail_dep),
+        ("FailMain.lean", fail_main),
+    ];
+
+    let run_side = |dir: &std::path::Path, bin: &std::path::Path, is_leap: bool| {
+        fs::create_dir_all(dir).unwrap();
+        for (path, source) in files {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+            let mut cmd = Command::new(bin);
+            cmd.current_dir(dir)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("FAIL_INIT")
+                .args(args);
+            for &(k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            if is_leap {
+                cmd.env("LEAP_BUILD_CACHE", run_cache())
+                    .env("LEAP_BUILD_LANES", "1");
+            }
+            run_fixture_command(&mut cmd)
+        };
+        let build = run(&["build", "repro", "failrepro"], &[]);
+        assert!(
+            build.status.success(),
+            "build failed (is_leap={is_leap}):\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let ok = run(&["exe", "repro"], &[]);
+        let fail = run(&["exe", "failrepro"], &[("FAIL_INIT", "1")]);
+        (ok, fail)
+    };
+
+    let (stock_ok, stock_fail) = run_side(&root.join("stock"), &stock_lake, false);
+    let (leap_ok, leap_fail) = run_side(&root.join("leap"), &leap, true);
+
+    assert_eq!(leap_ok.status.code(), stock_ok.status.code(), "ok exit code mismatch");
+    assert!(leap_ok.status.success(), "repro failed: {}", String::from_utf8_lossy(&leap_ok.stderr));
+    let stock_ok_out = String::from_utf8_lossy(&stock_ok.stdout);
+    let leap_ok_out = String::from_utf8_lossy(&leap_ok.stdout);
+    assert_eq!(leap_ok_out, stock_ok_out, "repro output mismatch");
+    assert_eq!(leap_ok_out, "b-init\na-init\ndep-init\nmain-init\n0\n7\n");
+
+    assert_eq!(leap_fail.status.code(), stock_fail.status.code(), "fail exit code mismatch");
+    assert_eq!(leap_fail.status.code(), Some(1));
+    let combined = |o: &std::process::Output| {
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let stock_fail_text = combined(&stock_fail);
+    let leap_fail_text = combined(&leap_fail);
+    assert!(stock_fail_text.contains("fail-dep-before\n"), "stock fail output:\n{stock_fail_text}");
+    assert!(stock_fail_text.contains("uncaught exception: dep-boom"), "stock fail output:\n{stock_fail_text}");
+    assert!(!stock_fail_text.contains("unreachable"), "stock fail output:\n{stock_fail_text}");
+    assert!(leap_fail_text.contains("fail-dep-before\n"), "leap fail output:\n{leap_fail_text}");
+    assert!(leap_fail_text.contains("uncaught exception: dep-boom"), "leap fail output:\n{leap_fail_text}");
+    assert!(!leap_fail_text.contains("unreachable"), "leap fail output:\n{leap_fail_text}");
+}
