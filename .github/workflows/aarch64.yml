@@ -32,13 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Lean's toolchain manager
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
-          echo "a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53  $RUNNER_TEMP/elan-init.sh" | sha256sum -c
-          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
-          "$HOME/.elan/bin/elan" toolchain install "$(cat leap/lean-meta/lean-toolchain)"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/lean
       - name: lean-native's and lean-rt's tests
         run: |
           (cd leap && cargo test --release -p lean-native)
