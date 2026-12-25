@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 
 /// Standard streams of a Lean child. The parent's pipe ends are regular Lean file handles.
@@ -618,18 +618,30 @@ pub fn remove_env_var(key: impl AsRef<OsStr>) {
     }
 }
 
-static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+/// The resolver can be waiting for a batch of concurrent checkouts. Each has
+/// its own process group, visited without a lock from the signal handler.
+pub const SOURCE_FETCHES: usize = 4;
+const MANAGED_CHILDREN: usize = 1 + SOURCE_FETCHES;
+static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
+static JOINING_CHILDREN: AtomicBool = AtomicBool::new(false);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNALS_INSTALLED: Once = Once::new();
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
     let prev = RECEIVED_SIGNAL.swap(sig, Ordering::AcqRel);
-    let pgid = ACTIVE_CHILD_PGID.load(Ordering::Acquire);
-    if pgid > 0 {
-        let _ = kill(-pgid, true);
+    let mut active = false;
+    for slot in &ACTIVE_CHILDREN {
+        let pgid = slot.load(Ordering::Acquire);
+        if pgid > 0 {
+            active = true;
+            let _ = kill(pgid, true);
+        }
     }
+    // A worker between spawn and registration still has to stop its group.
+    // The coordinator handles the signal after every worker has joined.
+    if JOINING_CHILDREN.load(Ordering::Acquire) { return; }
     // On a second signal, or when no managed child wait loop is active to run cleanups, exit immediately.
-    if prev != 0 || pgid <= 0 {
+    if prev != 0 || !active {
         exit_now(128 + sig);
     }
 }
@@ -650,14 +662,32 @@ pub fn install_managed_child_signals() {
     });
 }
 
-/// Record the active managed child's process group id (`0` to disarm).
-pub fn set_active_child_pgid(pgid: i32) {
-    ACTIVE_CHILD_PGID.store(pgid, Ordering::Release);
+/// Defer signal exits across concurrent spawns, including the intervals when
+/// no child is registered yet. The caller checks the signal on return.
+pub fn join_managed_children<T>(work: impl FnOnce() -> T) -> T {
+    struct Joining;
+    impl Drop for Joining {
+        fn drop(&mut self) {
+            JOINING_CHILDREN.store(false, Ordering::Release);
+        }
+    }
+    install_managed_child_signals();
+    assert!(!JOINING_CHILDREN.swap(true, Ordering::AcqRel));
+    let _joining = Joining;
+    work()
 }
 
-/// Clear the active managed child's process group id if it still equals `pgid`.
+/// Register a managed child while the caller waits for it.
+pub fn register_child_pgid(pgid: i32) {
+    assert!(pgid > 0);
+    assert!(ACTIVE_CHILDREN.iter().any(|slot| slot.compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Acquire).is_ok()));
+}
+
+/// Unregister just this child, leaving concurrent process groups armed.
 pub fn clear_active_child_pgid(pgid: i32) {
-    let _ = ACTIVE_CHILD_PGID.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire);
+    for slot in &ACTIVE_CHILDREN {
+        if slot.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() { break; }
+    }
 }
 
 /// The termination signal received so far (`0` if none).
