@@ -707,20 +707,27 @@ crate::prim! {
         Ok(Obj::small(a.len()))
     }
 }
-/// Element `i` of `a`, or `0` out of bounds.
-fn get_float(a: Ref<FloatArray>, i: Ref) -> R<f64> {
-    Ok(a.as_slice().get(i.index()).copied().unwrap_or(0.0))
+/// Element `i` of `a`, or `0` out of bounds (printing stock's OOB message when `report`).
+fn get_float<H: Host>(rt: &mut Rt<H>, a: Ref<FloatArray>, i: Ref, report: bool) -> R<f64> {
+    if let Some(&v) = a.as_slice().get(i.index()) {
+        Ok(v)
+    } else {
+        if report {
+            super::io::eprintln(rt, BA_OUT_OF_BOUNDS)?;
+        }
+        Ok(0.0)
+    }
 }
 crate::prim! {
     /// `FloatArray.get! (a : @& FloatArray) (i : @& Nat)`.
     pub(crate) fn fa_get(rt, a: Ref<FloatArray>, i: Ref) -> f64 {
-        get_float(a, i)
+        get_float(rt, a, i, true)
     }
 }
 crate::prim! {
     /// `FloatArray.get (a : @& FloatArray) (i : @& Nat) (h)`.
     pub(crate) fn fa_fget(rt, a: Ref<FloatArray>, i: Ref, _h: Erased) -> f64 {
-        get_float(a, i)
+        get_float(rt, a, i, false)
     }
 }
 crate::prim! {
@@ -733,16 +740,24 @@ crate::prim! {
         Ok(a.push(x))
     }
 }
+/// `a` with element `i` replaced by `x` (`a` consumed), or as it is out of bounds.
+fn set_float<H: Host>(rt: &mut Rt<H>, a: Obj<FloatArray>, i: Ref, x: f64, report: bool) -> R<Obj<FloatArray>> {
+    let idx = i.index();
+    if report && idx >= a.borrow().len() {
+        super::io::eprintln(rt, BA_OUT_OF_BOUNDS)?;
+    }
+    Ok(a.set(idx, x))
+}
 crate::prim! {
     /// `FloatArray.set! (a) (i : @& Nat) (x)`.
     pub(crate) fn fa_set(rt, a: Obj<FloatArray>, i: Ref, x: f64) -> Obj<FloatArray> {
-        Ok(a.set(i.index(), x))
+        set_float(rt, a, i, x, true)
     }
 }
 crate::prim! {
     /// `FloatArray.set (a) (i : @& Nat) (x) (h)`.
     pub(crate) fn fa_fset(rt, a: Obj<FloatArray>, i: Ref, x: f64, _h: Erased) -> Obj<FloatArray> {
-        Ok(a.set(i.index(), x))
+        set_float(rt, a, i, x, false)
     }
 }
 crate::prim! {

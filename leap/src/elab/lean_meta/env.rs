@@ -1502,6 +1502,9 @@ pub struct Exts {
     scoped_fids: FxHashSet<u32>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
+    /// Cached axioms of imported constants resolved for `Lean.CollectAxioms.resolveImported`, keyed by the private
+    /// import root's scope id.
+    resolved_axioms: (usize, FxHashMap<Name, Vec<Name>>),
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
     /// next one's scope.
     eval_scopes: usize,
@@ -18255,6 +18258,186 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
     Ok(Ok(env))
 }
 
+/// Tarjan's strongly connected components walk over `m` for `Lean.CollectAxioms.collect`, caching finalized
+/// axiom lists per constant in `seen` so dependency cycles (e.g. mutual inductives) share their axioms.
+struct ResolvedAxiomWalk<'a> {
+    seen: &'a mut FxHashMap<Name, Vec<Name>>,
+    index: FxHashMap<Name, usize>,
+    stack: Vec<Name>,
+}
+
+impl ResolvedAxiomWalk<'_> {
+    fn collect_expr<C: Core>(&mut self, m: &C, root: crate::expr::Expr, acc: &mut FxHashSet<Name>, lowlink: &mut usize) {
+        use crate::expr::E;
+        let mut expr_seen = FxHashSet::default();
+        let mut work = vec![root];
+        let mut consts = Vec::new();
+        while let Some(e) = work.pop() {
+            if !expr_seen.insert(e) {
+                continue;
+            }
+            match m.st_ref().get(e) {
+                E::Const(n, _) => consts.push(n),
+                E::App(f, a) => {
+                    work.push(a);
+                    work.push(f);
+                }
+                E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => {
+                    work.push(b);
+                    work.push(d);
+                }
+                E::Let(_, t, v, b, _) => {
+                    work.push(b);
+                    work.push(v);
+                    work.push(t);
+                }
+                E::MData(_, inner) | E::Proj(_, _, inner) => work.push(inner),
+                E::BVar(_) | E::Sort(_) | E::FVar(_) | E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {}
+            }
+        }
+        for n in consts {
+            self.collect(m, n, acc, lowlink);
+        }
+    }
+
+    fn collect<C: Core>(&mut self, m: &C, c: Name, acc: &mut FxHashSet<Name>, lowlink: &mut usize) {
+        if let Some(axs) = self.seen.get(&c) {
+            acc.extend(axs.iter().copied());
+            return;
+        }
+        if let Some(&i) = self.index.get(&c) {
+            *lowlink = (*lowlink).min(i);
+            return;
+        }
+        let idx = self.stack.len();
+        self.index.insert(c, idx);
+        self.stack.push(c);
+        let mut local_axs = FxHashSet::default();
+        let mut local_lowlink = idx;
+        if let Some(k) = m.find(c) {
+            match &k.kind {
+                Kind::Axiom => {
+                    local_axs.insert(c);
+                    let ty = k.ty;
+                    self.collect_expr(m, ty, &mut local_axs, &mut local_lowlink);
+                }
+                Kind::Def { value, .. } | Kind::Opaque { value, .. } => {
+                    let (ty, val) = (k.ty, *value);
+                    self.collect_expr(m, ty, &mut local_axs, &mut local_lowlink);
+                    self.collect_expr(m, val, &mut local_axs, &mut local_lowlink);
+                }
+                Kind::Thm { value, .. } => {
+                    let ty = k.ty;
+                    let val = m.env().thm_value(m.st_ref(), value);
+                    self.collect_expr(m, ty, &mut local_axs, &mut local_lowlink);
+                    if let Some(val) = val {
+                        self.collect_expr(m, val, &mut local_axs, &mut local_lowlink);
+                    }
+                }
+                Kind::Quot(_) => {}
+                Kind::Ctor { .. } | Kind::Rec { .. } => {
+                    let ty = k.ty;
+                    self.collect_expr(m, ty, &mut local_axs, &mut local_lowlink);
+                }
+                Kind::Induct { ctors, .. } => {
+                    let ty = k.ty;
+                    let ctors = ctors.to_vec();
+                    self.collect_expr(m, ty, &mut local_axs, &mut local_lowlink);
+                    for ctor in ctors {
+                        self.collect(m, ctor, &mut local_axs, &mut local_lowlink);
+                    }
+                }
+            }
+        }
+        let result: Vec<Name> = local_axs.into_iter().collect();
+        if local_lowlink == idx {
+            let members: Vec<Name> = self.stack.drain(idx..).collect();
+            for member in members {
+                self.index.remove(&member);
+                self.seen.insert(member, result.clone());
+            }
+        }
+        acc.extend(result);
+        *lowlink = (*lowlink).min(local_lowlink);
+    }
+}
+
+lean_rt::prim! {
+    /// `_private.Lean.Util.CollectAxioms.0.Lean.CollectAxioms.resolveImported (env) (fileName) (inServer) (consts)`:
+    /// resolves the axioms of imported constants whose bodies are hidden under the module system from Leap's own
+    /// private module data (`import_root_of` at `OLeanLevel::Private`), without spawning `lake collect-axioms`.
+    fn resolve_imported_axioms[C: Core](
+        rt: H<C>,
+        env: Ref,
+        file_name: Obj,
+        in_server: u8,
+        consts: Ref,
+        _w: Erased,
+    ) -> Obj<lean_rt::view::IoResult<Any>> {
+        let checked = Env::of(env)?;
+        if !checked.engine() {
+            return rt.fallback_fn((env, file_name, in_server, consts, _w));
+        }
+        let n = consts.array_size();
+        if n == 0 {
+            return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::array(std::iter::empty())));
+        }
+        let imports = checked.kernel().field(7).field(1);
+        let mut list = Vec::with_capacity(imports.array_size());
+        for i in 0..imports.array_size() {
+            let import = imports.array_get(i);
+            let module = import.field(0);
+            if module.is_scalar() {
+                return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(user_error(
+                    "import failed, trying to import module with anonymous name",
+                )));
+            }
+            let flag = |k: usize| import.scalar_field::<u8>(1, k) != 0;
+            let (all, exported, meta) = (flag(0), flag(1), flag(2));
+            list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
+        }
+        let mut requested = Vec::with_capacity(n);
+        for i in 0..n {
+            requested.push(super::syntax::native_name_ref(&mut rt.host, consts.array_get(i)));
+        }
+        let opts = lean_rt::calls::options_empty(rt)?;
+        let priv_env = match import_root_of(rt, (list, OLeanLevel::Private, 0, false), opts.borrow().erase())? {
+            Ok(env) => env,
+            Err(e) => return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(State::adopt(e).into_obj())),
+        };
+        let priv_checked = Env::of(priv_env.borrow())?;
+        let priv_scope = priv_checked.scope();
+        let mut seen = if rt.host.exts.resolved_axioms.0 == priv_scope {
+            std::mem::take(&mut rt.host.exts.resolved_axioms.1)
+        } else {
+            FxHashMap::default()
+        };
+        let missing: Vec<Name> = requested.iter().copied().filter(|c| !seen.contains_key(c)).collect();
+        if !missing.is_empty() {
+            realize::with_environment(rt, priv_checked, |rt| {
+                let m = &rt.elab().m;
+                let mut walk = ResolvedAxiomWalk { seen: &mut seen, index: FxHashMap::default(), stack: Vec::new() };
+                for c in missing {
+                    let mut acc = FxHashSet::default();
+                    let mut lowlink = 0;
+                    walk.collect(m, c, &mut acc, &mut lowlink);
+                }
+                Ok(())
+            })?;
+        }
+        let mut out = Vec::new();
+        for c in &requested {
+            if let Some(axs) = seen.get(c) {
+                for &ax in axs {
+                    out.push(super::syntax::lean_name_owned(&mut rt.host, ax).erase());
+                }
+            }
+        }
+        rt.host.exts.resolved_axioms = (priv_scope, seen);
+        Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::array(out.into_iter())))
+    }
+}
+
 fn native_const_added_gen<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>) -> R<usize> {
     if !rt.host.has_elab() {
         return Ok(0);
@@ -18307,6 +18490,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
         ("Lean.Environment.find?", find::<C>()),
         ("Lean.Kernel.Environment.find?", kernel_find::<C>()),
         ("Lean.importModules", import_modules::<C>()),
+        ("_private.Lean.Util.CollectAxioms.0.Lean.CollectAxioms.resolveImported", resolve_imported_axioms::<C>()),
         ("Lean.mkEmptyEnvironment", mk_empty_environment::<C>()),
         ("Lean.Elab.IO.processCommandsIncrementally", process_commands_incrementally::<C>()),
         ("Lean.Environment.contains", contains::<C>()),
