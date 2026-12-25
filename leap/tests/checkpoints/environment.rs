@@ -1183,19 +1183,19 @@ fn lean_runs_no_job_of_a_built_project() {
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
-    let lakefile = |package: &str, library: &str, more: &str, option: bool| format!("import Lake\nopen Lake DSL\n\
-        package {package} where\n  extraDepTargets := #[`{library}Extra]\n  leanOptions := #[⟨`pp.unicode.fun, {option}⟩]\n{more}\
+    let lakefile = |package: &str, library: &str, more: &str, option: bool, build: &str| format!("import Lake\nopen Lake DSL\n\
+        package {package} where\n  buildDir := \"{build}\"\n  extraDepTargets := #[`{library}Extra]\n  leanOptions := #[⟨`pp.unicode.fun, {option}⟩]\n{more}\
         target {library}Extra pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-extra\") \"\"\n  return pure ()\n\
         target {library}Gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-needs\") \"\"\n  return pure ()\n\
         target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") \"\"\n  \
           buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
         @[default_target]\nlean_lib {library} where\n  needs := #[{library}Gen]\n  precompileModules := true\n  moreLinkObjs := #[{library}Obj]\n");
-    let own = |option| lakefile("p", "Root", "require dep from \"..\"/\"dep\"\n", option);
+    let own = |option, build| lakefile("p", "Root", "require dep from \"..\"/\"dep\"\n", option, build);
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, source) in [
             ("p/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
-            ("p/lakefile.lean", own(false)),
+            ("p/lakefile.lean", own(false, ".lake/build")),
             ("p/c.c", "#include <stdint.h>\nuint32_t root_c(uint32_t n) { return n + 1; }\n".to_owned()),
             ("p/Root.lean", "import Root.Sub\nimport Root.Option\n@[extern \"root_c\"] opaque rootC (n : UInt32) : UInt32\n".to_owned()),
             ("p/Root/Sub.lean", "import Far\ndef answer : Nat := 40 + far\n".to_owned()),
@@ -1204,7 +1204,7 @@ fn lean_runs_no_job_of_a_built_project() {
             ("p/Local.lean", "import Root\n#eval answer\n#eval setting\ndef main : IO Unit := IO.println s!\"main {answer}\"\n".to_owned()),
             ("p/Native.lean", "import Root\n#eval rootC 6\n#eval farC 1\n".to_owned()),
             ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
-            ("dep/lakefile.lean", lakefile("dep", "Far", "", false)),
+            ("dep/lakefile.lean", lakefile("dep", "Far", "", false, ".lake/build")),
             ("dep/c.c", "#include <stdint.h>\nuint32_t far_c(uint32_t n) { return n + 2; }\n".to_owned()),
             ("dep/Far.lean", "def far := 2\n@[extern \"far_c\"] opaque farC (n : UInt32) : UInt32\n".to_owned()),
         ] {
@@ -1263,6 +1263,9 @@ fn lean_runs_no_job_of_a_built_project() {
     build(&ours, &leap, &["build"]);
     assert_eq!(ran(&ours).len(), 6);
     assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "42\nfalse\nmain 42\n", "7\n3\n"));
+    // Nor when the command reads the configuration anew.
+    let (code, out, err) = run(&ours, &leap, &["-R", "env", "lean", "Native.lean"]);
+    assert!(code == Some(0) && out == "7\n3\n" && ran(&ours).is_empty(), "{code:?}\n{out}\n{err}");
     // The C code runs as it was linked until a build links it again.
     fs::write(ours.join("p/c.c"), "#include <stdint.h>\nuint32_t root_c(uint32_t n) { return n + 2; }\n").unwrap();
     assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "42\nfalse\nmain 42\n", "7\n3\n"));
@@ -1279,13 +1282,32 @@ fn lean_runs_no_job_of_a_built_project() {
     assert_eq!(prints(&theirs, &leap), expected);
     // Stock's `lean` reads the `.olean` files that are there, whatever the configuration says since, and so does leap. Its own
     // builds take none of them.
-    fs::write(theirs.join("p/lakefile.lean"), own(true)).unwrap();
-    // Lake keeps what it made of a configuration in the project.
-    build(&theirs, &stock, &["env", "true"]);
+    let configure = |build_dir: &str| {
+        fs::write(theirs.join("p/lakefile.lean"), own(true, build_dir)).unwrap();
+        // Lake keeps what it made of a configuration in the project.
+        build(&theirs, &stock, &["env", "true"]);
+    };
+    configure(".lake/build");
     assert_eq!(prints(&theirs, &stock), expected);
     assert_eq!(prints(&theirs, &leap), expected);
+    // It is the files on Lean's path that both read, also when the configuration names another directory, and another again.
+    configure("other-build");
+    build(&theirs, &stock, &["build"]);
+    let other = prints(&theirs, &stock);
+    assert_eq!(other[1].1, "42\ntrue\nmain 42\n");
+    assert_eq!(prints(&theirs, &leap), other);
+    configure(".lake/build");
+    assert_eq!(prints(&theirs, &leap), expected);
+    configure("other-build");
+    assert_eq!(prints(&theirs, &leap), other);
+    // And what stock has built since.
+    fs::write(theirs.join("p/Root/Sub.lean"), "import Far\ndef answer : Nat := 41 + far\n").unwrap();
+    build(&theirs, &stock, &["build"]);
+    let rebuilt = prints(&theirs, &stock);
+    assert_eq!(rebuilt[1].1, "43\ntrue\nmain 43\n");
+    assert_eq!(prints(&theirs, &leap), rebuilt);
     build(&theirs, &leap, &["build"]);
-    assert_eq!(prints(&theirs, &leap), expect("42\ntrue\n", "42\ntrue\nmain 42\n", "7\n3\n"));
+    assert_eq!(prints(&theirs, &leap), expect("43\ntrue\n", "43\ntrue\nmain 43\n", "7\n3\n"));
 }
 
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no

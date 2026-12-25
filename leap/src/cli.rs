@@ -2470,7 +2470,7 @@ fn file_module(name: &str, file: &Path, is_module: bool, imports: Vec<crate::bui
         weak_lean_args: Vec::new(),
         server_options: None,
         skip_stock_olean: false,
-        olean_as_is: false,
+        olean_as_is: None,
         cli_defines: Vec::new(),
         raw_lean: false,
         by_src_owner: false,
@@ -3377,6 +3377,8 @@ struct Workspace {
     pack_prewarm: std::cell::RefCell<JoinOnDrop>,
     /// What the command may do of the project's own work ([`Workspace::allow`]).
     work: std::cell::Cell<ProjectWork>,
+    /// Whether the command's build took stock's `.olean` files as they are ([`Workspace::take_oleans_as_is`]).
+    oleans_as_is: std::cell::Cell<bool>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
     _query_scope: plan_cache::QueryScope,
@@ -3437,7 +3439,7 @@ impl Workspace {
             inline_stock: Default::default(),
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
-            work: Default::default(),
+            work: Default::default(), oleans_as_is: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         }
     }
@@ -4343,7 +4345,7 @@ impl Workspace {
                                     .filter(|m| !m.is_ad_hoc_override() && !cached_names.contains(m.name.as_str()))
                                     .collect();
                                 if !eligible.is_empty() {
-                                    let fresh = lake_fresh_for(&all_mods, &eligible);
+                                    let fresh = lake_fresh_for(&all_mods, &eligible, module_own_lake_fresh);
                                     let names: String = eligible.into_iter()
                                         .filter(|m| fresh.contains(m.name.as_str()))
                                         .map(|m| format!("{}\n", m.name))
@@ -4839,7 +4841,8 @@ impl Workspace {
         if update_set || !built_raw.is_empty() {
             let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                 .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
-            let set_dir = self.set();
+            let as_is = self.oleans_as_is.get();
+            let set_dir = if as_is { self.set_as_is() } else { self.set() };
             let run_store = run_out.join("artifacts");
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let head = base.join("head.jsonl");
@@ -4853,7 +4856,7 @@ impl Workspace {
                 let base_set = load_set(&base);
                 let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
                 let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
-                let made = self.with_earlier(&base_set, built);
+                let made = if as_is { built } else { self.with_earlier(&base_set, built) };
                 crate::build::deps::DependencySet::update(
                     &set_dir,
                     &base_set,
@@ -5514,34 +5517,37 @@ impl Workspace {
         }
     }
 
-    /// The workspace's own modules in `plan` that stock's build has an `.olean` of and the user's cache no artifact over the
-    /// dependencies `base`: all with an `.olean` when the dependencies are yet to be built.
+    /// The workspace's own modules in `plan` that the user's cache has no artifact of over the dependencies `base`: all of them when
+    /// the dependencies are yet to be built.
     fn uncached_own_modules(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, base: Option<&Path>) -> Vec<String> {
         let own: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| m.package == plan.root).collect();
-        let mut built: Vec<String> = own.iter().filter(|m| stock_built_olean(m).is_some()).map(|m| m.name.clone()).collect();
-        if let Some(base) = base && !built.is_empty() {
+        let mut cached = rustc_hash::FxHashSet::default();
+        if let Some(base) = base {
             let base = load_manifest(base);
             let settings = plan.settings_for(&own.iter().map(|m| m.name.as_str()).collect());
             let hits = cached_prefix(&crate::build::user_cache::UserCache::open(), crate::build::deps::SetView::Manifest(&base), &own, &settings, native_keys,
                 &self.dir, Some(&self.set()), false, true, true, &self.prior_stand_ins(false));
-            let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, ..)| m.as_str()).collect();
-            built.retain(|m| !cached.contains(m.as_str()));
+            cached.extend(hits.into_iter().map(|(m, ..)| m));
         }
-        built
+        own.iter().map(|m| m.name.clone()).filter(|m| !cached.contains(m)).collect()
     }
 
     /// Let those of `modules` stand for their `.olean` of stock's build as `lean` reads it, without asking Lake whether it is up to
-    /// date ([`crate::build::plan::Module::olean_as_is`]): each that this Lean wrote and whose source, and its imports' among
-    /// `modules`, is the one its trace records. Whether there are any.
+    /// date ([`crate::build::plan::Module::olean_as_is`]): each that has one, by this Lean, on the plan's search path, and whose
+    /// source, and its imports' among `modules`, is the one that the trace beside the file records. Whether there are any.
     fn take_oleans_as_is(&self, plan: &mut Plan, modules: &[String]) -> bool {
+        let search_path = plan_olean_search_path(Some(plan), None);
         let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).collect();
         let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
-        let built = crate::build::par::map(&modules, |m| stock_built_olean(m).is_some());
-        let targets: Vec<&crate::build::plan::Module> = modules.iter().copied().zip(built).filter_map(|(m, built)| built.then_some(m)).collect();
-        let fresh = lake_fresh_for(&modules, &targets);
+        let oleans = crate::build::par::map(&modules, |m| stock_built_olean(m, &search_path));
+        let mut oleans: rustc_hash::FxHashMap<String, PathBuf> = modules.iter().zip(oleans).filter_map(|(m, olean)| Some((m.name.clone(), olean?))).collect();
+        let fresh = lake_fresh_for(&modules, &modules, |m| oleans.contains_key(&m.name));
         if fresh.is_empty() { return false; }
-        for m in &mut plan.modules { m.olean_as_is |= fresh.contains(&m.name); }
+        for m in &mut plan.modules {
+            if fresh.contains(&m.name) { m.olean_as_is = oleans.remove(&m.name); }
+        }
         plan.source_hash = None;
+        self.oleans_as_is.set(true);
         true
     }
 
@@ -5555,8 +5561,8 @@ impl Workspace {
         let oleans = if cfg.no_olean {
             Default::default()
         } else if !self.runs_jobs() {
-            modules.iter().filter(|m| m.olean_as_is && !cached.contains(m.name.as_str()))
-                .filter_map(|m| Some((m.name.clone(), stock_built_olean(m)?))).collect()
+            modules.iter().filter(|m| !cached.contains(m.name.as_str()))
+                .filter_map(|m| Some((m.name.clone(), m.olean_as_is.clone()?))).collect()
         } else {
             // Never convert a prebuilt stock `.olean` for a module with ad-hoc CLI overrides
             // (`rawLean`, `-D`, or stripped `weakLeanArgs`): stock's `.olean` was built under Lake's defaults and would bypass them.
@@ -5674,7 +5680,7 @@ impl Workspace {
             map.retain(|k, _| wanted.contains(k.as_str()));
             return map;
         }
-        let fresh = lake_fresh_for(modules, &uncached);
+        let fresh = lake_fresh_for(modules, &uncached, module_own_lake_fresh);
         let modules: Vec<&crate::build::plan::Module> = uncached
             .into_iter()
             .filter(|m| fresh.contains(m.name.as_str()))
@@ -5986,9 +5992,10 @@ impl Workspace {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
-    /// The native libraries of `plan` as the workspace's builds linked them last (`natives.json`), be they up to date or not.
+    /// The native libraries of `plan` as the workspace's builds linked them last (`natives.json`), be they up to date or not
+    /// ([`crate::build::plan::NativeFile::as_linked`]).
     ///
-    /// One without a record counts as linking nothing. That is right for a library that has jobs but links nothing, whose builds
+    /// One without a record, or that would not run the code it was linked with, counts as linking nothing. That is right for a library that has jobs but links nothing, whose builds
     /// `leap cache get` brings. For one that links something, the modules built over the linked code are then not found: like a
     /// project without its `.lake/build` in Lake, this one has no build of them.
     fn natives_as_linked(&self, plan: &Plan) -> (Vec<crate::build::plan::NativeFile>, rustc_hash::FxHashSet<(String, String)>) {
@@ -6055,11 +6062,13 @@ impl Workspace {
     /// The native inputs of the plan's libraries that take more than their modules ([`Plan::natives`]), reusing
     /// already-verified libraries from `.lake/leap/natives.json` + per-library `natives-check` cache and building
     /// only the unverified subset via Lake (`LakeOptions natives`), linking coherently into one shared library per
-    /// library and merging results into `.lake/leap/natives.json`.
+    /// library and merging results into `.lake/leap/natives.json`. In a command that runs no jobs, those linked last
+    /// ([`Workspace::natives_as_linked`]).
     fn natives(&self, plan: &Plan, cfg: BuildCfg) -> Vec<crate::build::plan::NativeFile> {
         if plan.natives.is_empty() {
             return Vec::new();
         }
+        if !self.runs_jobs() { return self.natives_as_linked(plan).0; }
         let inline = self.inline_natives.borrow_mut().take();
         let has_inline_for = |n: &crate::build::plan::Natives| {
             inline.as_ref().is_some_and(|rows| {
@@ -7702,6 +7711,7 @@ impl Workspace {
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
             work: std::cell::Cell::new(ProjectWork::None),
+            oleans_as_is: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         };
         apart.try_plan_inner(&[], quiet, &mut false)
@@ -7973,6 +7983,13 @@ impl Workspace {
     /// The workspace's set: the base set and the workspace's modules built so far.
     fn set(&self) -> PathBuf {
         self.state.join("set")
+    }
+
+    /// The set that a script runs over whose imports stock built ([`Workspace::take_oleans_as_is`]). It is apart from the workspace's
+    /// set, which holds the builds made for the workspace: a script finds those without a plan, while each of its runs over stock's
+    /// files looks which these are now.
+    fn set_as_is(&self) -> PathBuf {
+        self.state.join("set-as-is")
     }
 
     /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
@@ -9217,12 +9234,13 @@ fn prune_dep_memos(dir: &Path, keep: &Path) {
     }
 }
 
-/// The `.olean` that stock's build of this Lean version has of `m`: `lean` reads no other version's.
-fn stock_built_olean(m: &crate::build::plan::Module) -> Option<PathBuf> {
-    let olean = crate::build::plan::lake_olean(&m.name, &m.file)?;
+/// The `.olean` that `lean` reads for `m` on `search_path`, when this Lean version wrote it of the source as it is, which the trace
+/// beside it says ([`crate::build::plan::source_traced`]).
+fn stock_built_olean(m: &crate::build::plan::Module, search_path: &[String]) -> Option<PathBuf> {
+    let olean = crate::build::lsp_env::find_olean(&m.name, search_path, &[])?;
     let mut header = [0u8; 80];
     std::io::Read::read_exact(&mut std::fs::File::open(&olean).ok()?, &mut header).ok()?;
-    (header.starts_with(b"olean") && &header[40..80] == STOCK_GITHASH.as_bytes()).then_some(olean)
+    (header.starts_with(b"olean") && &header[40..80] == STOCK_GITHASH.as_bytes() && crate::build::plan::source_traced(&m.name, &m.file, &olean)).then_some(olean)
 }
 
 fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
@@ -9230,19 +9248,19 @@ fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
         .is_none_or(|olean| olean.is_file() && crate::build::plan::source_traced(&m.name, &m.file, &olean))
 }
 
-/// Those of `targets` (a subset of `modules`) whose stock build Lake can take as it is as far as the sources tell,
-/// as Lake's check would find: each with its `.olean` in its package's build ([`crate::build::plan::lake_olean`])
-/// beside a trace that records its source as it is now ([`crate::build::plan::source_traced`]), and so each of its
-/// imports among `modules`. Evaluates `targets`' own freshness in parallel first so an edited target whose own trace
+/// Those of `targets` (a subset of `modules`) whose stock build can be taken as it is as far as the sources tell: each that is
+/// `own_fresh` itself, and so each of its imports among `modules`. As Lake's check would find, one is with its `.olean` in its
+/// package's build beside a trace that records its source as it is now ([`module_own_lake_fresh`]). Evaluates `targets`' own freshness in parallel first so an edited target whose own trace
 /// is stale never scans its cached imports, and parallelizes closure checks when fresh targets exist.
 fn lake_fresh_for(
     modules: &[&crate::build::plan::Module],
     targets: &[&crate::build::plan::Module],
+    own_fresh: impl Fn(&crate::build::plan::Module) -> bool + Sync,
 ) -> rustc_hash::FxHashSet<String> {
     if targets.is_empty() {
         return Default::default();
     }
-    let own_targets = crate::build::par::map(targets, |m| module_own_lake_fresh(m));
+    let own_targets = crate::build::par::map(targets, |m| own_fresh(m));
     let live_targets: Vec<&crate::build::plan::Module> = targets
         .iter()
         .copied()
@@ -9272,7 +9290,7 @@ fn lake_fresh_for(
         }
     }
     if !closure.is_empty() {
-        let dep_own = crate::build::par::map(&closure, |m| module_own_lake_fresh(m));
+        let dep_own = crate::build::par::map(&closure, |m| own_fresh(m));
         for (m, ok) in closure.into_iter().zip(dep_own) {
             own_map.insert(m.name.as_str(), ok);
         }
@@ -10467,7 +10485,7 @@ pub(crate) fn lsp_workspace_modules(
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
-    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
+    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), oleans_as_is: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
     try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
         |_| (Vec::new(), Vec::new(), Vec::new()),
         |plan| {
@@ -11842,9 +11860,10 @@ fn link_natives_coherent(
         }
         let inputs = pre_stamps
             .into_iter()
-            .map(|(path, st)| {
+            .enumerate()
+            .map(|(idx, (path, st))| {
                 let (len, modified, dev, ino) = st.parts();
-                crate::build::plan::NativeInput { path, len, modified, dev, ino }
+                crate::build::plan::NativeInput { path, len, modified, dev, ino, copied: idx < objects.len() }
             })
             .collect();
         return Ok((lib, hex, inputs));
@@ -11966,6 +11985,8 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let mut missing = lacks(&base);
     if !missing.is_empty() && let Some((dir, set)) = &set {
         let ws = opened.get_or_insert_with(|| open(dir));
+        // All of the script's, as the set over stock's files has none of the workspace's.
+        missing = lacks(&ws.base);
         let mut plan = match ws.plan_imports(&missing, true, cfg, &mut false) {
             Ok(plan) => plan,
             Err(missing) => return ws.unknown_import(&missing, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),
@@ -11974,7 +11995,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
         ws.allow(ProjectWork::Modules);
         if ws.build(&mut plan, &missing, cfg, true) { return 1; }
         release_loaded_sets();
-        base = set.clone();
+        base = if ws.oleans_as_is.get() { ws.set_as_is() } else { set.clone() };
         missing = lacks(&base);
     }
     if let Some(import) = missing.first() {
@@ -12941,7 +12962,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
     }
     let ws = Workspace {
-        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), oleans_as_is: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     };
 
     let file_lex = clean_lexical_path(&file_path);
@@ -13824,6 +13845,53 @@ mod tests {
         assert!(line.contains(&format!(", Lean {version}, artifact format ")));
     }
 
+    /// A library as it was linked last holds its objects and loads its shared libraries: it stands while the latter are as they were.
+    #[test]
+    fn as_linked_holds_objects_and_loads_shared_libraries() {
+        let root = super::TempDir::new("leap-as-linked");
+        let dir = root.path();
+        let compile = |out: &str, source: &str, args: &[&str]| {
+            let c = dir.join(format!("{out}.c"));
+            std::fs::write(&c, source).unwrap();
+            let status = std::process::Command::new("cc").args(["-fPIC", "-o"]).arg(dir.join(out)).args(args).arg(&c).status().expect("cc");
+            assert!(status.success());
+            dir.join(out)
+        };
+        let shared = |add: u32| compile("libdep.so", &format!("int dep(int x) {{ return x + {add}; }}\n"), &["-shared"]);
+        let object = |add: u32| compile("caller.o", &format!("int dep(int x);\nint call(int x) {{ return dep(x) + {add}; }}\n"), &["-c"]);
+        let (lib, obj) = (shared(1), object(1));
+        let link = || {
+            let (file, hash, inputs) = super::link_natives_in(std::slice::from_ref(&obj), std::slice::from_ref(&lib), &dir.join("cache")).unwrap();
+            crate::build::plan::NativeFile { package: "p".into(), library: "L".into(), modules: vec!["L".into()], file: Some(file), hash, inputs }
+        };
+        let row = link();
+        let linked = row.as_linked().expect("as it was linked");
+        assert!(linked.is_fresh() && linked.hash == row.hash);
+        object(20);
+        assert!(!row.is_fresh());
+        assert_eq!(row.as_linked(), Some(linked.clone()), "a changed object is not what runs");
+        std::fs::remove_file(&obj).unwrap();
+        assert_eq!(row.as_linked(), Some(linked), "nor is a removed one");
+        shared(20);
+        assert_eq!(row.as_linked(), None, "a changed shared library is");
+        object(1);
+        let row = link();
+        assert!(row.as_linked().is_some());
+        std::fs::remove_file(&lib).unwrap();
+        assert_eq!(row.as_linked(), None, "and so is a removed one");
+        // A record that does not say which inputs are copies.
+        shared(1);
+        let row = link();
+        let mut record = serde_json::to_value(&row).unwrap();
+        for input in record["inputs"].as_array_mut().unwrap() { input.as_object_mut().unwrap().remove("copied"); }
+        let old: crate::build::plan::NativeFile = serde_json::from_value(record).unwrap();
+        assert!(old.as_linked().is_some());
+        object(20);
+        assert_eq!(old.as_linked(), None);
+        std::fs::remove_file(row.file.as_ref().unwrap()).unwrap();
+        assert_eq!(row.as_linked(), None, "nor is there one without the linked file");
+    }
+
     #[test]
     fn link_natives_coherent_retries_on_mid_link_replacement_and_fails_closed() {
         let root = std::env::temp_dir().join(format!("leap-link-coherent-{}", super::unique_suffix()));
@@ -14633,7 +14701,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
-            work: Default::default(),
+            work: Default::default(), oleans_as_is: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
 
@@ -14818,7 +14886,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -14915,7 +14983,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -14997,7 +15065,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15124,7 +15192,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15239,7 +15307,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15263,7 +15331,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15271,17 +15339,17 @@ package dep
         let all = [&dep_mod, &target_mod];
 
         // 1. All cached (`targets = []`): immediately empty.
-        assert!(super::lake_fresh_for(&all, &[]).is_empty());
+        assert!(super::lake_fresh_for(&all, &[], super::module_own_lake_fresh).is_empty());
         // 2. Edited target (`source_traced` false): returns empty without requiring dep freshness.
-        assert!(super::lake_fresh_for(&all, &[&target_mod]).is_empty());
+        assert!(super::lake_fresh_for(&all, &[&target_mod], super::module_own_lake_fresh).is_empty());
         // 3. Target matches trace and dep matches trace: fresh.
         write_traced("Target", "import Pkg.Dep\ndef t := 2 -- edited\n", "import Pkg.Dep\ndef t := 2 -- edited\n");
-        let fresh = super::lake_fresh_for(&all, &[&target_mod]);
+        let fresh = super::lake_fresh_for(&all, &[&target_mod], super::module_own_lake_fresh);
         assert!(fresh.contains("Pkg.Target"));
         assert!(!fresh.contains("Pkg.Dep"));
         // 4. Target matches trace but cached dep is stale: transitive check disqualifies target.
         write_traced("Dep", "def dep := 999\n", "def dep := 1\n");
-        assert!(super::lake_fresh_for(&all, &[&target_mod]).is_empty());
+        assert!(super::lake_fresh_for(&all, &[&target_mod], super::module_own_lake_fresh).is_empty());
     }
 
     #[test]
@@ -15309,7 +15377,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15384,7 +15452,7 @@ package dep
             weak_lean_args: vec!["-Dpp.explicit=true".into()],
             server_options: Some(serde_json::value::RawValue::from_string(r#"[{"name":"pp.raw","value":true,"frontend":true}]"#.into()).unwrap()),
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15530,7 +15598,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -15794,7 +15862,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: true,
@@ -15906,7 +15974,7 @@ package dep
                 weak_lean_args: Vec::new(),
                 server_options: None,
                 skip_stock_olean: false,
-                olean_as_is: false,
+                olean_as_is: None,
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner,
@@ -16101,7 +16169,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16200,7 +16268,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16615,7 +16683,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -16802,7 +16870,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -17050,7 +17118,7 @@ package dep
             weak_lean_args: weak.iter().map(|s| (*s).to_owned()).collect(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -17130,7 +17198,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -17240,7 +17308,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
-            work: Default::default(),
+            work: Default::default(), oleans_as_is: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
         let mut plan = super::Plan {
@@ -17260,7 +17328,7 @@ package dep
                 weak_lean_args: Vec::new(),
                 server_options: None,
                 skip_stock_olean: false,
-                olean_as_is: false,
+                olean_as_is: None,
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner: false,
@@ -17462,7 +17530,7 @@ package dep
             weak_lean_args: Vec::new(),
             server_options: None,
             skip_stock_olean: false,
-            olean_as_is: false,
+            olean_as_is: None,
             cli_defines: Vec::new(),
             raw_lean: false,
             precompile: false,
