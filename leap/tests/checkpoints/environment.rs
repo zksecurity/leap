@@ -1166,6 +1166,23 @@ fn lean_prints_what_stock_prints() {
         let (expected, got) = (run("stock", &stock, args, ""), run("leap", &leap, args, ""));
         if got != expected { differ.push(format!("{args:?}\n  stock: {expected:#?}\n  leap: {got:#?}")); }
     }
+    // A default target that cannot be planned is not the file's error.
+    for name in ["bare-stock", "bare-leap"] {
+        let dir = root.join(name).join("p");
+        fs::create_dir_all(&dir).unwrap();
+        for (path, source) in [
+            ("lean-toolchain", toolchain),
+            ("lakefile.toml", "name = \"ws\"\ndefaultTargets = [\"Root\"]\n[[lean_lib]]\nname = \"Root\"\n"),
+            ("Scratch.lean", "import Missing\n"),
+        ] {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        assert_eq!(run(name, &stock, &["update"], "").0, Some(0));
+    }
+    for args in [&["env", "lean", "Scratch.lean"][..], &["env", "lean", "--run", "Scratch.lean"], &["lean", "Scratch.lean"]] {
+        let (expected, got) = (run("bare-stock", &stock, args, ""), run("bare-leap", &leap, args, ""));
+        if got != expected { differ.push(format!("{args:?} without its default target\n  stock: {expected:#?}\n  leap: {got:#?}")); }
+    }
     // leap reads what stock built.
     let (code, ..) = run("built", &stock, &["build"], "");
     assert_eq!(code, Some(0));

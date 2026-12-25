@@ -7459,7 +7459,7 @@ impl Workspace {
             // Nor for a dependency's file with settings of this command, which the baseline has built with the package's.
             let overridden = plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override());
             if overridden || !own.iter().all(|m| all.contains(m)) { again("of other dependency modules than the workspace's"); }
-            default = self.default_plan();
+            default = self.planned(self.default_plan(), &[]);
             &default
         };
         if dependencies(plan) != taken { again("of other dependency modules than the workspace's"); }
@@ -7485,7 +7485,7 @@ impl Workspace {
     }
 
     /// The plan of the workspace's default targets, made apart from this command's own plan and what goes with it.
-    fn default_plan(&self) -> Plan {
+    fn default_plan(&self) -> Result<Plan, PlanError> {
         let quiet = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
         // Not `Workspace::new`, which claims the workspace for the process, once and before it has threads.
         let apart = Workspace {
@@ -7501,7 +7501,7 @@ impl Workspace {
             pack_prewarm: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         };
-        apart.plan(&[], quiet)
+        apart.try_plan_inner(&[], quiet, &mut false)
     }
 
     /// The marker that archives this workspace's builds admitted hold partial artifacts not yet completed
@@ -7846,13 +7846,15 @@ impl Workspace {
         let baseline = self.baseline_modules();
         let mut dirs: Vec<String> = set.iter().flat_map(|set| set.names()).chain(missing.built.iter().chain(&baseline).map(String::as_str))
             .filter(same).filter_map(dir).collect();
-        if dirs.is_empty() {
-            // Else the workspace's dependencies, when they are all there.
-            let plan = self.default_plan();
-            if let Some(one) = plan.dependencies_unordered().into_iter().map(|m| m.name.clone()).find(|name| same(&name.as_str()))
-                && self.unbuilt_import(&plan, std::slice::from_ref(&one), cfg).is_none()
-            {
-                dirs.extend(dir(&one));
+        // Else those of the workspace's dependencies, when they are all there. This is about the error's words alone: whatever is
+        // wrong with the default targets, or not there yet, is not the file's error.
+        if dirs.is_empty() && !self.baseline_selection().exists() && let Ok(mut plan) = self.default_plan() {
+            let one = plan.dependencies_unordered().into_iter().map(|m| m.name.clone()).find(|name| same(&name.as_str()));
+            if let Some(one) = one {
+                restrict_plan_to_module(&mut plan, &one, false);
+                let (natives, verified) = self.available_natives(&plan);
+                let keys = plan.native_fingerprints(&natives, &verified);
+                if self.dependency_set(&plan, &keys, cfg.no_olean, true).is_some() { dirs.extend(dir(&one)); }
             }
         }
         dirs.sort();
@@ -11675,8 +11677,12 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     // Opened once, and only for a script that needs it.
     let mut opened = None;
     if let Some(dir) = workspace && !has_manifest(dir) { opened.insert(Workspace::new(dir.to_path_buf())).make_manifest(cfg); }
-    let toolchain = toolchain_set();
-    use_toolchain(&toolchain);
+    // An open workspace has its toolchain in use, and may be storing its plan by a thread of its own.
+    let toolchain = opened.as_ref().map(|ws: &Workspace| ws.base.clone()).unwrap_or_else(|| {
+        let set = toolchain_set();
+        use_toolchain(&set);
+        set
+    });
     let error_at = |pos: usize, message: &str| {
         let (line, col) = crate::build::plan::line_col(&source, pos);
         println!("{file}:{line}:{col}: error: {message}");
