@@ -972,8 +972,8 @@ impl<C: Core> Elab<C> {
                         }
                         for _ in 0..extra_depth {
                             self.m.inc_rec_depth()?;
+                            batched_depth += 1;
                         }
-                        batched_depth += extra_depth;
                         cur_ctx = next_ctx;
                         i += 1;
                     }
@@ -1240,6 +1240,49 @@ impl<C: Core> Elab<C> {
         DoCont { name: x, ty: ety, k, dup: false }
     }
 
+    #[inline(never)]
+    fn try_elab_batched_do_elem(
+        &mut self,
+        ctx: &DoCtx<C>,
+        stx: &Syntax,
+        make_dec: &impl Fn() -> DoCont<C>,
+        batch: &mut DoBatchState,
+    ) -> R<Option<DoElemStep<C>>> {
+        if batch.binds.is_empty()
+            && let Some(candidate) = self.batch_do_let_candidate(ctx, stx)?
+        {
+            return self
+                .elab_batch_do_let(ctx, stx, &candidate, batch.unit_binder, &mut batch.entries)
+                .map(|next_ctx| Some(DoElemStep::Batched { next_ctx, extra_depth: 1 }));
+        }
+        if batch.entries.is_empty()
+            && let Some(candidate) = self.batch_do_bind_candidate(ctx, stx)?
+        {
+            return match self.elab_batch_do_bind(ctx, stx, &candidate, batch.unit_binder) {
+                Ok(elems::BatchBindStep::Batched(next_ctx, bind)) => {
+                    batch.binds.push(bind);
+                    // Match stock `elabDoElem`: one depth for `doLetArrow` and one for its `doExpr` rhs.
+                    Ok(Some(DoElemStep::Batched { next_ctx, extra_depth: 2 }))
+                }
+                Ok(elems::BatchBindStep::PureFallback { ety, e, id, mutable }) => {
+                    let bind_dec = Self::make_bind_fallback_cont(id, ety, mutable, make_dec());
+                    self.mk_bind_unless_pure(ctx, bind_dec, e).map(|v| Some(DoElemStep::Done(v)))
+                }
+                Ok(elems::BatchBindStep::RhsPostponed { ety, id, mutable, rhs, rhs_scope }) => {
+                    let bind_dec = Self::make_bind_fallback_cont(id, ety, mutable, make_dec());
+                    self.postpone_do(ctx, move |me, ctx| {
+                        me.with_macro_scope(rhs_scope, |me| {
+                            me.with_deprecation_context_for_do_elem(&rhs, bind_dec.clone(), |me, dec| me.elab_do_elem_core(ctx, &rhs, dec, false))
+                        })
+                    })
+                    .map(|v| Some(DoElemStep::Done(v)))
+                }
+                Err(ex) => Err(ex),
+            };
+        }
+        Ok(None)
+    }
+
     fn elab_live_do_elem(
         &mut self,
         ctx: &DoCtx<C>,
@@ -1265,45 +1308,18 @@ impl<C: Core> Elab<C> {
         self.check_deprecated_syntax(&stx)?;
         let saved = self.save_elab();
         let saved_lctx = self.m.lctx();
-        let result: R<DoElemStep<C>> = if let Some(batch) = batch {
-            if batch.binds.is_empty()
-                && let Some(candidate) = self.batch_do_let_candidate(ctx, &stx)?
-            {
-                self.elab_batch_do_let(ctx, &stx, &candidate, batch.unit_binder, &mut batch.entries)
-                    .map(|next_ctx| DoElemStep::Batched { next_ctx, extra_depth: 1 })
-            } else if batch.entries.is_empty()
-                && let Some(candidate) = self.batch_do_bind_candidate(ctx, &stx)?
-            {
-                match self.elab_batch_do_bind(ctx, &stx, &candidate, batch.unit_binder) {
-                    Ok(elems::BatchBindStep::Batched(next_ctx, bind)) => {
-                        batch.binds.push(bind);
-                        // Match stock `elabDoElem`: one depth for `doLetArrow` and one for its `doExpr` rhs.
-                        Ok(DoElemStep::Batched { next_ctx, extra_depth: 2 })
-                    }
-                    Ok(elems::BatchBindStep::PureFallback { ety, e, id, mutable }) => {
-                        let bind_dec = Self::make_bind_fallback_cont(id, ety, mutable, make_dec());
-                        self.mk_bind_unless_pure(ctx, bind_dec, e).map(DoElemStep::Done)
-                    }
-                    Ok(elems::BatchBindStep::RhsPostponed { ety, id, mutable, rhs, rhs_scope }) => {
-                        let bind_dec = Self::make_bind_fallback_cont(id, ety, mutable, make_dec());
-                        self.postpone_do(ctx, move |me, ctx| {
-                            me.with_macro_scope(rhs_scope, |me| {
-                                me.with_deprecation_context_for_do_elem(&rhs, bind_dec.clone(), |me, dec| me.elab_do_elem_core(ctx, &rhs, dec, false))
-                            })
-                        })
-                        .map(DoElemStep::Done)
-                    }
-                    Err(ex) => Err(ex),
-                }
-            } else {
+        let batched = match batch {
+            Some(batch) => self.try_elab_batched_do_elem(ctx, &stx, &make_dec, batch),
+            None => Ok(None),
+        };
+        let result: R<DoElemStep<C>> = match batched {
+            Ok(Some(step)) => Ok(step),
+            Ok(None) => {
                 let dec = make_dec();
                 self.with_deprecation_context_for_do_elem(&stx, dec, |me, dec| me.elab_do_elem_core(ctx, &stx, dec, catch_postpone))
                     .map(DoElemStep::Done)
             }
-        } else {
-            let dec = make_dec();
-            self.with_deprecation_context_for_do_elem(&stx, dec, |me, dec| me.elab_do_elem_core(ctx, &stx, dec, catch_postpone))
-                .map(DoElemStep::Done)
+            Err(ex) => Err(ex),
         };
         if crate::tactic_dump::enabled() && let Ok(DoElemStep::Done(value)) = result {
             let expected = self.monad_app(ctx, ctx.block_ty)?;
