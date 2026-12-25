@@ -1268,11 +1268,13 @@ impl Input {
         if !is_theorem(d) || d.unsafe_ || d.partial {
             return;
         }
-        let candidates = match self.views.copies.get(&display) {
-            Some(copies) => copies.as_slice(),
-            None if display != d.name => &[display],
-            None => return,
-        };
+        match self.views.copies.get(&display) {
+            Some(copies) => self.share_replayed_type_among(d, copies.as_slice()),
+            None if display != d.name => self.share_replayed_type_among(d, &[display]),
+            None => (),
+        }
+    }
+    fn share_replayed_type_among(&self, d: &mut Decl, candidates: &[Name]) {
         let mut i = 0;
         while i < candidates.len() {
             if let Some(prior) = self.env.decls().get(&candidates[i])
