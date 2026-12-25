@@ -5324,6 +5324,7 @@ fn lsp_missing_import_match_stock() {
         fs::create_dir_all(dir.join("App")).unwrap();
         fs::create_dir_all(dir.join("PreApp")).unwrap();
         fs::create_dir_all(dir.join("PreImpApp")).unwrap();
+        fs::create_dir_all(dir.join("Post")).unwrap();
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::create_dir_all(dir.join("Shared")).unwrap();
         fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
@@ -5370,6 +5371,12 @@ name = \"PreImpApp\"
 precompileImports = true
 
 [[lean_lib]]
+name = \"Post\"
+moreLeanArgs = [\"-Dpp.all=true\"]
+weakLeanArgs = [\"-DrelaxedAutoImplicit=false\"]
+leanOptions.compiler.postponeCompile = true
+
+[[lean_lib]]
 name = \"Sub\"
 roots = [\"Sub.A\"]
 
@@ -5391,6 +5398,7 @@ root = \"Tool\"
         fs::write(dir.join("App/SelfDisk.lean"), "import App.SelfDisk\ndef s := 1\n").unwrap();
         fs::write(dir.join("App/SelfMissing.lean"), "import App.Missing\ndef sm := 1\n").unwrap();
         fs::write(dir.join("App/Bad.lean"), "def bad : Nat := \"oops\"\n").unwrap();
+        fs::write(dir.join("Post/BadMod.lean"), "module\ndef bad : Nat := \"oops\"\n").unwrap();
         fs::write(dir.join("App/CycA.lean"), "import App.CycB\ndef cycA := 1\n").unwrap();
         fs::write(dir.join("App/CycB.lean"), "import App.CycA\ndef cycB := 1\n").unwrap();
         fs::write(dir.join("App/CycTail.lean"), "import App.CycA\ndef cycTail := 1\n").unwrap();
@@ -5473,6 +5481,233 @@ root = \"Tool\"
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A call of an `@[extern]` declaration whose C code is not loaded gives Lean's message, with the symbols Lean looks for:
+/// those of an imported declaration name its package. Where Lean ends with an uncaught exception, leap gives an error
+/// with the same message.
+#[test]
+fn missing_extern_message_matches_stock() {
+    use std::fs;
+    let fixture = Project::temporary("missing_extern_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let stock_proj = root.join("stock");
+    let leap_proj = root.join("leap");
+
+    let populate = |dir: &std::path::Path| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            dir.join("lakefile.toml"),
+            "\
+name = \"my-root\"
+defaultTargets = [\"Root\", \"UserFFI\"]
+
+[[lean_lib]]
+name = \"Root\"
+
+[[lean_lib]]
+name = \"UserFFI\"
+roots = [\"Lake.UserFFI\"]
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Root.lean"),
+            "\
+@[extern \"root_c\"] opaque rootC (n : UInt32) : UInt32
+",
+        )
+        .unwrap();
+        // 1. Imported extern called via `#eval` under `env lean --run` (#871 repro).
+        fs::write(dir.join("A.lean"), "import Root\n#eval rootC 6\n").unwrap();
+        // 2. Mangling edge cases (trailing `_`, disambiguation, punctuation) in same module.
+        fs::write(
+            dir.join("Mangle.lean"),
+            "\
+@[extern \"u_c\"] opaque foo_ (n : UInt32) : UInt32
+namespace Foo_
+@[extern \"s\"] opaque bar (n : UInt32) : UInt32
+end Foo_
+namespace A.«b-c».«0x»
+@[extern \"s\"] opaque «x_0» (n : UInt32) : UInt32
+end A.«b-c».«0x»
+#eval foo_ 1
+#eval Foo_.bar 1
+#eval A.«b-c».«0x».«x_0» 1
+@[extern \"p\"] private opaque hidden (n : Nat) : Nat
+#eval hidden 1
+@[extern \"k\"] opaque constant : Nat
+#eval constant
+#eval [1, 2].map foo_
+@[extern \"d\"] def compiled (n : Nat) : Nat := n + 1
+example : compiled 3 = 4 := by native_decide
+",
+        )
+        .unwrap();
+        // 3. `evalConst` catches missing extern as `Except.error` with the exact Lean message.
+        fs::write(
+            dir.join("EvalConst.lean"),
+            "\
+import Lean
+import Root
+def pureCall : UInt32 := rootC 6
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  match unsafe env.evalConst UInt32 (← getOptions) `pureCall with
+  | .ok v => IO.println s!\"OK {v}\"
+  | .error e => IO.println s!\"EVAL_ERR: {e}\"
+",
+        )
+        .unwrap();
+        // 4. Missing extern called at runtime from `main` under `env lean --run`.
+        fs::write(
+            dir.join("RunMain.lean"),
+            "import Root\ndef main : IO Unit := IO.println (rootC 6)\n",
+        )
+        .unwrap();
+        // 5. A project's module under the name of a library of Lean's own.
+        fs::create_dir_all(dir.join("Lake")).unwrap();
+        fs::write(
+            dir.join("Lake/UserFFI.lean"),
+            "\
+@[extern \"user_c\"] opaque userC (n : UInt32) : UInt32
+@[extern \"user_k\"] opaque userK : UInt32
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Prefix.lean"),
+            "\
+import Lean
+import Lake.UserFFI
+#eval userC 6
+#eval userK
+def pureCall : UInt32 := userC 6
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  match unsafe env.evalConst UInt32 (← getOptions) `pureCall with
+  | .ok v => IO.println s!\"OK {v}\"
+  | .error e => IO.println s!\"EVAL_ERR: {e}\"
+",
+        )
+        .unwrap();
+    };
+    populate(&stock_proj);
+    populate(&leap_proj);
+    fs::write(
+        leap_proj.join("Uncaught.lean"),
+        "\
+import Lean
+import Root
+@[extern \"i\"] opaque action (n : Nat) : IO Nat
+#eval action 4
+open Lean Elab Command in
+elab \"call\" : command => do logInfo m!\"{rootC (← getRef).getArgs.size.toUInt32}\"
+call
+#eval 1 + 1
+",
+    )
+    .unwrap();
+
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(&stock_proj)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut stock_build);
+    assert!(
+        out.status.success(),
+        "stock lake build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let leap_command = |args: &[&str]| {
+        let mut command = Command::new(&leap);
+        command
+            .current_dir(&leap_proj)
+            .args(args)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "1")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        run_fixture_command(&mut command)
+    };
+    let out = leap_command(&["build", "--no-olean"]);
+    assert!(
+        out.status.success(),
+        "leap build:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = leap_command(&["env", "lean", "Uncaught.lean"]);
+    let message = |at: &str, name: &str, symbol: &str| format!("Uncaught.lean:{at}: error: Could not find native implementation of \
+        external declaration '{name}' (symbols '{symbol}___boxed' or '{symbol}').\nFor declarations from `Init`, `Std`, or `Lean`, you \
+        need to set `supportInterpreter := true` in the relevant `lean_exe` statement in your `lakefile.lean`.\n");
+    let expected = message("4:0", "action", "l_action") + &message("7:0", "rootC", "lp_my_x2droot_rootC") + "2\n";
+    assert_eq!((out.status.code(), &*String::from_utf8_lossy(&out.stdout)), (Some(1), &*expected), "{}", String::from_utf8_lossy(&out.stderr));
+
+    for (file, args, expected_code) in [
+        ("A.lean", &["env", "lean", "--run", "A.lean"][..], 1),
+        ("Mangle.lean", &["env", "lean", "Mangle.lean"][..], 1),
+        ("EvalConst.lean", &["env", "lean", "EvalConst.lean"][..], 0),
+        ("RunMain.lean", &["env", "lean", "--run", "RunMain.lean"][..], 1),
+        ("Prefix.lean", &["env", "lean", "Prefix.lean"][..], 1),
+    ] {
+        let mut s_cmd = Command::new(&stock_lake);
+        s_cmd
+            .current_dir(&stock_proj)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let s_out = run_fixture_command(&mut s_cmd);
+
+        let l_out = leap_command(args);
+
+        assert_eq!(
+            s_out.status.code(),
+            Some(expected_code),
+            "stock {file}: stdout={}\nstderr={}",
+            String::from_utf8_lossy(&s_out.stdout),
+            String::from_utf8_lossy(&s_out.stderr)
+        );
+        assert_eq!(
+            l_out.status.code(),
+            s_out.status.code(),
+            "{file} exit code mismatch: stock={:?} leap={:?}\nstock stdout={}\nleap stdout={}\nstock stderr={}\nleap stderr={}",
+            s_out.status.code(),
+            l_out.status.code(),
+            String::from_utf8_lossy(&s_out.stdout),
+            String::from_utf8_lossy(&l_out.stdout),
+            String::from_utf8_lossy(&s_out.stderr),
+            String::from_utf8_lossy(&l_out.stderr),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&l_out.stdout),
+            String::from_utf8_lossy(&s_out.stdout),
+            "{file} stdout mismatch"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&l_out.stderr),
+            String::from_utf8_lossy(&s_out.stderr),
+            "{file} stderr mismatch"
+        );
+    }
 }
 
 /// Native `syntax`, `syntax_abbrev`, `macro`, `notation`, `mixfix`, `macro_rules`, `elab`, `let rec`,

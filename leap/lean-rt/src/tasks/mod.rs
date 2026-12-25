@@ -686,7 +686,11 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
 }
 
 fn with_trail(error: Trap, trail: &str) -> Trap {
-    if trail.is_empty() { error } else { Trap(format!("{} (in {trail})", error.0)) }
+    if trail.is_empty() || error.is_missing_extern() {
+        error
+    } else {
+        Trap(format!("{} (in {trail})", error.0))
+    }
 }
 
 fn fail_task<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, error: Trap) {
