@@ -1587,6 +1587,13 @@ fn build_with(
                             reason: "no up-to-date stock .olean (from-source build disabled)".into(),
                         },
                     }
+                } else if layout.files[k].extension().is_some_and(|e| e == "olean") {
+                    // The build is all there is of the module ([`super::plan::Headers`]).
+                    let reason = match olean_error {
+                        Some(OleanError::Retryable { reason, .. } | OleanError::Irreversible { reason, .. }) => reason,
+                        None => "not converted".into(),
+                    };
+                    Status::Failed { stage: "olean", command: None, line: None, kind: None, reason: format!("{reason} (its source is gone)") }
                 } else if lane_batch_len > 1 && lane_batch_done > 0 {
                     break;
                 } else {
@@ -1605,7 +1612,9 @@ fn build_with(
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
-                let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                // Built in place of stock's file, which was not usable: another there may be.
+                if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
                     cx.e.leave_local_simp_scope(0);
@@ -5617,13 +5626,16 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         olean_fault("decode", m);
         // The module starts as its header starts it ([`module`]), Lake's settings and its imports' initializers included:
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
-        let text = std::fs::read(file).map(|b| {
-            let s = crlf_to_lf(decode_lossy_utf8(&b));
-            match crate::parse::module::strip_hash_lang(&s) {
-                Ok(rest) if rest.len() != s.len() => rest.to_owned(),
-                _ => s,
-            }
-        }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
+        // There is none when the source is gone, and the build stands in the plan for it ([`super::plan::Headers`]).
+        let text = if file.extension().is_some_and(|e| e == "olean") { String::new() } else {
+            std::fs::read(file).map(|b| {
+                let s = crlf_to_lf(decode_lossy_utf8(&b));
+                match crate::parse::module::strip_hash_lang(&s) {
+                    Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+                    _ => s,
+                }
+            }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?
+        };
         let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
         cx.e.new_file(name, stock.visibility["module"] == true);
         let has_noindex = stock.consts.iter().any(|c| {
