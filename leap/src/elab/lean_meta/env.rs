@@ -8637,8 +8637,7 @@ pub(super) fn added_namespaces<C: Core>(
     let mut out = Vec::new();
     let mut map1_added = Vec::new();
     // `namespacesExt` switches out of stage 1 during `addImportedFn`, so `map₁` is normally shared
-    // between `env0_root` and `env1`. When `map₁` is a different object, keep the previous rule:
-    // record keys absent from `s0`.
+    // between `env0_root` and `env1`. When `map₁` is a different object, record the keys absent from `s0`.
     if !s0.field1().same(s1.field1()) {
         for bucket in s1.field1().buckets().iter() {
             let mut cur = bucket;
@@ -8734,6 +8733,13 @@ fn restore_namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>, mark: NamespacesExtMa
     Ok(())
 }
 
+/// Module and `Core.State` state of `Lean.namespacesExt` at the entry to a native realization
+/// ([`crate::elab::Elab::realization_namespaces_mark`]).
+pub(crate) struct RealizationNamespacesMark {
+    ns: NamespacesExtMark,
+    core_env: Option<Obj>,
+}
+
 /// Module states of `asyncMode := .local` extensions (`auxLemmasExt`, `namespacesExt`) at the
 /// start of a forked proof body ([`crate::elab::Elab::proof_branch_exts_mark`]).
 pub(crate) struct ProofBranchExtsMark {
@@ -8743,6 +8749,46 @@ pub(crate) struct ProofBranchExtsMark {
 }
 
 impl<C: Core> crate::elab::Elab<C> {
+    /// Save `Lean.namespacesExt` (both module-level and on the active `Core.State.env`, if any)
+    /// when entering a native realization (`as_realization_of`), to be restored on exit
+    /// ([`Self::restore_realization_namespaces`]).
+    pub(in crate::elab) fn realization_namespaces_mark(&mut self) -> Option<RealizationNamespacesMark> {
+        if !super::Meta::<C>::loaded() { return None; }
+        let mut meta = super::Meta::enter(self)?;
+        let rt = &mut meta.rt;
+        let ns = namespaces_ext_mark(rt).unwrap_or_else(|e| panic!("meta layer: namespacesExt: {e:?}"));
+        let core_env = rt.host.core_state().and_then(|cell| cell.borrow().try_with_value(rt, |st| st.env().to_owned()));
+        Some(RealizationNamespacesMark { ns, core_env })
+    }
+
+    /// Restore `Lean.namespacesExt` (and `extraModUses` on `Core.State.env`) to `mark` when a
+    /// native realization exits so branch-local namespace registrations do not leak into the
+    /// enclosing command or Lean tactic state.
+    pub(in crate::elab) fn restore_realization_namespaces(&mut self, mark: RealizationNamespacesMark) {
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let result: R<()> = (|| {
+            restore_namespaces_ext_mark(rt, mark.ns, "realization")?;
+            if let Some(env0) = mark.core_env
+                && let Some(cell) = rt.host.core_state()
+                && let Some(cur) = cell.borrow().try_with_value(rt, |st| st.env().to_owned())
+                && !cur.borrow().same(env0.borrow())
+            {
+                let env1 = restore_realization_local_exts(rt, env0.borrow(), cur.clone())?;
+                if !env1.borrow().same(cur.borrow()) {
+                    let orig_addr = cur.borrow().addr();
+                    update_state_environment(rt, cell.borrow(), |_, cur_now| {
+                        debug_assert_eq!(cur_now.addr(), orig_addr, "Core.State.env changed during restore_realization_local_exts");
+                        env1
+                    })?;
+                }
+            }
+            Ok(())
+        })();
+        drop(meta);
+        result.unwrap_or_else(|e| panic!("meta layer: restoring realization namespaces: {e:?}"))
+    }
+
     /// The module's branch-local extension states as a forked proof body starts, which the body's
     /// end restores ([`Self::restore_proof_branch_exts`]).
     pub(in crate::elab) fn proof_branch_exts_mark(&mut self) -> Option<ProofBranchExtsMark> {

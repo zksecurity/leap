@@ -137,10 +137,12 @@ impl<C: Core> Elab<C> {
                 Kind::Def { value, hints, .. } => (value, super::decl::AuxKind::Def(hints)),
                 _ => return err("a realized constant is a theorem or a definition"),
             };
-            // `realizeConst` adds it in a context of its own: the declaration's name generator does not move.
+            // `realizeConst` adds it in a context of its own: the declaration's name generator does not move,
+            // and its prefixes do not become module namespaces (matching `publish_realized_const`).
             let idx = self.aux_name_idx;
             self.branch_decls.insert(name);
-            self.push_aux_decl(super::decl::AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported, unsafe_: c.unsafe_, partial: false, check_limit, kernel_replacement: None, all: crate::env::Block::Alone }, None, None);
+            self.queue_aux_decl(super::decl::AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported, unsafe_: c.unsafe_, partial: false, check_limit, kernel_replacement: None, all: crate::env::Block::Alone });
+            self.lean_code_aux(name);
             self.aux_name_idx = idx;
         } else {
             self.publish_realized_const(c, exported)?;
