@@ -10412,6 +10412,11 @@ impl<C: Core> Elab<C> {
         self.latch_handler_cache(Some(version));
     }
 
+    /// Debug shadow check comparing the fast-path cache against the full `environment` +
+    /// `built_state` lookup. Note that `env::environment` reaches `rt.elab()` in `sync_command_roots`,
+    /// which bumps `META_EPOCH`, so in debug builds the next lookup takes the slow path again (the
+    /// fast path is checked roughly every other lookup, and debug builds may materialize the module
+    /// environment earlier than release builds).
     #[cfg(debug_assertions)]
     fn assert_handler_cache_synced(&mut self) {
         let cached_version = self.handler_state_version;
