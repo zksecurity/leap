@@ -364,12 +364,12 @@ fn built_root_dirs(ws_roots: Option<&WorkspaceRootIndex>, root: &str) -> Vec<Str
 
 /// Format the missing-import error message matching stock Lean's `findOLean` (`Lean/Util/Path.lean:141-156`)
 /// and `readModuleDataPartsOfMod` (`Lean/Environment.lean:2480-2483`).
-fn format_unknown_import(
+pub(crate) fn format_unknown_import(
     first: &str,
     search_path: &[String],
     ws_roots: Option<&WorkspaceRootIndex>,
 ) -> String {
-    let root = first.split('.').next().unwrap_or(first);
+    let root = crate::name::module_parts(first).next().unwrap_or(first);
     let built_dirs = built_root_dirs(ws_roots, root);
     let root_dir = search_path.iter().find(|p| {
         let dir_path = format!("{p}/{root}");
@@ -379,7 +379,7 @@ fn format_unknown_import(
             || built_dirs.iter().any(|d| d == *p)
     });
     if let Some(dir) = root_dir {
-        let m_file = format!("{dir}/{}.olean", first.replace('.', "/"));
+        let m_file = format!("{dir}/{}", crate::name::module_file(first, "olean").display());
         format!("object file '{m_file}' of module {first} does not exist")
     } else {
         format!(

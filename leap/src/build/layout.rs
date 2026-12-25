@@ -473,7 +473,8 @@ impl Layout {
     }
 }
 
-/// The source file of module `m` in the checkout at `project`.
+/// The source file of module `m` in the stock-export checkout at `project`, whose files are links named as the export
+/// names the modules, quotes included (`elab/«1058».lean`).
 pub fn source(project: &Path, m: &str) -> PathBuf {
     project.join(m.replace('.', "/") + ".lean")
 }
