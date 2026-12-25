@@ -51,10 +51,11 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
 (proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\n")
 (proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
-# Two modules with a theorem of one name, and a type nested in the one's container: its recursors have the container's own one.
-(proj / "Proj/CopyA.lean").write_text("module\npublic import Proj.Base\npublic theorem same (p : Prop) : p → p := fun x => x\npublic axiom Tag : (∀ p : Prop, p → p) → Type\npublic inductive Carrier (α : Type) where\n  | mk : Tag same → α → Carrier α\n")
-(proj / "Proj/CopyZ.lean").write_text("module\npublic import Proj.Base\npublic theorem same (p : Prop) : p → p := fun x => x\n")
-(proj / "Proj/Nested.lean").write_text("module\npublic import Proj.CopyA\npublic import Proj.CopyZ\npublic inductive Nest where\n  | node : Carrier Nest → Nest\npublic theorem nest_same (p : Prop) : p → p := same p\n")
+# Two files with a theorem of one name, and a type nested in the one's container: its recursors have the container's own one.
+# They are no `module`s, whose imports refuse two such theorems.
+(proj / "Proj/CopyA.lean").write_text("import Proj.Base\ntheorem same (p : Prop) : p → p := fun x => x\naxiom Tag : (∀ p : Prop, p → p) → Type\ninductive Carrier (α : Type) where\n  | mk : Tag same → α → Carrier α\n")
+(proj / "Proj/CopyZ.lean").write_text("import Proj.Base\ntheorem same (p : Prop) : p → p := fun x => x\n")
+(proj / "Proj/Nested.lean").write_text("import Proj.CopyA\nimport Proj.CopyZ\ninductive Nest where\n  | node : Carrier Nest → Nest\ntheorem nest_same (p : Prop) : p → p := same p\n")
 KERNEL = 5
 importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses", "Proj.CopyA", "Proj.CopyZ", "Proj.Nested"]
 with_unsafe = ["Proj.Top", "Proj.Loop", "Proj.CopyA", "Proj.Nested"]  # an inductive type's `ctorIdx` and a partial definition have unsafe ones
