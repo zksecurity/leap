@@ -646,7 +646,7 @@ impl Reader<'_> {
                         let value = present.then(|| args.next().expect("extra constant"));
                         (n, Rc::new(ExtraConst(value, exts.retired_objects.clone())))
                     }).collect());
-                    constants_object_with_extra(exts, scope_id(*scope) << SCOPE_BITS | *epoch, bindings, extra)
+                    constants_object_with_extra(exts, scope_id(*scope) << SCOPE_BITS | *epoch, bindings, extra, None)
                 }
                 Handle::Subtree(version, index) => self.rt.host.exts.published_extensions.installed.get(version)
                     .expect("extension dependency")[*index].clone().into_obj(),

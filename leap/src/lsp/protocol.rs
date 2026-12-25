@@ -143,16 +143,21 @@ pub fn m1_initialize_result() -> InitializeResult {
                 "range": true
             }),
             code_action_provider: serde_json::json!({
+                "workDoneProgress": false,
                 "resolveProvider": true,
                 "codeActionKinds": ["quickfix", "refactor", "source.organizeImports"]
             }),
             inlay_hint_provider: serde_json::json!({
+                "workDoneProgress": false,
                 "resolveProvider": false
             }),
             signature_help_provider: serde_json::json!({
+                "workDoneProgress": false,
                 "triggerCharacters": [" "]
             }),
-            color_provider: serde_json::json!({}),
+            color_provider: serde_json::json!({
+                "workDoneProgress": false
+            }),
             experimental: serde_json::json!({
                 "moduleHierarchyProvider": {},
                 "rpcProvider": {

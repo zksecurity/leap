@@ -4,8 +4,9 @@ as a stock `Lean.Server.FileWorker.EditableDocument` + `RequestContext` so stock
 hover, go-to-definition, plain goal, interactive goal, interactive diagnostics, and
 RPC handlers run directly on `lean-rt`.
 -/
+import Lean.Linter.Deprecated
+import Lean.Meta.CompletionName
 import Lean.Server.CodeActions.UnknownIdentifier
-import Lean.Server.Completion.ImportCompletion
 import Lean.Server.FileWorker.RequestHandling
 import Lean.Server.FileWorker.WidgetRequests
 import Lean.Server.GoTo
@@ -24,9 +25,6 @@ open Lean.Widget
 /-- Global per-worker RPC sessions map (mirrors `FileWorker.WorkerState.rpcSessions`). -/
 initialize rpcSessionsRef : IO.Ref (Std.TreeMap UInt64 (IO.Ref RpcSession)) ← IO.mkRef {}
 
-/-- Cached available import names for `textDocument/completion` in file headers. -/
-initialize availableImportsRef : IO.Ref (Option ImportCompletion.AvailableImports) ← IO.mkRef none
-
 /-- Cached `(CompletionItemKind, tags)` per declaration name so `whnf` runs only on matched items. -/
 initialize declCompletionMetaRef :
     IO.Ref (Std.HashMap Name (CompletionItemKind × Array CompletionItemTag)) ← IO.mkRef {}
@@ -40,12 +38,45 @@ def phase (label : String) : IO Unit := do
     let last ← phaseClockRef.swap now
     IO.eprintln s!"lsp phase {label}: {now - last} ms"
 
-@[extern "leap_completion_match_id"]
-opaque matchIdDecls (namespaces : @& Array (Name × Array Name)) (id : @& Name) (danglingDot : Bool) :
-    BaseIO (Array (Name × Name))
+/-- Collect imported completion-blacklist names, deprecated names, and imported module names once per worker. -/
+def importedCompletionSets (env : Environment) : Array Name × Array Name × Array Name := Id.run do
+  let mut blacklisted : Array Name := #[]
+  let mut deprecated : Array Name := #[]
+  let modNames := env.header.moduleNames
+  for i in [:modNames.size] do
+    for n in Lean.Meta.completionBlackListExt.getModuleEntries env i do
+      blacklisted := blacklisted.push n
+    for (n, _) in Lean.Linter.deprecatedAttr.ext.getModuleEntries env i do
+      deprecated := deprecated.push n
+  return (blacklisted, deprecated, modNames)
 
-@[extern "leap_completion_match_prefix"]
-opaque matchPrefixDecls (prefixes : @& Array Name) (filter : @& String) : BaseIO (Array Name)
+@[extern "leap_fast_completion_begin"]
+opaque fastCompletionBegin : BaseIO Unit
+
+@[extern "leap_fast_completion_has_items"]
+opaque fastCompletionHasItems : BaseIO Bool
+
+@[extern "leap_fast_completion_push_items"]
+opaque fastCompletionPushItems (items : @& Array (String × String × String)) :
+    BaseIO Unit
+
+@[extern "leap_fast_completion_push_id"]
+opaque fastCompletionPushId (env : @& Environment) (cPos : @& Nat)
+    (namespaces : @& Array (Name × Array Name)) (id : @& Name) (danglingDot : Bool) :
+    BaseIO (Array Name × Array (Name × Name))
+
+@[extern "leap_fast_completion_push_dot"]
+opaque fastCompletionPushDot (env : @& Environment) (cPos : @& Nat) (typeNames : @& Array Name) :
+    BaseIO (Array Name × Array Name)
+
+@[extern "leap_fast_completion_push_dot_id"]
+opaque fastCompletionPushDotId (env : @& Environment) (cPos : @& Nat)
+    (typeNames : @& Array Name) (filter : @& String) :
+    BaseIO (Array Name × Array Name)
+
+@[extern "leap_fast_completion_finish"]
+opaque fastCompletionFinish (uri : @& String) (line col : @& Nat) (isIncomplete : Bool)
+    (resolvedKinds : @& Array (Name × UInt8)) : BaseIO String
 
 /-- Per-command (or header) snapshot input supplied by leap's Rust file worker. -/
 structure SnapInput where
@@ -53,9 +84,13 @@ structure SnapInput where
   endPos : Nat
   env : Environment
   infoTrees : Array Elab.InfoTree
+  messages : Array Message := #[]
+  reportMessages : Array Message := #[]
 
-def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment) (infoTrees : Array Elab.InfoTree) : SnapInput :=
-  { stx, endPos, env, infoTrees }
+def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment)
+    (infoTrees : Array Elab.InfoTree) (messages : Array Message)
+    (reportMessages : Array Message) : SnapInput :=
+  { stx, endPos, env, infoTrees, messages, reportMessages }
 
 def mkFileMap (src : String) : FileMap :=
   src.toFileMap
@@ -91,15 +126,17 @@ private def combineInfoTrees (fileMap : FileMap) (env : Environment) (stx : Synt
       (trees.foldl (init := .empty) (·.push ·))
     Elab.InfoTree.context (.commandCtx cc) inner
 
-private def mkCmdState (env : Environment) (tree : Elab.InfoTree) : Elab.Command.State :=
-  { Elab.Command.mkState env with
+private def mkCmdState (env : Environment) (tree : Elab.InfoTree) (messages : MessageLog := {}) : Elab.Command.State :=
+  { Elab.Command.mkState env messages with
     infoState := { enabled := true, trees := PersistentArray.empty.push tree } }
 
 private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     (next? : Option (Language.SnapshotTask Language.Lean.CommandParsedSnapshot)) :
-    Language.Lean.CommandParsedSnapshot :=
+    IO Language.Lean.CommandParsedSnapshot := do
   let tree := combineInfoTrees fileMap s.env s.stx s.infoTrees
-  let cmdState := mkCmdState s.env tree
+  let msgLog := s.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let cmdState := mkCmdState s.env tree msgLog
+  let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog msgLog
   let leaf : Language.SnapshotLeaf := {
     desc := "command infoTree"
     diagnostics := .empty
@@ -107,18 +144,24 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
   }
   let resSnap : Language.Lean.CommandResultSnapshot := {
     desc := "command result"
-    diagnostics := .empty
+    diagnostics
     cmdState
   }
+  let reportChildren ←
+    if s.reportMessages.isEmpty then pure #[]
+    else do
+      let reportMsgLog := s.reportMessages.foldl (init := MessageLog.empty) (·.add ·)
+      let reportDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog reportMsgLog
+      pure #[.finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }]
   let elabSnap : Language.Lean.CommandElaboratingSnapshot := {
     desc := "command elab"
     diagnostics := .empty
     elabSnap := .finished none (Language.DynamicSnapshot.ofTyped (default : Language.SnapshotLeaf))
     resultSnap := .finished (some s.stx) resSnap
     infoTreeSnap := .finished (some s.stx) leaf
-    reportSnap := .finished none { element := default, children := #[] }
+    reportSnap := .finished none { element := default, children := reportChildren }
   }
-  {
+  return {
     desc := "command parsed"
     diagnostics := .empty
     stx := s.stx
@@ -144,17 +187,19 @@ def buildDocument
     dependencyBuildMode := .never
   }
   let headerTree := combineInfoTrees text header.env header.stx header.infoTrees
-  let headerCmdState := mkCmdState header.env headerTree
-  let terminalSnap : Language.Lean.CommandParsedSnapshot :=
-    mkCmdParsedSnap text {
-      stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
-      endPos := text.source.rawEndPos.byteIdx
-      env := (snaps.back?.map (·.env)).getD header.env
-      infoTrees := #[]
-    } none
-  let firstCmd : Language.Lean.CommandParsedSnapshot :=
-    snaps.foldr (init := terminalSnap) fun s next =>
-      mkCmdParsedSnap text s (some (.finished (some next.stx) next))
+  let headerMsgLog := header.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let headerCmdState := mkCmdState header.env headerTree headerMsgLog
+  let headerDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog headerMsgLog
+  let terminalSnap ← mkCmdParsedSnap text {
+    stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
+    endPos := text.source.rawEndPos.byteIdx
+    env := (snaps.back?.map (·.env)).getD header.env
+    infoTrees := #[]
+    messages := #[]
+    reportMessages := #[]
+  } none
+  let firstCmd ← snaps.foldrM (init := terminalSnap) fun s next =>
+    mkCmdParsedSnap text s (some (.finished (some next.stx) next))
   let headerMetaLeaf : Language.SnapshotLeaf := {
     desc := "header meta"
     diagnostics := .empty
@@ -162,7 +207,7 @@ def buildDocument
   }
   let headerProcessed : Language.Lean.HeaderProcessedSnapshot := {
     desc := "header processed"
-    diagnostics := .empty
+    diagnostics := headerDiagnostics
     metaSnap := .finished (some header.stx) headerMetaLeaf
     result? := some {
       cmdState := headerCmdState
@@ -290,11 +335,7 @@ def handleDefinition (doc : EditableDocument) (initParams : InitializeParams) (k
   match parseJsonParam (α := TextDocumentPositionParams) paramsJson with
   | .error e => return encodeErr e.code e.message
   | .ok p =>
-    runRequestJson doc initParams do
-      let t ← FileWorker.handleDefinition goToKind p
-      return t.mapCheap fun
-        | .error e => .error e
-        | .ok links => .ok (links.map (·.toLocationLink))
+    runRequestJson doc initParams (FileWorker.handleDefinition goToKind p)
 
 def handlePlainGoal (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := PlainGoalParams) paramsJson with
@@ -478,11 +519,31 @@ where
       else
         return false
 
+private def encodeExtraItems (items : Array ResolvableCompletionItem) :
+    Array (String × String × String) :=
+  items.map fun item =>
+    let editKey := match item.textEdit? with
+      | some e => (toJson e).compress
+      | none => ""
+    (item.label, editKey, (toJson item).compress)
+
+private def resolveUnknownKinds (env : Environment) (names : Array Name) :
+    MetaM (Array (Name × UInt8)) := do
+  let mut out : Array (Name × UInt8) := Array.mkEmpty names.size
+  for declName in names do
+    if let some c := env.find? declName then
+      let kind ← getCompletionKindForDecl c
+      out := out.push (declName, (kind.ctorIdx + 1).toUInt8)
+    else
+      -- `255` (`KIND_SKIP`) tells `fastCompletionFinish` to drop declarations `env.find?` cannot resolve.
+      out := out.push (declName, 255)
+  return out
+
 private def fastIdCompletion
     (uri : DocumentUri) (pos : Lsp.Position) (cPos : Nat)
     (ctx : Elab.ContextInfo) (lctx : LocalContext) (stx : Syntax)
     (id : Name) (hoverInfo : HoverInfo) (danglingDot : Bool) :
-    IO (Array ResolvableCompletionItem) :=
+    IO (Array (Name × UInt8)) :=
   ctx.runMetaM lctx do
     let mut id := id
     if id.hasMacroScopes then
@@ -494,90 +555,95 @@ private def fastIdCompletion
     if let .inside delta := hoverInfo then
       id := truncateId id delta
       danglingDot := false
-    let itemsRef ← IO.mkRef (#[] : Array ResolvableCompletionItem)
-    let pushItem (item : ResolvableCompletionItem) : MetaM Unit :=
-      itemsRef.modify (·.push item)
+    let env ← getEnv
+    let mut preItems : Array ResolvableCompletionItem := #[]
     if id.isAtomic then
       for localDecl in ← getLCtx do
         if matchAtomicName id localDecl.userName danglingDot then
-          pushItem (mkResolvableItem uri pos cPos localDecl.userName.toString
+          preItems := preItems.push (mkResolvableItem uri pos cPos localDecl.userName.toString
             (id? := some (.fvar localDecl.fvarId)) (kind? := some .variable) (tags? := some #[]))
-    let env ← getEnv
     let namespaces := collectSearchNamespaces ctx
-    let addDeclItem (label declName : Name) (c : ConstantInfo) : MetaM Unit := do
+    let addDeclItem (acc : Array ResolvableCompletionItem) (label declName : Name) (c : ConstantInfo) :
+        MetaM (Array ResolvableCompletionItem) := do
       let (kind, tags) ← cachedDeclMeta declName c
-      pushItem (mkResolvableItem uri pos cPos label.toString
+      return acc.push (mkResolvableItem uri pos cPos label.toString
         (id? := some (.const declName)) (kind? := some kind) (tags? := some tags))
     phase "completion: local context"
-    -- 1. Local declarations in the current file (`map₂` is small, ranked ahead of imported matches).
+    if !preItems.isEmpty then
+      fastCompletionPushItems (encodeExtraItems preItems)
+    -- 1. Imported declarations and namespaces via native Rust index (`map₁` before `map₂`,
+    -- matching stock `forEligibleDeclsM` so label collisions keep the same item).
+    let (unknownKinds, matchedNs) ← fastCompletionPushId env cPos namespaces id danglingDot
+    let resolvedKinds ← resolveUnknownKinds env unknownKinds
+    phase "completion: imported declarations"
+    -- 2. Local declarations in the current file (`map₂`).
+    let mut postItems : Array ResolvableCompletionItem := #[]
+    let localDeclsRef ← IO.mkRef postItems
     env.constants.map₂.forM fun declName c => do
       if Lean.Meta.allowCompletion env declName then
         if let some label ← bestLabelLocal? namespaces declName id danglingDot then
-          addDeclItem label declName c
+          let cur ← localDeclsRef.get
+          localDeclsRef.set (← addDeclItem cur label declName c)
+    postItems ← localDeclsRef.get
     phase "completion: local declarations"
-    -- 2. Imported declarations via native Rust index (skips `getEligibleHeaderDecls` full-env scan + whnf).
-    let matched ← matchIdDecls namespaces id danglingDot
-    for (declName, label) in matched do
-      if let some c := env.find? declName then
-        if Lean.Meta.allowCompletion env declName then
-          addDeclItem label declName c
-    phase "completion: imported declarations"
-    -- 3. Explicitly opened declarations and aliases.
+    -- 3. Explicitly opened declarations and aliases (single pass over `aliasState`, including root `.anonymous`).
     let matchAlias (ns alias : Name) : Bool :=
       if ns.isPrefixOf alias then
         matchAtomicName id (alias.replacePrefix ns .anonymous) danglingDot
       else
         false
+    let mut simpleOpenNs : Array Name := #[]
     for openDecl in ctx.openDecls do
       match openDecl with
       | .explicit openedId resolvedId =>
         if let some c := env.find? resolvedId then
           if Lean.Meta.allowCompletion env resolvedId && matchAtomicName id openedId danglingDot then
-            addDeclItem (.mkSimple openedId.getString!) resolvedId c
+            postItems ← addDeclItem postItems (.mkSimple openedId.getString!) resolvedId c
       | .simple ns _ =>
-        getAliasState env |>.forM fun alias declNames => do
-          if matchAlias ns alias then
-            for declName in declNames do
-              if let some c := env.find? declName then
-                if Lean.Meta.allowCompletion env declName then
-                  addDeclItem (.mkSimple alias.getString!) declName c
-    getAliasState env |>.forM fun alias declNames => do
-      let mut ns := ctx.currNamespace
-      let mut matchedAlias := false
-      while !ns.isAnonymous do
-        if matchAlias ns alias then
-          matchedAlias := true
-          break
-        match ns with
-        | .str p _ => ns := p
-        | _ => break
-      if matchedAlias then
+        simpleOpenNs := simpleOpenNs.push ns
+    let mut currNsPrefixes : Array Name := #[]
+    let mut cur := ctx.currNamespace
+    while !cur.isAnonymous do
+      currNsPrefixes := currNsPrefixes.push cur
+      match cur with
+      | .str p _ => cur := p
+      | _ => break
+    currNsPrefixes := currNsPrefixes.push .anonymous
+    let postRef ← IO.mkRef postItems
+    let aliasState := getAliasState env
+    aliasState.forM fun alias declNames => do
+      let matched :=
+        simpleOpenNs.any (matchAlias · alias) || currNsPrefixes.any (matchAlias · alias)
+      if matched then
         for declName in declNames do
           if let some c := env.find? declName then
             if Lean.Meta.allowCompletion env declName then
-              addDeclItem (.mkSimple alias.getString!) declName c
+              let cur ← postRef.get
+              postRef.set (← addDeclItem cur (.mkSimple alias.getString!) declName c)
+    postItems ← postRef.get
     phase "completion: aliases"
     -- 4. Keywords.
     if !danglingDot then
       if let .str .anonymous s := id then
         let keywords := Parser.getTokenTable env
         for keyword in keywords.findPrefix s do
-          pushItem (mkResolvableItem uri pos cPos keyword
+          postItems := postItems.push (mkResolvableItem uri pos cPos keyword
             (kind? := some .keyword) (detail? := some "keyword"))
     phase "completion: keywords"
-    -- 5. Namespaces.
-    for ns in env.getNamespaces do
-      unless ns.isInternal || env.contains ns do
-        if let some bestLabel ← bestLabelLocal? namespaces ns id danglingDot then
-          pushItem (mkResolvableItem uri pos cPos bestLabel.toString
-            (kind? := some .module) (detail? := some "namespace"))
+    -- 5. Namespaces (snapshot-verified against `env.isNamespace` and `!env.contains`).
+    for (ns, label) in matchedNs do
+      if env.isNamespace ns && !env.contains ns then
+        postItems := postItems.push (mkResolvableItem uri pos cPos label.toString
+          (kind? := some .module) (detail? := some "namespace"))
+    if !postItems.isEmpty then
+      fastCompletionPushItems (encodeExtraItems postItems)
     phase "completion: namespaces"
-    itemsRef.get
+    return resolvedKinds
 
 private def fastDotCompletion
     (uri : DocumentUri) (pos : Lsp.Position) (cPos : Nat)
     (ctx : Elab.ContextInfo) (info : Elab.TermInfo) :
-    IO (Array ResolvableCompletionItem) :=
+    IO (Array (Name × UInt8)) :=
   ctx.runMetaM info.lctx do
     let typeNames ← try
       getDotCompletionTypeNames (← instantiateMVars (← inferType info.expr))
@@ -585,31 +651,35 @@ private def fastDotCompletion
       pure #[]
     if typeNames.isEmpty then return #[]
     let env ← getEnv
-    let itemsRef ← IO.mkRef (#[] : Array ResolvableCompletionItem)
-    let candidates ← matchPrefixDecls typeNames ""
-    for declName in candidates do
+    let (unknownKinds, ambiguous) ← fastCompletionPushDot env cPos typeNames
+    let resolvedKinds ← resolveUnknownKinds env unknownKinds
+    let mut extra : Array ResolvableCompletionItem := #[]
+    for declName in ambiguous do
       if let some c := env.find? declName then
-        if Lean.Meta.allowCompletion env declName then
-          if ← isDotCompletionMethodFast declName.getPrefix c then
-            let (kind, tags) ← cachedDeclMeta declName c
-            itemsRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
-              (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
+        if ← isDotCompletionMethodFast declName.getPrefix c then
+          let (kind, tags) ← cachedDeclMeta declName c
+          extra := extra.push (mkResolvableItem uri pos cPos c.name.getString!
+            (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags))
     let typeMatches (p : Name) : Bool :=
       let up := (privateToUserName? p).getD p
       typeNames.any fun t => (privateToUserName? t).getD t == up
+    let extraRef ← IO.mkRef extra
     env.constants.map₂.forM fun declName c => do
       if typeMatches declName.getPrefix && Lean.Meta.allowCompletion env declName then
         if let some normName ← normPrivateName? declName then
           if ← isDotCompletionMethodFast normName.getPrefix c then
             let (kind, tags) ← cachedDeclMeta declName c
-            itemsRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
+            extraRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
               (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
-    itemsRef.get
+    extra ← extraRef.get
+    if !extra.isEmpty then
+      fastCompletionPushItems (encodeExtraItems extra)
+    return resolvedKinds
 
 private def fastDotIdCompletion
     (uri : DocumentUri) (pos : Lsp.Position) (cPos : Nat)
     (ctx : Elab.ContextInfo) (lctx : LocalContext) (id : Name) (expectedType? : Option Expr) :
-    IO (Array ResolvableCompletionItem) :=
+    IO (Array (Name × UInt8)) :=
   ctx.runMetaM lctx do
     let some expectedType := expectedType? | return #[]
     let typeNames ← getDotIdCompletionTypeNames expectedType
@@ -617,78 +687,87 @@ private def fastDotIdCompletion
     if !id.isAnonymous && !id.isAtomic then return #[]
     let filterStr := match id with | .str .anonymous s => s | _ => ""
     let env ← getEnv
-    let itemsRef ← IO.mkRef (#[] : Array ResolvableCompletionItem)
-    let candidates ← matchPrefixDecls typeNames filterStr
-    for declName in candidates do
+    let (unknownKinds, ambiguous) ← fastCompletionPushDotId env cPos typeNames filterStr
+    let resolvedKinds ← resolveUnknownKinds env unknownKinds
+    let mut extra : Array ResolvableCompletionItem := #[]
+    for declName in ambiguous do
       if let some c := env.find? declName then
-        if Lean.Meta.allowCompletion env declName then
-          if ← isDotIdCompletionMethodFast typeNames c then
-            let (kind, tags) ← cachedDeclMeta declName c
-            itemsRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
-              (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
+        if ← isDotIdCompletionMethodFast typeNames c then
+          let (kind, tags) ← cachedDeclMeta declName c
+          extra := extra.push (mkResolvableItem uri pos cPos c.name.getString!
+            (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags))
     let typeMatches (p : Name) : Bool :=
       let up := (privateToUserName? p).getD p
       typeNames.any fun t => (privateToUserName? t).getD t == up
+    let extraRef ← IO.mkRef extra
     env.constants.map₂.forM fun declName c => do
       if typeMatches declName.getPrefix && Lean.Meta.allowCompletion env declName then
         if let some normName ← normPrivateName? declName then
           if ← isDotIdCompletionMethodFast typeNames c then
             if id.isAnonymous then
               let (kind, tags) ← cachedDeclMeta declName c
-              itemsRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
+              extraRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
                 (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
             else if let some label ← matchDeclName? normName.getPrefix id false normName then
               let (kind, tags) ← cachedDeclMeta declName c
-              itemsRef.modify (·.push (mkResolvableItem uri pos cPos label.toString
+              extraRef.modify (·.push (mkResolvableItem uri pos cPos label.toString
                 (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
-    itemsRef.get
+    extra ← extraRef.get
+    if !extra.isEmpty then
+      fastCompletionPushItems (encodeExtraItems extra)
+    return resolvedKinds
 
-private def dedupCompletionItems (items : Array ResolvableCompletionItem) :
-    Array ResolvableCompletionItem := Id.run do
-  let mut r : Array ResolvableCompletionItem := #[]
-  let mut index : Std.HashSet (String × Option InsertReplaceEdit) := ∅
-  for i in items do
-    let key := (i.label, i.textEdit?)
-    let (isDup, index') := index.containsThenInsert key
-    index := index'
-    if !isDup then
-      r := r.push i
-  return r
-
-private def findCompletionFast?
+private def findCompletionFastJson
     (uri : DocumentUri) (pos : Lsp.Position) (fileMap : FileMap)
     (hoverPos : String.Pos.Raw) (cmdStx : Syntax) (infoTree : Elab.InfoTree)
-    (caps : ClientCapabilities) : IO ResolvableCompletionList := do
+    (caps : ClientCapabilities) : IO String := do
   let (prioritizedPartitions, isComplete) :=
     findPrioritizedCompletionPartitionsAt fileMap hoverPos cmdStx infoTree
   let tk ← RequestCancellationToken.new
-  let mut allCompletions : Array ResolvableCompletionItem := #[]
+  let mut resolvedKinds : Array (Name × UInt8) := #[]
+  fastCompletionBegin
   for partition in prioritizedPartitions do
+    fastCompletionBegin
+    resolvedKinds := #[]
     for (i, cPos) in partition do
-      let completions : Array ResolvableCompletionItem ←
-        match i.info with
-        | .id stx id danglingDot lctx .. =>
-          fastIdCompletion uri pos cPos i.ctx lctx stx id i.hoverInfo danglingDot
-        | .dot info .. =>
-          fastDotCompletion uri pos cPos i.ctx info
-        | .dotId _ id lctx expectedType? =>
-          fastDotIdCompletion uri pos cPos i.ctx lctx id expectedType?
-        | .fieldId _ id lctx structName =>
-          match ← (fieldIdCompletion uri pos cPos i.ctx lctx id structName).run tk with
+      match i.info with
+      | .id stx id danglingDot lctx .. =>
+        let r ← fastIdCompletion uri pos cPos i.ctx lctx stx id i.hoverInfo danglingDot
+        resolvedKinds := resolvedKinds ++ r
+      | .dot info .. =>
+        let r ← fastDotCompletion uri pos cPos i.ctx info
+        resolvedKinds := resolvedKinds ++ r
+      | .dotId _ id lctx expectedType? =>
+        let r ← fastDotIdCompletion uri pos cPos i.ctx lctx id expectedType?
+        resolvedKinds := resolvedKinds ++ r
+      | .fieldId _ id lctx structName =>
+        let cs ← match ← (fieldIdCompletion uri pos cPos i.ctx lctx id structName).run tk with
           | .ok cs => pure cs | .error _ => pure #[]
-        | .option stx =>
-          optionCompletion uri pos cPos i.ctx stx caps
-        | .errorName _ partialId =>
-          errorNameCompletion uri pos cPos i.ctx partialId caps
-        | .endSection _ id? danglingDot scopeNames =>
-          endSectionCompletion uri pos cPos id? danglingDot scopeNames
-        | .tactic .. =>
-          tacticCompletion uri pos cPos i.ctx
-        | _ => pure #[]
-      allCompletions := allCompletions ++ completions
-    if !allCompletions.isEmpty then
+        if !cs.isEmpty then
+          fastCompletionPushItems (encodeExtraItems cs)
+      | .option stx =>
+        let cs ← optionCompletion uri pos cPos i.ctx stx caps
+        if !cs.isEmpty then
+          fastCompletionPushItems (encodeExtraItems cs)
+      | .errorName _ partialId =>
+        let cs ← errorNameCompletion uri pos cPos i.ctx partialId caps
+        if !cs.isEmpty then
+          fastCompletionPushItems (encodeExtraItems cs)
+      | .endSection _ id? danglingDot scopeNames =>
+        let cs ← endSectionCompletion uri pos cPos id? danglingDot scopeNames
+        if !cs.isEmpty then
+          fastCompletionPushItems (encodeExtraItems cs)
+      | .tactic .. =>
+        let cs ← tacticCompletion uri pos cPos i.ctx
+        if !cs.isEmpty then
+          fastCompletionPushItems (encodeExtraItems cs)
+      | _ => pure ()
+    if ← fastCompletionHasItems then
       break
-  return { items := dedupCompletionItems allCompletions, isIncomplete := !isComplete }
+  phase "completion: collected"
+  let out ← fastCompletionFinish uri pos.line pos.character (!isComplete) resolvedKinds
+  phase "completion: compressed"
+  return out
 
 end FastCompletion
 
@@ -696,29 +775,15 @@ def handleCompletion (doc : EditableDocument) (initParams : InitializeParams) (p
   match parseJsonParam (α := CompletionParams) paramsJson with
   | .error e => return encodeErr e.code e.message
   | .ok p =>
-    if ImportCompletion.isImportCompletionRequest doc.meta.text ⟨doc.initSnap.stx⟩ p then
-      let avail ← match ← availableImportsRef.get with
-        | some a => pure a
-        | none =>
-          let a ← ImportCompletion.collectAvailableImportsFromSrcSearchPath
-          availableImportsRef.set (some a)
-          pure a
-      let list := ImportCompletion.find doc.meta.uri p.position doc.meta.text ⟨doc.initSnap.stx⟩ avail
-      return encodeOk (toJson list)
-    else
-      let text := doc.meta.text
-      let pos := text.lspPosToUtf8Pos p.position
-      phase "completion: start"
-      let cmdData? := (FileWorker.findCompletionCmdDataAtPos doc pos).get
-      phase "completion: command data"
-      let val : ResolvableCompletionList ← match cmdData? with
-        | none => pure { items := #[], isIncomplete := true }
-        | some (cmdStx, infoTree) =>
-          findCompletionFast? doc.meta.uri p.position text pos cmdStx infoTree initParams.capabilities
-      phase "completion: collected"
-      let out := "{\"ok\":" ++ val.compressFast ++ "}"
-      phase "completion: compressed"
-      return out
+    let text := doc.meta.text
+    let pos := text.lspPosToUtf8Pos p.position
+    phase "completion: start"
+    let cmdData? := (FileWorker.findCompletionCmdDataAtPos doc pos).get
+    phase "completion: command data"
+    match cmdData? with
+    | none => return "{\"ok\":{\"isIncomplete\":true,\"items\":[]}}"
+    | some (cmdStx, infoTree) =>
+      findCompletionFastJson doc.meta.uri p.position text pos cmdStx infoTree initParams.capabilities
 
 def handleCompletionItemResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CompletionItem) paramsJson with
@@ -764,15 +829,197 @@ def handleInlayHints (doc : EditableDocument) (initParams : InitializeParams) (p
     let (resp, _) ← FileWorker.handleInlayHints p FileWorker.InlayHintState.init
     return resp.response
 
+private def mkImportText (ctx : Elab.ContextInfo) (mod : Name) : String := Id.run do
+  let mut text := s!"import {mod}\n"
+  if let some parentDecl := ctx.parentDecl? then
+    if isMarkedMeta ctx.env parentDecl then
+      text := s!"meta {text}"
+      if !isPrivateName parentDecl then
+        text := s!"public {text}"
+    else if ctx.env.isExporting then
+      text := s!"public {text}"
+  text
+
+private def headerImportInsertionRange (doc : EditableDocument) : Lsp.Range :=
+  let text := doc.meta.text
+  let pos : Lsp.Position :=
+    match doc.initSnap.stx.getTailPos? with
+    | some headerTailPos => {
+        line := (text.utf8PosToLspPos headerTailPos |>.line) + 1
+        character := 0
+      }
+    | none => { line := 0, character := 0 }
+  ⟨pos, pos⟩
+
+private structure FinishCodeActionParams where
+  params : CodeActionParams
+  version : Nat
+  kind : String
+  base : Array CodeAction
+  queryResults : Array LeanQueriedModule
+  deriving FromJson
+
+private structure FinishCodeActionResolveParams where
+  action : CodeAction
+  version : Nat
+  queryResults : Array LeanQueriedModule
+  deriving FromJson
+
 def handleCodeAction (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CodeActionParams) paramsJson with
   | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (Server.handleCodeAction p)
+  | .ok p =>
+    runDirectJson doc initParams do
+      let baseTask ← Server.handleCodeAction p
+      let base ← match baseTask.get with
+        | .ok acts => pure acts
+        | .error e => throw e
+      let isSourceAction := p.context.only?.any fun only =>
+        only.contains "source" || only.contains "source.organizeImports"
+      if isSourceAction then
+        let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+        if unknownIdentifierRanges.isEmpty then
+          return toJson base
+        return toJson <| base.push <| FileWorker.importAllUnknownIdentifiersCodeAction p "source.organizeImports"
+      let requestedRange := doc.meta.text.lspRangeToUtf8Range p.range
+      let (unknownIdentifierRanges, isAnyUnknownIdentifierMessage) ←
+        FileWorker.waitUnknownIdentifierRanges doc requestedRange
+      if unknownIdentifierRanges.isEmpty then
+        return toJson base
+      let queries ← FileWorker.computeQueries doc requestedRange.stop
+      if queries.isEmpty then
+        return toJson base
+      let kind := if isAnyUnknownIdentifierMessage then "quickfix" else "refactor"
+      return Json.mkObj [
+        ("__leapQueryModule", Json.mkObj [
+          ("phase", toJson "codeAction"),
+          ("version", toJson doc.meta.version),
+          ("kind", toJson kind),
+          ("base", toJson base),
+          ("queries", toJson (queries.map (·.toLeanModuleQuery)))
+        ])
+      ]
+
+def finishCodeAction (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+  match parseJsonParam (α := FinishCodeActionParams) paramsJson with
+  | .error e => return encodeErr e.code e.message
+  | .ok fp =>
+    runDirectJson doc initParams do
+      if doc.meta.version != fp.version then
+        throw (RequestError.mk .contentModified "Document changed while computing unknown identifier code actions")
+      let requestedRange := doc.meta.text.lspRangeToUtf8Range fp.params.range
+      let queries ← FileWorker.computeQueries doc requestedRange.stop
+      if queries.isEmpty || fp.queryResults.isEmpty then
+        return toJson fp.base
+      let importInsertionRange := headerImportInsertionRange doc
+      let mut unknownIdentifierCodeActions : Array CodeAction := #[]
+      let mut hasUnambiguousImportCodeAction := false
+      for query in queries, result in fp.queryResults do
+        for ⟨mod, decl, isExactMatch⟩ in result do
+          let isDeclInEnv := query.ctx.env.contains decl
+          if !isDeclInEnv && mod == query.ctx.env.mainModule then
+            continue
+          let insertion := query.determineInsertion decl
+          if !isDeclInEnv then
+            unknownIdentifierCodeActions := unknownIdentifierCodeActions.push {
+              title := s!"Import {insertion.fullName} from {mod}"
+              kind? := fp.kind
+              edit? := WorkspaceEdit.ofTextDocumentEdit {
+                textDocument := doc.versionedIdentifier
+                edits := #[
+                  {
+                    range := importInsertionRange
+                    newText := mkImportText query.ctx mod
+                  },
+                  insertion.edit
+                ]
+              }
+              data? := some <| toJson <| FileWorker.mkUnknownIdentifierCodeActionData fp.params
+            }
+            if isExactMatch then
+              hasUnambiguousImportCodeAction := true
+          else
+            unknownIdentifierCodeActions := unknownIdentifierCodeActions.push {
+              title := s!"Change to {insertion.fullName}"
+              kind? := fp.kind
+              edit? := WorkspaceEdit.ofTextDocumentEdit {
+                textDocument := doc.versionedIdentifier
+                edits := #[insertion.edit]
+              }
+              data? := some <| toJson <| FileWorker.mkUnknownIdentifierCodeActionData fp.params
+            }
+      if hasUnambiguousImportCodeAction then
+        unknownIdentifierCodeActions := unknownIdentifierCodeActions.push <|
+          FileWorker.importAllUnknownIdentifiersCodeAction fp.params "quickfix"
+      return toJson (fp.base ++ unknownIdentifierCodeActions)
 
 def handleCodeActionResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CodeAction) paramsJson with
   | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (Server.handleCodeActionResolve p)
+  | .ok p =>
+    runDirectJson doc initParams do
+      let some dataJson := p.data?
+        | throw (RequestError.invalidParams "Expected a data field on CodeAction.")
+      let data ← match Server.parseRequestParams CodeActionResolveData dataJson with
+        | .ok d => pure d
+        | .error e => throw e
+      if data.providerName == FileWorker.importUnknownIdentifiersProvider then
+        return toJson p
+      if data.providerName == FileWorker.importAllUnknownIdentifiersProvider then
+        let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+        if unknownIdentifierRanges.isEmpty then
+          return toJson p
+        let queries ← unknownIdentifierRanges.flatMapM fun r => FileWorker.computeQueries doc r.stop
+        if queries.isEmpty then
+          return toJson p
+        return Json.mkObj [
+          ("__leapQueryModule", Json.mkObj [
+            ("phase", toJson "resolveImportAll"),
+            ("version", toJson doc.meta.version),
+            ("queries", toJson (queries.map (·.toLeanModuleQuery)))
+          ])
+        ]
+      let task ← Server.handleCodeActionResolve p
+      match task.get with
+      | .ok resolved => return toJson resolved
+      | .error e => throw e
+
+def finishCodeActionResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+  match parseJsonParam (α := FinishCodeActionResolveParams) paramsJson with
+  | .error e => return encodeErr e.code e.message
+  | .ok fp =>
+    runDirectJson doc initParams do
+      if doc.meta.version != fp.version then
+        throw (RequestError.mk .contentModified "Document changed while resolving unknown identifier code actions")
+      let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+      if unknownIdentifierRanges.isEmpty then
+        return toJson fp.action
+      let queries ← unknownIdentifierRanges.flatMapM fun r => FileWorker.computeQueries doc r.stop
+      if queries.isEmpty then
+        return toJson fp.action
+      let importInsertionRange := headerImportInsertionRange doc
+      let mut edits : Array TextEdit := #[]
+      let mut imports : Std.HashSet Name := ∅
+      for q in queries, result in fp.queryResults do
+        let some ⟨mod, decl, _⟩ := result.find? fun id =>
+            id.isExactMatch && !q.ctx.env.contains id.decl
+          | continue
+        if mod == q.ctx.env.mainModule then
+          continue
+        let insertion := q.determineInsertion decl
+        if !imports.contains mod then
+          edits := edits.push {
+            range := importInsertionRange
+            newText := mkImportText q.ctx mod
+          }
+        edits := edits.push insertion.edit
+        imports := imports.insert mod
+      return toJson { fp.action with
+        edit? := WorkspaceEdit.ofTextDocumentEdit {
+          textDocument := doc.versionedIdentifier
+          edits
+        }
+      }
 
 private def serializeRefLoc (loc : Lsp.RefInfo.Location) : Json :=
   Json.mkObj [

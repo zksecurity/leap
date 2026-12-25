@@ -222,7 +222,7 @@ impl Realized {
                 exports.push(modules.exported_form(module, i).ok_or("missing proof export")?);
             }
             let declarations = e.effects.consts.iter().collect::<Vec<_>>();
-            crate::build::const_section::write(&e.m.st, &declarations, &e.m.env)
+            crate::build::const_section::write_in(&e.m.st, &declarations, &e.m.env, Some(module))
         };
         let packet = Arc::new(BranchRealizations { constants, exports });
         Ok(Self { packet, memos, owners, names })
@@ -882,6 +882,7 @@ pub(super) fn with_owner_context<T>(
 ) -> Result<T> {
     let position = command_position(rt)?;
     let hb = rt.elab().m.enter_realization_heartbeats();
+    let prev_proof_epoch = rt.host.proof_run_epoch.take();
     let result = env::with_command_context(rt, frozen,
         |e, outer| {
             e.m.independent_proof_locals(&mut outer.m);
@@ -893,6 +894,7 @@ pub(super) fn with_owner_context<T>(
         run,
         |_, _| {},
     );
+    rt.host.proof_run_epoch = prev_proof_epoch;
     rt.elab().m.leave_realization_heartbeats(hb);
     drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
     result.map_err(|Trap(t)| t)

@@ -32,6 +32,16 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         self.assertEqual((cli['binary'], cli['passed'], cli['completed']), ('kernel/tests/cli.rs', 1, False))
         self.assertEqual((doctests['binary'], doctests['completed']), ('kernel/leap_kernel', True))
 
+    def test_a_line_behind_one_that_a_child_process_began_counts(self):
+        rows = results('''     Running unittests src/lib.rs (target/release/deps/leap_kernel-1)
+running 1 test
+test forks ... test other ... ok
+test third ... test broken ... FAILED
+ ok
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+''')
+        self.assertEqual((rows[1]['passed'], rows[1]['failedTests']), (1, ['broken']))
+
     def test_failures_and_compile_errors_are_counted(self):
         rows = results('''error: could not compile `leap-kernel` (lib test) due to 1 previous error
      Running unittests src/lib.rs (target/release/deps/leap_kernel-1)

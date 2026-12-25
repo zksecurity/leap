@@ -723,8 +723,8 @@ impl<C: Core> Elab<C> {
             Key::Const(n, a) => format!("const:{}:{a}", name(n)),
             Key::FVar(..) => "fvar".into(),
             Key::Lit(v) => format!("lit:{v}"),
-            Key::BigLit(i) => match self.m.info().big_lits.iter().find(|(_, j)| **j == i) {
-                Some((v, _)) => format!("lit:{v}"),
+            Key::BigLit(i) => match self.m.info().big_lit_value(i) {
+                Some(v) => format!("lit:{v}"),
                 None => return err("a key's literal is not in the literal table"),
             },
             Key::Str(n) => format!("lit:{}", super::core_macros::quote_str(names.last_str(n).expect("literal string component"))),

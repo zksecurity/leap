@@ -72,14 +72,57 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opens = rt.elab().command.scope.opens.clone();
     let opens = super::scopes::open_decls_cached(&mut rt.host, &opens);
     let (curr, next) = scope.current_and_next();
-    // Diagnostic/linter frames use a disjoint run-ID space so whether they run in-place or deferred
-    // never shifts elaboration `rt.host.runs` (and thus `_uniq` IDs persisted in extensions like Verso docstrings).
+    // Diagnostic/linter frames, isolated realization scopes, and top-level async theorem proof bodies each use a
+    // disjoint run-ID space so neither deferred vs sync linting, on-demand realizations, nor inline vs proof-reader
+    // scheduling shifts elaboration `rt.host.runs` or a proof body's own `_uniq` names.
     let lmvars = rt.elab().m.num_lmvars() as u32;
     let run_id = if rt.host.in_diagnostic_run > 0 {
         rt.host.diagnostic_runs += 1;
         let id = DIAGNOSTIC_RUN_BASE + rt.host.diagnostic_runs;
-        assert!(id < DIAGNOSTIC_RUN_LIMIT, "diagnostic Lean run counter overflow");
+        assert!(id < REALIZE_RUN_BASE, "diagnostic Lean run counter overflow");
         rt.host.diagnostic_run_lmvar_counts.push(lmvars);
+        id
+    } else if let Some(scope) = rt.host.realize_scope.as_ref() {
+        let (depth, local) = {
+            let mut scope = scope.borrow_mut();
+            scope.runs += 1;
+            let depth = scope.depth;
+            let local = scope.runs;
+            if depth <= REALIZE_MAX_DEPTH && local <= REALIZE_DEPTH_STRIDE {
+                scope.lmvar_counts.push(lmvars);
+            }
+            (depth, local)
+        };
+        if depth <= REALIZE_MAX_DEPTH && local <= REALIZE_DEPTH_STRIDE {
+            REALIZE_RUN_BASE + (depth - 1) * REALIZE_DEPTH_STRIDE + (local - 1)
+        } else {
+            rt.host.realize_overflow_runs += 1;
+            if rt.host.realize_overflow_runs == 1 {
+                eprintln!("warning: isolated-scope Lean run ID overflow (depth={depth}, local={local}); falling back to shared overflow range");
+            }
+            let id = REALIZE_OVERFLOW_BASE + rt.host.realize_overflow_runs - 1;
+            assert!(id < PROOF_RUN_BASE, "realization Lean run counter overflow");
+            rt.host.proof_run_lmvar_counts.insert(id, lmvars);
+            id
+        }
+    } else if let Some(epoch) = rt.host.proof_run_epoch {
+        let local = {
+            let count = rt.host.proof_run_counts.entry(epoch).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let id = if (epoch as usize) <= PROOF_RUN_MAX_EPOCHS && local <= PROOF_RUN_STRIDE {
+            PROOF_RUN_BASE + (epoch as usize - 1) * PROOF_RUN_STRIDE + (local - 1)
+        } else {
+            rt.host.proof_overflow_runs += 1;
+            if rt.host.proof_overflow_runs == 1 {
+                eprintln!("warning: proof-body Lean run ID overflow (epoch={epoch}, local={local}); falling back to shared overflow range");
+            }
+            let id = PROOF_RUN_OVERFLOW_BASE + rt.host.proof_overflow_runs - 1;
+            assert!(id < PROOF_RUN_LIMIT, "proof Lean run counter overflow");
+            id
+        };
+        rt.host.proof_run_lmvar_counts.insert(id, lmvars);
         id
     } else {
         rt.host.runs += 1;
@@ -239,10 +282,26 @@ impl<T> Ran<T> {
 
 /// The `_uniq` indices of each Lean run: run `R` names from `R * RUN_NAMES`.
 pub(super) const RUN_NAMES: usize = 1 << 32;
-/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, DIAGNOSTIC_RUN_LIMIT)` for diagnostic/linter frames,
-/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`) and below info-conversion names (`>= 2^62`).
+/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, REALIZE_RUN_BASE)` for diagnostic/linter frames,
+/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`).
 pub(super) const DIAGNOSTIC_RUN_BASE: usize = 1 << 28;
-const DIAGNOSTIC_RUN_LIMIT: usize = 1 << 30;
+/// Disjoint run-ID range `[REALIZE_RUN_BASE, PROOF_RUN_BASE)` (`2^27` IDs) for isolated realization scopes:
+/// - `[REALIZE_RUN_BASE, REALIZE_OVERFLOW_BASE)` (`2^26` IDs): partitioned by nesting depth
+///   (`REALIZE_MAX_DEPTH = 1_024` × `REALIZE_DEPTH_STRIDE = 2^16`), with each scope owning an `Rc<RefCell<_>>`
+///   counter shared with tasks it spawns so neither earlier realizations nor nested scopes shift or repeat IDs.
+/// - `[REALIZE_OVERFLOW_BASE, PROOF_RUN_BASE)` (`2^26` IDs): shared overflow tail logged on first hit.
+pub(super) const REALIZE_RUN_BASE: usize = (1 << 28) + (1 << 27);
+pub(super) const REALIZE_DEPTH_STRIDE: usize = 1 << 16;
+const REALIZE_MAX_DEPTH: usize = 1 << 10;
+pub(super) const REALIZE_OVERFLOW_BASE: usize = REALIZE_RUN_BASE + REALIZE_MAX_DEPTH * REALIZE_DEPTH_STRIDE;
+/// Disjoint run-ID range `[PROOF_RUN_BASE, PROOF_RUN_LIMIT)` for top-level asynchronous theorem proof bodies,
+/// keeping `(id * RUN_NAMES)` below info-conversion names (`>= 2^62`) and independent of inline vs proof-reader
+/// scheduling.
+pub(super) const PROOF_RUN_BASE: usize = 1 << 29;
+pub(super) const PROOF_RUN_STRIDE: usize = 1 << 14;
+pub(super) const PROOF_RUN_MAX_EPOCHS: usize = 32_000;
+const PROOF_RUN_OVERFLOW_BASE: usize = PROOF_RUN_BASE + PROOF_RUN_MAX_EPOCHS * PROOF_RUN_STRIDE;
+const PROOF_RUN_LIMIT: usize = 1 << 30;
 
 /// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
 pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {

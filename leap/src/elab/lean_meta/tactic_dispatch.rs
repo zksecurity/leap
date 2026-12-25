@@ -98,7 +98,6 @@ impl<C: Core> Meta<C> {
         let base_goals = goals.clone();
         let base_lctx = el.m.lctx();
         let tree_start = el.info.trees.len();
-        let holes = el.info.assignment.clone();
         let mut last = None;
         let mut entries = entries.into_iter().peekable();
         while let Some((decl, h)) = entries.next() {
@@ -124,11 +123,9 @@ impl<C: Core> Meta<C> {
                 None => {}
             }
             let el = self.rt.elab();
-            el.restore_elab(&base);
+            el.restore_elab_info(&base);
             goals.clone_from(&base_goals);
             el.m.set_lctx(base_lctx);
-            el.info.trees.truncate(tree_start);
-            el.info.assignment = holes.clone();
         }
         if let Some(failed) = last {
             let el = self.rt.elab();

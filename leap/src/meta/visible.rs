@@ -222,6 +222,24 @@ impl Meta {
         Some((i, axiom))
     }
 
+    /// Whether constant `n` is visible in the non-exporting environment (`Environment.find?` at import time).
+    pub(crate) fn contains_non_exporting(&self, n: Name) -> bool {
+        if self.is_hidden(n) {
+            return false;
+        }
+        if let Some(i) = self.env.index_of(n) {
+            if self.is_kernel_only(i) {
+                return false;
+            }
+            let Some(v) = &self.visible_constants else {
+                return true;
+            };
+            if self.modules.as_ref().expect("modules").seen_as(v, i, || self.env.kind_tag(&self.st, i) == Kind::AXIOM).is_some() {
+                return true;
+            }
+        }
+        self.pending_nested(n, false).is_some()
+    }
     /// The `i`-th constant, or its axiom form.
     #[inline]
     pub(crate) fn materialized(&self, i: usize, axiom: bool) -> &crate::env::Const {
@@ -257,11 +275,21 @@ impl Meta {
     }
     /// The well-founded-recursion equation information of function `n` (Lean's `WF.eqnInfoExt`), if it has some.
     pub fn wf_eqn_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> {
-        self.env.wf_get(&self.st, n)
+        if let (Some(modules), Some(vis)) = (self.modules.as_ref(), self.visible_constants.as_ref()) {
+            let preferred = self.loaded_copy(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
+            self.env.wf_get_visible(&self.st, n, preferred, |m| m == u32::MAX || vis.contains(m))
+        } else {
+            self.env.wf_get(&self.st, n)
+        }
     }
     /// The structural-recursion equation information of function `n` (Lean's `Structural.eqnInfoExt`), if it has some.
     pub fn structural_eqn_info(&self, n: Name) -> Option<&crate::env::StructuralEqnInfo> {
-        self.env.structural_get(&self.st, n)
+        if let (Some(modules), Some(vis)) = (self.modules.as_ref(), self.visible_constants.as_ref()) {
+            let preferred = self.loaded_copy(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
+            self.env.structural_get_visible(&self.st, n, preferred, |m| m == u32::MAX || vis.contains(m))
+        } else {
+            self.env.structural_get(&self.st, n)
+        }
     }
     /// Lean's `hasExposedBody`: whether `n` has its value in the current environment's public view.
     pub fn has_exposed_body(&self, n: Name) -> bool {
@@ -323,6 +351,7 @@ impl Meta {
     /// The module's constants before the block are declared first, as Lean's `addDecl` has checked them at their
     /// commands.
     pub fn declare_inductive(&mut self, block: &[Const], nested: NestedRecursors) -> Result<(), String> {
+        self.clear_kernel_report();
         let mut names = rustc_hash::FxHashSet::default();
         for c in block {
             if !names.insert(c.name) || self.find(c.name).is_some() {
@@ -335,9 +364,23 @@ impl Meta {
             return Err("no kernel".into());
         };
         let before: Vec<Const> = self.kernel_pending.iter().filter_map(|&n| self.env.get(&self.st, n).cloned()).collect();
-        kernel.check(&self.st, &self.env, &before.iter().collect::<Vec<_>>())?;
+        if let Err(e) = kernel.check(&self.st, &self.env, &before.iter().collect::<Vec<_>>()) {
+            self.refusal_source = Some(crate::core::RefusalSource::decls(before));
+            return Err(e);
+        }
+        self.clear_kernel_report();
+        let Some(kernel) = self.kernel.as_mut() else {
+            self.kernel_missed = true;
+            return Err("no kernel".into());
+        };
         // Raw inductive blocks take addDecl’s synchronous path and retain their kernel form in the export.
-        let mut checked = kernel.inductive(&mut self.st, &self.env, block)?;
+        let mut checked = match kernel.inductive(&mut self.st, &self.env, block) {
+            Ok(checked) => checked,
+            Err(e) => {
+                self.refusal_source = Some(crate::core::RefusalSource::decls(block.to_vec()));
+                return Err(e);
+            }
+        };
         self.name_inductive_recursors(&mut checked)?;
         for c in checked {
             let kernel_only = nested == NestedRecursors::Kernel && matches!(c.kind, Kind::Rec { .. })
@@ -759,7 +802,7 @@ impl Meta {
         let (names, modules) = (&self.st.names, self.modules.as_ref());
         crate::elab::lean_meta::log_record(|| {
             let modules = modules.expect("log_entry outside a module");
-            names.display(modules.name(modules.current.expect("log_entry outside a module"))).to_string()
+            names.module_text(modules.name(modules.current.expect("log_entry outside a module")))
         }, r, self.record_layer);
         if self.record_layer != crate::record::MODULE_LAYER {
             self.layer_used = true;
@@ -1059,7 +1102,7 @@ impl Meta {
         self.root_kernels.close();
         self.entries_changed();
         let modules = self.modules.as_mut().expect("enter_module without the snapshot's modules");
-        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.display(module)));
+        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.module_text(module)));
         modules.current = Some(m);
         self.kernel_pending.clear();
         let rank = modules.import_rank(m);
@@ -1087,6 +1130,8 @@ impl Meta {
         self.import_revision = Some((self.env.revision(), self.env.len()));
         self.loaded = Some(modules.loaded(m));
         if !self.restore_view_only && self.visible.as_ref() == Some(&visible) {
+            let rank = crate::info::EntryRank::new(Some(m), self.import_rank.clone());
+            self.info.set_module_scope(Some(&visible), m, rank);
             self.xcache.red_version = self.info.red.version();
             return;
         }
@@ -1117,7 +1162,7 @@ impl Meta {
         self.root_kernels.close();
         self.entries_changed();
         let modules = self.modules.as_mut().expect("enter_module_for_stand_in without the snapshot's modules");
-        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.display(module)));
+        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.module_text(module)));
         modules.current = Some(m);
         self.kernel_pending.clear();
         let rank = modules.import_rank(m);
@@ -1141,6 +1186,7 @@ impl Meta {
         self.inst_trie = Default::default();
         self.environment_generation += 1;
         self.visible_constants = Some(visible.clone());
+        self.info.set_module_scope(Some(&visible), m, crate::info::EntryRank::new(Some(m), self.import_rank.clone()));
         self.visible = Some(visible);
         self.restore_view_only = true;
     }
@@ -1172,15 +1218,20 @@ impl Meta {
     }
 
     /// Set the zygote's current module. Artifact restore computes visibility on demand.
-    /// Before a parallel source fork, warm the import view so lanes can share its prefixes.
-    /// The lane still computes import ranks, resolves repeated constants and activates instances.
+    /// When `warm_views == false`, `visible` and `visible_constants` stay `None`: only artifact
+    /// installation writes (`restore_const`, `restore_recursion`, `restore_info`, `record_fun_ind_info`)
+    /// run in that state, never elaboration lookups, and `ensure_restore_visibility` populates
+    /// visibility lazily before any colliding constant name is resolved.
+    /// Before a parallel source fork (`warm_views == true`), warm the import view so lanes can share
+    /// its prefixes. The lane still computes import ranks, resolves repeated constants and activates
+    /// instances.
     pub fn enter_module_for_restore(&mut self, module: Name, warm_views: bool) {
         self.simp_entries.clear();
         self.settle_record_layers();
         self.root_kernels.close();
         self.entries_changed();
         let modules = self.modules.as_mut().expect("enter_module_for_restore without the snapshot's modules");
-        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.display(module)));
+        let m = modules.index(module).unwrap_or_else(|| panic!("module {} not in the environment", self.st.names.module_text(module)));
         modules.current = Some(m);
         self.import_rank = Default::default();
         self.kernel_pending.clear();
@@ -1203,6 +1254,7 @@ impl Meta {
             self.visible_constants = Some(visible.clone());
             self.visible = Some(visible);
         } else {
+            self.info.set_module_scope(None, m, crate::info::EntryRank::new(Some(m), Default::default()));
             self.loaded = None;
             self.visible_constants = None;
             self.visible = None;
@@ -1236,9 +1288,11 @@ impl Meta {
         }
         let modules = self.modules.as_mut().expect("ensure_restore_visibility without the snapshot's modules");
         let visible = modules.visible(m);
+        let rank: std::sync::Arc<[u32]> = modules.import_rank(m).into();
         self.loaded = Some(modules.loaded(m));
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible.clone());
+        self.info.set_module_scope(Some(&visible), m, crate::info::EntryRank::new(Some(m), rank));
         self.repoint_repeated_for(m, &visible);
     }
 
@@ -1252,7 +1306,9 @@ impl Meta {
         let prev_current = self.modules.as_ref()?.current;
         let prev_visible = self.visible_constants.replace(visible.clone());
         let prev_loaded = self.loaded.replace(loaded);
-        let prev_import_rank = std::mem::replace(&mut self.import_rank, rank);
+        let prev_import_rank = std::mem::replace(&mut self.import_rank, rank.clone());
+        let prev_info_scope = self.info.module_scope();
+        self.info.set_module_scope(Some(&visible), mod_idx, crate::info::EntryRank::new(Some(mod_idx), rank));
         let had_repeated = self.env.has_repeated();
         if had_repeated {
             let modules = self.modules.as_ref().expect("modules");
@@ -1268,6 +1324,7 @@ impl Meta {
             visible_constants: prev_visible,
             loaded: prev_loaded,
             import_rank: prev_import_rank,
+            info_scope: prev_info_scope,
             prev_current,
             had_repeated,
         })
@@ -1278,6 +1335,7 @@ impl Meta {
         self.visible_constants = saved.visible_constants;
         self.loaded = saved.loaded;
         self.import_rank = saved.import_rank;
+        self.info.restore_module_scope(saved.info_scope);
         if saved.had_repeated
             && let (Some(cur), Some(vis)) = (saved.prev_current, self.visible_constants.clone())
         {
@@ -1290,9 +1348,11 @@ impl Meta {
     /// view with the stand-in's own constants, which its lookups then find.
     pub fn enter_stand_in_view(&mut self) {
         let modules = self.modules.as_ref().expect("the build's modules");
-        let visible = modules.visible(modules.current.expect("the stand-in module"));
+        let cur = modules.current.expect("the stand-in module");
+        let visible = modules.visible(cur);
         self.environment_generation += 1;
         self.visible_constants = Some(visible.clone());
+        self.info.set_module_scope(Some(&visible), cur, crate::info::EntryRank::new(Some(cur), self.import_rank.clone()));
         self.visible = Some(visible);
     }
 }
@@ -1302,6 +1362,7 @@ pub struct ParserVisibilitySaved {
     visible_constants: Option<ModuleSet>,
     loaded: Option<ModuleSet>,
     import_rank: std::sync::Arc<[u32]>,
+    info_scope: Option<std::sync::Arc<crate::info::InfoScope>>,
     prev_current: Option<u32>,
     had_repeated: bool,
 }
@@ -1375,7 +1436,7 @@ impl Meta {
         let (_, owner, name, first) = conflicts.into_iter().min_by_key(|&(r, _, n, _)| (r, self.st.names.display(n)))?;
         let names = &self.st.names;
         Some(format!("import {} failed, environment already contains '{}' from {}",
-            names.display(modules.name(owner)), names.display(name), names.display(modules.name(first))))
+            names.module_text(modules.name(owner)), names.display(name), names.module_text(modules.name(first))))
     }
 
     /// Lean's `subsumesInfo`: whether importing `a` over `b`, of one name, keeps `a` without a conflict. The types

@@ -115,15 +115,18 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn take_section_variable_scopes(&mut self) {
         self.e.take_section_variable_scopes();
     }
-    type DeclContext = crate::elab::hygiene::DeclQuotOuter;
+    type DeclContext = (crate::elab::hygiene::DeclQuotOuter, bool, Name);
     fn enter_decl_context(&mut self, decl: Name) -> Self::DeclContext {
         let names = &mut self.e.m.st().names;
         let last = names.last_str(decl).expect("an auxiliary definition's name").to_string();
         let id = names.str(Name::ANON, &last);
         let hint = crate::elab::hygiene::names_hash(names, &[id]);
-        self.e.enter_decl_quot_context(hint)
+        let quot = self.e.enter_decl_quot_context(hint);
+        let info = self.e.enter_parent_decl_info_context();
+        (quot, info, decl)
     }
-    fn leave_decl_context(&mut self, outer: Self::DeclContext) {
+    fn leave_decl_context(&mut self, (outer, info, decl): Self::DeclContext) {
+        let _ = self.e.leave_parent_decl_info_context(info, decl);
         self.e.leave_decl_quot_context(outer);
     }
     fn hygiene(&self) -> bool {
@@ -171,6 +174,23 @@ impl<C: Core> Host for ElabHost<'_, C> {
     }
     fn alias(&self, n: Name) -> Option<AliasInfo> {
         self.view.aliases.get(&n).copied()
+    }
+    fn add_const_term_info(&mut self, stx: &Stx, decl: Name, parent: Option<Name>) {
+        if !self.e.info.enabled || matches!(stx, Stx::Missing) || self.e.m.find(decl).is_none() {
+            return;
+        }
+        let e = self.e.m.st().cnst(decl, &[]);
+        let syn = stx.to_syntax();
+        let _ = self.e.with_save_info_context(|me| {
+            let emit = |me: &mut Elab<C>| {
+                me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
+                Ok(())
+            };
+            match parent {
+                Some(p) => me.with_save_parent_decl_info_context(p, emit),
+                None => emit(me),
+            }
+        });
     }
 }
 
@@ -548,6 +568,9 @@ impl<C: Core> Elab<C> {
                 self.register_name_prefixes(name)?;
             }
         }
+        for (decl, stx) in out.binder_infos {
+            self.add_decl_binder_info(&stx.to_syntax(), decl, true)?;
+        }
         // Each compiled as its `meta def` command is elaborated.
         let parsers: Vec<Name> = out.parser.iter().filter_map(|(e, _)| match e {
             crate::parse::state::Entry::Parser { decl, .. } => Some(*decl),
@@ -577,6 +600,9 @@ impl<C: Core> Elab<C> {
             self.finish_predef_realizations(&group.realizations)?;
             for (name, attrs) in &group.members {
                 self.apply_decl_attrs_at(*name, attrs, true)?;
+                if let Some((_, ref_)) = group.refs.iter().find(|(n, _)| n == name) {
+                    self.add_decl_binder_info(ref_, *name, true)?;
+                }
             }
             Ok(())
         });

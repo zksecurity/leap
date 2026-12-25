@@ -799,11 +799,11 @@ def CheckerCheckedLocalFalsePollSimSpec : Prop :=
 
 The four polling `Checker.telescope` bodies in the Twin inventory are:
 1. `telescope01check_ctorclosure` (`L027_0`, `inductive.rs:1547`, `inductive.check_ctor.closure`);
-2. `telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0` (`inductive.rs:672`,
+2. `telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0` (`inductive.rs:672`,
    `inductive.ctor_fields.closure_1`);
-3. `telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0` (`inductive.rs:1373`,
+3. `telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0` (`inductive.rs:1373`,
    `inductive.check_ctor_param_domains.closure`);
-4. `telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0` (`inductive.rs:1801`,
+4. `telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0` (`inductive.rs:1801`,
    `inductive.minor_premise.closure`). -/
 
 /-- Polling telescope 1 (`inductive.rs:1547`, `check_ctor`): false-poll simulation. -/

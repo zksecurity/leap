@@ -15,6 +15,52 @@ use crate::meta::{Ctx, Delayed, FVarDecl, MKind, MVarDecl, Meta, Opts, R, Saved,
 use crate::name::Name;
 use num_bigint::BigUint;
 
+/// A local declaration closed over by a kernel query (`Kernel.check`, `Kernel.whnf`, `Kernel.isDefEq`),
+/// in the order opened by the kernel's query checker.
+#[derive(Clone, Debug)]
+pub struct QueryLocal {
+    pub fvar_id: u32,
+    pub name: Name,
+    pub bi: BI,
+    pub ty: Expr,
+    pub value: Option<Expr>,
+}
+
+/// Original elaborator input for a refused kernel check, used to recover user binder names and
+/// `BinderInfo` that the nameless kernel strips or collapses by hash-consing.
+#[derive(Clone, Debug, Default)]
+pub struct RefusalSource {
+    /// Original declarations checked in the refused call (or looked up for an async refusal).
+    pub decls: Vec<Const>,
+    /// Query local declarations in kernel `Free(i)` order, for `Kernel.{check,whnf,isDefEq}`.
+    pub query_locals: Vec<QueryLocal>,
+    /// Original query terms (instantiated mvars, referencing `query_locals` via `FVar(fvar_id)`).
+    pub query_terms: Vec<Expr>,
+}
+
+impl RefusalSource {
+    pub fn decls(decls: Vec<Const>) -> Self {
+        Self { decls, query_locals: Vec::new(), query_terms: Vec::new() }
+    }
+}
+
+/// A kernel refusal report paired with the original elaborator input it came from.
+#[derive(Clone, Debug)]
+pub struct KernelReport {
+    pub report: crate::kernel::report::Report,
+    pub source: RefusalSource,
+}
+
+impl KernelReport {
+    pub fn without_source(report: crate::kernel::report::Report) -> Self {
+        Self { report, source: RefusalSource::default() }
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.report.exhausted()
+    }
+}
+
 /// Native recursion accounting, with a limit supplied by the active Lean reader when there is one.
 #[derive(Clone, Copy, Default)]
 pub struct RecursionDepth {
@@ -277,8 +323,8 @@ pub trait Core: 'static {
     fn abandon_commit(&mut self, name: Name);
     /// A host failure precludes declaration recovery, even when Lean catches the error.
     fn kernel_internal_failure(&self) -> Option<&str>;
-    /// The structured exception of the last declaration the kernel refused, once.
-    fn take_kernel_report(&mut self) -> Option<crate::kernel::report::Report>;
+    /// The structured exception of the last declaration or query the kernel refused, paired with its original source.
+    fn take_kernel_report(&mut self) -> Option<KernelReport>;
     /// Take up a record of `TermElab.lean meta` the current module adds (Lean's `modifyEnv` on an extension), in
     /// force at once.
     fn add_entry(&mut self, r: &crate::record::Record);
@@ -536,11 +582,10 @@ pub trait Core: 'static {
     fn is_reassigned_mvar(&self, m: u32) -> bool;
     /// Whether universe metavariable `m` has an active `Undo::LReassign` entry on the trail.
     fn is_reassigned_lmvar(&self, m: u32) -> bool;
+    /// Assign `m := v` (Lean's `MVarId.assign`), replacing any existing assignment and restoring it on rollback.
     fn assign(&mut self, m: u32, v: Expr);
     /// Assign after checking the candidate against the metavariable's local context and occurs check.
     fn checked_assign(&mut self, m: u32, value: Expr) -> R<bool>;
-    /// Lean's low-level assignment update, including replacement, restored by saved states and snapshots.
-    fn set_assignment(&mut self, m: u32, v: Expr);
     /// Set or clear a direct expression assignment from Lean's metavariable context.
     fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>);
     fn lassignment(&self, m: u32) -> Option<Level>;
@@ -772,6 +817,8 @@ pub trait Core: 'static {
     /// any custom predicate. Returns the previous setting.
     fn set_at_matcher(&mut self, on: bool) -> bool;
     fn is_proof(&mut self, e: Expr) -> R<bool>;
+    /// Whether `instantiate_rev(e, bvars)` is a proof, avoiding eager full-body instantiation.
+    fn is_proof_under(&mut self, e: Expr, bvars: &[Expr]) -> R<bool>;
     /// Field `i` of a constructor application.
     fn project_core(&mut self, e: Expr, i: u32) -> R<Option<Expr>>;
     /// Reduce a projection by bringing its major premise to weak head normal form.
@@ -782,7 +829,6 @@ pub trait Core: 'static {
     /// Lean's `DiscrTree.getMatch`: the values whose keys match `e`.
     fn dt_get_match<T: crate::meta::discr::TrieRead + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<u32>>;
     fn dt_get_match_with_extra<T: crate::meta::discr::MatchTree + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>>;
-    fn dt_get_match_liberal<T: crate::meta::discr::MatchTree + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>>;
     /// `DiscrTree.mkPath` for a pattern, with wildcard application arguments when `no_index_at_args`.
     fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>>;
     /// Whether the current declaration sees entries module `m` added (see `Meta::visible_module`).
@@ -854,6 +900,9 @@ pub struct ImportRoot {
     pub environment: crate::meta::realize::Environment,
     pub view: Vec<(Name, bool)>,
     pub order: Vec<(Name, bool)>,
+    /// Whether the root's direct or transitive imports include a workspace module (`j >= workspace_start`).
+    /// Roots without workspace imports are module-independent and stay cached across modules in a lane.
+    pub uses_workspace: bool,
 }
 
 /// The engine's records and scope `Core::enter_entries` replaced.
@@ -893,16 +942,33 @@ impl Core for Meta {
         let imports = imports.iter()
             .map(|&(m, public, all, meta)| modules.index(m).map(|i| (i, public, all, meta)).ok_or(ImportRootError::Unknown(m)))
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(current) = modules.current && imports.iter().any(|&(i, ..)| modules.loaded(i).contains(current)) {
+        let current = modules.current;
+        if let Some(current) = current && imports.iter().any(|&(i, ..)| modules.loaded(i).contains(current)) {
             return Err(ImportRootError::Current(modules.name(current)));
         }
-        if let Some((_, sections)) = &self.root_kernels.sources.image
-            && let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| {
-                !sections.iter().any(|&(k, _)| k == self.root_kernels.sources.image_index(i))
-                    && !self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == i)
-            })
-        {
+        let current_loaded = current.map(|c| modules.loaded(c));
+        let workspace_start = self.root_kernels.sources.workspace_start;
+        let mut uses_workspace = false;
+        let mut check_loaded = |j: u32| -> bool {
+            if workspace_start.is_some_and(|ws| j >= ws) {
+                if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
+                    return false;
+                }
+                uses_workspace = true;
+            }
+            let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
+            let mapped = self.root_kernels.sources.image_index(j);
+            sections.iter().any(|&(k, _)| k == mapped)
+                || self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == j)
+        };
+        if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
             return Err(ImportRootError::NotLoaded(modules.name(i)));
+        }
+        for &(i, ..) in &imports {
+            let closure = modules.loaded(i);
+            if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
+                return Err(ImportRootError::NotLoaded(modules.name(j)));
+            }
         }
         let r = modules.add_module(root, &imports, is_module);
         modules.set_server_level(r, server);
@@ -923,9 +989,9 @@ impl Core for Meta {
         }).collect();
         let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
+            name: self.st.names.module_text(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
-        Ok(ImportRoot { environment: self.import_root_environment(root), view, order })
+        Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }
     fn engine(&mut self) -> &mut Meta { self }
     fn vacant(of: &Meta) -> Self { Meta::vacant(of) }
@@ -1000,24 +1066,30 @@ impl Core for Meta {
         Meta::sees_name(self, n)
     }
     fn submit_pending_kernel_declarations(&mut self) -> R<()> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
         if !self.kernel_pending.is_empty() || kernel.has_parked() {
             let pending = self.kernel_pending.iter().map(|&n| {
                 self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
             }).collect::<R<Vec<_>>>()?;
-            kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error)?;
+            if let Err(e) = kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error) {
+                self.refusal_source = Some(RefusalSource::decls(pending.into_iter().cloned().collect()));
+                return Err(e);
+            }
             self.kernel_pending.clear();
         }
         Ok(())
     }
     fn kernel_refusals_of(&mut self, names: &[Name]) -> R<Vec<crate::kernel::worker::Refusal>> {
         self.submit_pending_kernel_declarations()?;
+        self.clear_kernel_report();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(Vec::new()) };
         kernel.finish().map_err(crate::meta::Ex::error)?;
         Ok(kernel.take_refusals_of(&self.st, names))
     }
     fn checked_kernel_replacement(&mut self, n: Name) -> R<Option<Option<Const>>> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
@@ -1029,9 +1101,14 @@ impl Core for Meta {
             let pending = self.kernel_pending.iter().map(|&n| {
                 self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
             }).collect::<R<Vec<_>>>()?;
-            kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error)?;
+            if let Err(e) = kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error) {
+                self.refusal_source = Some(RefusalSource::decls(pending.into_iter().cloned().collect()));
+                return Err(e);
+            }
             self.kernel_pending.clear();
         }
+        self.clear_kernel_report();
+        let Some(kernel) = self.kernel.as_mut() else { return Ok(None) };
         kernel.checked_replacement(&mut self.st, &self.env, n).map_err(crate::meta::Ex::error)
     }
     fn kernel_refuse(&mut self, n: Name, message: String, fallback: crate::kernel::worker::Fallback, replacement: Option<crate::env::Const>) {
@@ -1139,13 +1216,19 @@ impl Core for Meta {
     fn truncate_aux(&mut self, len: usize) {
         Meta::truncate_aux(self, len);
     }
+    fn wf_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> {
+        Meta::wf_eqn_info(self, n)
+    }
+    fn structural_info(&self, n: Name) -> Option<&crate::env::StructuralEqnInfo> {
+        Meta::structural_eqn_info(self, n)
+    }
     fn register_structural_eqn(&mut self, name: Name, mut info: crate::env::StructuralEqnInfo) {
         info.ty = self.instantiate_mvars(info.ty);
         info.value = self.instantiate_mvars(info.value);
         info.ty = self.st.persist(info.ty).expect("persistent structural type");
         info.value = self.st.persist(info.value).expect("persistent structural value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
-        self.env.tables.structural.insert(name, info);
+        self.env.insert_structural(name, info);
         self.environment_generation += 1;
     }
     fn register_wf_eqn(&mut self, name: Name, mut info: crate::env::WfEqnInfo) {
@@ -1154,7 +1237,7 @@ impl Core for Meta {
         info.ty = self.st.persist(info.ty).expect("persistent well-founded recursion type");
         info.value = self.st.persist(info.value).expect("persistent well-founded recursion value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
-        self.env.tables.wf.insert(name, info);
+        self.env.insert_wf(name, info);
         self.environment_generation += 1;
     }
     fn add_const(&mut self, c: Const, export: crate::modules::Exported) {
@@ -1294,6 +1377,7 @@ impl Core for Meta {
     fn check_declaration_batch(&mut self, cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
         // The declaration corpus checks the whole block in its gate. Diagnostic prefix builds run
         // without a kernel base. Both can elaborate commands that publish declarations.
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else {
             self.kernel_missed = true;
@@ -1302,9 +1386,16 @@ impl Core for Meta {
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
-        kernel.check_tentative(&mut self.st, &self.env, &pending, cs, mutual, limits).map_err(crate::meta::Ex::error)
+        let res = kernel.check_tentative(&mut self.st, &self.env, &pending, cs, mutual, limits).map_err(crate::meta::Ex::error);
+        self.refusal_source = res.is_err().then(|| {
+            let mut decls: Vec<Const> = cs.iter().map(|c| (*c).clone()).collect();
+            decls.extend(pending.into_iter().cloned());
+            RefusalSource::decls(decls)
+        });
+        res
     }
     fn check_pending_decide(&mut self, c: &Const) -> R<()> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let limits = crate::kernel::worker::Limits::from_options(self.opts());
         let Some(kernel) = self.kernel.as_mut() else {
@@ -1314,7 +1405,13 @@ impl Core for Meta {
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
-        kernel.check_pending_decide(&mut self.st, &self.env, &pending, c, &limits).map_err(crate::meta::Ex::error)
+        let res = kernel.check_pending_decide(&mut self.st, &self.env, &pending, c, &limits).map_err(crate::meta::Ex::error);
+        self.refusal_source = res.is_err().then(|| {
+            let mut decls = vec![c.clone()];
+            decls.extend(pending.into_iter().cloned());
+            RefusalSource::decls(decls)
+        });
+        res
     }
     fn retract_pending_decide(&mut self, names: &[Name]) {
         if let Some(kernel) = self.kernel.as_mut() {
@@ -1336,6 +1433,7 @@ impl Core for Meta {
         }
     }
     fn check_staged_declaration_batch(&mut self, prefix: &[(Const, crate::kernel::worker::CheckLimit)], cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else {
             self.kernel_missed = true;
@@ -1344,13 +1442,21 @@ impl Core for Meta {
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
-        kernel.probe_declarations(&mut self.st, &self.env, &pending, prefix, cs, mutual, limits).map(|_| ()).map_err(crate::meta::Ex::error)
+        let res = kernel.probe_declarations(&mut self.st, &self.env, &pending, prefix, cs, mutual, limits).map(|_| ()).map_err(crate::meta::Ex::error);
+        self.refusal_source = res.is_err().then(|| {
+            let mut decls: Vec<Const> = cs.iter().map(|c| (*c).clone()).collect();
+            decls.extend(prefix.iter().map(|(c, _)| c.clone()));
+            decls.extend(pending.into_iter().cloned());
+            RefusalSource::decls(decls)
+        });
+        res
     }
     fn kernel_internal_failure(&self) -> Option<&str> {
         self.kernel.as_ref().and_then(|k| k.internal_failure())
     }
-    fn take_kernel_report(&mut self) -> Option<crate::kernel::report::Report> {
-        self.kernel.as_mut().and_then(|k| k.take_report())
+    fn take_kernel_report(&mut self) -> Option<KernelReport> {
+        let source = self.refusal_source.take().unwrap_or_default();
+        self.kernel.as_mut().and_then(|k| k.take_report()).map(|report| KernelReport { report, source })
     }
     fn add_entry(&mut self, r: &crate::record::Record) {
         Meta::add_entry(self, r)
@@ -1946,9 +2052,6 @@ impl Core for Meta {
     fn assign(&mut self, m: u32, v: Expr) {
         Meta::assign(self, m, v)
     }
-    fn set_assignment(&mut self, m: u32, v: Expr) {
-        Meta::set_assignment(self, m, v)
-    }
     fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>) {
         Meta::set_assignment_opt(self, m, v)
     }
@@ -2433,6 +2536,9 @@ impl Core for Meta {
     fn is_proof(&mut self, e: Expr) -> R<bool> {
         Meta::is_proof(self, e)
     }
+    fn is_proof_under(&mut self, e: Expr, bvars: &[Expr]) -> R<bool> {
+        Meta::is_proof_under(self, e, bvars)
+    }
     fn project_core(&mut self, e: Expr, i: u32) -> R<Option<Expr>> {
         Meta::project_core(self, e, i)
     }
@@ -2447,9 +2553,6 @@ impl Core for Meta {
     }
     fn dt_get_match_with_extra<T: crate::meta::discr::MatchTree + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>> {
         Meta::dt_get_match_with_extra(self, trie, e)
-    }
-    fn dt_get_match_liberal<T: crate::meta::discr::MatchTree + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>> {
-        Meta::dt_get_match_liberal(self, trie, e)
     }
     fn visible_module(&self, m: u32) -> bool {
         Meta::visible_module(self, m)
@@ -2535,13 +2638,13 @@ impl Core for Meta {
     }
     fn module_of(&self, n: Name) -> Option<Name> {
         let modules = self.modules.as_ref()?;
-        let i = self.env.index_of(n)?;
+        let i = self.loaded_copy(n)?;
         let m = modules.of_const(i);
         (Some(m) != modules.current).then(|| modules.name(m))
     }
     fn defining_module_of(&self, n: Name) -> Option<Name> {
         let modules = self.modules.as_ref()?;
-        let i = self.env.index_of(n)?;
+        let i = self.loaded_copy(n)?;
         Some(modules.name(modules.of_const(i)))
     }
     fn module_holders(&self, n: Name) -> Vec<Name> {
@@ -2679,5 +2782,64 @@ mod extra_mod_uses_tests {
         ]);
         assert_eq!(a, expected);
         assert_eq!(b, expected);
+    }
+
+    #[test]
+    fn import_root_ignores_unselected_image_slots_and_unimported_workspace_modules() {
+        use super::ImportRootError;
+        use crate::kernel::worker::{NativeModule, SectionAt};
+
+        let mut st = Store::empty();
+        let dep = st.names.of("Dep");
+        let extra = st.names.of("Extra");
+        let imported = st.names.of("Imported");
+        let reader = st.names.of("Reader");
+
+        let mut mods = Modules::empty();
+        let dep_i = mods.add_module(dep, &[], false);
+        let extra_i = mods.add_module(extra, &[], false);
+        let imported_i = mods.add_module(imported, &[(dep_i, true, false, false)], false);
+        let reader_i = mods.add_module(reader, &[(dep_i, true, false, false), (imported_i, true, false, false)], false);
+        mods.current = Some(reader_i);
+
+        let mut m = Meta::new(st, Env::new(Vec::new()), Info::default());
+        m.modules = Some(mods);
+        m.root_kernels.sources.workspace_start = Some(extra_i);
+        // Saved ws-kernels image contains unselected `Extra` alongside loaded `Dep` and `Imported`.
+        let h = [0u8; 32];
+        m.root_kernels.sources.image = Some((
+            std::path::PathBuf::from("ws.image"),
+            vec![(dep_i, h), (extra_i, h), (imported_i, h)],
+        ));
+
+        let r1 = m.st.names.of("_root1");
+        assert!(matches!(m.import_root(r1, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
+        let r2 = m.st.names.of("_root2");
+        assert!(matches!(m.import_root(r2, &[(reader, true, false, false)], false, false), Err(ImportRootError::Current(n)) if n == reader));
+
+        // Even if `Extra` was built earlier in the same lane (`sources.imported`), `Reader` does not import it.
+        m.root_kernels.sources.imported.push((
+            NativeModule {
+                index: extra_i,
+                name: "Extra".into(),
+                imports: Vec::new(),
+                partial_axioms: Vec::new(),
+                unexposed_defs: Default::default(),
+                expose_all: true,
+                expose_private_of: Vec::new(),
+            },
+            SectionAt { path: std::path::PathBuf::new(), offset: 0, len: 0, hash: h },
+            false,
+        ));
+        let r3 = m.st.names.of("_root3");
+        assert!(matches!(m.import_root(r3, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
+
+        // Empty and dependency-only roots succeed with `uses_workspace = false`; a workspace import sets it `true`.
+        let r4 = m.st.names.of("_root4");
+        assert!(!m.import_root(r4, &[], false, false).ok().unwrap().uses_workspace);
+        let r5 = m.st.names.of("_root5");
+        assert!(!m.import_root(r5, &[(dep, true, false, false)], false, false).ok().unwrap().uses_workspace);
+        let r6 = m.st.names.of("_root6");
+        assert!(m.import_root(r6, &[(imported, true, false, false)], false, false).ok().unwrap().uses_workspace);
     }
 }

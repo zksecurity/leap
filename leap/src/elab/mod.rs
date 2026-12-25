@@ -414,52 +414,57 @@ pub(super) struct AuxRegistration {
     suspended: Option<decl::AuxRestore>,
 }
 
-/// The module's declarations marked `meta` (Lean's `markMeta`), with an insertion log so environment
-/// checkpoints (`save_env`/`restore_env`/`env_forward`/`replay_env`, `with_discarded_environment`) can
-/// roll back and replay marks in sync with `effects.entries`.
+/// The module's declarations marked `meta` (Lean's `markMeta`), with both layer tracking (so Lean
+/// `setEnv` restores drop marks from discarded layers) and an insertion log (so native checkpoints
+/// `save_env`/`restore_env`/`env_forward`/`replay_env` roll back and replay marks in sync with `effects.entries`).
 #[derive(Default, Clone)]
 pub struct MarkedMeta {
-    set: PersistentSet<Name>,
-    log: im::Vector<Name>,
+    committed: PersistentSet<Name>,
+    pending: LocalEntries<Name>,
 }
 
 impl MarkedMeta {
     pub fn insert(&mut self, n: Name) -> bool {
-        if self.set.insert(n).is_none() {
-            self.log.push_back(n);
-            true
-        } else {
-            false
+        self.insert_at(n, crate::record::MODULE_LAYER)
+    }
+
+    pub fn insert_at(&mut self, n: Name, layer: RecordLayer) -> bool {
+        if self.contains(&n) {
+            return false;
         }
+        self.pending.push(n, layer);
+        true
     }
 
     pub fn contains(&self, n: &Name) -> bool {
-        self.set.contains(n)
+        self.committed.contains(n) || self.pending.iter().any(|x| x == n)
     }
 
     pub fn len(&self) -> usize {
-        self.log.len()
+        self.pending.mark()
     }
 
     pub fn truncate(&mut self, len: usize) {
-        let keep = len.min(self.log.len());
-        let tail = self.log.split_off(keep);
-        for n in tail {
-            self.set.remove(&n);
-        }
+        self.pending.truncate(len);
     }
 
-    pub fn since(&self, len: usize) -> Vec<Name> {
-        if len >= self.log.len() {
-            return Vec::new();
-        }
-        self.log.clone().split_off(len).into_iter().collect()
+    pub fn since(&self, len: usize) -> LocalEntries<Name> {
+        self.pending.since(len)
     }
 
-    pub fn extend(&mut self, names: &[Name]) {
-        for &n in names {
-            self.insert(n);
+    pub fn extend(&mut self, entries: &LocalEntries<Name>) {
+        self.pending.append(entries);
+    }
+
+    pub fn select_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
+        self.pending.select_layers(visibility);
+    }
+
+    pub fn settle(&mut self) {
+        for &n in self.pending.iter() {
+            self.committed.insert(n);
         }
+        self.pending = LocalEntries::default();
     }
 }
 
@@ -517,6 +522,9 @@ pub struct Elab<C: Core> {
     /// Available only while the driver elaborates a top-level theorem.
     pub(crate) proof_readers: Option<std::rc::Rc<lean_meta::Lane>>,
     pub(crate) scheduled_proof: Option<lean_meta::proof_worker::Pending>,
+    /// Monotonic counter numbering top-level asynchronous theorem proof bodies in source order so each proof gets a
+    /// schedule-independent Lean run-ID slice.
+    pub(in crate::elab) proof_run_epochs: u32,
     /// Native expressions created by the current inline proof, when sampling its cost.
     pub(crate) proof_nodes: Option<usize>,
     /// Whether the file command leaves its task logs for the frontend to report after its linters, which may run
@@ -541,8 +549,6 @@ pub struct Elab<C: Core> {
     pub command_pos: u32,
     /// Whether the top-level command is the end of input.
     pub end_of_input: bool,
-    /// The namespaces the current command registered that importers do not know yet.
-    pub new_namespaces: Vec<Name>,
     /// The elaboration data records the current command made, for importers (`TermElab.lean meta`'s kinds).
     pub new_entries: command::Entries,
     /// Whether commands come from a file being built (`new_file`), rather than a corpus preamble's replay, whose
@@ -997,6 +1003,7 @@ impl<C: Core> Elab<C> {
             commands_running: 0,
             proof_readers: None,
             scheduled_proof: None,
+            proof_run_epochs: 0,
             proof_nodes: None,
             pending_diagnostics: Default::default(),
             traces: Default::default(),
@@ -1011,7 +1018,6 @@ impl<C: Core> Elab<C> {
             end_of_input: false,
             next_scope_id: 1,
             parser_scopes: 0,
-            new_namespaces: Vec::new(),
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,
@@ -1165,6 +1171,9 @@ impl<C: Core> Elab<C> {
     /// Select the registrations in force from the engine journal and from uncommitted auxiliaries.
     fn select_native_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
         self.command.mod_uses.select_layers(visibility);
+        self.command.file_namespaces.select_layers(visibility);
+        self.command.extern_decls.select_layers(visibility);
+        self.command.marked_meta.select_layers(visibility);
         if self.aux_restore.is_empty() {
             self.m.select_record_layers(visibility);
             return;
@@ -1422,7 +1431,7 @@ impl<C: Core> Elab<C> {
         if self.m.occurs_mvar(id, v) {
             return false;
         }
-        self.m.set_assignment(id, v);
+        self.m.assign(id, v);
         true
     }
 
@@ -1624,12 +1633,12 @@ impl<C: Core> Elab<C> {
                 match r {
                     Ok(b) => Ok(b),
                     Err(ex) if ex.is_postpone() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     Err(e) if e.is_internal() || e.is_auto_bound() || e.is_abort() || e.is_abort_term() || e.is_abort_tactic() => Err(e),
                     Err(e) if postpone_on_error && !e.is_runtime() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     // An error resuming for good is logged; the term counts as done.
@@ -2465,7 +2474,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `mkCoe`: the coercion, else postponed while it cannot be decided; when there is none or it fails (any
     /// exception but a runtime one), `throwTypeMismatchError`.
-    fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
+    pub(super) fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
         match self.coerce_with_info(e, expected) {
             Ok(Some(c)) => Ok(c),
             Err(ex) if ex.is_stuck() => {
@@ -3235,7 +3244,6 @@ impl<C: Core> Elab<C> {
         if !held.aux_decls.is_empty() {
             self.m.retract_pending_decide(&[n]);
         }
-        self.unregister_name_prefixes(n);
         if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()
             && held.compile.is_empty() && held.inlines.is_empty() && held.implementations.is_empty())
             || !self.command.held_realizations.contains_key(&n)

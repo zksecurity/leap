@@ -517,10 +517,9 @@ enum MappedThm {
     Decl((Name, bool, bool, u32)),
     /// A declaration's preprocessed theorem, whose auxiliary constant needs fresh universe levels at each use.
     Aux(crate::elab::simp::LocalThm),
-    /// A theorem with declaration origin whose stored proof and index are specific to this entry.
+    /// The caller has already preprocessed the proof and indexed it under its construction config.
     Stored { proof: Obj<lean::Expr>, levels: Vec<Name>, post: bool, perm: bool, rfl: bool, backward_rfl: bool,
-        name: Name, inv: bool, keys: Vec<Key>, prio: u32 },
-    Term { proof: Obj<lean::Expr>, post: bool, key: Name, prio: u32 },
+        origin: crate::elab::simp_stats::Origin, keys: Vec<Key>, prio: u32 },
 }
 
 /// Lean `Simp.Origin`s by key.
@@ -592,6 +591,20 @@ fn lean_config(cfg: &SimpCfg) -> Obj<lean::MetaSimpConfig> {
         cfg.locals, cfg.instances)
 }
 
+impl<C: Core> crate::meta::discr::LiberalMatch for Elab<C> {
+    fn engine(&mut self) -> &mut crate::meta::Meta {
+        self.m.engine()
+    }
+
+    fn cmp_fvars(&mut self, x: u32, y: u32) -> std::cmp::Ordering {
+        if super::Meta::<C>::loaded() && let Some(meta) = super::Meta::<C>::enter_alone() {
+            meta.rt.host.hs.cmp_fvar_keys(x, y)
+        } else {
+            x.cmp(&y)
+        }
+    }
+}
+
 impl<C: Core> Elab<C> {
     pub(crate) fn lean_simp_fvar_name(&mut self, x: u32) -> Name {
         let local_name = self.m.local_name(self.m.lctx(), x);
@@ -661,36 +674,31 @@ fn closure_of<C: Core>(rt: &Rt<H<C>>, c: Ref<'_>, fixed: usize) -> Option<String
     Some(rt.name_of(c.fun_id()))
 }
 
-/// Cbv imports the complete simproc tree. Keep the keys that native simp
-/// declines when selecting its own subset, including arbitrary natural literals.
-pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
-    match k.view() {
-        DiscrKeyView::Fvar(x) => {
-            let id = x.field0();
-            let arity = x.field1().to_machine().ok_or("key arity")?;
-            let var = match rt.host.hs.fvar_of.get(&NameRef(id)) {
-                Some(&i) => i,
-                None => {
-                    let e = super::handles::undeclared_fvar(&mut rt.host, id);
-                    rt.elab().m.fvar_id(e)
-                }
-            };
-            return Ok(Key::FVar(rt.elab().m.st_ref().fvar_root(var), arity));
+/// Cbv simprocs and simp theorems use the full key, including arbitrary naturals and
+/// variables from the caller's context. Match the roots used by the native tree.
+pub(super) fn local_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
+    if let DiscrKeyView::Lit(x) = k.view()
+        && let LiteralView::NatVal(v) = x.field0().view()
+    {
+        if let Some(n) = v.val().to_machine() {
+            return Ok(Key::Lit(n));
         }
-        DiscrKeyView::Lit(x) => {
-            if let LiteralView::NatVal(v) = x.field0().view() {
-                if let Some(n) = v.val().to_machine() {
-                    return Ok(Key::Lit(n));
-                }
-                let n = v.val().big().to_biguint().expect("a natural literal");
-                let table = &mut *rt.elab().m.info_mut().big_lits;
-                let next = table.len() as u32;
-                return Ok(Key::BigLit(*table.entry(n).or_insert(next)));
-            }
-        }
-        _ => {}
+        let n = v.val().big().to_biguint().expect("a natural literal");
+        let table = &mut *rt.elab().m.info_mut().big_lits;
+        let next = table.len() as u32;
+        return Ok(Key::BigLit(*table.entry(n).or_insert(next)));
     }
-    native_key(rt, k)
+    let DiscrKeyView::Fvar(x) = k.view() else { return native_key(rt, k) };
+    let id = x.field0();
+    let arity = x.field1().to_machine().ok_or("key arity")?;
+    let var = match rt.host.hs.fvar_of.get(&NameRef(id)) {
+        Some(&i) => i,
+        None => {
+            let e = super::handles::undeclared_fvar(&mut rt.host, id);
+            rt.elab().m.fvar_id(e)
+        }
+    };
+    Ok(Key::FVar(rt.elab().m.st_ref().fvar_root(var), arity))
 }
 
 /// Lean's `DiscrTree.Key` as the native one.
@@ -880,11 +888,11 @@ fn map<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>, cfg: SimpCfg) -> Result<
             let Some(prio) = th.priority().to_machine() else {
                 return unmapped("a theorem priority beyond u32");
             };
-            let keys = |rt: &mut Rt<H<C>>| th.keys().iter().map(|k| native_key(rt, k)).collect::<Result<Vec<_>, _>>();
+            let keys = |rt: &mut Rt<H<C>>| th.keys().iter().map(|k| local_key(rt, k)).collect::<Result<Vec<_>, _>>();
             // A proof that is a constant (not a host handle): its name.
             let proof_const = (proof.erase().obj_tag() == EXPR_CONST as usize && !proof.is_external())
                 .then(|| proof.erase().field(0).downcast::<lean::Name>().expect("a constant's name"));
-            match origin.view() {
+            let origin = match origin.view() {
                 SimpOriginView::Decl(d) => {
                     let n = native_name_ref(&mut rt.host, d.decl_name());
                     let inv = d.inv() != 0;
@@ -893,29 +901,28 @@ fn map<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>, cfg: SimpCfg) -> Result<
                         if decls.insert((n, inv, post)) {
                             entries.push(MappedThm::Decl((n, inv, post, prio)));
                         }
-                    } else if let Some(aux) = constant {
+                        continue;
+                    }
+                    let origin = crate::elab::simp_stats::Origin::Decl { name: n, post, inv };
+                    if let Some(aux) = constant {
                         let keys = keys(rt)?;
-                        let origin = crate::elab::simp_stats::Origin::Decl { name: n, post, inv };
                         let proof = crate::elab::simp::LocalProof::Const(aux);
                         entries.push(MappedThm::Aux(crate::elab::simp::LocalThm { proof, post, perm: th.perm(), rfl: th.rfl(), backward_rfl: false, origin, keys, prio }));
-                    } else {
-                        let keys = keys(rt)?;
-                        let levels = lps.iter().map(|l| native_name_ref(&mut rt.host, l)).collect();
-                        entries.push(MappedThm::Stored { proof: proof.to_owned(), levels, post, perm: th.perm(), rfl: th.rfl(),
-                            backward_rfl: th.backward_rfl(), name: n, inv, keys, prio });
+                        continue;
                     }
+                    origin
                 }
                 _ => {
-                    if !lps.is_empty() {
-                        return unmapped("a theorem term with universe parameters");
-                    }
                     let key = native_name_ref(&mut rt.host, origin_key(origin));
-                    entries.push(MappedThm::Term { proof: proof.to_owned(), post, key, prio });
                     if !term_origins.0.iter().any(|(k, _)| *k == key) {
                         term_origins.0.push((key, origin.to_owned()));
                     }
+                    crate::elab::simp_stats::Origin::Other(key)
                 }
-            }
+            };
+            let levels = lps.iter().map(|l| native_name_ref(&mut rt.host, l)).collect();
+            entries.push(MappedThm::Stored { proof: proof.to_owned(), levels, post, perm: th.perm(), rfl: th.rfl(),
+                backward_rfl: th.backward_rfl(), origin, keys: keys(rt)?, prio });
         }
         let mut erased = Vec::new();
         let mut removed = false;
@@ -1605,7 +1612,7 @@ fn lean_discr_key<C: Core>(rt: &mut Rt<H<C>>, key: Key) -> Obj<lean::DiscrKey> {
         }
         Key::Lit(n) => K::lit(Obj::<lean::Literal>::nat_val(Obj::<Nat>::of_u64(n))),
         Key::BigLit(id) => {
-            let (n, _) = rt.elab().m.info().big_lits.iter().find(|&(_, &v)| id == v).expect("a big literal key");
+            let n = rt.elab().m.info().big_lit_value(id).expect("a big literal key");
             K::lit(Obj::<lean::Literal>::nat_val(Obj::<Nat>::of_big(n.clone().into())))
         }
     }
@@ -1644,7 +1651,8 @@ fn recorded<C: Core>(rt: &mut Rt<H<C>>, m: &Mapped) -> Recorded {
     }
 }
 
-/// Reindex the theorems of the caller's already constructed simp context.
+/// Install the caller's theorems with their original keys. The query's zeta-delta
+/// settings may differ from those used to build the caller's discrimination tree.
 fn install_mapped_theorems<C: Core>(rt: &mut Rt<H<C>>, m: &mut Mapped) -> crate::meta::R<()> {
     let tr = |t: lean_rt::interp::Trap| crate::meta::Ex::error(format!("meta layer: {}", t.0));
     let mut decls = Vec::new();
@@ -1653,33 +1661,25 @@ fn install_mapped_theorems<C: Core>(rt: &mut Rt<H<C>>, m: &mut Mapped) -> crate:
         match entry {
             MappedThm::Decl(decl) => decls.push(*decl),
             MappedThm::Aux(thm) => aux.push(thm.clone()),
-            MappedThm::Stored { proof, levels, post, perm, rfl, backward_rfl, name, inv, keys, prio } => {
+            MappedThm::Stored { proof, levels, post, perm, rfl, backward_rfl, origin, keys, prio } => {
                 if !decls.is_empty() {
                     rt.elab().add_local_thms(&mut m.ctx, &decls)?;
                     decls.clear();
                 }
                 let h = to_expr(&mut rt.host, proof.borrow().erase()).map_err(tr)?;
-                let ps = {
+                // `SimpTheorem.getValue` freshens the declaration's own universes for a bare constant.
+                let proof = if levels.is_empty() && let Some(n) = rt.elab().m.st_ref().const_name(h) {
+                    crate::elab::simp::LocalProof::Const(n)
+                } else {
                     let lv = &mut rt.elab().m.st().lv;
                     let levels: Vec<_> = levels.iter().map(|&n| lv.param(n)).collect();
-                    lv.list(&levels)
+                    crate::elab::simp::LocalProof::Term(h, lv.list(&levels))
                 };
                 let thm = crate::elab::simp::LocalThm {
-                    proof: crate::elab::simp::LocalProof::Term(h, ps), post: *post, perm: *perm, rfl: *rfl,
-                    backward_rfl: *backward_rfl,
-                    origin: crate::elab::simp_stats::Origin::Decl { name: *name, post: *post, inv: *inv },
-                    keys: keys.clone(), prio: *prio,
+                    proof, post: *post, perm: *perm, rfl: *rfl, backward_rfl: *backward_rfl,
+                    origin: origin.clone(), keys: keys.clone(), prio: *prio,
                 };
                 rt.elab().apply_simp_entry(&mut m.ctx, crate::elab::simp_args::SimpEntry::Thm(thm));
-            }
-            MappedThm::Term { proof, post, key, prio } => {
-                if !decls.is_empty() {
-                    rt.elab().add_local_thms(&mut m.ctx, &decls)?;
-                    decls.clear();
-                }
-                let h = to_expr(&mut rt.host, proof.borrow().erase()).map_err(tr)?;
-                let origin = crate::elab::simp_stats::Origin::Other(*key);
-                rt.elab().add_hyp_thm_as(&mut m.ctx, h, false, !post, origin, *prio)?;
             }
         }
     }
@@ -3156,12 +3156,20 @@ mod tests {
                     K::lit(Obj::<lean::Literal>::str_val(Obj::string_of(" s:β\n"))),
                 ];
                 for key in &keys {
-                    let decoded = cbv_key(rt, key.borrow()).unwrap();
-                    assert_eq!(cbv_key(rt, key.borrow()).unwrap(), decoded);
+                    let decoded = local_key(rt, key.borrow()).unwrap();
+                    assert_eq!(local_key(rt, key.borrow()).unwrap(), decoded);
                     let roundtrip = lean_discr_key(rt, decoded);
                     assert!(key_eq(roundtrip.borrow(), key.borrow()), "{decoded:?}");
                 }
                 assert!(rt.elab().m.info().big_lits.contains_key(&big));
+                let local = |s| K::fvar(Obj::<lean::Name>::of_str(s), n(2));
+                let (root, alias) = (local("head"), local("alias"));
+                let Key::FVar(root, 2) = local_key(rt, root.borrow()).unwrap() else { panic!() };
+                let Key::FVar(id, 2) = local_key(rt, alias.borrow()).unwrap() else { panic!() };
+                assert_ne!(id, root);
+                rt.elab().m.st().add_fvar_alias(id, root);
+                assert_eq!(local_key(rt, alias.borrow()).unwrap(), Key::FVar(root, 2));
+                assert!(native_key(rt, alias.borrow()).is_err());
             });
         }).unwrap().join().unwrap();
     }

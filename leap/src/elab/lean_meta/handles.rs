@@ -1327,6 +1327,23 @@ fn var_name(map: &mut FxHashMap<u32, NameKey>, back: &mut NameMap<u32>,
     var_name_ex(map, back, generated, prefix_obj, prefix, i).0
 }
 impl Handles {
+    /// Discrimination keys use canonical variable roots. Lean-supplied names come first in
+    /// `Name.quickLt` order. Native IDs keep their allocation order, even after a callback
+    /// has asked for a generated name. Mixing the orders pairwise would break transitivity.
+    pub(super) fn cmp_fvar_keys(&self, x: u32, y: u32) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let supplied = |i| {
+            let name = self.fvar_name.get(&i)?.name();
+            (!self.generated_names[0].get(&i).is_some_and(|&n| lean_rt::name::eq(n, name))).then_some(name)
+        };
+        match (supplied(x), supplied(y)) {
+            (Some(a), Some(b)) => a.quick_cmp(b).then(x.cmp(&y)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => x.cmp(&y),
+        }
+    }
+
     /// Probe the metavariable maps.
     pub(super) fn known_mvar(&self, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
         let map = if level { &self.metavariable_names.levels } else { &self.metavariable_names.exprs };
@@ -2900,10 +2917,19 @@ fn lmvar_created_after(
     run: Option<usize>,
     run_lmvar_counts: &[u32],
     diagnostic_run_lmvar_counts: &[u32],
+    realize_scope: Option<(usize, &[u32])>,
+    proof_run_lmvar_counts: &FxHashMap<usize, u32>,
     fallback: u32,
 ) -> u32 {
     run.and_then(|r| {
-        if r >= super::frame::DIAGNOSTIC_RUN_BASE {
+        if r >= super::frame::PROOF_RUN_BASE || r >= super::frame::REALIZE_OVERFLOW_BASE {
+            proof_run_lmvar_counts.get(&r)
+        } else if r >= super::frame::REALIZE_RUN_BASE {
+            let offset = r - super::frame::REALIZE_RUN_BASE;
+            let depth = offset / super::frame::REALIZE_DEPTH_STRIDE + 1;
+            let local = offset % super::frame::REALIZE_DEPTH_STRIDE;
+            realize_scope.and_then(|(d, counts)| (depth == d).then(|| counts.get(local)).flatten())
+        } else if r >= super::frame::DIAGNOSTIC_RUN_BASE {
             r.checked_sub(super::frame::DIAGNOSTIC_RUN_BASE + 1)
                 .and_then(|i| diagnostic_run_lmvar_counts.get(i))
         } else {
@@ -2922,7 +2948,16 @@ pub(super) fn lmvar_order<C: Core>(h: &mut MetaHost<C>, lean_name: crate::name::
         let elab = h.elab_held();
         (lmvar_run_of(&elab.m.st_ref().names, lean_name), elab.m.num_lmvars() as u32)
     };
-    let created_after = lmvar_created_after(run, &h.run_lmvar_counts, &h.diagnostic_run_lmvar_counts, fallback);
+    let realize_borrow = h.realize_scope.as_ref().map(|s| s.borrow());
+    let realize_scope = realize_borrow.as_deref().map(|s| (s.depth, s.lmvar_counts.as_slice()));
+    let created_after = lmvar_created_after(
+        run,
+        &h.run_lmvar_counts,
+        &h.diagnostic_run_lmvar_counts,
+        realize_scope,
+        &h.proof_run_lmvar_counts,
+        fallback,
+    );
     crate::meta::LMVarOrder { created_after, lean_name }
 }
 
@@ -2937,23 +2972,49 @@ mod tests {
     }
 
     #[test]
-    fn lmvar_order_resolves_diagnostic_run_counts() {
+    fn lmvar_order_resolves_diagnostic_and_proof_run_counts() {
         let mut names = crate::name::Names::new();
         let uniq = names.str(crate::name::Name::ANON, "_uniq");
         let elab_name = names.num(uniq, (super::super::frame::RUN_NAMES + 5) as u64);
         let diag1_a = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 3) as u64);
         let diag1_b = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 9) as u64);
         let diag2 = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 2) * super::super::frame::RUN_NAMES + 1) as u64);
+        let real_d1 = names.num(uniq, (super::super::frame::REALIZE_RUN_BASE * super::super::frame::RUN_NAMES + 7) as u64);
+        let real_d2 = names.num(
+            uniq,
+            ((super::super::frame::REALIZE_RUN_BASE + super::super::frame::REALIZE_DEPTH_STRIDE + 1)
+                * super::super::frame::RUN_NAMES
+                + 4) as u64,
+        );
+        let real_ovf = names.num(uniq, (super::super::frame::REALIZE_OVERFLOW_BASE * super::super::frame::RUN_NAMES + 2) as u64);
+        let proof1_run = super::super::frame::PROOF_RUN_BASE;
+        let proof2_run = super::super::frame::PROOF_RUN_BASE + super::super::frame::PROOF_RUN_STRIDE + 1;
+        let proof1_a = names.num(uniq, (proof1_run * super::super::frame::RUN_NAMES + 2) as u64);
+        let proof1_b = names.num(uniq, (proof1_run * super::super::frame::RUN_NAMES + 8) as u64);
+        let proof2 = names.num(uniq, (proof2_run * super::super::frame::RUN_NAMES + 4) as u64);
         let info_name = names.num(uniq, (1u64 << 62) + 1);
 
         let run_counts = [4, 7];
         let diag_counts = [10, 12];
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, 99), 4);
-        // Multiple universe metavariables from one diagnostic run share their run's `created_after` even as `fallback` grows.
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, 20), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, 21), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, 22), 12);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, 99), 99);
+        let real_counts = [14, 16];
+        let proof_counts = FxHashMap::from_iter([
+            (super::super::frame::REALIZE_OVERFLOW_BASE, 17),
+            (proof1_run, 15),
+            (proof2_run, 18),
+        ]);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, None, &proof_counts, 99), 4);
+        // Multiple universe metavariables from one diagnostic, realization, or proof run share their run's `created_after` even as `fallback` grows.
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, None, &proof_counts, 20), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, None, &proof_counts, 21), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, None, &proof_counts, 22), 12);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_d1), &run_counts, &diag_counts, Some((1, &real_counts)), &proof_counts, 25), 14);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_d1), &run_counts, &diag_counts, Some((2, &real_counts)), &proof_counts, 25), 25);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_d2), &run_counts, &diag_counts, Some((2, &real_counts)), &proof_counts, 25), 16);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_ovf), &run_counts, &diag_counts, Some((1, &real_counts)), &proof_counts, 25), 17);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_a), &run_counts, &diag_counts, None, &proof_counts, 30), 15);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_b), &run_counts, &diag_counts, None, &proof_counts, 31), 15);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof2), &run_counts, &diag_counts, None, &proof_counts, 32), 18);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, None, &proof_counts, 99), 99);
     }
 
     #[test]
@@ -3584,6 +3645,28 @@ mod tests {
     }
 
     #[test]
+    fn mixed_fvar_keys_keep_native_order_across_generated_names() {
+        let mut h = Handles::default();
+        let a = Obj::<lean_rt::views::Name>::of_str("a");
+        let b = Obj::<lean_rt::views::Name>::of_str("b");
+        let (first, second) = if a.borrow().quick_cmp(b.borrow()).is_lt() { (a, b) } else { (b, a) };
+        let shared = NameKey::from_owned(first);
+        h.fvar_name.insert(4, shared.clone());
+        h.fvar_name.insert(6, shared.clone());
+        h.add_fvar_alt(shared, 4, 6);
+        h.fvar_name.insert(2, NameKey::from_owned(second));
+        for id in [3, 1, 5] {
+            var_name(&mut h.fvar_name, &mut h.fvar_of, &mut h.generated_names[0], &mut h.generated_prefixes[0], "_leap_fvar", id);
+            let order = [4, 6, 2, 1, 3, 5];
+            for (i, &x) in order.iter().enumerate() {
+                for (j, &y) in order.iter().enumerate() {
+                    assert_eq!(h.cmp_fvar_keys(x, y), i.cmp(&j));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn generated_variable_names_share_storage_across_declarations_and_realizations() {
         let mut h = Handles::default();
         let get = |h: &mut Handles, i| var_name(&mut h.mvar_name, &mut h.metavariable_names.exprs,
@@ -3846,11 +3929,80 @@ mod tests {
                         let reference = reference.borrow();
                         let expected = if reference.is_scalar() { 2221 } else { reference.scalar_field::<u64>(reference.num_objs(), 0) };
                         assert_eq!(actual, expected, "kind {kind}, id {id}");
+                        if kind == K_EXPR {
+                            let e = Expr(id);
+                            let st = rt.elab().m.st_ref();
+                            if !st.ex.has_fvar(e) && !st.ex.has_any_mvar(e) {
+                                assert_eq!(st.closed_expr_lean_hash(e), expected as u32 as u64, "closed_expr_lean_hash {id}");
+                            }
+                        }
                         if let Some(flags) = flags {
                             assert_eq!(flags, expected & (u64::MAX << 40), "flags of expression {id}");
                             assert_eq!(expr_flags(rt, reference).unwrap(), flags);
                         }
                     }
+                }
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn closed_expr_lean_hash_matches_native_expr_hash() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            let terms = {
+                let st = elab.m.st();
+                let u_name = st.names.of("HashTest.u");
+                let v_name = st.names.of("HashTest.v");
+                let c_name = st.names.of("HashTest.Foo.bar");
+                let u = st.lv.param(u_name);
+                let v = st.lv.param(v_name);
+                let u1 = st.lv.succ(u);
+                let lmax = st.lv.max_raw(u, v);
+                let limax = st.lv.imax_raw(u1, v);
+                let levels = [crate::level::LevelStore::ZERO, u, u1, lmax, limax];
+
+                let b0 = st.bvar(0);
+                let b1 = st.bvar(17);
+                let nat_small = st.nat_lit(42);
+                let nat_max = st.nat_lit(u64::MAX);
+                let big_val = num_bigint::BigUint::from(1u64) << 130u32;
+                let big_idx = st.ex.bignats.intern(big_val.clone());
+                let nat_big = st.mk(E::BigNat(big_idx));
+                let str_idx = st.ex.strs.intern("hello, lean".into());
+                let str_lit = st.mk(E::Str(str_idx));
+                let c_empty = st.cnst(c_name, &[]);
+                let c_lvls = st.cnst(c_name, &levels);
+                let s_zero = st.sort(levels[0]);
+                let s_param = st.sort(u);
+                let s_succ = st.sort(u1);
+                let s_max = st.sort(lmax);
+                let s_imax = st.sort(limax);
+                let app = st.app(c_lvls, nat_small);
+                let lam = st.lam(u_name, crate::expr::BI::Default, s_param, b0);
+                let pi = st.pi(v_name, crate::expr::BI::Implicit, c_empty, app);
+                let let_dep = st.mk(E::Let(u_name, c_empty, nat_small, b0, false));
+                let let_nondep = st.mk(E::Let(v_name, c_empty, nat_big, str_lit, true));
+                let kv = st.kv(&[(u_name, crate::expr::KVal::Bool(true))]);
+                let mdata = st.mdata(kv, pi);
+                let proj_small = st.proj(c_name, 3, app);
+                let proj_big_idx = st.ex.proj_index(big_val);
+                let proj_big = st.mk(E::Proj(c_name, proj_big_idx, mdata));
+                vec![
+                    b0, b1, nat_small, nat_max, nat_big, str_lit,
+                    c_empty, c_lvls, s_zero, s_param, s_succ, s_max, s_imax,
+                    app, lam, pi, let_dep, let_nondep, mdata, proj_small, proj_big,
+                ]
+            };
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                for &e in &terms {
+                    let expected = u64::from(native_expr_hash(rt, e).unwrap());
+                    let actual = rt.elab().m.st_ref().closed_expr_lean_hash(e);
+                    assert_eq!(actual, expected, "closed_expr_lean_hash mismatch for {:?}", rt.elab().m.st_ref().get(e));
                 }
             });
         }).unwrap().join().unwrap();

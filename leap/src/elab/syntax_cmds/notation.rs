@@ -153,7 +153,10 @@ fn elab_notation<H: Host>(h: &mut H, c: &NotationCmd, out: &mut Out) -> R<()> {
     let ps = null(h, parts);
     let term = h.st().names.of("term");
     let kind = attr_kind(h, &c.cmd, 2).map_err(|e| out.errors.push(e)).ok();
-    let cmd = SyntaxCmd { doc: c.doc.clone(), attrs, kind, prec: c.prec.clone(), name: c.name.clone(), prio, ps, cat: term };
+    let cmd = SyntaxCmd {
+        doc: c.doc.clone(), attrs, kind, prec: c.prec.clone(), name: c.name.clone(), prio, ps,
+        cat: term, cat_stx: Stx::Missing, unnamed_binder_span: (c.cmd.clone(), c.cmd.clone(), false),
+    };
     let k = elab_syntax(h, &cmd, out)?;
     h.finish_syntax(out)?;
     let vars: Vec<Name> = c.items.iter().filter(|i| kind_is(h, i, "Lean.Parser.Command.identPrec")).filter_map(|i| ident(&arg(i, 0))).collect();
@@ -489,10 +492,20 @@ fn macro_syntax<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<(Name, Vec<St
     }
     let ps = null(h, parts);
     let tail = arg(stx, 8);
-    let cat = ident(&arg(&tail, 1)).ok_or("unsupported syntax")?;
+    let cat_stx = arg(&tail, 1);
+    let cat = ident(&cat_stx).ok_or("unsupported syntax")?;
     let kind = attr_kind(h, stx, 2);
     let kind = kind.map_err(|e| out.errors.push(e)).ok();
-    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio, ps, cat };
+    let kw = arg(stx, 3);
+    let unnamed_binder_span = if kind_is(h, stx, "Lean.Parser.Command.elab") {
+        (kw.clone(), kw, true)
+    } else {
+        (kw, stx.clone(), false)
+    };
+    let cmd = SyntaxCmd {
+        doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5),
+        prio, ps, cat, cat_stx, unnamed_binder_span,
+    };
     let k = elab_syntax(h, &cmd, out)?;
     h.finish_syntax(out)?;
     Ok((k, pats, kind))

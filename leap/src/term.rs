@@ -307,6 +307,106 @@ impl Store {
         }
     }
 
+    /// Lean's `Expr.hash` (`Expr.data.hash.toUInt64`), computed directly on the store for expressions without
+    /// free variables or metavariables (whose Lean hashes depend on runtime-assigned names).
+    pub(crate) fn closed_expr_lean_hash(&self, root: Expr) -> u64 {
+        use lean_rt::name::{mix_hash, string_hash};
+        assert!(
+            !self.ex.has_fvar(root) && !self.ex.has_any_mvar(root),
+            "closed_expr_lean_hash requires an expression without free or meta variables"
+        );
+        // `Expr.data` of each subterm: its hash, `approxDepth` (from bit 32), `hasLevelParam` (bit 43) and
+        // `looseBVarRange` (from bit 44). An application's hash mixes these whole words.
+        let mut cache: FxHashMap<Expr, u64> = FxHashMap::default();
+        let data = |e: Expr, hash: u64, depth: u64| {
+            u64::from(hash as u32) | (depth.min(255) << 32) | (u64::from(self.ex.has_lparam(e)) << 43) | (u64::from(self.ex.lbr(e)) << 44)
+        };
+        let mut stack: SmallVec<[(Expr, bool); 16]> = smallvec::smallvec![(root, false)];
+        while let Some((e, ready)) = stack.pop() {
+            if cache.contains_key(&e) {
+                continue;
+            }
+            let node = self.get(e);
+            if !ready {
+                match node {
+                    E::BVar(idx) => { cache.insert(e, data(e, mix_hash(7, u64::from(idx)), 0)); }
+                    E::FVar(_) | E::MVar(_) => unreachable!("free and meta variables ruled out above"),
+                    E::Sort(u) => { cache.insert(e, data(e, mix_hash(11, self.lv.lean_hash(&self.names, u)), 0)); }
+                    E::Const(n, ls) => {
+                        let nh = self.names.lean_hash(n);
+                        let lh = if ls == Levels(0) {
+                            7
+                        } else {
+                            self.lv.list_get(ls).iter().fold(7u64, |acc, &u| mix_hash(acc, self.lv.lean_hash(&self.names, u)))
+                        };
+                        cache.insert(e, data(e, mix_hash(5, mix_hash(nh, lh)), 0));
+                    }
+                    E::Nat(k) => { cache.insert(e, data(e, mix_hash(3, k), 0)); }
+                    E::BigNat(i) => {
+                        // `hash n` of a `Nat` is `UInt64.ofNat n`.
+                        let k = self.ex.bignats[i as usize].iter_u64_digits().next().unwrap_or(0);
+                        cache.insert(e, data(e, mix_hash(3, k), 0));
+                    }
+                    E::Str(i) => {
+                        let sh = string_hash(self.ex.strs[i as usize].as_bytes());
+                        cache.insert(e, data(e, mix_hash(3, sh), 0));
+                    }
+                    E::App(f, a) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&a) { stack.push((a, false)); }
+                        if !cache.contains_key(&f) { stack.push((f, false)); }
+                    }
+                    E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&b) { stack.push((b, false)); }
+                        if !cache.contains_key(&t) { stack.push((t, false)); }
+                    }
+                    E::Let(_, t, v, b, _) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&b) { stack.push((b, false)); }
+                        if !cache.contains_key(&v) { stack.push((v, false)); }
+                        if !cache.contains_key(&t) { stack.push((t, false)); }
+                    }
+                    E::MData(_, y) | E::Proj(_, _, y) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&y) { stack.push((y, false)); }
+                    }
+                }
+                continue;
+            }
+            let hash = |e: Expr| u64::from(cache[&e] as u32);
+            let depth = |e: Expr| (cache[&e] >> 32) & 255;
+            // The hash uses the depth before `mkData` clamps its stored approximation to 255.
+            let (h, d) = match node {
+                E::App(f, a) => (mix_hash(cache[&f], cache[&a]), depth(f).max(depth(a)) + 1),
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                    let d = depth(t).max(depth(b)) + 1;
+                    (mix_hash(d, mix_hash(hash(t), hash(b))), d)
+                }
+                E::Let(_, t, v, b, _) => {
+                    let d = depth(t).max(depth(v)).max(depth(b)) + 1;
+                    (mix_hash(d, mix_hash(hash(t), mix_hash(hash(v), hash(b)))), d)
+                }
+                E::MData(_, y) => {
+                    let d = depth(y) + 1;
+                    (mix_hash(d, hash(y)), d)
+                }
+                E::Proj(s, j, y) => {
+                    let sh = self.names.lean_hash(s);
+                    let idx = match j {
+                        ProjIndex::Small(k) => u64::from(k),
+                        ProjIndex::Big(i) => self.ex.bignats[i as usize].iter_u64_digits().next().unwrap_or(0),
+                    };
+                    let d = depth(y) + 1;
+                    (mix_hash(d, mix_hash(sh, mix_hash(idx, hash(y)))), d)
+                }
+                _ => unreachable!("expr leaf already hashed"),
+            };
+            cache.insert(e, data(e, h, d));
+        }
+        u64::from(cache[&root] as u32)
+    }
+
     /// Lean's `Expr.eqv`: compare the tree up to binder names and binder annotations.
     pub(crate) fn expr_eqv(&self, a: Expr, b: Expr) -> bool {
         self.expr_equal(a, b, false)
@@ -1701,6 +1801,51 @@ mod tests {
         let free = st.fvar(7);
         let expected = st.lam(y, BI::Default, free, zero);
         assert_eq!(st.beta(dependent, &[free]), expected);
+    }
+
+    #[test]
+    fn expr_lean_hash_and_set_order_match_lean() {
+        use crate::expr::Expr;
+        use crate::lean_map::LeanMap;
+        let mut st = store();
+        let solver = st.names.of("Lean.Elab.Tactic.BVDecide.SolverMode");
+        let epr = st.names.of("Lean.Elab.Tactic.BVDecide.EprSymBreak");
+        let solver_e = st.cnst(solver, &[]);
+        let epr_e = st.cnst(epr, &[]);
+
+        // Inserting SolverMode then EprSymBreak into an ExprSet iterates EprSymBreak first, as Lean does (#771).
+        let mut set: LeanMap<Expr, ()> = LeanMap::default();
+        set.insert_if_new_by(solver_e, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        set.insert_if_new_by(epr_e, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        // Re-inserting an already present expression leaves the set unchanged.
+        set.insert_if_new_by(solver_e, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        let order: Vec<Expr> = set.iter().map(|(&e, _)| e).collect();
+        assert_eq!(order, vec![epr_e, solver_e]);
+
+        // Alpha-equivalent binders (different names and binder infos) share the same Lean hash and deduplicate
+        // under Expr.eqv, keeping the first inserted expression (HashSet.insert = insertIfNew).
+        let (x, y, nat) = (st.names.of("x"), st.names.of("y"), st.names.of("Nat"));
+        let nat_e = st.cnst(nat, &[]);
+        let b0 = st.bvar(0);
+        let pi_a = st.pi(x, BI::Default, nat_e, b0);
+        let pi_b = st.pi(y, BI::Implicit, nat_e, b0);
+        assert!(st.expr_eqv(pi_a, pi_b));
+        assert_eq!(st.closed_expr_lean_hash(pi_a), st.closed_expr_lean_hash(pi_b));
+        let mut eqv_set: LeanMap<Expr, ()> = LeanMap::default();
+        eqv_set.insert_if_new_by(pi_a, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        eqv_set.insert_if_new_by(pi_b, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        let eqv_entries: Vec<Expr> = eqv_set.iter().map(|(&e, _)| e).collect();
+        assert_eq!(eqv_entries, vec![pi_a]);
+
+        // Growing past 12 entries triggers bucket expansion (16 -> 32) without dropping or duplicating entries.
+        let mut big: LeanMap<Expr, ()> = LeanMap::default();
+        for i in 0..20 {
+            let n = st.names.of(&format!("ConfigFieldType{i}"));
+            let e = st.cnst(n, &[]);
+            big.insert_if_new_by(e, (), |&x| st.closed_expr_lean_hash(x), |&a, &b| st.expr_eqv(a, b));
+            big.insert_if_new_by(e, (), |&x| st.closed_expr_lean_hash(x), |&a, &b| st.expr_eqv(a, b));
+        }
+        assert_eq!(big.iter().count(), 20);
     }
 
     #[test]

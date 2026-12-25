@@ -4,11 +4,15 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L013_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L000_5
+public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L002_0
+public import LeapRefinement.Host.Twin.Same.L002_3
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L004_0
-public import LeapRefinement.Host.Twin.Same.L005_6
+public import LeapRefinement.Host.Twin.Same.L005_7
 public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L011_0
 public import LeapRefinement.Host.Twin.Same.L012_0
@@ -29,5 +33,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.Engine.impl.string_expansion_supported
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.canonical_string_package
-derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.Input.rollback_module_artifact
+derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.decls.write_block_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L013_0
