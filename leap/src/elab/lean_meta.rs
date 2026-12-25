@@ -5438,9 +5438,14 @@ pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
 /// `symlinkMetadata` (`lstat`), `readDir` (`listed`), or a `metadata` (`stat`) call on a non-regular file (such as a
 /// directory) or non-`NotFound` error that `UserCache` cannot content-hash. A read of the current directory or a resolved
 /// path, which are the checkout's own path, marks `fileName` observed, so it precedes [`take_file_name_verdict`].
-pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<Vec<lean_rt::prims::io::ObservedRead>> {
+/// The environment, other processes and the clock are no input of a build's module, as in Lake, whose traces do not name
+/// them; but `lean FILE` (`raw_lean`) elaborates its file each time, and what depended on them is not kept.
+pub fn take_file_reads<C: Core>(e: &mut Elab<C>, raw_lean: bool) -> Option<Vec<lean_rt::prims::io::ObservedRead>> {
     let mut meta = Meta::enter(e)?;
     let observed = meta.rt.io.take_observed()?;
+    if raw_lean && (!observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock) {
+        return None;
+    }
     if !observed.lstat.is_empty() || !observed.listed.is_empty() || observed.stat_untracked {
         return None;
     }

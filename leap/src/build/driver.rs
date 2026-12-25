@@ -1581,7 +1581,8 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
-                let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                let raw_lean = settings.as_deref().is_some_and(super::plan::is_raw_lean);
+                let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e, raw_lean) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
                     cx.e.leave_local_simp_scope(0);
@@ -5375,7 +5376,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     let s = module(cx, file, m, k, stock, start, settings, false, false, stages, Some(last));
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
-    let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
+    let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e, false);
     let verdict = crate::elab::lean_meta::take_file_name_verdict(&mut cx.e);
     drop(cx.e.take_module_messages());
     let undone = discard_prefix(cx, m, start);

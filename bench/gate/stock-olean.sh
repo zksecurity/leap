@@ -3143,7 +3143,7 @@ TOML
   [ "$(grep -c 'warning: .*dep/lakefile.lean:6:0: configuration diagnostic' <<< "$cold1")" = 1 ] || { echo "$cold1"; exit 1; }
   [ "$(snap_dir "$lcfg_dir/ws-dep/.lake/config")" = "$snap1" ] || { echo "cold leap lean clobbered .lake/config/1"; exit 1; }
   check_leap_traces "$lcfg_dir/ws-dep/.lake/leap/config"
-  warm1=$(run_lcfg "$lcfg_dir/ws-dep" "$LEAP" lean RootCfg.lean 2>&1)
+  warm1=$(run_lcfg "$lcfg_dir/ws-dep" "$LEAP" -v lean RootCfg.lean 2>&1)
   printf '%s\n' "$warm1" | grep -q "Using cached workspace plan"
   [ "$(snap_dir "$lcfg_dir/ws-dep/.lake/config")" = "$snap1" ] || { echo "warm leap lean clobbered .lake/config/1"; exit 1; }
   ! grep -q 'configuration diagnostic' <<< "$warm1" || { echo "$warm1"; exit 1; }
@@ -3217,7 +3217,7 @@ LEAN
   (cd "$lcfg_dir/ws-rev" && "$TC/lake" build) >/dev/null 2>&1
   snap3_stock=$(snap_dir "$lcfg_dir/ws-rev/.lake/config")
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/leap/config")" = "$snap3_leap" ] || { echo "stock modified .lake/leap/config"; exit 1; }
-  warm3=$(run_lcfg "$lcfg_dir/ws-rev" "$LEAP" lean RootCfg.lean 2>&1)
+  warm3=$(run_lcfg "$lcfg_dir/ws-rev" "$LEAP" -v lean RootCfg.lean 2>&1)
   printf '%s\n' "$warm3" | grep -q "Using cached workspace plan"
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/config")" = "$snap3_stock" ] || { echo "warm leap modified .lake/config"; exit 1; }
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/leap/config")" = "$snap3_leap" ] || { echo "warm leap modified .lake/leap/config"; exit 1; }
@@ -5596,6 +5596,11 @@ LEAN
   (cd "$ws" && PATH="$TC:$PATH" "$TC/lake" env "$TC/lean" Parity/Checks.lean) >"$outd/stock.out" 2>"$outd/stock.err"
   # Remove stock .lake artifacts so Leap elaborates both Parity.Base and Parity.Checks from source.
   rm -rf "$ws/.lake"
+  if ! (cd "$ws" && HOME="$adn_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$LEAP" build Parity.Base) >"$outd/leap-base.log" 2>&1; then
+    echo "leap build Parity.Base failed:"
+    cat "$outd/leap-base.log"
+    exit 1
+  fi
   (cd "$ws" && HOME="$adn_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$LEAP" env lean Parity/Checks.lean) >"$outd/leap.out" 2>"$outd/leap.err"
   if ! cmp -s "$outd/stock.out" "$outd/leap.out"; then
     echo "aux-decl-ngen-parity stdout mismatch"

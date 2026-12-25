@@ -1130,6 +1130,13 @@ pub fn apply_raw_lean(module: &mut Module, defines: &[(String, String)]) {
     module.cli_defines = defines.to_vec();
 }
 
+/// Whether the module with the settings `row` ([`Plan::settings`]) is a file that `lean` checks ([`apply_raw_lean`]).
+pub(crate) fn is_raw_lean(row: &RawValue) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Row { #[serde(default, rename = "rawLean")] raw_lean: bool }
+    serde_json::from_str::<Row>(row.get()).expect("a module's settings").raw_lean
+}
+
 /// Whether this build is the heartbeat report's synchronous pass (`LEAP_ELAB_SYNC`; ideas/heartbeats.md, G2).
 pub(crate) fn synchronous_pass() -> bool {
     std::env::var_os("LEAP_ELAB_SYNC").is_some()
