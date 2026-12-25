@@ -1478,11 +1478,19 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
     let (leap, leap_home, elan) = leap_install(root);
     let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
     let check = "#eval value\ndef main : IO Unit := IO.println s!\"main {value}\"\n";
+    let package = "name = \"p\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n";
     for name in ["stock", "leap"] {
+        let dep = root.join(format!("{name}-dep"));
+        fs::create_dir(&dep).unwrap();
+        for (path, text) in [("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")), ("lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n"), ("Dep.lean", "def dep := 4\n")] {
+            fs::write(dep.join(path), text).unwrap();
+        }
         for (path, source) in [
             ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
-            ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n"),
-            ("Lib.lean", "import Lib.Sub\ndef value := sub + 1\n"),
+            ("lakefile.toml", &format!("{package}[[require]]\nname = \"dep\"\npath = \"../{name}-dep\"\n")),
+            ("Direct.lean", "import Dep\n#eval dep\n"),
+            ("Lib.lean", "import Lib.Sub\nimport Lib.Name\ndef value := sub + 1\n"),
+            ("Lib/Name.lean", "import Lib.Sub\nimport Dep\nimport Lean\nrun_cmd Lean.logInfo m!\"{← Lean.getMainModule}\"\n"),
             ("Lib/Sub.lean", "def sub := 4\n"),
             ("Script.lean", &format!("import Lib\n{check}")),
             ("Lib/User.lean", &format!("import Lib\n{check}")),
@@ -1500,6 +1508,8 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
         (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
     };
     for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+        let (code, out, err) = run(name, &stock, &["update"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
         let (code, out, err) = run(name, bin, &["build"]);
         assert_eq!(code, Some(0), "{out}\n{err}");
     }
@@ -1514,6 +1524,19 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
                 }
             }
         }
+        // A file of the library that has a build itself keeps its name.
+        for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+            assert_eq!(run(name, bin, &["env", "lean", "Lib/Name.lean"]), (Some(0), "Lib.Name\n".to_owned(), String::new()), "{name} without {gone:?}");
+            assert_eq!(run(name, bin, &["env", "lean", "Direct.lean"]), (Some(0), "4\n".to_owned(), String::new()), "{name} without {gone:?}");
+        }
+    }
+    // The builds of a package that the workspace has no more are not there for it.
+    for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+        fs::write(root.join(name).join("lakefile.toml"), package).unwrap();
+        let (code, out, err) = run(name, &stock, &["update"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        let (code, out, err) = run(name, bin, &["env", "lean", "Direct.lean"]);
+        assert!(code == Some(1) && out.starts_with("Direct.lean:1:0: error: unknown module prefix 'Dep'\n"), "{name}: {code:?}\n{out}\n{err}");
     }
 }
 

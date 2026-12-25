@@ -807,6 +807,24 @@ impl DependencySet {
             .unwrap_or_default()
     }
 
+    /// Its modules that `imports` name and all that these import, in its order, without those of the set `toolchain`: none when it
+    /// lacks one of them, `current` says of one that it is no module any more, or it does not lie over `toolchain`.
+    pub(crate) fn closure_over<'a>(&'a self, toolchain: &DependencySet, imports: impl IntoIterator<Item = &'a str>, current: impl Fn(&str) -> bool)
+        -> Option<Vec<(String, Hash)>>
+    {
+        if self.toolchain_key() != toolchain.toolchain_key() { return None; }
+        let below: rustc_hash::FxHashSet<&str> = toolchain.names().collect();
+        let modules: rustc_hash::FxHashMap<&str, &Module> = self.modules.iter().map(|m| (m.header.module.as_str(), m)).collect();
+        let mut taken: rustc_hash::FxHashSet<&str> = Default::default();
+        let mut todo: Vec<&str> = imports.into_iter().collect();
+        while let Some(name) = todo.pop() {
+            if below.contains(name) || !taken.insert(name) { continue; }
+            if !current(name) { return None; }
+            todo.extend(modules.get(name)?.header.direct.iter().map(|i| i.module.as_str()));
+        }
+        Some(self.modules.iter().filter(|m| taken.contains(m.header.module.as_str())).map(|m| (m.header.module.clone(), m.hash)).collect())
+    }
+
     /// The number of its first modules that are the toolchain's set: all of a toolchain's set's.
     pub fn toolchain_len(&self) -> usize {
         self.layers.map_or(self.modules.len(), |l| l.toolchain)
@@ -2488,6 +2506,42 @@ mod tests {
         // Missing directory returns empty map without panicking.
         assert!(DependencySet::stand_in_hashes(&dir.join("missing")).is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a file imports of a set, written apart, stays as it was when the set goes on.
+    #[test]
+    fn a_closure_of_a_set_outlives_its_updates() {
+        use super::*;
+        use crate::artifact::{DirectImport, Header, Origin, Section};
+        let dir = std::env::temp_dir().join(format!("leap-deps-closure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("store")).unwrap();
+        let (head, parse, store) = (dir.join("head.jsonl"), dir.join("parse.jsonl"), dir.join("store"));
+        std::fs::write(&head, "").unwrap();
+        std::fs::write(&parse, "{\"builtin\":{\"inits\":[],\"kinds\":[]}}\n").unwrap();
+        empty(&head, &parse, &dir.join("toolchain"));
+        let toolchain = DependencySet::load(&dir.join("toolchain"));
+        let module = |name: &str, imports: &[&str], body: &[u8]| -> (String, Hash) {
+            let direct = imports.iter().map(|i| DirectImport { module: (*i).to_owned(), public: true, all: false, meta: false }).collect();
+            let header = Header { module: name.to_owned(), origin: Origin::Built, base: toolchain.toolchain_key(), direct };
+            (name.to_owned(), crate::artifact::store(&store, &header, &[], &[(Section::Module, body)]).unwrap())
+        };
+        let (sub, lib, other) = (module("Lib.Sub", &[], b"sub"), module("Lib", &["Lib.Sub"], b"lib"), module("Other", &[], b"other"));
+        let set_dir = dir.join("set");
+        DependencySet::update(&set_dir, &toolchain, &[&store], &[sub.clone(), other, lib.clone()], &head);
+        let set = DependencySet::load(&set_dir);
+        let all = |_: &str| true;
+        assert_eq!(set.closure_over(&toolchain, ["Lib"], all), Some(vec![sub.clone(), lib.clone()]));
+        assert_eq!(set.closure_over(&toolchain, ["Lib", "Gone"], all), None);
+        assert_eq!(set.closure_over(&toolchain, ["Lib"], |name| name != "Lib.Sub"), None, "one that is no module any more, below the import");
+        let own = dir.join("own");
+        DependencySet::write_from_stores(&own, &toolchain, &[&set_dir.join("artifacts")], &[sub.clone(), lib.clone()], &head, Some(Layers::over(&toolchain))).unwrap();
+        drop(set);
+        DependencySet::update(&set_dir, &toolchain, &[&store], &[module("Lib.Sub", &[], b"another")], &head);
+        let own = DependencySet::load(&own);
+        assert_eq!(own.modules.iter().map(|m| (m.header.module.clone(), m.hash)).collect::<Vec<_>>(), [sub, lib]);
+        assert!(own.modules.iter().all(|m| m.path.is_file()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
