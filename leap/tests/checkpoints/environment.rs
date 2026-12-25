@@ -1094,6 +1094,8 @@ fn lean_prints_what_stock_prints() {
             ("p/scripts/NoMain.lean", "#eval 7\n"),
             ("p/scripts/Env.lean", "#eval IO.getEnv \"SAMPLE\"\ndef main : IO Unit := pure ()\n"),
             ("p/scripts/Spawn.lean", "#eval do IO.print (← IO.Process.run { cmd := \"sh\", args := #[\"-c\", \"echo $SAMPLE\"] })\ndef main : IO Unit := pure ()\n"),
+            ("p/scripts/Writes.lean", "#eval IO.FS.writeFile \"written.txt\" \"x\"\ndef main : IO Unit := pure ()\n"),
+            ("p/scripts/Pure.lean", "#eval 7654320 + 1\n"),
             ("p/scripts/Reads.lean", "#eval IO.FS.readFile \"sample.txt\"\ndef main : IO Unit := IO.println \"read\"\n"),
         ] {
             let path = root.join(name).join(path);
@@ -1161,12 +1163,37 @@ fn lean_prints_what_stock_prints() {
     for (file, sample, text) in [("Env", "A", "one"), ("Env", "B", "one"), ("Spawn", "A", "one"), ("Spawn", "B", "one"), ("Reads", "", "one"), ("Reads", "", "one"), ("Reads", "", "two")] {
         for name in ["stock", "leap"] { fs::write(root.join(name).join("p/sample.txt"), text).unwrap(); }
         let file = format!("scripts/{file}.lean");
-        for args in [&["env", "lean", "--run", &file][..], &["env", "lean", &file]] {
+        for args in [&["env", "lean", "--run", &file][..], &["env", "lean", &file], &["lean", &file]] {
             let (expected, got) = (run("stock", &stock, args, sample), run("leap", &leap, args, sample));
             if got != expected { differ.push(format!("{args:?} {sample} {text}\n  stock: {expected:#?}\n  leap: {got:#?}")); }
         }
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+    // What a file does outside the process it does each time.
+    for args in [&["env", "lean", "scripts/Writes.lean"][..], &["env", "lean", "--run", "scripts/Writes.lean"], &["lean", "scripts/Writes.lean"]] {
+        for _ in 0..2 {
+            let (code, out, err) = run("leap", &leap, args, "");
+            assert_eq!(code, Some(0), "{out:?} {err:?}");
+            fs::remove_file(root.join("leap/p/written.txt")).unwrap_or_else(|e| panic!("{args:?} wrote nothing: {e}"));
+        }
+    }
+    // The result of one that only computes is kept, whatever leap itself reads while it elaborates a file: a later run prints
+    // what the cache has, here with a mark.
+    let pure = &["env", "lean", "scripts/Pure.lean"];
+    let (code, out, _) = run("leap", &leap, pure, "");
+    assert_eq!((code, out), (Some(0), vec!["7654321".to_owned()]));
+    let mut marked = 0;
+    for entry in fs::read_dir(leap_home.join(".cache/leap/index")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        if text.contains("7654321") {
+            fs::write(&path, text.replace("7654321", "7654321 kept")).unwrap();
+            marked += 1;
+        }
+    }
+    assert!(marked > 0, "no cache entry of the file");
+    let (code, out, _) = run("leap", &leap, pure, "");
+    assert_eq!((code, out), (Some(0), vec!["7654321 kept".to_owned()]));
 }
 
 /// A lanes build whose kernel worker restages after every module it installs (`LEAP_KERNEL_RESTAGE_BYTES`) builds

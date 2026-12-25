@@ -2527,6 +2527,8 @@ fn build_standalone_file(
         .arg(&plan_path)
         .arg(base)
         .arg(&out)
+        .arg("--lean-file")
+        .arg(file_abs)
         .arg(&module_name)
         .env("LEAP_BUILD_LANES", cfg.jobs.unwrap_or(1).to_string());
     let requested = std::slice::from_ref(&module_name);
@@ -2693,7 +2695,6 @@ fn run_leap_lean(
         .map(|rel| ws_abs.join(rel))
         .unwrap_or_else(|_| file_lex.clone());
     let is_ad_hoc = mode == LeanInvocationMode::RawLean || !defines.is_empty();
-    let update_set = !is_ad_hoc;
 
     // Raw Lean diagnoses the header before workspace resolution. Lake scans it as part of
     // resolution, including for scratch files that do not belong to a library.
@@ -2777,10 +2778,11 @@ fn run_leap_lean(
     let unbuilt = |ws: &Workspace, plan: &Plan| {
         let (_, imports) = raw_header.as_ref()?;
         let base = load_manifest(&ws.base);
-        let import = imports.iter().map(|i| &i.module)
-            .find(|import| !base.names().any(|name| name == import.as_str()) && !ws.is_built(plan, import, cfg))?;
-        let missing = MissingImport { import: import.clone(), known: plan.modules.iter().any(|m| m.name == *import), plan: plan.clone(),
-            built: imports.iter().map(|i| i.module.clone()).take_while(|before| before != import).collect() };
+        let names: rustc_hash::FxHashSet<&str> = base.names().collect();
+        let imports: Vec<String> = imports.iter().filter(|i| !names.contains(i.module.as_str())).map(|i| i.module.clone()).collect();
+        let k = ws.unbuilt_import(plan, &imports, cfg)?;
+        let missing = MissingImport { import: imports[k].clone(), known: plan.modules.iter().any(|m| m.name == imports[k]), plan: plan.clone(),
+            built: imports[..k].to_vec() };
         Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg))
     };
 
@@ -2800,11 +2802,9 @@ fn run_leap_lean(
             {
                 if let Some(status) = unbuilt(&ws, &plan) { return status; }
                 let modules = plan_modules(&plan);
-                let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
-                    modules.iter().fold(false, |acc, m| plan.strip_target_weak_lean_args(m) || acc)
-                } else {
-                    false
-                };
+                if mode == LeanInvocationMode::LakeSetup {
+                    for m in &modules { plan.strip_target_weak_lean_args(m); }
+                }
                 for m in &mut plan.modules {
                     if modules.iter().any(|name| name == &m.name) {
                         apply_lean_invocation(m, mode, defines);
@@ -2812,7 +2812,7 @@ fn run_leap_lean(
                 }
                 plan.source_hash = None;
                 log_progress(cfg, "Using cached workspace plan.");
-                return if ws.build_with_target_file(&mut plan, &modules, cfg, update_set && !stripped_weak, lean_file) { 1 } else { 0 };
+                return if ws.build_with_target_file(&mut plan, &modules, cfg, lean_file) { 1 } else { 0 };
             }
             // 2. Cached default (`&[]`) or cross-target plan: ONLY match when `m.file == file_in_ws` (exact lexical
             //    path, never canonical) AND `m.by_src_owner` (so an executable or shadowed library sharing the same
@@ -2850,24 +2850,22 @@ fn run_leap_lean(
                 }
                 plan.source_hash = None;
                 log_progress(cfg, "Using cached workspace plan.");
-                return if ws.build_with_target_file(&mut plan, std::slice::from_ref(&target_name), cfg, update_set && !stripped_weak, lean_file) { 1 } else { 0 };
+                return if ws.build_with_target_file(&mut plan, std::slice::from_ref(&target_name), cfg, lean_file) { 1 } else { 0 };
             }
             match ws.try_plan_inner(std::slice::from_ref(&file_spec), cfg, &mut announced_resolving) {
                 Ok(mut plan) => {
                     if let Some(status) = unbuilt(&ws, &plan) { return status; }
                     let modules = plan_modules(&plan);
-                    let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
-                        modules.iter().fold(false, |acc, m| plan.strip_target_weak_lean_args(m) || acc)
-                    } else {
-                        false
-                    };
+                    if mode == LeanInvocationMode::LakeSetup {
+                        for m in &modules { plan.strip_target_weak_lean_args(m); }
+                    }
                     for m in &mut plan.modules {
                         if modules.iter().any(|name| name == &m.name) {
                             apply_lean_invocation(m, mode, defines);
                         }
                     }
                     plan.source_hash = None;
-                    return if ws.build_with_target_file(&mut plan, &modules, cfg, update_set && !stripped_weak, lean_file) { 1 } else { 0 };
+                    return if ws.build_with_target_file(&mut plan, &modules, cfg, lean_file) { 1 } else { 0 };
                 }
                 Err(PlanError::UnknownTarget) => {
                     // Standalone scratch file (or file outside declared library roots): build against workspace imports below.
@@ -2928,7 +2926,7 @@ fn run_leap_lean(
         apply_lean_invocation(&mut synth_mod, mode, defines);
         plan.modules.push(synth_mod);
         plan.source_hash = None;
-        return if ws.build_with_target_file(&mut plan, &[synth_name], cfg, false, lean_file) { 1 } else { 0 };
+        return if ws.build_with_target_file(&mut plan, &[synth_name], cfg, lean_file) { 1 } else { 0 };
     }
 
     // Outside a Lake workspace: check standalone file directly over the base toolchain set.
@@ -4517,12 +4515,11 @@ impl Workspace {
         plan: &mut Plan,
         modules: &[String],
         cfg: BuildCfg,
-        update_set: bool,
         lean_file: Option<LeanFile<'_>>,
     ) -> bool {
         // Lake builds the file's setup alone, not its IR.
         plan.elab_only_targets = modules.to_vec();
-        self.build_inner(plan, modules, cfg, update_set, false, lean_file)
+        self.build_inner(plan, modules, cfg, false, false, lean_file)
     }
 
     fn build_with_exes(&self, plan: &mut Plan, modules: &[String], cfg: BuildCfg, update_set: bool, link_exes: bool) -> bool {
@@ -4670,8 +4667,8 @@ impl Workspace {
         let base = base_dir;
         let mut built_raw = if update_set || cfg.output == OutputMode::LakeLean { built_modules(&run_out) } else { Vec::new() };
         if !update_set {
-            // `leap lean` of a file that is no module, or whose settings are this command's: the imports it built stay, as
-            // the `.olean` files of `lake lean` do, and the file goes. A dependency's own overrides are in no shared set.
+            // `leap lean`: the imports it built stay, as the `.olean` files of `lake lean` do, and the file, which it checked and
+            // did not build, goes. A dependency's own overrides are in no shared set.
             built_raw.retain(|(m, _)| !modules.contains(m));
             if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) { built_raw.clear(); }
         }
@@ -4993,7 +4990,8 @@ impl Workspace {
             }
         }
 
-        let cache = crate::build::user_cache::UserCache::open();
+        let checked: Option<&Path> = scope.lean_file.and_then(|_| plan.modules.iter().find(|m| Some(&m.name) == requested.first())).map(|m| m.file.as_path());
+        let cache = crate::build::user_cache::UserCache::open().for_lean_file(checked);
         let unbuilt_names: rustc_hash::FxHashSet<&str> = unbuilt.iter().map(|m| m.name.as_str()).collect();
         let settings = plan.settings_for(&unbuilt_names);
         let preferred_stand_ins = if cfg.no_olean {
@@ -5031,7 +5029,8 @@ impl Workspace {
             dep_failed
         } else {
             let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _, _)| m.as_str()).collect();
-            let oleans = self.compute_plan_oleans(&unbuilt, &cached, cfg);
+            let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
+            let oleans = self.compute_plan_oleans(&from_stock, &cached, cfg);
             if cfg.olean_only && oleans.is_empty() && !has_any_cached_artifact(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir) {
                 std::fs::create_dir_all(out).expect("create the build directory");
                 std::fs::write(out.join("status.jsonl"), "").expect("write empty status");
@@ -5177,6 +5176,7 @@ impl Workspace {
             let mut build = Command::new(std::env::current_exe().expect("this executable"));
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
+            if let Some(file) = checked { build.arg("--lean-file").arg(file); }
             if targets.len() > 16 {
                 let targets_file = out.with_extension("targets");
                 std::fs::write(&targets_file, format!("{}\n", targets.join("\n")))
@@ -7720,33 +7720,41 @@ impl Workspace {
         self.state.join("set")
     }
 
-    /// Whether `import`, a module outside the toolchain, has a build that `lean` would read under `lake env`: leap's in the
-    /// workspace's set, stock's `.olean` on the search path, or one of the complete set of the workspace's dependencies.
-    /// It need not be up to date.
-    fn is_built(&self, plan: &Plan, import: &str, cfg: BuildCfg) -> bool {
-        let set = self.set();
-        if crate::build::deps::DependencySet::is_complete(&set) && load_manifest(&set).names().any(|name| name == import) { return true; }
-        let olean = crate::build::lsp_env::find_olean(import, &plan_olean_search_path(Some(plan), None));
-        if olean.is_some_and(|file| file.is_file()) { return true; }
-        if !plan.modules.iter().any(|m| m.name == import && m.package != plan.root) { return false; }
-        // Its own imports alone: the file may be a dependency's too, with settings of this command.
-        let mut plan = plan.clone();
-        restrict_plan_to_module(&mut plan, import, false);
-        let natives = self.natives(&plan, cfg);
-        let verified = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
-        let keys = plan.native_fingerprints(&natives, &verified);
-        self.dependency_set(&plan, &keys, cfg.no_olean, true).is_some()
+    /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
+    /// would read under `lake env`: leap's in the workspace's set, stock's `.olean` on the search path, or one in a complete set
+    /// of its package's modules it imports, or in the baseline the workspace selected. It need not be up to date.
+    fn unbuilt_import(&self, plan: &Plan, imports: &[String], cfg: BuildCfg) -> Option<usize> {
+        let set = crate::build::deps::DependencySet::is_complete(&self.set()).then(|| load_manifest(&self.set()));
+        let search_path = plan_olean_search_path(Some(plan), None);
+        // The baseline is one of all the workspace's dependencies, checked against the plan it was taken for.
+        let mut baseline = None;
+        imports.iter().position(|import| {
+            if set.as_ref().is_some_and(|set| set.names().any(|name| name == import)) { return false; }
+            if crate::build::lsp_env::find_olean(import, &search_path).is_some_and(|olean| olean.is_file()) { return false; }
+            if !plan.modules.iter().any(|m| m.name == *import && m.package != plan.root) { return true; }
+            let taken = || self.baseline_selection().exists().then(|| self.baseline_set(&self.plan(&[], cfg))).flatten();
+            if let Some(set) = baseline.get_or_insert_with(|| taken().map(|dir| load_manifest(&dir))) {
+                return !set.names().any(|name| name == import);
+            }
+            // Its own imports alone: the file may be a dependency's too, with settings of this command.
+            let mut plan = plan.clone();
+            restrict_plan_to_module(&mut plan, import, false);
+            let natives = self.natives(&plan, cfg);
+            let verified = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
+            let keys = plan.native_fingerprints(&natives, &verified);
+            self.dependency_set(&plan, &keys, cfg.no_olean, true).is_none()
+        })
     }
 
     /// The plan of `imports`, modules outside the toolchain that a file imports, or the first that `lean` does not find: one that
-    /// no package has, or with `built_only` one that is not built ([`Workspace::is_built`]).
+    /// no package has, or with `built_only` one that is not built ([`Workspace::unbuilt_import`]).
     fn plan_imports(&self, imports: &[String], built_only: bool, cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, Box<MissingImport>> {
         let missing = |k: usize, known: bool, plan: Plan| Box::new(MissingImport { import: imports[k].clone(), built: imports[..k].to_vec(), known, plan });
         match self.try_plan_inner(imports, cfg, announced_resolving) {
             Err(PlanError::UnknownTarget) => {
                 for (k, import) in imports.iter().enumerate() {
                     match self.try_plan_inner(std::slice::from_ref(import), cfg, announced_resolving) {
-                        Ok(plan) if !built_only || self.is_built(&plan, import, cfg) => {}
+                        Ok(plan) if !built_only || self.unbuilt_import(&plan, std::slice::from_ref(import), cfg).is_none() => {}
                         Ok(plan) => return Err(missing(k, true, plan)),
                         Err(_) => return Err(missing(k, false, self.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, announced_resolving))),
                     }
@@ -7755,7 +7763,7 @@ impl Workspace {
             }
             planned => {
                 let plan = self.planned(planned, imports);
-                match imports.iter().position(|import| built_only && !self.is_built(&plan, import, cfg)) {
+                match built_only.then(|| self.unbuilt_import(&plan, imports, cfg)).flatten() {
                     Some(k) => Err(missing(k, true, plan)),
                     None => Ok(plan),
                 }
@@ -10991,7 +10999,7 @@ fn script_set(base: &Path, module: &str, file: &Path, is_module: bool, imports: 
     let plan = file_plan(row, true, false);
     let place = |artifact: &crate::artifact::Hash|
         crate::elab::lean_meta::cache_dir().join("lean-run").join(program_set_key(&base_set, module, &crate::artifact::hex(artifact)));
-    let cache = crate::build::user_cache::UserCache::open();
+    let cache = crate::build::user_cache::UserCache::open().for_lean_file(Some(&file));
     let cwd = std::env::current_dir().map_err(|e| format!("the current directory: {e}"))?;
     let hit = cached_artifacts(&cache, &base_set, &[&plan.modules[0]], &plan.settings(), &Default::default(), &cwd, true, false, &Default::default());
     let work = crate::build::deps::sibling_temp(&place(&[0; 32]), "tmp");
@@ -11001,7 +11009,7 @@ fn script_set(base: &Path, module: &str, file: &Path, is_module: bool, imports: 
         None => {
             std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             let plan = serde_json::to_value(&plan).expect("a script's plan");
-            let built = build_program(&base_set.dir, &work, module, &plan, &[]).inspect_err(|e| e.keep_log(&mut cleanup))?;
+            let built = build_program(&base_set.dir, &work, module, Some(&file), &plan, &[]).inspect_err(|e| e.keep_log(&mut cleanup))?;
             (built, std::fs::read_to_string(work.join("build").join(format!("{module}.messages"))).unwrap_or_default())
         }
     };
@@ -11025,7 +11033,7 @@ fn build_program_set(
         "isExported": i.is_exported, "isMeta": i.is_meta})).collect();
     let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "modules": [{"name": module, "file": file, "package": null, "module": is_module,
         "imports": imports, "settings": [], "precompile": false}]});
-    let built = build_program(&base_set.dir, &work, module, &plan, env).inspect_err(|e| e.keep_log(&mut cleanup))?;
+    let built = build_program(&base_set.dir, &work, module, None, &plan, env).inspect_err(|e| e.keep_log(&mut cleanup))?;
     write_program_set(base_set, &work, &built, dir)?;
     Ok(dir.join("set"))
 }
@@ -11038,14 +11046,16 @@ fn write_program_set(base_set: &crate::build::deps::DependencySet, work: &Path, 
     Ok(publish_program_dir(work, dir)?)
 }
 
-/// Build `module`, the one of `plan`, over the set `base` into `work`/build: its artifact.
-fn build_program(base: &Path, work: &Path, module: &str, plan: &serde_json::Value, env: &[(&str, String)]) -> Result<Vec<(String, crate::artifact::Hash)>, ProgramError> {
+/// Build `module`, the one of `plan`, over the set `base` into `work`/build: its artifact. `script` is its source when `lean` runs it.
+fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, plan: &serde_json::Value, env: &[(&str, String)]) -> Result<Vec<(String, crate::artifact::Hash)>, ProgramError> {
     let plan_path = work.join("plan.json");
     std::fs::write(&plan_path, plan.to_string()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = work.join("build");
     let mut build = Command::new(std::env::current_exe().expect("this executable"));
     own_build(&mut build);
-    build.arg("build").arg("--plan").arg(plan_path).arg(base).arg(&out).arg(module).envs(env.iter().map(|(k, v)| (k, v))).env_remove("LEAP_LEAN_PATH");
+    build.arg("build").arg("--plan").arg(plan_path).arg(base).arg(&out);
+    if let Some(file) = script { build.arg("--lean-file").arg(file); }
+    build.arg(module).envs(env.iter().map(|(k, v)| (k, v))).env_remove("LEAP_LEAN_PATH");
     let log = work.join("build.log");
     let status = quiet_build_with_poll(build.stdin(Stdio::null()), &log, None, |_| {})?;
     if !status.success() || !out.join("status.jsonl").is_file() {

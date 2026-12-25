@@ -725,6 +725,10 @@ impl Io {
         self.capture_values = false;
         obs
     }
+    /// Forget that a clock was read: by the build itself, not by the module's code.
+    pub fn forget_clock(&mut self) {
+        if let Some(o) = &mut self.observed { o.clock = false; }
+    }
     /// Return the completed post-`after_rename` observation segments flushed by `after_sep`.
     pub fn take_observed_after_segments(&mut self) -> Vec<Observed> {
         self.observed_after = None;
