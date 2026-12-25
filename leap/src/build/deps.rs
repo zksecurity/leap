@@ -240,7 +240,7 @@ fn try_read_stand_in_sidecar(
         if line.is_empty() {
             continue;
         }
-        let (module, hex) = line.split_once(' ')?;
+        let (module, hex) = line.rsplit_once(' ')?;
         let hash = crate::artifact::of_hex(hex).ok()?;
         parsed.push((module, hex, hash));
     }
@@ -250,7 +250,7 @@ fn try_read_stand_in_sidecar(
     let mut manifest_map: rustc_hash::FxHashMap<&str, &str> =
         rustc_hash::FxHashMap::with_capacity_and_hasher(parsed.len(), Default::default());
     for line in manifest.lines() {
-        let (module, hex) = line.split_once(' ')?;
+        let (module, hex) = line.rsplit_once(' ')?;
         manifest_map.insert(module, hex);
     }
     let mut out = rustc_hash::FxHashMap::with_capacity_and_hasher(parsed.len(), Default::default());
@@ -506,7 +506,7 @@ impl SetManifest {
         let mut modules = Vec::new();
         for line in manifest.lines() {
             let (module, hash) = line
-                .split_once(' ')
+                .rsplit_once(' ')
                 .unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
             let hash = crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}"));
             modules.push((module.to_owned(), hash));
@@ -683,7 +683,7 @@ impl DependencySet {
             }
         }
         let modules = super::par::map(&lines, |line| {
-            let (module, hash) = line.split_once(' ').unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
+            let (module, hash) = line.rsplit_once(' ').unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
             let hash = crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}"));
             let path = crate::artifact::path(&store, &hash);
             let (header, directory) = Artifact::header(&path, &hash).unwrap_or_else(|e| panic!("{module}: {e}"));
@@ -765,7 +765,7 @@ impl DependencySet {
             .unwrap_or_else(|e| panic!("{}: {e}", dir.join("modules.txt").display()));
         let mut h = blake3::Hasher::new();
         for line in manifest.lines() {
-            let (module, hash) = line.split_once(' ').unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
+            let (module, hash) = line.rsplit_once(' ').unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
             let hash = crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}"));
             h.update(&hash);
         }
@@ -1293,7 +1293,7 @@ impl DependencySet {
             if line.is_empty() {
                 continue;
             }
-            let Some((name, hex_hash)) = line.split_once(' ') else { return false };
+            let Some((name, hex_hash)) = line.rsplit_once(' ') else { return false };
             if hex_hash.len() != 64 {
                 return false;
             }

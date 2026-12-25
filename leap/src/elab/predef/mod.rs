@@ -237,8 +237,9 @@ impl<C: Core> Elab<C> {
             let recursive = clique.len() > 1 || edges[clique[0]].contains(&clique[0]);
             let clique: Vec<PreDef> = clique.into_iter().map(|i| preds[i].clone()).collect();
             let members = clique.iter().map(|p| (p.name, p.modifiers.attrs.clone())).collect();
+            let refs = clique.iter().map(|p| (p.name, p.ref_.clone())).collect();
             let docs = clique.iter().filter_map(|p| p.modifiers.doc.clone().map(|d| (p.name, d, p.binders.clone()))).collect();
-            let mut group = PreDefGroup { members, docs, ..Default::default() };
+            let mut group = PreDefGroup { members, refs, docs, ..Default::default() };
             if !recursive {
                 let mut p = clique.into_iter().next().unwrap();
                 // The declaration may refer to a different member of the original mutual block.

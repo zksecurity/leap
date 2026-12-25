@@ -723,7 +723,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
     }
     let mut records = super::super::RECORDS.with(|r| r.borrow().clone());
     if imported {
-        let current = rt.elab().m.st_ref().names.display(module);
+        let current = rt.elab().m.st_ref().names.module_text(module);
         let is_image = rt.host.exts.module_indices.get(&current).copied();
         let mut changed_visible = false;
         if let Some(image) = is_image {
@@ -1504,7 +1504,14 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
         let r = add(rt)?;
         if r.borrow().obj_tag() != 1 { return Ok(r); }
         let out = r.borrow().field(0);
-        let branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        let mut branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        if env.full() {
+            // `add_decl_here` leaves `asyncConstsMap` as `env`'s pre-addition map because
+            // Lean's `Environment.addDeclCore` inserts the new constants into both visibility
+            // levels right after; keep it instead of the view `frozen_environment` built over
+            // the post-addition constants.
+            branch.set(3, env.get().field(3).to_owned());
+        }
         let mut copy = r.unshared();
         copy.set(0, branch);
         Ok(copy)

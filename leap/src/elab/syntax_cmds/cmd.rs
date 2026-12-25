@@ -151,11 +151,14 @@ pub struct SyntaxCmd {
     /// The parser's items, as a null node.
     pub ps: Stx,
     pub cat: Name,
+    /// The category identifier syntax (`: $catStx`), for `Term.addCategoryInfo`.
+    pub cat_stx: Stx,
 }
 
 /// `elabSyntax` on a `syntax` command.
 pub fn elab_syntax_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<Name> {
-    let cat = ident(&arg(stx, 9)).ok_or("unsupported syntax")?;
+    let cat_stx = arg(stx, 9);
+    let cat = ident(&cat_stx).ok_or("unsupported syntax")?;
     let kind = attr_kind(h, stx, 2);
     let kind = kind.map_err(|e| out.errors.push(e)).ok();
     // `elabSyntax` evaluates the priority in its exporting view (`notation` and `macro` before, at the command's).
@@ -163,7 +166,7 @@ pub fn elab_syntax_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<Name> 
     let outer = h.set_exporting(!matches!(kind, Some(Kind::Local)));
     let prio = if is_none(h, &prio_stx) { Ok(1000) } else { eval_num(h, &arg(&arg(&prio_stx, 0), 3), "priority") };
     h.set_exporting(outer);
-    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio: prio?, ps: arg(stx, 7), cat };
+    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio: prio?, ps: arg(stx, 7), cat, cat_stx };
     elab_syntax(h, &cmd, out)
 }
 
@@ -218,6 +221,7 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     };
     // The category must be imported but is not directly referenced afterwards.
     h.record_extra_mod_use_from_decl(cat_decl, true)?;
+    h.add_const_term_info(&c.cat_stx, cat_decl, None);
     let ps = c.ps.clone();
     let prec_default = if is_atom_like(h, &ps) { MAX_PREC } else { LEAD_PREC };
     let prec = opt_prec(h, &c.prec)?.unwrap_or(prec_default);
@@ -263,9 +267,13 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     if matches!(kind, Kind::Local) {
         node_kind = private_name(h, node_kind);
     }
+    let mut decl = decl_name(h, ns, name);
+    if matches!(kind, Kind::Local) {
+        decl = private_name(h, decl);
+    }
     // `runTermElabM fun _ => Term.toParserDescr …`.
     h.take_section_variable_scopes();
-    let (val, lhs_prec) = to_parser_descr(h, &ps, cat)?;
+    let (val, lhs_prec) = to_parser_descr(h, &ps, cat, decl)?;
     // `elabCommand` on the parser's definition: its own scope and those of the two declaration macros Lean tries; for
     // a name in a namespace, `expandNamespacedDeclaration`'s expansion too (the sequence, `namespace`,
     // `end_local_scope`, the declaration with its scope and two macros, `end`).
@@ -275,10 +283,6 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
         && !names.prefix(written).is_anon()
         && matches!(names.part(written), Part::Str(_));
     h.take_macro_scopes(if namespaced { 10 } else { 3 });
-    let mut decl = decl_name(h, ns, name);
-    if matches!(kind, Kind::Local) {
-        decl = private_name(h, decl);
-    }
     let mut mk = Mk(h);
     let k = mk.name(node_kind);
     let p = mk.nat(prec as u64);
@@ -291,6 +295,9 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     };
     let (cst, exported) = def(h, decl, ty, value, &c.attrs);
     out.add_meta_def(h, cst, exported);
+    if !is_none(h, &named) {
+        out.binder_infos.push((decl, arg(&arg(&named, 0), 3)));
+    }
     out.decorate(h, decl, &c.doc, &c.attrs);
     // The parser attribute's `addSyntaxNodeKind` of the parser's kinds, global whatever the attribute's kind.
     if c.kind.is_some() {
@@ -316,20 +323,21 @@ fn elab_syntax_abbrev_exporting<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) ->
     let private = !is_none(h, &vis) && kind_is(h, &arg(&vis, 0), "Lean.Parser.Command.private");
     let id = ident(&arg(stx, 3)).ok_or("unsupported syntax")?;
     let ps = arg(stx, 5);
-    h.take_section_variable_scopes();
-    let (val, _) = to_parser_descr(h, &ps, Name::ANON)?;
     let ns = h.namespace();
     let node_kind = h.st().names.append(ns, id);
     let mut decl = decl_name(h, ns, id);
     if private {
         decl = private_name(h, decl);
     }
+    h.take_section_variable_scopes();
+    let (val, _) = to_parser_descr(h, &ps, Name::ANON, decl)?;
     let text = crate::pretty::names::to_string(&h.st_ref().names, id);
     let mut mk = Mk(h);
     let (s, k) = (mk.str(&text), mk.name(node_kind));
     let value = mk.app("Lean.ParserDescr.nodeWithAntiquot", &[s, k, val]);
     let (c, exported) = def(h, decl, "Lean.ParserDescr", value, &Stx::Missing);
     out.add_meta_def(h, c, exported);
+    out.binder_infos.push((decl, arg(stx, 3)));
     out.decorate(h, decl, &arg(stx, 0), &Stx::Missing);
     Ok(())
 }
