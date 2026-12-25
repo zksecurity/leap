@@ -947,6 +947,8 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     packages := packages.push <| Json.mkObj [
       ("baseName", toJson pkg.baseName),
       ("keyName", toJson pkg.keyName),
+      ("dir", toJson pkg.dir.toString),
+      ("leanLibDir", toJson pkg.leanLibDir.toString),
       ("defaultTargets", toJson (pkg.defaultTargets.map (·.toString))),
       ("customTargets", toJson customDecls)
     ]
