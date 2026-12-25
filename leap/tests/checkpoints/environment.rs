@@ -1513,7 +1513,7 @@ fn lean_runs_a_script_over_a_dependency_moved_since_its_build() {
         fs::write(dir.join("lean-toolchain"), toolchain).unwrap();
         fs::write(dir.join("Script.lean"), "import Dep\ndef main : IO Unit := IO.println dep\n").unwrap();
         pin("one");
-        let (code, out, err) = run(&stock, &["build", "dep/Dep", "dep/Dep.More"]);
+        let (code, out, err) = run(&stock, &["build", "@dep/Dep", "@dep/+Dep.More"]);
         assert_eq!(code, Some(0), "{out}\n{err}");
         let script = |when: &str, text: &str| for bin in [&stock, &leap, &leap] {
             assert_eq!(run(bin, &["env", "lean", "--run", "Script.lean"]), (Some(0), text.to_owned(), String::new()), "{} {when}, fetched: {fetched}", bin.display());
@@ -1531,7 +1531,7 @@ fn lean_runs_a_script_over_a_dependency_moved_since_its_build() {
         pin("two");
         assert_eq!(fs::read_to_string(dir.join(".lake/packages/dep/Dep.lean")).unwrap(), "import Dep.More\ndef dep := more + 40\n");
         script("after the move", "5\n");
-        let (code, out, err) = run(&stock, &["build", "dep/Dep"]);
+        let (code, out, err) = run(&stock, &["build", "@dep/Dep"]);
         assert_eq!(code, Some(0), "{out}\n{err}");
         script("after a build of the new revision", "43\n");
     }
