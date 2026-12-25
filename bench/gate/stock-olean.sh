@@ -2560,11 +2560,11 @@ HOME_NAME=la-scratch la_run_lean la-late-import "$w/la-scratch" ./sub/LateImport
 if [ "$lake_error" = 1 ] && [ "$raw_error" = 1 ] && [ "$tab_error" = 1 ] && [ "$late_error" = 1 ] &&
    grep -Fxq 'error: ./sub/BadImport.lean:1:6: unexpected end of input' "$out/la-bad-import.log" &&
    grep -Fxq './sub/BadImport.lean:1:6: error: unexpected end of input; expected identifier' "$out/la-raw-import.log" &&
-   grep -Fq 'BadTab.lean:1:6: tabs are not allowed; please configure your editor to expand them' "$out/la-bad-tab.log" &&
+   grep -Fq 'BadTab.lean:1:6: error: tabs are not allowed; please configure your editor to expand them' "$out/la-bad-tab.log" &&
    ! grep -Fq 'List.{' "$out/la-bad-tab.log" &&
-   grep -Fq 'LateImport.lean:2:6: tabs are not allowed' "$out/la-late-import.log" &&
-   grep -Fq 'LateImport.lean:2:0: unexpected command' "$out/la-late-import.log" &&
-   grep -Fq 'LateImport.lean:3:0: List.{' "$out/la-late-import.log"; then
+   grep -Fq 'LateImport.lean:2:6: error: tabs are not allowed' "$out/la-late-import.log" &&
+   grep -Fq 'LateImport.lean:2:0: error: unexpected command' "$out/la-late-import.log" &&
+   grep -q '^List\.{' "$out/la-late-import.log"; then
   row scratch-import 1 "Lake and raw Lean diagnostics"
 else
   row scratch-import 0 "Lake exit $lake_error, raw exit $raw_error, tab exit $tab_error, late import exit $late_error, see la-bad-import.log, la-raw-import.log, la-bad-tab.log and la-late-import.log"
@@ -2738,7 +2738,8 @@ LEAN
   expect_ok_has "$dashd_dir/standalone" "A:200000/200000000/async=true" "$LEAP" lean Check.lean
   expect_ok_has "$dashd_dir/standalone" "A:20000/20000000/async=true" "$LAKE" env lean -DmaxHeartbeats=20000 Check.lean
   expect_ok_has "$dashd_dir/standalone" "A:20000/20000000/async=true" "$LEAN" -DmaxHeartbeats=20000 Check.lean
-  expect_ok_has "$dashd_dir/standalone" "Built InitOnly" "$LEAP" lean -DmaxHeartbeats=20000 InitOnly.lean
+  txt=$(run_in "$dashd_dir/standalone" "$LEAP" lean -DmaxHeartbeats=20000 InitOnly.lean)
+  [ -z "$txt" ] || { echo "expected no output for InitOnly.lean: $txt"; exit 1; }
   expect_fail_has "$dashd_dir/standalone" "heartbeats" "$LEAP" lean -DmaxHeartbeats=1 InitOnly.lean
 
   # 2. Workspace with external dependency under `.lake/packages/extdep`:
@@ -3006,7 +3007,10 @@ run_meta do
   logInfo m!"SCRONLY:{Lean.maxHeartbeats.get (← getOptions)}/we={Lean.warningAsError.get (← getOptions)}/ai={Lean.Elab.autoImplicit.get (← getOptions)}/pp={Lean.pp.all.get (← getOptions)}"
 def scrOnlyWarn (x : Nat) : Nat := 0
 LEAN
-  # Cold RawLean on declared dependency target: SDep.Base preserves Lake 50000 (cached, silent on stdout), SDep.Mid runs raw 200000, no `.lake/leap/set` created
+  # RawLean on a declared dependency target builds no import: SDep.Base is Lean's error until something has built it. Then it
+  # preserves Lake 50000 (silent on stdout), SDep.Mid runs raw 200000, and no `.lake/leap/set` is created.
+  expect_fail_has "$dashd_dir/ws-strict" "error: unknown module prefix 'SDep'" "$LEAP" env lean .lake/packages/sdep/SDep/Mid.lean
+  (cd "$dashd_dir/ws-strict" && "$TC/lake" build SDep.Base) >/dev/null 2>&1
   txt=$(run_in "$dashd_dir/ws-strict" "$LEAP" env lean .lake/packages/sdep/SDep/Mid.lean)
   printf '%s\n' "$txt" | grep -qF "SMID:200000/we=false"
   if printf '%s\n' "$txt" | grep -qF "SBASE:50000"; then echo "RawLean leaked dep logInfo SBASE:50000"; exit 1; fi
@@ -3534,7 +3538,7 @@ LEAN
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build) || { echo "default build failed: $out"; exit 1; }
   [ -f "$sfpi_dir/ws/.audit-ran" ] || { echo "expected .audit-ran from default build: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.audit-ran"
-  txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean A.lean) || { echo "leap lean A.lean failed: $txt"; exit 1; }
+  txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean A.lean) || { echo "leap lean A.lean failed: $txt"; exit 1; }
   printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached plan hit for A.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "default-plan leap lean A.lean ran unrelated custom target"; exit 1; }
   out=$(run_in "$sfpi_dir/ws" "$LEAP" lean --reconfigure A.lean) || { echo "reconfigure A.lean failed: $out"; exit 1; }
@@ -3544,7 +3548,7 @@ LEAN
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build B auditAction) || { echo "build B auditAction failed: $out"; exit 1; }
   [ -f "$sfpi_dir/ws/.audit-ran" ] || { echo "expected .audit-ran from B auditAction: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.audit-ran"
-  txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean B.lean) || { echo "leap lean B.lean failed: $txt"; exit 1; }
+  txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean B.lean) || { echo "leap lean B.lean failed: $txt"; exit 1; }
   printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached cross-target plan hit for B.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "cross-target leap lean B.lean ran unrelated custom target"; exit 1; }
 
@@ -3553,7 +3557,7 @@ LEAN
   [ -f "$sfpi_dir/ws/.native-ran" ] || { echo "expected .native-ran from NatLib PureLib: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.native-ran"
   rm -rf "$sfpi_dir/ws/.lake/leap/natives-check"
-  txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean PureLib.lean) || { echo "leap lean PureLib.lean failed: $txt"; exit 1; }
+  txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean PureLib.lean) || { echo "leap lean PureLib.lean failed: $txt"; exit 1; }
   printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached plan hit for PureLib.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.native-ran" ] || { echo "leap lean PureLib.lean triggered unrelated NatLib native hook"; exit 1; }
   # Needed native library (`leap lean NatLib.lean`) STILL runs its own native hook when natives-check is absent.
@@ -3571,7 +3575,7 @@ LEAN
   lean_txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean Shared.lean) || { echo "leap lean Shared.lean failed: $lean_txt"; exit 1; }
   printf '%s\n' "$lean_txt" | grep -qF "SHARED_PP:false" || { echo "cross-target sharedexe hijacked leap lean Shared.lean: $lean_txt"; exit 1; }
   # Second run hits the exact [file_spec] plan cache and preserves SHARED_PP:false.
-  lean_txt2=$(run_in "$sfpi_dir/ws" "$LEAP" lean Shared.lean) || { echo "repeat Shared.lean failed: $lean_txt2"; exit 1; }
+  lean_txt2=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean Shared.lean) || { echo "repeat Shared.lean failed: $lean_txt2"; exit 1; }
   printf '%s\n' "$lean_txt2" | grep -qF "Using cached workspace plan." || { echo "expected cached [file_spec] hit on repeat Shared.lean: $lean_txt2"; exit 1; }
   printf '%s\n' "$lean_txt2" | grep -qF "SHARED_PP:false" || { echo "repeat leap lean Shared.lean lost SHARED_PP:false: $lean_txt2"; exit 1; }
 
