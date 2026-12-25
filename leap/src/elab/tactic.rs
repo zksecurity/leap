@@ -1324,7 +1324,7 @@ impl<C: Core> Elab<C> {
         let mark = self.m.num_mvars() as u32;
         goals.remove(0);
         let res = self.with_tactic_info(stx, self.k.tactic_calc, goals, |me, goals| {
-            if let Some(decl) = elaborator {
+            if let Some(decl) = elaborator && me.info.enabled && !stx.is_missing() {
                 me.info.tactic_elaborator = Some(decl);
             }
             let steps = me.calc_steps(stx)?;
