@@ -3631,7 +3631,7 @@ impl Workspace {
             leap,
             &self.dir,
             &self.prefix,
-            &[String::from("__workspace_catalog_v2")],
+            &[String::from("__workspace_catalog_v3")],
         ))
     }
 
@@ -12940,7 +12940,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                     } else {
                         let file_path_str = file_path.display().to_string();
                         let (mod_for_trace, display_file) = match &identified_mod {
-                            Some((m, rel)) => (Some(m.as_str()), rel.as_str()),
+                            Some(m) => (Some(m.module.as_str()), m.rel_file.as_str()),
                             None => (None, file_path_str.as_str()),
                         };
                         let formatted = format_setup_file_failures(
@@ -12953,7 +12953,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                             None,
                         );
                         let mod_name = identified_mod
-                            .map(|(m, _)| m)
+                            .map(|m| m.module)
                             .or(rel_mod)
                             .unwrap_or_else(|| standalone_module_name(&file_path));
                         return err_setup(mod_name, formatted);
@@ -13041,7 +13041,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         let analysis = setup_analysis.as_ref().expect("setup analysis");
         let file_path_str = file_path.display().to_string();
         let (mod_for_trace, display_file) = match &identified_mod {
-            Some((m, rel)) => (Some(m.as_str()), rel.as_str()),
+            Some(m) => (Some(m.module.as_str()), m.rel_file.as_str()),
             None => (None, file_path_str.as_str()),
         };
         let err = format_setup_file_failures(
@@ -13057,7 +13057,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             toolchain_dir: ws.base,
             set_dir: base_toolchain,
             file_path,
-            module_name: identified_mod.map(|(m, _)| m).unwrap_or(module_name),
+            module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
             natives: Vec::new(),
             precompiled,
@@ -13174,7 +13174,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         let analysis = setup_analysis.as_ref().expect("setup analysis");
         let file_path_str = file_path.display().to_string();
         let (mod_for_trace, display_file) = match &identified_mod {
-            Some((m, rel)) => (Some(m.as_str()), rel.as_str()),
+            Some(m) => (Some(m.module.as_str()), m.rel_file.as_str()),
             None => (None, file_path_str.as_str()),
         };
         let err = if never && dep_out_of_date_never {
@@ -13197,7 +13197,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             toolchain_dir: ws.base,
             set_dir,
             file_path,
-            module_name: identified_mod.map(|(m, _)| m).unwrap_or(module_name),
+            module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
             natives: Vec::new(),
             precompiled,
@@ -13329,7 +13329,7 @@ fn analyze_workspace_setup_imports(
     ws_dir: &Path,
     base_modules: &rustc_hash::FxHashSet<String>,
     plan_by_name: &rustc_hash::FxHashMap<&str, &crate::build::plan::Module>,
-    identified_mod: Option<&(String, String)>,
+    identified_mod: Option<&crate::build::plan::WorkspaceModuleMatch>,
     parsed_imports: &[String],
 ) -> WorkspaceSetupAnalysis {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -13340,6 +13340,7 @@ fn analyze_workspace_setup_imports(
         PreSetup,
         ImportInfo,
         PrecompileImports,
+        TransImports,
     }
 
     impl Facet {
@@ -13351,8 +13352,16 @@ fn analyze_workspace_setup_imports(
                 Self::PreSetup => "presetup",
                 Self::ImportInfo => "importInfo",
                 Self::PrecompileImports => "precompileImports",
+                Self::TransImports => "transImports",
             }
         }
+    }
+
+    struct WsMod {
+        pkg: String,
+        src: PathBuf,
+        rel: String,
+        should_precompile_imports: bool,
     }
 
     #[derive(Clone, PartialEq, Eq, Hash)]
@@ -13411,17 +13420,22 @@ fn analyze_workspace_setup_imports(
             imps
         }
 
-        fn find_module(&self, mod_name: &str) -> Option<(String, PathBuf, String)> {
+        fn find_module(&self, mod_name: &str) -> Option<WsMod> {
             if self.base_modules.contains(mod_name) {
                 return None;
             }
             let lib = self.workspace.find_buildable_libs(mod_name).into_iter().next()?;
             let src = workspace_lib_src(lib, mod_name, self.ws_dir);
             let rel = self.workspace.rel_lean_file(&lib.pkg_key_name, &src, self.ws_dir);
-            Some((lib.pkg_key_name.clone(), src, rel))
+            Some(WsMod {
+                pkg: lib.pkg_key_name.clone(),
+                src,
+                rel,
+                should_precompile_imports: lib.should_precompile_imports,
+            })
         }
 
-        fn find_modules(&self, mod_name: &str) -> Vec<(String, PathBuf, String)> {
+        fn find_modules(&self, mod_name: &str) -> Vec<WsMod> {
             if self.base_modules.contains(mod_name) {
                 return Vec::new();
             }
@@ -13431,7 +13445,12 @@ fn analyze_workspace_setup_imports(
                 .map(|lib| {
                     let src = workspace_lib_src(lib, mod_name, self.ws_dir);
                     let rel = self.workspace.rel_lean_file(&lib.pkg_key_name, &src, self.ws_dir);
-                    (lib.pkg_key_name.clone(), src, rel)
+                    WsMod {
+                        pkg: lib.pkg_key_name.clone(),
+                        src,
+                        rel,
+                        should_precompile_imports: lib.should_precompile_imports,
+                    }
                 })
                 .collect()
         }
@@ -13472,29 +13491,29 @@ fn analyze_workspace_setup_imports(
             res
         }
 
-        fn fetch_meta_export_info(&mut self, pkg: &str, mod_name: &str, src: &Path, rel: &str) -> Result<JobResult, String> {
-            let key = BuildKey { pkg_key_name: pkg.to_owned(), mod_name: mod_name.to_owned(), facet: Facet::MetaExportInfo };
+        fn fetch_meta_export_info(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::MetaExportInfo };
             self.fetch_key(key, |this| {
                 // Modules already in `plan_by_name` were validated during workspace header scan
                 // (acyclic and all transitive files present); skip descending into large closures.
-                if this.is_planned(mod_name, src) {
+                if this.is_planned(mod_name, &m.src) {
                     return Ok(JobResult::Ok);
                 }
-                this.fetch_ir_arts(pkg, mod_name, src, rel)
+                this.fetch_ir_arts(m, mod_name)
             })
         }
 
-        fn fetch_ir_arts(&mut self, pkg: &str, mod_name: &str, src: &Path, rel: &str) -> Result<JobResult, String> {
-            let key = BuildKey { pkg_key_name: pkg.to_owned(), mod_name: mod_name.to_owned(), facet: Facet::IrArts };
-            self.fetch_key(key, |this| this.fetch_elab_arts(pkg, mod_name, src, rel))
+        fn fetch_ir_arts(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::IrArts };
+            self.fetch_key(key, |this| this.fetch_elab_arts(m, mod_name))
         }
 
-        fn fetch_elab_arts(&mut self, pkg: &str, mod_name: &str, src: &Path, rel: &str) -> Result<JobResult, String> {
-            let key = BuildKey { pkg_key_name: pkg.to_owned(), mod_name: mod_name.to_owned(), facet: Facet::ElabArts };
+        fn fetch_elab_arts(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::ElabArts };
             self.fetch_key(key, |this| {
                 // `withRegisterJob mod.name.toString` (`Lake/Build/Module.lean:1215`): logs presetup
                 // errors under `mod_name` and returns a silent failure to callers.
-                match this.fetch_presetup(pkg, mod_name, src, rel)? {
+                match this.fetch_presetup(m, mod_name)? {
                     JobResult::Ok => Ok(JobResult::Ok),
                     JobResult::Err(errors) => {
                         if !errors.is_empty() {
@@ -13509,22 +13528,26 @@ fn analyze_workspace_setup_imports(
             })
         }
 
-        fn fetch_presetup(&mut self, pkg: &str, mod_name: &str, src: &Path, rel: &str) -> Result<JobResult, String> {
-            let key = BuildKey { pkg_key_name: pkg.to_owned(), mod_name: mod_name.to_owned(), facet: Facet::PreSetup };
+        fn fetch_presetup(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::PreSetup };
             self.fetch_key(key, |this| {
                 // Mirror `Module.recFetchPreSetup` (`Lake/Build/Module.lean:679-706`):
                 // 1. Check `input` (missing file fails immediately without repeating child errors).
-                // 2. Fetch `importInfo` and `precompileImports`.
-                // 3. When `precompileImports` fails, replay `importInfo` errors first, then
-                //    `precompileImports` errors.
-                if !src.is_file() {
+                // 2. Fetch `importInfo` and `transImports` (if `mod.shouldPrecompileImports`) or `precompileImports`.
+                // 3. When the transitive-imports facet fails, replay `importInfo` errors first, then its errors.
+                if !m.src.is_file() {
                     return Ok(JobResult::Err(vec![format!(
                         "no such file or directory (error code: 2)\n  file: {}",
-                        src.display()
+                        m.src.display()
                     )]));
                 }
-                let imp_info = this.fetch_import_info(pkg, mod_name, src, rel)?;
-                let precompile = this.fetch_precompile_imports(pkg, mod_name, src, rel)?;
+                let imp_info = this.fetch_import_info(m, mod_name)?;
+                let imp_facet = if m.should_precompile_imports {
+                    Facet::TransImports
+                } else {
+                    Facet::PrecompileImports
+                };
+                let precompile = this.fetch_imports_facet(imp_facet, m, mod_name)?;
                 let mut errors = Vec::new();
                 if let JobResult::Err(e) = imp_info {
                     errors.extend(e);
@@ -13540,26 +13563,26 @@ fn analyze_workspace_setup_imports(
             })
         }
 
-        fn fetch_import_info(&mut self, pkg: &str, mod_name: &str, src: &Path, rel: &str) -> Result<JobResult, String> {
-            let key = BuildKey { pkg_key_name: pkg.to_owned(), mod_name: mod_name.to_owned(), facet: Facet::ImportInfo };
+        fn fetch_import_info(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::ImportInfo };
             self.fetch_key(key, |this| {
                 // `ensureJob` (`Lake/Build/Module.lean:541`): catches `buildCycleError` into this
                 // facet's job log.
-                if !src.is_file() {
+                if !m.src.is_file() {
                     return Ok(JobResult::Err(Vec::new()));
                 }
-                let imps = this.read_disk_imports(src, Some(mod_name));
+                let imps = this.read_disk_imports(&m.src, Some(mod_name));
                 let mut errors = Vec::new();
                 let mut failed = false;
                 for imp in imps {
                     if imp == mod_name {
-                        errors.push(format!("{rel}: module imports itself"));
+                        errors.push(format!("{}: module imports itself", m.rel));
                         failed = true;
                         continue;
                     }
                     let mods = this.find_modules(&imp);
-                    for (m_pkg, m_src, m_rel) in mods {
-                        match this.fetch_meta_export_info(&m_pkg, &imp, &m_src, &m_rel) {
+                    for dep in mods {
+                        match this.fetch_meta_export_info(&dep, &imp) {
                             Ok(JobResult::Ok) => {}
                             Ok(JobResult::Err(_)) => failed = true,
                             Err(cycle_err) => {
@@ -13577,31 +13600,31 @@ fn analyze_workspace_setup_imports(
             })
         }
 
-        fn fetch_precompile_imports(&mut self, pkg: &str, mod_name: &str, src: &Path, rel: &str) -> Result<JobResult, String> {
-            let key = BuildKey { pkg_key_name: pkg.to_owned(), mod_name: mod_name.to_owned(), facet: Facet::PrecompileImports };
+        fn fetch_imports_facet(&mut self, facet: Facet, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet };
             self.fetch_key(key, |this| {
-                // `ensureJob` (`Lake/Build/Module.lean:142`): catches `buildCycleError` into this
-                // facet's job log, and records `bad import '<imp>'` for each failing direct import.
-                if this.is_planned(mod_name, src) {
+                // `ensureJob` (`Lake/Build/Module.lean:126,142`): catches `buildCycleError` into
+                // this facet's job log, and records `bad import '<imp>'` for each failing direct import.
+                if this.is_planned(mod_name, &m.src) {
                     return Ok(JobResult::Ok);
                 }
-                if !src.is_file() {
+                if !m.src.is_file() {
                     return Ok(JobResult::Err(Vec::new()));
                 }
-                let imps = this.read_disk_imports(src, Some(mod_name));
+                let imps = this.read_disk_imports(&m.src, Some(mod_name));
                 let mut seen: rustc_hash::FxHashSet<String> = Default::default();
                 let mut bad_errors = Vec::new();
                 for imp in imps {
                     if !seen.insert(imp.clone()) {
                         continue;
                     }
-                    let Some((m_pkg, m_src, m_rel)) = this.find_module(&imp) else {
+                    let Some(dep) = this.find_module(&imp) else {
                         continue;
                     };
-                    match this.fetch_precompile_imports(&m_pkg, &imp, &m_src, &m_rel) {
+                    match this.fetch_imports_facet(facet, &dep, &imp) {
                         Ok(JobResult::Ok) => {}
                         Ok(JobResult::Err(_)) => {
-                            bad_errors.push(format!("{rel}: bad import '{imp}'"));
+                            bad_errors.push(format!("{}: bad import '{imp}'", m.rel));
                         }
                         Err(cycle_err) => {
                             return Ok(JobResult::Err(vec![cycle_err]));
@@ -13633,28 +13656,32 @@ fn analyze_workspace_setup_imports(
     // Check buffer self-imports and fetch `metaExportInfo` for all matching workspace modules
     // across packages (in `ws.packages` order, so missing files in shadowing packages still log).
     for imp in parsed_imports {
-        if identified_mod.is_some_and(|(m, _)| m == imp) {
+        if identified_mod.is_some_and(|m| m.module == *imp) {
             analysis.self_import = true;
             continue;
         }
-        for (m_pkg, m_src, m_rel) in fetcher.find_modules(imp) {
-            let _ = fetcher.fetch_meta_export_info(&m_pkg, imp, &m_src, &m_rel);
+        for dep in fetcher.find_modules(imp) {
+            let _ = fetcher.fetch_meta_export_info(&dep, imp);
         }
     }
 
-    // Phase 2 (`computePrecompileImportsAux` on `localImports` = first-package matches):
-    // Check `precompileImports` for each direct workspace import (including a self-import, whose
-    // on-disk graph may cycle or hit a missing file without starting `elabArts` jobs).
+    // Phase 2 (`setupEditedModule` / `setupExternalModule` -> `computeTransImportsAux` when
+    // `mod.shouldPrecompileImports`, else `computePrecompileImportsAux` on `localImports`):
+    let root_imp_facet = if identified_mod.is_some_and(|m| m.should_precompile_imports) {
+        Facet::TransImports
+    } else {
+        Facet::PrecompileImports
+    };
     let mut seen_buf: rustc_hash::FxHashSet<&str> = Default::default();
     for imp in parsed_imports {
         if !seen_buf.insert(imp.as_str()) {
             continue;
         }
-        let is_self = identified_mod.is_some_and(|(m, _)| m == imp);
-        let Some((m_pkg, m_src, m_rel)) = fetcher.find_module(imp) else {
+        let is_self = identified_mod.is_some_and(|m| m.module == *imp);
+        let Some(dep) = fetcher.find_module(imp) else {
             continue;
         };
-        let failed = match fetcher.fetch_precompile_imports(&m_pkg, imp, &m_src, &m_rel) {
+        let failed = match fetcher.fetch_imports_facet(root_imp_facet, &dep, imp) {
             Ok(res) => res.is_err(),
             Err(_) => true,
         };
@@ -17382,22 +17409,42 @@ package dep
                 dir: dir.to_path_buf(),
                 lean_lib_dir: dir.join(".lake/build/lib/lean").display().to_string(),
             }],
-            libraries: vec![crate::build::plan::WorkspaceLib {
-                pkg_key_name: "app.0".into(),
-                src_dir: dir.to_path_buf(),
-                roots: vec!["App".into()],
-                globs: vec![crate::build::plan::GlobMeta {
-                    kind: "andSubmodules".into(),
-                    name: "App".into(),
-                }],
-            }],
+            libraries: vec![
+                crate::build::plan::WorkspaceLib {
+                    pkg_key_name: "app.0".into(),
+                    src_dir: dir.to_path_buf(),
+                    roots: vec!["App".into()],
+                    globs: vec![crate::build::plan::GlobMeta {
+                        kind: "andSubmodules".into(),
+                        name: "App".into(),
+                    }],
+                    should_precompile_imports: false,
+                },
+                crate::build::plan::WorkspaceLib {
+                    pkg_key_name: "app.0".into(),
+                    src_dir: dir.to_path_buf(),
+                    roots: vec!["PreApp".into()],
+                    globs: vec![crate::build::plan::GlobMeta {
+                        kind: "andSubmodules".into(),
+                        name: "PreApp".into(),
+                    }],
+                    should_precompile_imports: true,
+                },
+            ],
             exe_roots: Vec::new(),
         };
         let base_modules: rustc_hash::FxHashSet<String> = Default::default();
         let empty_plan: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> = Default::default();
         let check_file = app_dir.join("Check.lean");
         let check_id = layout.find_module_by_src(&check_file, &dir);
-        assert_eq!(check_id.as_ref(), Some(&("App.Check".to_owned(), "App/Check.lean".to_owned())));
+        assert_eq!(
+            check_id.as_ref(),
+            Some(&crate::build::plan::WorkspaceModuleMatch {
+                module: "App.Check".to_owned(),
+                rel_file: "App/Check.lean".to_owned(),
+                should_precompile_imports: false,
+            })
+        );
         assert_eq!(super::pkg_key_prefix("app.0"), "app");
         assert_eq!(super::pkg_key_prefix("«my-pkg».12"), "«my-pkg»");
         assert_eq!(super::pkg_key_prefix("app"), "app");
@@ -17554,5 +17601,34 @@ package dep
         );
         assert_eq!(tail.job_failures[2].errors, vec!["App/CycTail.lean: bad import 'App.CycA'"]);
         assert_eq!(tail.setup_bad_imports, vec!["App.CycTail".to_owned()]);
+
+        // 6. A library with `should_precompile_imports` uses `transImports` instead of
+        // `precompileImports` in cycle traces (#861).
+        let pre_dir = dir.join("PreApp");
+        std::fs::create_dir_all(&pre_dir).unwrap();
+        std::fs::write(pre_dir.join("CycA.lean"), "import PreApp.CycB\ndef a := 1\n").unwrap();
+        std::fs::write(pre_dir.join("CycB.lean"), "import PreApp.CycA\ndef b := 1\n").unwrap();
+        let pre_check_file = pre_dir.join("Check.lean");
+        let pre_check_id = layout.find_module_by_src(&pre_check_file, &dir);
+        assert_eq!(
+            pre_check_id.as_ref().map(|m| m.should_precompile_imports),
+            Some(true)
+        );
+        let pre_cyc = super::analyze_workspace_setup_imports(
+            &layout,
+            &dir,
+            &base_modules,
+            &empty_plan,
+            pre_check_id.as_ref(),
+            &["PreApp.CycA".into()],
+        );
+        assert_eq!(pre_cyc.job_failures.len(), 2, "{:?}", pre_cyc.job_failures);
+        assert!(
+            pre_cyc.job_failures[1].errors[0]
+                .starts_with("build cycle detected:\n  app/+PreApp.CycB:transImports\n  app/+PreApp.CycA:transImports\n"),
+            "{:?}",
+            pre_cyc.job_failures[1]
+        );
+        assert_eq!(pre_cyc.setup_bad_imports, vec!["PreApp.CycA".to_owned()]);
     }
 }

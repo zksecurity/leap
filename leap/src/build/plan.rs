@@ -95,6 +95,7 @@ pub struct WorkspaceLib {
     pub src_dir: PathBuf,
     pub roots: Vec<String>,
     pub globs: Vec<GlobMeta>,
+    pub should_precompile_imports: bool,
 }
 
 /// A workspace executable root module in `Workspace.findTargetModule?` search order.
@@ -104,6 +105,15 @@ pub struct WorkspaceExe {
     pub pkg_key_name: String,
     pub root: String,
     pub src_file: PathBuf,
+    pub should_precompile_imports: bool,
+}
+
+/// Module identified by [`WorkspaceLayout::find_module_by_src`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceModuleMatch {
+    pub module: String,
+    pub rel_file: String,
+    pub should_precompile_imports: bool,
 }
 
 /// One library's linked native inputs, persisted in `.lake/leap/natives.json` and embedded in a build's plan.
@@ -272,10 +282,10 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0004";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0005";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0005";
 
-/// Extra metadata carried alongside a per-invocation run plan (`LPRN0004`) so trimmed workspace run plans
+/// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
 #[derive(Default)]
 pub struct RunPlanMeta {
@@ -758,8 +768,8 @@ impl Plan {
         Self::load_for_run(path).0
     }
 
-    /// Load a build plan file (per-invocation `LPRN0003` with optional precomputed native keys and trimmed
-    /// precompiled dependency names, `LPBN0003` binary plan, or JSON plan).
+    /// Load a build plan file (per-invocation run plan with optional precomputed native keys and trimmed
+    /// precompiled dependency names, binary plan, or JSON plan).
     pub fn load_for_run(path: &Path) -> (Plan, RunPlanMeta) {
         let text = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         if let Some(decoded) = Self::from_run_bin(&text) {
@@ -782,7 +792,7 @@ impl Plan {
             .collect()
     }
 
-    /// Encode this plan in a compact binary format (`LPBN0003`) for fast internal cache and daemon IPC reads.
+    /// Encode this plan in a compact binary format (`PLAN_BIN_MAGIC`) for fast internal cache and daemon IPC reads.
     pub fn to_bin(&self) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let body = bincode::serialize(&bin).expect("serialize binary build plan");
@@ -792,7 +802,7 @@ impl Plan {
         out
     }
 
-    /// Encode a per-invocation run plan (`LPRN0003`), optionally carrying precomputed transitive native
+    /// Encode a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`), optionally carrying precomputed transitive native
     /// fingerprints for the kept modules and the names of precompiled dependency modules omitted by trimming.
     pub fn to_run_bin(
         &self,
@@ -1643,6 +1653,7 @@ pub struct SeedModuleMeta {
     #[serde(default)]
     pub server_options: Option<Box<RawValue>>,
     pub precompile: bool,
+    pub precompile_imports: bool,
     pub allow_non_modules: bool,
     pub requires_module_system: bool,
     pub has_natives: bool,
@@ -1669,6 +1680,7 @@ pub struct LibMeta {
     #[serde(default)]
     pub server_options: Option<Box<RawValue>>,
     pub precompile: bool,
+    pub precompile_imports: bool,
     pub allow_non_modules: bool,
     pub requires_module_system: bool,
     pub has_natives: bool,
@@ -1866,6 +1878,7 @@ impl WorkspaceLayout {
                     src_dir: l.src_dir.clone(),
                     roots: l.roots.clone(),
                     globs: l.globs.clone(),
+                    should_precompile_imports: l.precompile_imports,
                 })
                 .collect(),
             exe_roots: exes
@@ -1874,6 +1887,7 @@ impl WorkspaceLayout {
                     pkg_key_name: e.pkg_key_name.clone(),
                     root: e.root.name.clone(),
                     src_file: e.root.file.clone(),
+                    should_precompile_imports: e.root.precompile_imports,
                 })
                 .collect(),
         }
@@ -1927,9 +1941,9 @@ impl WorkspaceLayout {
     }
 
     /// Mirror `Workspace.findModuleBySrc?` (`Lake/Config/Workspace.lean:293`, `LeanExe.lean:138-140`):
-    /// search package by package (`leanLibs` reversed, then `leanExes` reversed), returning
-    /// `(module_name, rel_lean_file)` for the owning buildable `.lean` file.
-    pub fn find_module_by_src(&self, abs_file: &Path, cwd: &Path) -> Option<(String, String)> {
+    /// search package by package (`leanLibs` reversed, then `leanExes` reversed), returning the
+    /// owning buildable `.lean` module match.
+    pub fn find_module_by_src(&self, abs_file: &Path, cwd: &Path) -> Option<WorkspaceModuleMatch> {
         if abs_file.extension() != Some(std::ffi::OsStr::new("lean")) {
             return None;
         }
@@ -1944,13 +1958,21 @@ impl WorkspaceLayout {
                 if lib.is_buildable_parts(&part_refs) {
                     let mod_name = parts.join(".");
                     let rel_file = rel_path_from(&pkg.dir.display().to_string(), &clean_file);
-                    return Some((mod_name, rel_file));
+                    return Some(WorkspaceModuleMatch {
+                        module: mod_name,
+                        rel_file,
+                        should_precompile_imports: lib.should_precompile_imports,
+                    });
                 }
             }
             for exe in self.exe_roots.iter().filter(|e| e.pkg_key_name == pkg.key_name) {
                 if clean_lexical_path(cwd, &exe.src_file) == clean_file {
                     let rel_file = rel_path_from(&pkg.dir.display().to_string(), &clean_file);
-                    return Some((exe.root.clone(), rel_file));
+                    return Some(WorkspaceModuleMatch {
+                        module: exe.root.clone(),
+                        rel_file,
+                        should_precompile_imports: exe.should_precompile_imports,
+                    });
                 }
             }
         }
@@ -2730,6 +2752,7 @@ fn seed_from_lib(lib: &LibMeta, mod_name: &str) -> SeedModuleMeta {
         weak_lean_args: lib.weak_lean_args.clone(),
         server_options: lib.server_options.clone(),
         precompile: lib.precompile,
+        precompile_imports: lib.precompile_imports,
         allow_non_modules: lib.allow_non_modules,
         requires_module_system: lib.requires_module_system,
         has_natives: lib.has_natives,
@@ -3179,6 +3202,7 @@ mod tests {
                 "libName": "App",
                 "settings": [],
                 "precompile": false,
+                "precompileImports": false,
                 "allowNonModules": false,
                 "requiresModuleSystem": false,
                 "hasNatives": false, "elabOnlyDefault": false
@@ -3197,6 +3221,7 @@ mod tests {
                     "globs": [{"kind": "andSubmodules", "name": "App"}],
                     "settings": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": false,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -3213,6 +3238,7 @@ mod tests {
                     "globs": [{"kind": "andSubmodules", "name": "Dep"}],
                     "settings": [],
                     "precompile": true,
+                    "precompileImports": true,
                     "allowNonModules": false,
                     "requiresModuleSystem": true,
                     "hasNatives": true, "elabOnlyDefault": false
@@ -3249,13 +3275,13 @@ mod tests {
                     "pkgId": "app", "pkgBaseName": "app", "pkgKeyName": "app", "pkgPrettyName": "app",
                     "pkgDir": root.join("app"), "name": "App", "srcDir": root.join("app"),
                     "roots": ["App"], "globs": [{"kind": "andSubmodules", "name": "App"}],
-                    "settings": [], "precompile": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
+                    "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 },
                 {
                     "pkgId": "dep", "pkgBaseName": "dep", "pkgKeyName": "dep", "pkgPrettyName": "dep",
                     "pkgDir": root.join("dep"), "name": "Dep", "srcDir": root.join("dep"),
                     "roots": ["Dep"], "globs": [{"kind": "andSubmodules", "name": "Dep"}],
-                    "settings": [], "precompile": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
+                    "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 }
             ],
             "env": [],
@@ -3301,6 +3327,7 @@ mod tests {
                 "libName": "Pkg",
                 "settings": [],
                 "precompile": false,
+                "precompileImports": false,
                 "allowNonModules": false,
                 "requiresModuleSystem": false,
                 "hasNatives": false, "elabOnlyDefault": false
@@ -3311,13 +3338,13 @@ mod tests {
                     "pkgId": "ws", "pkgBaseName": "ws", "pkgKeyName": "ws", "pkgPrettyName": "ws",
                     "pkgDir": &ws, "name": "Pkg", "srcDir": &ws,
                     "roots": ["Pkg"], "globs": [{"kind": "andSubmodules", "name": "Pkg"}],
-                    "settings": [], "precompile": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
+                    "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 },
                 {
                     "pkgId": "ws", "pkgBaseName": "ws", "pkgKeyName": "ws", "pkgPrettyName": "ws",
                     "pkgDir": &ws, "name": "Sub", "srcDir": &ws,
                     "roots": ["Sub"], "globs": [{"kind": "andSubmodules", "name": "Sub"}],
-                    "settings": [], "precompile": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
+                    "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 }
             ],
             "env": [],
@@ -3872,6 +3899,7 @@ mod tests {
                     "leanArgs": [],
                     "weakLeanArgs": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -3889,6 +3917,7 @@ mod tests {
                     "leanArgs": [],
                     "weakLeanArgs": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -3906,6 +3935,7 @@ mod tests {
                     "leanArgs": [],
                     "weakLeanArgs": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -3927,6 +3957,7 @@ mod tests {
                     "leanArgs": [],
                     "weakLeanArgs": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -3975,6 +4006,7 @@ mod tests {
                     "globs": [{"kind": "submodules", "name": "App"}],
                     "settings": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": true, "elabOnlyDefault": false
@@ -3991,6 +4023,7 @@ mod tests {
                     "globs": [{"kind": "submodules", "name": "Dep"}],
                     "settings": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -4014,6 +4047,7 @@ mod tests {
                         "libName": "app_cli",
                         "settings": [],
                         "precompile": false,
+                        "precompileImports": false,
                         "allowNonModules": true,
                         "requiresModuleSystem": false,
                         "hasNatives": false, "elabOnlyDefault": false
@@ -4120,6 +4154,7 @@ mod tests {
                     "settings": [["autoImplicit", true]],
                     "leanArgs": ["-DA=1"],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -4137,6 +4172,7 @@ mod tests {
                     "settings": [["autoImplicit", false]],
                     "leanArgs": ["-DB=1"],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": true, "elabOnlyDefault": false
@@ -4153,6 +4189,7 @@ mod tests {
                     "globs": [{"kind": "submodules", "name": "Dep"}],
                     "settings": [],
                     "precompile": false,
+                    "precompileImports": false,
                     "allowNonModules": true,
                     "requiresModuleSystem": false,
                     "hasNatives": false, "elabOnlyDefault": false
@@ -4177,6 +4214,7 @@ mod tests {
                         "settings": [["autoImplicit", true]],
                         "leanArgs": ["-DEXE=2"],
                         "precompile": false,
+                        "precompileImports": false,
                         "allowNonModules": true,
                         "requiresModuleSystem": false,
                         "hasNatives": false, "elabOnlyDefault": false
@@ -4200,6 +4238,7 @@ mod tests {
                         "settings": [["autoImplicit", false]],
                         "leanArgs": ["-DEXE=1"],
                         "precompile": false,
+                        "precompileImports": false,
                         "allowNonModules": true,
                         "requiresModuleSystem": false,
                         "hasNatives": false, "elabOnlyDefault": false
@@ -4340,6 +4379,7 @@ mod tests {
                 "settings": [],
                 "leanArgs": [],
                 "precompile": false,
+                "precompileImports": false,
                 "allowNonModules": true,
                 "requiresModuleSystem": false,
                 "hasNatives": false, "elabOnlyDefault": false
@@ -4433,6 +4473,7 @@ mod tests {
                 })).collect::<Vec<_>>(),
                 "settings": [],
                 "precompile": false,
+                "precompileImports": false,
             })
         };
         let make_plan = |mods: Vec<serde_json::Value>| -> Plan {
@@ -4523,7 +4564,7 @@ mod tests {
                     "pkgDir": root.to_str().unwrap(), "srcDir": root.to_str().unwrap(),
                     "roots": ["App"],
                     "globs": [{"kind": "submodules", "name": "App"}],
-                    "settings": [], "precompile": false, "allowNonModules": true,
+                    "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": true,
                     "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 },
                 {
@@ -4531,7 +4572,7 @@ mod tests {
                     "pkgDir": root.join("dep").to_str().unwrap(), "srcDir": root.join("dep").to_str().unwrap(),
                     "roots": ["Dep"],
                     "globs": [{"kind": "submodules", "name": "Dep"}],
-                    "settings": [], "precompile": false, "allowNonModules": true,
+                    "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": true,
                     "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 }
             ],
@@ -4662,6 +4703,7 @@ mod tests {
                 "libName": "App",
                 "settings": [],
                 "precompile": false,
+                "precompileImports": false,
                 "allowNonModules": true,
                 "requiresModuleSystem": false,
                 "hasNatives": false,
@@ -4673,7 +4715,7 @@ mod tests {
                 "pkgDir": root.to_str().unwrap(), "srcDir": root.to_str().unwrap(),
                 "roots": ["App"],
                 "globs": [{"kind": "submodules", "name": "App"}],
-                "settings": [], "precompile": false, "allowNonModules": true,
+                "settings": [], "precompile": false, "precompileImports": false, "allowNonModules": true,
                 "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
             }],
             "exes": [],
@@ -4858,7 +4900,7 @@ mod tests {
             .collect();
         let precompiled_deps = vec!["Dep.Native".to_owned()];
         let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps);
-        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode LPRN0003");
+        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode run plan binary");
         assert_eq!(decoded.modules.len(), 1);
         assert_eq!(decoded.precompiled_modules(&meta.precompiled_deps), vec!["Dep.Native".to_owned()]);
         assert_eq!(full_pre.precompiled_modules(&[]), vec!["Dep.Native".to_owned()]);
@@ -4894,6 +4936,7 @@ mod tests {
             weak_lean_args: Vec::new(),
             server_options: None,
             precompile: false,
+            precompile_imports: false,
             allow_non_modules: true,
             requires_module_system: false,
             has_natives: false,
@@ -4927,7 +4970,7 @@ mod tests {
 
     #[test]
     fn workspace_libs_and_exe_roots_match_lake_lookup_and_roundtrip_plan_bin() {
-        use super::{GlobMeta, Plan, WorkspaceExe, WorkspaceLayout, WorkspaceLib, WorkspacePkg};
+        use super::{GlobMeta, Plan, WorkspaceExe, WorkspaceLayout, WorkspaceLib, WorkspaceModuleMatch, WorkspacePkg};
         use std::path::PathBuf;
 
         let plan = Plan {
@@ -4965,24 +5008,28 @@ mod tests {
                         src_dir: PathBuf::from("/ws"),
                         roots: vec!["App".into()],
                         globs: vec![GlobMeta { kind: "one".into(), name: "App".into() }],
+                        should_precompile_imports: false,
                     },
                     WorkspaceLib {
                         pkg_key_name: "app".into(),
                         src_dir: PathBuf::from("/ws"),
                         roots: vec!["Sub.A".into()],
                         globs: vec![GlobMeta { kind: "one".into(), name: "Sub.A".into() }],
+                        should_precompile_imports: true,
                     },
                     WorkspaceLib {
                         pkg_key_name: "dep".into(),
                         src_dir: PathBuf::from("/ws/.lake/packages/dep"),
                         roots: vec!["Dep".into()],
                         globs: vec![GlobMeta { kind: "andSubmodules".into(), name: "Dep".into() }],
+                        should_precompile_imports: false,
                     },
                 ],
                 exe_roots: vec![WorkspaceExe {
                     pkg_key_name: "app".into(),
                     root: "Tool".into(),
                     src_file: PathBuf::from("/ws/Tool.lean"),
+                    should_precompile_imports: false,
                 }],
             },
             source_hash: None,
@@ -4998,11 +5045,19 @@ mod tests {
         assert_eq!(decoded.workspace.module_lean_lib_dir("Dep.Foo"), Some("/ws/.lake/packages/dep/.lake/build/lib/lean"));
         assert_eq!(
             decoded.workspace.find_module_by_src(std::path::Path::new("/ws/App/Check.lean"), std::path::Path::new("/ws")),
-            Some(("App.Check".into(), "App/Check.lean".into()))
+            Some(WorkspaceModuleMatch {
+                module: "App.Check".into(),
+                rel_file: "App/Check.lean".into(),
+                should_precompile_imports: false,
+            })
         );
         assert_eq!(
             decoded.workspace.find_module_by_src(std::path::Path::new("/ws/Tool.lean"), std::path::Path::new("/ws")),
-            Some(("Tool".into(), "Tool.lean".into()))
+            Some(WorkspaceModuleMatch {
+                module: "Tool".into(),
+                rel_file: "Tool.lean".into(),
+                should_precompile_imports: false,
+            })
         );
     }
 }

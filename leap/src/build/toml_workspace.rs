@@ -393,6 +393,7 @@ struct ParsedLibCfg {
     roots: Vec<LeanName>,
     globs: Vec<GlobMeta>,
     precompile_modules: bool,
+    precompile_imports: bool,
     has_extra_deps: bool,
     /// Its `defaultFacets` are `elabArts` alone: the library builds its modules without their IR.
     elab_only_default: bool,
@@ -437,6 +438,7 @@ struct ParsedPkgCfg {
     bin_dir: String,
     packages_dir: String,
     precompile_modules: bool,
+    precompile_imports: bool,
     more_global_server_args: Vec<String>,
     has_extra_dep_targets: bool,
     has_extern_libs: bool,
@@ -799,6 +801,10 @@ fn parse_pkg_toml(
         Some(v) => decode_bool(v)?,
         None => false,
     };
+    let precompile_imports = match table.get("precompileImports") {
+        Some(v) => decode_bool(v)?,
+        None => false,
+    };
     // PackageConfig has aliases `moreGlobalServerArgs, moreServerArgs`: in Lake's `decodeTomlConfig`,
     // fields are processed in table order, so whichever appears last wins.
     let mut more_global_server_args = Vec::new();
@@ -867,6 +873,10 @@ fn parse_pkg_toml(
                 Some(v) => decode_bool(v)?,
                 None => false,
             };
+            let lib_precompile_imports = match t.get("precompileImports") {
+                Some(v) => decode_bool(v)?,
+                None => false,
+            };
             let has_needs = match t.get("needs") {
                 Some(v) => decode_nonempty_array(v)?,
                 None => false,
@@ -887,6 +897,7 @@ fn parse_pkg_toml(
                 roots,
                 globs,
                 precompile_modules: lib_precompile,
+                precompile_imports: lib_precompile_imports,
                 has_extra_deps: has_needs || has_extra,
                 elab_only_default,
                 lean: lib_lean,
@@ -967,6 +978,7 @@ fn parse_pkg_toml(
         bin_dir,
         packages_dir,
         precompile_modules,
+        precompile_imports,
         more_global_server_args,
         has_extra_dep_targets,
         has_extern_libs: false,
@@ -1179,6 +1191,9 @@ pub struct CachedLibCfg {
     pub roots: Vec<String>,
     pub globs: Vec<GlobMeta>,
     pub precompile_modules: bool,
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `false`.
+    #[serde(default)]
+    pub precompile_imports: bool,
     pub has_extra_deps: bool,
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `leanArts`.
     #[serde(default)]
@@ -1234,6 +1249,9 @@ pub struct CachedPkgConfig {
     pub bin_dir: String,
     pub packages_dir: String,
     pub precompile_modules: bool,
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `false`.
+    #[serde(default)]
+    pub precompile_imports: bool,
     pub more_global_server_args: Vec<String>,
     pub has_extra_dep_targets: bool,
     pub has_extern_libs: bool,
@@ -1331,6 +1349,7 @@ fn cached_pkg_to_parsed(
             roots,
             globs: lib.globs.clone(),
             precompile_modules: lib.precompile_modules,
+            precompile_imports: lib.precompile_imports,
             has_extra_deps: lib.has_extra_deps,
             elab_only_default: lib.elab_only_default,
             lean: cached_lean_cfg_to_parsed(&lib.lean)?,
@@ -1381,6 +1400,7 @@ fn cached_pkg_to_parsed(
         bin_dir: c.bin_dir.clone(),
         packages_dir: c.packages_dir.clone(),
         precompile_modules: c.precompile_modules,
+        precompile_imports: c.precompile_imports,
         more_global_server_args: c.more_global_server_args.clone(),
         has_extra_dep_targets: c.has_extra_dep_targets,
         has_extern_libs: c.has_extern_libs,
@@ -2634,6 +2654,7 @@ pub fn resolve_workspace(
                 weak_lean_args,
                 server_options: Some(server_options),
                 precompile: pkg.precompile_modules || lib.precompile_modules,
+                precompile_imports: pkg.precompile_modules || lib.precompile_modules || pkg.precompile_imports || lib.precompile_imports,
                 allow_non_modules: lib.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: lib.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
@@ -2692,6 +2713,7 @@ pub fn resolve_workspace(
                 weak_lean_args,
                 server_options: Some(server_options),
                 precompile: pkg.precompile_modules,
+                precompile_imports: pkg.precompile_modules || pkg.precompile_imports,
                 allow_non_modules: exe.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: exe.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
@@ -2852,6 +2874,7 @@ mod tests {
                 bin_dir: String::from("bin"),
                 packages_dir: String::from(".lake/packages"),
                 precompile_modules: false,
+                precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
                 has_extern_libs: false,
@@ -3158,6 +3181,7 @@ scope = "org"
                 bin_dir: String::from("bin"),
                 packages_dir: String::from(".lake/packages"),
                 precompile_modules: false,
+                precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
                 has_extern_libs: false,
