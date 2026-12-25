@@ -2759,6 +2759,7 @@ pub fn resolve_workspace(
         root_lean_args: root.lean.more_lean_args.clone(),
         more_global_server_args: root.more_global_server_args.clone(),
         root_server_options: Some(root_server_options),
+        headers: Default::default(),
     };
 
     let (mut observed, mut snapshot) = obs.into_parts(given);
