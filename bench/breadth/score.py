@@ -3,7 +3,7 @@
 OUT/screen.md: the width and the CPUs the builds ran on (CPUS), per project the walls in run order (A B B A), each arm's mean user instructions and cycles,
 the modules each build rebuilt, and the verdict against the pairs' spread (faster when B's slower build beats A's
 faster one, slower in the reverse, inconclusive otherwise; invalid when a build failed, rebuilt 0 modules, or rebuilt
-different module counts); and the count of projects faster. Stock's width-isolated once-per-pin time
+different module counts); and the count of projects faster. Stock's once-per-pin time on the same CPUs
 (breadth/stock/PROJECT-PIN-wW.json in the shared data) for context."""
 import json, statistics, sys
 from pathlib import Path
@@ -57,7 +57,8 @@ def score_screen(out, projects, cpus, stock_dir=None):
         stock_val = None
         if sp is not None:
             sd = json.loads(sp.read_text())
-            if int(sd.get('width', 8)) == width:
+            # Of the very cores of this screen: others may have another cache. A record that names none is of the first ones.
+            if window.parse_cpus(sd.get('cpus') or f"0-{int(sd.get('width', 8)) - 1}") == window.parse_cpus(cpus):
                 stock_val = sd.get('wall')
         return {'project': p, 'order': ['A1', 'B1', 'B2', 'A2'], 'walls': [builds[k]['wall'] for k in ORDER],
                 'built': builds[('a', 1)]['built'], 'verdict': verdict,
