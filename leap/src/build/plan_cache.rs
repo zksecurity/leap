@@ -340,6 +340,7 @@ impl SnapshotMetaBin {
             real,
             env: self.env,
             spawned: self.spawned,
+            unopened: None,
         }
     }
 }
@@ -499,6 +500,50 @@ pub struct Snapshot {
     env: Vec<Option<String>>,
     /// Each query's exit status (none when it did not start or a signal ended it) and the hash of its output.
     spawned: Vec<(Option<i32>, String)>,
+    /// The files it looked at without opening them, or none when one changed meanwhile. A keyed table keeps them beside
+    /// the snapshot ([`KeyedSnapshot`]): a plan's snapshot is of a workspace, where each edit of a source changes some.
+    #[serde(skip)]
+    unopened: Option<Vec<Unopened>>,
+}
+
+/// A file or link whose metadata was read (`IO.FS.Metadata`) and whose contents were not: a Lake target can depend on
+/// its size or its modification time (nanoseconds since the epoch), which nothing else recorded of it shows.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone)]
+struct Unopened {
+    path: PathBuf,
+    /// Whether the path itself was looked at, not what a final symbolic link leads to.
+    link: bool,
+    len: u64,
+    modified: i64,
+}
+
+impl Unopened {
+    fn now(path: &Path, link: bool) -> Option<Self> {
+        let s = if link { lstat_stamp(path) } else { stamp(path) }?;
+        Some(Self { path: path.to_owned(), link, len: s.len, modified: s.modified })
+    }
+
+    fn unchanged(&self) -> bool { Self::now(&self.path, self.link).as_ref() == Some(self) }
+
+    /// The paths `o` looked at and did not open, and which of its two looks it was. Lean sources are left out: every edit
+    /// changes one, and looking whether a module's file exists reads its metadata too.
+    fn paths(o: &Observed) -> impl Iterator<Item = (&PathBuf, bool)> {
+        o.stat.iter().map(|p| (p, false)).chain(o.lstat.iter().map(|p| (p, true)))
+            .filter(|(p, _)| !o.read.contains(*p) && p.extension().is_none_or(|x| x != "lean"))
+    }
+
+    /// Those of `o`, by the values captured when it looked: none when it got two for one.
+    fn captured(o: &Observed) -> Option<Vec<Self>> {
+        Self::paths(o).filter_map(|(path, link)| {
+            let meta = (if link { &o.captured.lstat_meta } else { &o.captured.stat_meta }).get(path)?;
+            Some(meta.map(|(len, modified)| Self { path: path.clone(), link, len, modified }))
+        }).collect()
+    }
+
+    /// Those of `o`, as they are now.
+    fn now_all(o: &Observed) -> Vec<Self> {
+        Self::paths(o).filter_map(|(path, link)| Self::now(path, link)).filter(|u| path_kind(&u.path) != Kind::Dir).collect()
+    }
 }
 
 impl Snapshot {
@@ -596,7 +641,7 @@ pub(crate) fn snapshot_from_observed(o: &Observed, given: &[(&str, String)]) -> 
         spawned.push(entry.clone()?);
     }
     let taken = if cap.taken != 0 { cap.taken } else { now() };
-    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned })
+    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, unopened: Unopened::captured(o) })
 }
 
 /// Captures exact filesystem, environment, and git-query observations as a pure-Rust resolver performs them,
@@ -793,6 +838,8 @@ impl ObservedRecorder {
             real,
             env,
             spawned: self.spawned_out,
+            // It looks only whether a file is there.
+            unopened: Some(Vec::new()),
         };
         (self.obs, Some(snap))
     }
@@ -1338,7 +1385,7 @@ fn snapshot_with_captured(
             .unwrap_or_else(|| run_query(sp, query_cache.as_deref()))
     });
 
-    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned })
+    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, unopened: None })
 }
 
 enum ReadContentsSource<'a> {
@@ -2454,6 +2501,7 @@ struct KeyedTable {
 struct KeyedSnapshot {
     observed: Observed,
     snapshot: Snapshot,
+    unopened: Vec<Unopened>,
 }
 
 impl KeyedSnapshot {
@@ -2478,7 +2526,8 @@ struct KeyedRow {
 
 /// Look up cached JSON values for `keys` in a context-keyed table at `entry`, validating each referenced
 /// base and per-row observation snapshot at most once per call (and settling any unsettled snapshots
-/// opportunistically). A row hits iff both its shared base snapshot and its per-row snapshot match,
+/// opportunistically). A row hits iff both its shared base snapshot and its per-row snapshot match, with the size and
+/// modification time of each file that was looked at and not opened,
 /// and a key takes its most recently written row that does.
 pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]) -> Vec<(String, Vec<u8>)> {
     if keys.is_empty() {
@@ -2504,7 +2553,9 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
             return !matches!(cached, CheckedSnap::Miss);
         }
         let state = match table.snaps.get(snap_idx) {
-            Some(ks) if !env_matches(&ks.observed.env, &ks.snapshot.env, given) => CheckedSnap::Miss,
+            Some(ks) if !env_matches(&ks.observed.env, &ks.snapshot.env, given) || !ks.unopened.iter().all(Unopened::unchanged) => {
+                CheckedSnap::Miss
+            }
             Some(ks) if ks.snapshot.settled() => {
                 if matches_recorded_settled_observed(&ks.observed, &ks.snapshot, None, given) {
                     CheckedSnap::SettledHit
@@ -2603,10 +2654,14 @@ fn store_keyed_values_capped(
     if rows.is_empty() {
         return true;
     }
-    let Some(base_snapshot) = snapshot_with(base_observed, &HashSet::new(), None, given) else { return false };
+    let snapshot_now = |observed: &Observed| {
+        let snapshot = snapshot_with(observed, &HashSet::new(), None, given)?;
+        Some(Snapshot { unopened: Some(Unopened::now_all(observed)), ..snapshot })
+    };
+    let Some(base_snapshot) = snapshot_now(base_observed) else { return false };
     let mut prepared: Vec<(&str, &[u8], &Observed, Snapshot)> = Vec::with_capacity(rows.len());
     for &(k, v, row_obs) in rows {
-        if let Some(snap) = snapshot_with(row_obs, &HashSet::new(), None, given) {
+        if let Some(snap) = snapshot_now(row_obs) {
             prepared.push((k, v, row_obs, snap));
         }
     }
@@ -2628,6 +2683,12 @@ fn store_keyed_values_snapshots_capped(
     if rows.is_empty() {
         return true;
     }
+    // A row that saw a file change while it was checked is not evidence of any one state.
+    let Some(base_unopened) = base_snapshot.unopened.clone() else { return false };
+    let rows: Vec<_> = rows.iter().filter_map(|&(k, v, obs, snap)| Some((k, v, obs, snap, snap.unopened.clone()?))).collect();
+    if rows.is_empty() {
+        return false;
+    }
     let Some(dir) = entry.parent() else { return false };
     if std::fs::create_dir_all(dir).is_err() {
         return false;
@@ -2646,12 +2707,12 @@ fn store_keyed_values_snapshots_capped(
     });
     let mut clean_base = base_observed.clone();
     clean_base.clear_captured();
-    table.snaps.push(KeyedSnapshot { observed: clean_base, snapshot: base_snapshot.clone() });
-    for &(k, v, row_obs, row_snap) in rows {
+    table.snaps.push(KeyedSnapshot { observed: clean_base, snapshot: base_snapshot.clone(), unopened: base_unopened });
+    for (k, v, row_obs, row_snap, unopened) in rows {
         let lib_idx = table.snaps.len();
         let mut clean_row = row_obs.clone();
         clean_row.clear_captured();
-        table.snaps.push(KeyedSnapshot { observed: clean_row, snapshot: row_snap.clone() });
+        table.snaps.push(KeyedSnapshot { observed: clean_row, snapshot: row_snap.clone(), unopened });
         let seq = table.next_seq;
         table.next_seq = table.next_seq.wrapping_add(1);
         let KeyedTable { snaps, rows, .. } = &mut table;
@@ -2854,6 +2915,7 @@ pub(crate) fn merge_with_snapshot(
         real: real_vals,
         env: env_vals,
         spawned: spawned_vals,
+        unopened: base_snap.unopened.iter().zip(&more_snap.unopened).next().map(|(a, b)| a.iter().chain(b).cloned().collect()),
     };
     Some((out_obs, out_snap))
 }
@@ -3267,6 +3329,73 @@ mod tests {
                 assert_eq!((table.rows.len(), table.rows["pkg A"].len(), table.snaps.len()), (1, 1, 2));
             }
         }
+    }
+
+    /// A Lake target that looks at a file's metadata and never opens it can depend on its size or modification time.
+    #[test]
+    fn keyed_values_compare_files_that_were_looked_at_and_not_opened() {
+        let dir = Dir::new("keyed-unopened");
+        let (mode, header, source, link) = (dir.0.join("mode"), dir.0.join("a.h"), dir.0.join("Main.lean"), dir.0.join("link"));
+        for path in [&mode, &header, &source] { std::fs::write(path, "1234567").unwrap(); }
+        std::os::unix::fs::symlink("mode", &link).unwrap();
+        let set_modified = |path: &Path, secs: u64| File::options().write(true).open(path).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        for path in [&mode, &header, &source] { set_modified(path, 1_000_000); }
+        let base = Observed::default();
+        let mut lib = Observed::default();
+        lib.read.insert(header.clone());
+        lib.stat.extend([mode.clone(), header.clone(), source.clone(), dir.0.join("missing"), dir.0.clone()]);
+        lib.lstat.insert(link.clone());
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let store = || assert!(store_keyed_values(&entry, &base, &[("pkg Lib", b"up to date", &lib)], &[]));
+        let hits = || lookup_keyed_values(&entry, &["pkg Lib"], &[]).len() == 1;
+        store();
+        assert!(hits());
+
+        // Its size alone, its modification time alone, and a link's own target of another length.
+        std::fs::write(&mode, "12345678901").unwrap();
+        set_modified(&mode, 1_000_000);
+        assert!(!hits(), "a file's size changed");
+        store();
+        set_modified(&mode, 1_000_001);
+        assert!(!hits(), "a file was modified");
+        store();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("./mode", &link).unwrap();
+        assert!(!hits(), "a link changed");
+        store();
+
+        // A file that was opened counts by its contents, a Lean source and a directory by being there.
+        set_modified(&header, 1_000_002);
+        std::fs::write(&source, "def main : IO Unit := pure ()").unwrap();
+        std::fs::write(dir.0.join("new"), "").unwrap();
+        assert!(hits());
+        std::fs::write(dir.0.join("missing"), "").unwrap();
+        assert!(!hits());
+    }
+
+    /// The values are those of the moment the file was looked at. Two for one file are evidence of neither.
+    #[test]
+    fn keyed_values_take_unopened_files_as_they_were_looked_at() {
+        let dir = Dir::new("keyed-unopened-captured");
+        let mode = dir.0.join("mode");
+        std::fs::write(&mode, "12345678901").unwrap();
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let mut lib = Observed::default();
+        lib.stat.insert(mode.clone());
+        lib.captured.stat.insert(mode.clone(), 1);
+        let now = stamp(&mode).unwrap();
+        let empty = snapshot_from_observed(&Observed::default(), &[]).unwrap();
+        let mut stored_and_found = |meta: Option<(u64, i64)>| {
+            lib.captured.stat_meta.insert(mode.clone(), meta);
+            let snapshot = snapshot_from_observed(&lib, &[]).unwrap();
+            let _ = std::fs::remove_dir_all(&entry);
+            let stored = store_keyed_values_snapshots(&entry, &Observed::default(), &empty, &[("pkg Lib", b"v", &lib, &snapshot)]);
+            (stored, lookup_keyed_values(&entry, &["pkg Lib"], &[]).len())
+        };
+        assert_eq!(stored_and_found(Some((now.len, now.modified))), (true, 1));
+        assert_eq!(stored_and_found(Some((7, now.modified))), (true, 0), "it had another size when it was looked at");
+        assert_eq!(stored_and_found(None), (false, 0));
     }
 
     #[test]
