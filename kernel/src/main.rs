@@ -53,7 +53,46 @@ fn main() {
                     );
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    // Decode the leading component of a standalone export name.
+                    // A numeric root this large cannot be an expression handle.
+                    let message = e.to_string();
+                    let marker = "#18446744073709551615";
+                    let mut output = String::new();
+                    let mut rest = message.as_str();
+                    let mut quoted = false;
+                    let mut literal = false;
+                    let mut escaped = false;
+                    let mut boundary = true;
+                    while let Some(c) = rest.chars().next() {
+                        if !quoted && !literal && boundary
+                            && let Some(after) = rest.strip_prefix(marker)
+                            && !after.starts_with(|c: char| c.is_ascii_digit())
+                        {
+                            if after.starts_with(".#") || after.starts_with(".rec") {
+                                rest = &after[1..];
+                            } else {
+                                output.push_str("[anonymous]");
+                                rest = after;
+                            }
+                            boundary = false;
+                            continue;
+                        }
+                        if literal {
+                            if !escaped && c == '"' {
+                                literal = false;
+                            }
+                            escaped = !escaped && c == '\\';
+                        } else if quoted {
+                            quoted = c != '»';
+                        } else {
+                            quoted = c == '«';
+                            literal = c == '"';
+                        }
+                        boundary = c.is_whitespace() || matches!(c, '(' | '[' | '{' | '\'' | ':' | ',' | '=');
+                        output.push(c);
+                        rest = &rest[c.len_utf8()..];
+                    }
+                    eprintln!("{output}");
                 }
             }
             status

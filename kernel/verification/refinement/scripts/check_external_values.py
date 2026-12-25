@@ -100,7 +100,7 @@ def main():
     errors = []
     if missing or (required - names - host_cases):
         errors.append("missing Rust comparisons for values or literal bodies: " + ", ".join(sorted(set(missing) | (required - names - host_cases))))
-    if stamp["sources"] != "a024335faed7076b4c4c6b8c4f7f366714a40f6c5f437a6e048318be9efb17f5":
+    if stamp["sources"] != "6a2f700221a1a8648e8d0b6f0c08d03ed5ba0c48ce487c849f2bb46471832218":
         errors.append("the signed map reserve row requires its reviewed source digest; see reserve-classes.tsv")
     lean = output / "ExternalValues.lean"
     prelude = probe.with_name("prelude.lean").read_text()
