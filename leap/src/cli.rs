@@ -2986,6 +2986,17 @@ fn lean_source(file: &Path) -> String {
     crate::lsp::file_map::crlf_to_lf(&crate::build::driver::decode_lossy_utf8(&bytes)).to_string()
 }
 
+/// What Lake says of the workspace while it loads it. `lake env` prints it too, before the program it runs.
+fn print_resolver_output(cfg: BuildCfg, output: &[u8]) {
+    if !output.is_empty() && (cfg.show_info() || cfg.is_raw_lean()) {
+        clear_any_transient();
+        match cfg.stream {
+            LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), output).expect("print the resolver's output"),
+            LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), output).expect("print the resolver's output"),
+        }
+    }
+}
+
 enum PlanError {
     UnknownTarget,
     Failed(Vec<u8>),
@@ -3805,7 +3816,26 @@ impl Workspace {
         }
     }
 
-    /// Resolve a `lakefile.toml` workspace directly in Rust without preparing or spawning `LakeOptions`.
+    /// Recompute the reachable missing sources after each batch, always under the
+    /// workspace lock. Return control to Lake if a checkout makes no progress.
+    fn fetch_missing_sources(
+        &self, set: &Path, leap: &Path, given: &[(&str, String)], cfg: BuildCfg,
+        mut next: impl FnMut() -> Option<Vec<String>>,
+    ) -> Result<(), FetchError> {
+        let mut attempted = std::collections::HashSet::new();
+        while let Some(names) = next() {
+            if !names.iter().all(|name| attempted.insert(name.clone())) { break; }
+            let results = fetch_sources(set, &names, &self.prefix, leap, &self.dir, given);
+            for result in results {
+                let (code, output) = result.map_err(FetchError::Helper)?;
+                if code != 0 { return Err(FetchError::Lake(output)); }
+                print_resolver_output(cfg, &output);
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve a `lakefile.toml` workspace in Rust, running Lake for missing Git checkouts.
     #[allow(clippy::too_many_arguments)]
     fn try_plan_from_native_toml(
         &self,
@@ -3822,22 +3852,33 @@ impl Workspace {
         let githash = resolver_githash(resolver);
         let tc_key = crate::artifact::hex(&load_manifest(&self.base).key());
         let frontend = load_frontend_options(resolver);
-        let crate::build::toml_workspace::NativeTomlResult::Resolved {
-            catalog,
-            observed: catalog_obs,
-            snapshot: catalog_snap_opt,
-            mutated,
-        } = crate::build::toml_workspace::resolve_workspace(
-            &self.dir,
-            &self.prefix,
-            &githash,
-            &tc_key,
-            frontend.as_ref(),
-            given,
-        )
-        else {
-            return None;
-        };
+        use crate::build::toml_workspace::{NativeTomlResult, resolve_workspace};
+        let resolve = || resolve_workspace(&self.dir, &self.prefix, &githash, &tc_key, frontend.as_ref(), given);
+        // Announcing a fetch does not check the already present repositories.
+        let check_checkouts = !*announced_resolving;
+        let mut result = resolve();
+        if matches!(result, NativeTomlResult::MissingSources(_)) {
+            let set = self.prepared_resolver(cfg);
+            if !*announced_resolving {
+                log_progress(cfg, "Resolving workspace...");
+                *announced_resolving = true;
+            }
+            // Recheck under the same lock as Lake.loadWorkspace. Another resolver may
+            // have finished a checkout or updated the manifest while we waited.
+            let _lock = self.lock_workspace_dir()?;
+            let fetched = self.fetch_missing_sources(&set, leap, given, cfg, || {
+                result = resolve();
+                match &result {
+                    NativeTomlResult::MissingSources(names) => Some(names.clone()),
+                    _ => None,
+                }
+            });
+            check_received_signal();
+            if let Err(e) = fetched { return Some(Err(e.into_plan_error())); }
+        }
+        let NativeTomlResult::Resolved {
+            catalog, observed: catalog_obs, snapshot: catalog_snap_opt, mutated,
+        } = result else { return None };
         let catalog_snap = if !mutated && plan_cache::can_cache(&catalog_obs) {
             catalog_snap_opt
         } else {
@@ -3845,7 +3886,7 @@ impl Workspace {
         };
         let mut plan_obs = catalog_obs.clone();
         let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
-        if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
+        if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && check_checkouts {
             if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
                 return None;
             }
@@ -4134,6 +4175,25 @@ impl Workspace {
             let mut inline_natives_sent = false;
             let mut inline_natives_checked_only = false;
             let mut inline_stock_sent = false;
+            // On a fresh checkout only Lake knows a Lean root's requirements. Keep
+            // the lock in this process across the root handshake and the checkouts,
+            // even if the resolver dies while a sibling is starting Git.
+            let root_out = meta_out.with_extension("json.root");
+            let root_tmp = root_out.with_extension("root.tmp");
+            let mut source_lock = if !again && !cfg.reconfigure && self.dir.join("lakefile.lean").is_file()
+                && self.dir.join("lake-manifest.json").is_file() && !self.dir.join(".lake/packages").exists()
+                // A killed resolver may have left these files under a reused PID.
+                && !root_out.exists() && !root_tmp.exists()
+            {
+                self.lock_workspace_dir()
+            } else {
+                None
+            };
+            args[0] = if source_lock.is_some() { "meta-sources" } else { "meta" }.into();
+            let _root_guard = TempPath::new(root_out.clone());
+            let _root_tmp_guard = TempPath::new(root_tmp);
+            let mut root_handled = false;
+            let mut fetch_error = None;
             let (code, observed, output) = run_resolver_interactive(
                 &resolver,
                 &args,
@@ -4141,9 +4201,27 @@ impl Workspace {
                 &self.dir,
                 &run_env,
                 |stdin| {
+                    if source_lock.is_some() && !root_handled && root_out.is_file() {
+                        root_handled = true;
+                        if let Ok(bytes) = std::fs::read(&root_out)
+                            && let Ok(root) = serde_json::from_slice(&bytes)
+                        {
+                            let tc_key = crate::artifact::hex(&load_manifest(&self.base).key());
+                            fetch_error = self.fetch_missing_sources(&resolver, &leap, &given, cfg, || {
+                                crate::build::toml_workspace::missing_for_lean_root(&self.dir, &tc_key, &root)
+                            }).err();
+                        }
+                        if fetch_error.is_some() {
+                            drop(stdin.take());
+                        } else if let Some(pipe) = stdin {
+                            let _ = std::io::Write::write_all(pipe, b"continue\n");
+                        }
+                        return;
+                    }
                     if meta_handled || !meta_out.is_file() {
                         return;
                     }
+                    drop(source_lock.take());
                     meta_handled = true;
                     let res = std::fs::read(&meta_out)
                         .map_err(|e| format!("{}: {e}", meta_out.display()))
@@ -4273,6 +4351,8 @@ impl Workspace {
                     resolved = Some(res);
                 },
             );
+            drop(source_lock);
+            if let Some(e) = fetch_error { return Err(e.into_plan_error()); }
             let _ = std::fs::remove_file(&meta_out);
             if code == 0 { self.store_lake_configs(&githash); }
             if code != 0 {
@@ -4282,14 +4362,7 @@ impl Workspace {
                 }
                 return Err(PlanError::Failed(output));
             }
-            // `lake env` prints what Lake says of the workspace too, before the program it runs.
-            if !output.is_empty() && (cfg.show_info() || cfg.is_raw_lean()) && !again {
-                clear_any_transient();
-                match cfg.stream {
-                    LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the resolver's output"),
-                    LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), &output).expect("print the resolver's output"),
-                }
-            }
+            if !again { print_resolver_output(cfg, &output); }
             let (mut plan, plan_bytes, mut scanned, catalog, pkg_configs) = match resolved {
                 Some(Ok(r)) => r,
                 Some(Err(msg)) => return Err(PlanError::Failed(format!("{msg}\n").into_bytes())),
@@ -4369,6 +4442,9 @@ impl Workspace {
                 let _ = std::fs::remove_file(stock_out);
                 *self.inline_stock.borrow_mut() = Some(map);
             }
+            // The first pass spans changes to the workspace. Cache observations
+            // only from the ordinary Lake load against the materialized sources.
+            if root_handled { continue; }
             let Some(mut meta_observed) = observed else { return Ok(plan) };
             let meta_tmp = PathBuf::from(format!("{}.tmp", meta_out.display()));
             let mut ephemeral_strip: Vec<PathBuf> = vec![meta_out.clone(), meta_tmp];
@@ -8110,27 +8186,22 @@ struct ActiveChildGuard {
 impl ActiveChildGuard {
     fn arm(child_pid: u32) -> Self {
         let pgid = child_pid as i32;
-        leap_sys::process::set_active_child_pgid(pgid);
-        let sig = leap_sys::process::received_signal();
-        if sig != 0 {
-            #[cfg(unix)]
-            let _ = leap_sys::process::kill(pgid, true);
-            leap_sys::process::set_active_child_pgid(0);
-            exit_clean(128 + sig);
-        }
+        leap_sys::process::register_child_pgid(pgid);
+        // The wait loop checks the signal immediately after registration, so
+        // a signal between spawn and arm still kills and reaps this child.
         Self { pgid, disarmed: false }
     }
 
     fn disarm(&mut self) {
         self.disarmed = true;
-        leap_sys::process::set_active_child_pgid(0);
+        leap_sys::process::clear_active_child_pgid(self.pgid);
     }
 }
 
 impl Drop for ActiveChildGuard {
     fn drop(&mut self) {
         if !self.disarmed {
-            leap_sys::process::set_active_child_pgid(0);
+            leap_sys::process::clear_active_child_pgid(self.pgid);
             #[cfg(unix)]
             if self.pgid > 0 {
                 let _ = leap_sys::process::kill(self.pgid, true);
@@ -10474,7 +10545,7 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
             crate::build::toml_workspace::NativeTomlResult::Resolved { catalog, observed: obs, snapshot, mutated } => {
                 crate::build::plan::lake_options_from_catalog(&catalog, &missing).map(|res| (res, obs, snapshot, mutated))
             }
-            crate::build::toml_workspace::NativeTomlResult::Fallback => None,
+            crate::build::toml_workspace::NativeTomlResult::MissingSources(_) | crate::build::toml_workspace::NativeTomlResult::Fallback => None,
         };
         let (resolved, run_and_snap): (
             serde_json::Map<String, serde_json::Value>,
@@ -11074,6 +11145,7 @@ impl ProgramError {
     }
 
     fn exit(self) -> ! {
+        check_received_signal();
         match self {
             rejected @ Self::Rejected { .. } => fail(&rejected.message()),
             Self::Other(message) => fail(&message),
@@ -11217,7 +11289,7 @@ fn quiet_build_with_poll(
     mut follow: Option<Follow>,
     mut on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> Result<std::process::ExitStatus, ProgramError> {
-    check_received_signal();
+    if leap_sys::process::received_signal() != 0 { return Err("interrupted".to_string().into()); }
     prepare_managed_child(build);
     // An internal helper build (`program_set`, `run_main`) can be invoked from inside an outer build
     // (for example `options::resolve` -> `lake_options` during a checkpointed dependency run); isolate it
@@ -11241,22 +11313,34 @@ fn quiet_build_with_poll(
             }
             let _ = child.wait();
             guard.disarm();
-            check_received_signal();
+            return Err("interrupted".to_string().into());
         }
         on_poll(&mut stdin);
         if let Some(f) = follow.as_mut() { f.pump(); }
-        match child.try_wait().expect("wait for the build") {
-            Some(status) => break status,
-            None => {
+        match child.try_wait() {
+            Err(e) => {
+                let _ = leap_sys::process::kill(guard.pgid, true);
+                let _ = child.wait();
+                guard.disarm();
+                return Err(format!("wait for the build: {e}").into());
+            }
+            Ok(Some(status)) => break status,
+            Ok(None) => {
                 let delay = if stdin.is_some() { 5 } else { 25 };
                 std::thread::sleep(std::time::Duration::from_millis(delay));
             }
         }
     };
-    on_poll(&mut stdin);
+    if status.success() {
+        on_poll(&mut stdin);
+    } else {
+        // A failed helper may have left a Git subprocess in its group.
+        // Its last metadata file must not start another batch of checkouts.
+        let _ = leap_sys::process::kill(guard.pgid, true);
+    }
     if let Some(f) = follow.as_mut() { f.pump(); }
     guard.disarm();
-    check_received_signal();
+    if leap_sys::process::received_signal() != 0 { return Err("interrupted".to_string().into()); }
     report_build_output(&errors)?;
     check_cache_failure(status.code(), log)?;
     Ok(status)
@@ -11290,9 +11374,9 @@ fn rerun_past_cache_misses() -> i32 {
         let mut child = run.spawn().unwrap_or_else(|e| fail(&format!("{}: {e}", exe.display())));
         // The run's pid leads no process group, so that the signal handler's kill of its group reaches nothing and the
         // handler leaves this process to wait for the run.
-        leap_sys::process::set_active_child_pgid(child.id() as i32);
+        leap_sys::process::register_child_pgid(child.id() as i32);
         let status = wait_through_signals(&mut child);
-        leap_sys::process::set_active_child_pgid(0);
+        leap_sys::process::clear_active_child_pgid(child.id() as i32);
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
@@ -11401,6 +11485,40 @@ pub fn run_main_live(set: &Path, module: &str, args: &[String], app: &Path, cwd:
     run_program(set, module, args, app, cwd, &env, true).0
 }
 
+enum FetchError {
+    Lake(Vec<u8>),
+    Helper(ProgramError),
+}
+
+impl FetchError {
+    /// Called only after joining every helper and the enclosing resolver.
+    fn into_plan_error(self) -> PlanError {
+        match self {
+            Self::Lake(output) => PlanError::Failed(output),
+            Self::Helper(error) => error.exit(),
+        }
+    }
+}
+
+/// Run independent checkouts while the caller owns the workspace lock. A
+/// worker returns errors to the caller, which can exit only after all the
+/// children have stopped and their temporary directories have been dropped.
+fn fetch_sources(
+    set: &Path, names: &[String], prefix: &Path, app: &Path, cwd: &Path, given: &[(&str, String)],
+) -> Vec<Result<(i32, Vec<u8>), ProgramError>> {
+    let env: Vec<_> = given.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
+    plan_cache::invalidate_query_cache();
+    let results = leap_sys::process::join_managed_children(|| {
+        crate::build::par::map_with_threads(names, leap_sys::process::SOURCE_FETCHES, |name| {
+            let args = [String::from("fetch-source"), prefix.display().to_string(), name.clone()];
+            run_program_core(set, "LakeOptions", &args, app, cwd, &env, false, false, true, |_| {})
+                .map(|(code, _, output)| (code, output))
+        })
+    });
+    plan_cache::invalidate_query_cache();
+    results
+}
+
 /// Run Leap's internal `LakeOptions` resolver in workspace `cwd`, isolating its Lake config cache under
 /// `.lake/leap/config` and enforcing Leap's `LEAN_GITHASH` override so user programs (even one named `LakeOptions`)
 /// are never affected.
@@ -11409,7 +11527,7 @@ fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&st
 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, false, true, |_| {});
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, false, true, |_| {}).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
@@ -11418,7 +11536,7 @@ fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&st
 fn run_resolver_live(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)]) -> i32 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, true, false, true, |_| {}).0;
+    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, true, false, true, |_| {}).unwrap_or_else(|e| e.exit()).0;
     plan_cache::invalidate_query_cache();
     code
 }
@@ -11435,7 +11553,7 @@ fn run_resolver_interactive(
 ) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, true, true, on_poll);
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, true, true, on_poll).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
@@ -11444,7 +11562,7 @@ fn run_resolver_interactive(
 fn run_program(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)], live: bool)
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
 {
-    run_program_core(set, module, args, app, cwd, env, live, false, false, |_| {})
+    run_program_core(set, module, args, app, cwd, env, live, false, false, |_| {}).unwrap_or_else(|e| e.exit())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11459,8 +11577,8 @@ fn run_program_core(
     pipe_stdin: bool,
     isolate_lake_config: bool,
     on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
-) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
-    let temp = TempDir::new("leap-run");
+) -> Result<(i32, Option<lean_rt::prims::io::Observed>, Vec<u8>), ProgramError> {
+    let temp = TempDir::try_new("leap-run")?;
     let dir = temp.path();
     // The module that runs the program is built over SET, so its name is one SET lacks: the program's own can be any.
     let run_main = {
@@ -11468,16 +11586,17 @@ fn run_program_core(
         free_module_name(&["Leap.RunMain"], |name| set.names().any(|n| n == name))
     };
     let file = dir.join("RunMain.lean");
-    write_output(&file, format!("import {module}\n"));
+    write_atomic(&file, format!("import {module}\n").as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     // Lean's header of `import MODULE` (`HeaderSyntax.imports`): Init, Init for `meta`, then MODULE.
     let import = |m: &str, meta: bool| serde_json::json!({"module": m, "importAll": false, "isExported": true, "isMeta": meta});
     let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "modules": [{"name": run_main, "file": file, "package": null, "module": false,
         "imports": [import("Init", false), import("Init", true), import(module, false)], "settings": [], "precompile": false}]});
-    write_output(&dir.join("plan.json"), plan.to_string());
+    let plan_path = dir.join("plan.json");
+    write_atomic(&plan_path, plan.to_string().as_bytes()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = dir.join("build");
-    let mut build = Command::new(std::env::current_exe().expect("this executable"));
+    let mut build = Command::new(std::env::current_exe().map_err(|e| format!("this executable: {e}"))?);
     own_build(&mut build);
-    build.arg("build").arg("--plan").arg(dir.join("plan.json")).arg(set).arg(&out).arg(&run_main).arg("--app-path").arg(app)
+    build.arg("build").arg("--plan").arg(plan_path).arg(set).arg(&out).arg(&run_main).arg("--app-path").arg(app)
         .arg("--run-main").args(args)
         .env_remove("LEAP_LEAN_PATH")
         .env_remove("LEAP_OBSERVED_UNTIL")
@@ -11513,24 +11632,24 @@ fn run_program_core(
     let follow = live.then(|| Follow { path: out.join(format!("{run_main}.run")), offset: 0 });
     let stdin = if pipe_stdin { Stdio::piped() } else if live { Stdio::inherit() } else { Stdio::null() };
     let log = dir.join("build.log");
-    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, on_poll)
-        .unwrap_or_else(|e| e.exit());
+    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, on_poll)?;
     if !status.success() || !out.join("status.jsonl").is_file() {
-        fail_with_log(&format!("the build ended with {status}"), &log);
+        return Err(error_with_log(&format!("the build ended with {status}"), &log).into());
     }
-    let row: serde_json::Value = serde_json::from_str(std::fs::read_to_string(out.join("status.jsonl")).expect("the run's status").trim())
-        .expect("the run's status row");
+    let row: serde_json::Value = serde_json::from_str(std::fs::read_to_string(out.join("status.jsonl"))
+        .map_err(|e| format!("read {module} status: {e}"))?.trim())
+        .map_err(|e| format!("parse {module} status: {e}"))?;
     if row["status"] != "built" {
-        fail_with_log(
+        return Err(error_with_log(
             &format!("{module}: {}", row["reason"].as_str().unwrap_or("the program's module did not load")),
-            &dir.join("build.log"),
-        );
+            &log,
+        ).into());
     }
     let (code, output) = program_exit(&out, &run_main, &dir.join("build.log"));
     let observed = std::fs::read(out.join(format!("{run_main}.observed"))).ok()
-        .map(|o| serde_json::from_slice(&o).expect("the program's observations"));
+        .map(|o| serde_json::from_slice(&o)).transpose().map_err(|e| format!("parse {module} observations: {e}"))?;
     drop(temp);
-    (code, observed, output)
+    Ok((code, observed, output))
 }
 
 /// The shared library of a library's link inputs, `objects` (its `moreLinkObjs` and its package's `extern_lib`s) and
