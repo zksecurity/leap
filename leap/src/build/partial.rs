@@ -753,7 +753,7 @@ pub(crate) mod tests {
         };
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
         let header = crate::artifact::Header { module: "P".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
-        crate::artifact::store(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
+        crate::kernel::recorded::store_for_test(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
     }
 

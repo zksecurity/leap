@@ -129,5 +129,76 @@ for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_z
     assert renewed == (0, f"{len(importers)} an import's kernel section changed") and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
     exact(rows)
     print(f"{label}: {repacked} checked again")
+
+# A module whose listing differs from what the kernel recorded, found when its artifact is to be stored
+# (`LEAP_TEST_RECORDED_FAULT`), on each route there. A module converted from stock's `.olean` has its case in
+# `bench/gate/stock-olean.sh`.
+def references():
+    """Where the cache's index, whose entries name no module, and the project name an artifact: pairs of the file and the hash."""
+    return {(str(f), artifact.decode()) for d in (cache / "index", proj / ".lake/leap") for f in (d.rglob("*") if d.exists() else ())
+            if f.is_file() and f.suffix != ".oleap" for artifact in re.findall(rb'"artifact": ?"([0-9a-f]{64})"', f.read_bytes())}
+
+def module_of(artifact):
+    """The module in the header of an artifact, which must be there (`directory_refs_prehashed`, leap/src/artifact.rs)."""
+    file = next((f for f in (cache / f"artifacts/{artifact}.oleap", proj / f".lake/leap/build/artifacts/{artifact}.oleap") if f.exists()), None)
+    assert file, f"a reference to an artifact that is not there: {artifact}"
+    head = file.read_bytes()[:4096]
+    return head[92:92 + int.from_bytes(head[88:92], "little")].decode()
+
+def new_references(before, module):
+    return {(f, a) for f, a in references() - before if module_of(a) == module}
+
+def faulty(module, change):
+    """The saved state with the edit `change`, built with a difference in `module`: the exit code, the output and the log, this
+    build's own rows, and what names an artifact of that module that didn't before."""
+    state(work / "saved", work)
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    name = module.split(":")[0]
+    status = proj / ".lake/leap/build/status.jsonl"
+    before = references()
+    assert any(f.startswith(str(cache / "index")) and a == first[name]["artifact"] for f, a in before), f"no entry of {name} in the cache's index"
+    env = dict(os.environ, LEAP_EXACT_SET="1", LEAP_TEST_RECORDED_FAULT=module)
+    p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=leap, cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log = proj / ".lake/leap/build.log"
+    return p.returncode, p.stdout + (log.read_text() if log.exists() else ""), {r["module"]: r for r in map(json.loads, status.open())}, new_references(before, name)
+
+# What the cases below rely on: an entry only in the cache's index is seen, by the module of the artifact it names, and one
+# that names no artifact is an error.
+state(work / "saved", work)
+before, planted = references(), "ab" * 32
+shutil.copy(cache / f"artifacts/{first['Proj.Left']['artifact']}.oleap", cache / f"artifacts/{planted}.oleap")
+entry = next(Path(f) for f, a in sorted(before) if f.startswith(str(cache / "index")) and a == first["Proj.Left"]["artifact"])
+entry.write_text(entry.read_text().replace(first["Proj.Left"]["artifact"], planted))
+assert new_references(before, "Proj.Left") == {(str(entry), planted)} and not new_references(before, "Proj.Base")
+(cache / f"artifacts/{planted}.oleap").unlink()
+try: new_references(before, "Proj.Left")
+except AssertionError as e: assert planted in str(e)
+else: raise AssertionError("a reference to no artifact was not seen")
+
+DIFFERS = r"the module lists \S+ as .*the kernel has it as"
+proof = dict(proof="(fun h => h) (Nat.add_zero n)")
+# The build stops, and has nothing of the module for the next build. One that a session refuses, a lane then finds in the
+# cache and checks again itself: with a difference there too, the build ends in that lane.
+for label, module, change, at in (("a module built", "Proj.Base", dict(body="12"), r"Proj\.Base"),
+                                  ("a module checked again", "Proj.Left", proof, r"panicked at src/build/checkpoint\.rs\S*\nProj\.Left"),
+                                  ("a manifest renewed", "Proj.Left", dict(doc="Another number."), r"panicked at src/build/checkpoint\.rs\S*\nProj\.Left")):
+    code, out, _, new = faulty(module, change)
+    assert code != 0 and re.search(at + r"[^\n]*(\n[^\n]*)?" + DIFFERS, out), f"{label}: {code}: {out}"
+    assert not new, f"{label}: {new}"
+    rows, _, _ = build(f"{label}, without the difference")
+    exact(rows)
+    print(f"{label}: a listing that differs ends the build, with nothing stored for the next one")
+# With a difference on one route only, the module goes on to the next, and the build writes what it writes without one.
+for label, module, change, said in (("a session", "Proj.Left:Session", proof, "Proj.Left: kernel repack failed, rebuilding from source: "),
+                                    ("a renewal", "Proj.Left:Renewed", dict(doc="Another number."), "Proj.Left: checking it again: ")):
+    code, out, rows, _ = faulty(module, change)
+    assert code == 0 and re.search(re.escape(said) + DIFFERS, out), f"{label}: {code}: {out}"
+    assert all(r["status"] == "built" for r in rows.values()), f"{label}: {rows}"
+    exact(rows)
+    state(work / "saved", work)
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    plain, _, _ = build(f"{label}, without a difference")
+    assert {m: r["artifact"] for m, r in rows.items()} == {m: r["artifact"] for m, r in plain.items()}, label
+    print(f"{label}: a listing that differs has the module checked again")
 print("leap-build exact-manifests: pass")
 PY

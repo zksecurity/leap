@@ -365,21 +365,29 @@ pub fn of_hex(s: &str) -> Result<Hash, String> {
     Ok(out)
 }
 
-/// Store the artifact of `header` and `manifest` with `sections` in `dir` under its hash, which it returns. An
-/// artifact of that hash already there has these bytes and stays.
-pub fn store(dir: &Path, header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
-    let refs: Vec<ImportRef<'_>> = manifest.iter().map(|i| ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
-    store_refs(dir, header, &refs, sections)
+/// Bytes with their BLAKE3.
+#[derive(Clone, Copy, Debug)]
+pub struct Hashed<'a> {
+    bytes: &'a [u8],
+    hash: Hash,
 }
 
-/// Like [`store`], borrowing manifest module names instead of requiring owned `String`s.
-pub fn store_refs(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
-    let sections: Vec<(Section, &[u8], Option<Hash>)> = sections.iter().map(|&(s, b)| (s, b, None)).collect();
-    store_refs_prehashed(dir, header, manifest, &sections)
+impl<'a> Hashed<'a> {
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self { bytes, hash: *blake3::hash(bytes).as_bytes() }
+    }
+    pub fn hash(&self) -> Hash { self.hash }
+    /// The hash, of `bytes`: the same ones, where they are.
+    pub fn of_these(&self, bytes: &[u8]) -> Hash {
+        assert!(std::ptr::eq(self.bytes, bytes), "a hash of other bytes");
+        self.hash
+    }
 }
 
-/// Like [`store_refs`], reusing caller-computed BLAKE3 hashes for sections that were already hashed.
-pub fn store_refs_prehashed(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
+/// Store the artifact of `header` and `manifest` with `sections`, each with its BLAKE3 when the caller has it, in `dir` under
+/// its hash, which it returns. An artifact of that hash already there has these bytes and stays. Nothing compares the
+/// sections here: leap-elab stores a module's through `kernel::recorded`, which does.
+pub fn store_raw(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
     let mut ordered = sections.to_vec();
     ordered.sort_by_key(|&(section, _, _)| file_position(section));
     let (header, entries) = directory_refs_prehashed(header, manifest, &ordered);
@@ -1107,6 +1115,12 @@ pub fn canonical_order(closure: &[usize], imports: &dyn Fn(usize) -> Vec<usize>,
 mod tests {
     use super::*;
 
+    fn store(dir: &Path, header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
+        let refs: Vec<ImportRef<'_>> = manifest.iter().map(|i| ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
+        store_raw(dir, header, &refs, &sections.iter().map(|&(s, b)| (s, b, None)).collect::<Vec<_>>())
+    }
+
+
     fn encode(header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> (Vec<u8>, Hash) {
         let sections = &in_file_order(sections)[..];
         let (header, entries) = directory(header, manifest, sections);
@@ -1452,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn store_refs_prehashed_matches_store_refs() {
+    fn a_given_section_hash_gives_the_same_artifact() {
         let base = std::env::temp_dir().join(format!("leap-artifact-prehashed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir1 = base.join("a");
@@ -1463,12 +1477,13 @@ mod tests {
             module: "Test.Prehashed".to_owned(),
             direct: vec![DirectImport { module: "Init".to_owned(), public: true, all: false, meta: false }],
         };
-        let manifest = [ImportRef { module: "Init", hash: [9u8; 32], stand_in: false }];
+        let manifest = [Import { module: "Init".into(), hash: [9u8; 32], stand_in: false }];
+        let refs = [ImportRef { module: "Init", hash: [9u8; 32], stand_in: false }];
         let c_bytes = b"constants-payload";
         let r_bytes = b"records-payload";
         let m_bytes = b"{\"module\":false}";
         let k_bytes = b"kernel-payload";
-        let h1 = store_refs(
+        let h1 = store(
             &dir1,
             &header,
             &manifest,
@@ -1480,10 +1495,10 @@ mod tests {
             ],
         )
         .unwrap();
-        let h2 = store_refs_prehashed(
+        let h2 = store_raw(
             &dir2,
             &header,
-            &manifest,
+            &refs,
             &[
                 (Section::Constants, c_bytes, Some(*blake3::hash(c_bytes).as_bytes())),
                 (Section::Records, r_bytes, Some(*blake3::hash(r_bytes).as_bytes())),

@@ -107,6 +107,8 @@ pub(super) struct Artifacts {
     digests: Vec<Option<super::interface::ModuleDigests>>,
     /// Each module's own computed `SelfDigests` (recorded in `UserCache` and `status.jsonl` even when `k < dep_end`).
     own_self_digests: Vec<Option<super::interface::SelfDigests>>,
+    /// What was compared between each module's listing and its kernel section when this process stored them.
+    compared: Vec<Option<crate::kernel::recorded::Compared>>,
     /// Modules whose installed artifact in this process is a kernel-equivalent baseline substitute (or transitively
     /// depends on one), so any newly built module over them marks `ifaceHit: true` to keep `ws.set` manifest-exact.
     baseline_override: Vec<bool>,
@@ -165,7 +167,7 @@ impl Artifacts {
         }
         Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
-            present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
+            present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n], compared: vec![None; n],
             baseline_override: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             special_names: vec![Vec::new(); n],
             dep_vis: std::cell::RefCell::new(None),
@@ -249,6 +251,14 @@ impl Artifacts {
             self_d
         };
         self.digests[k] = Some(super::interface::ModuleDigests { self_d: propagated_self, trans_d });
+    }
+
+    pub(super) fn set_compared(&mut self, k: usize, compared: crate::kernel::recorded::Compared) {
+        self.compared[k] = Some(compared);
+    }
+
+    pub(super) fn compared(&self, k: usize) -> Option<crate::kernel::recorded::Compared> {
+        self.compared[k]
     }
 
     pub(super) fn self_digests(&self, k: usize) -> Option<super::interface::SelfDigests> {
@@ -962,6 +972,7 @@ mod tests {
             kernel: vec![None; names.len()],
             digests: vec![None; names.len()],
             own_self_digests: vec![None; names.len()],
+            compared: vec![None; names.len()],
             baseline_override: vec![false; names.len()],
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
@@ -973,12 +984,12 @@ mod tests {
         assert_eq!(artifacts.closure(4), vec![0, 2, 1, 3]);
         let expected = artifacts.manifest(4);
         assert_eq!(expected.len(), 3);
-        let h = crate::artifact::store(&dir, &artifacts.header(4, Origin::Built), &expected, &[(crate::artifact::Section::Records, b"")]).unwrap();
+        let h = crate::kernel::recorded::store_for_test(&dir, &artifacts.header(4, Origin::Built), &expected, &[(crate::artifact::Section::Records, b"")]).unwrap();
         let a = crate::artifact::Artifact::open(&dir, &h).unwrap();
         assert!(artifacts.manifest_matches(4, &a).unwrap());
         let mut wrong = expected.clone();
         wrong[0].hash = [9; 32];
-        let h_wrong = crate::artifact::store(&dir, &artifacts.header(4, Origin::Built), &wrong, &[(crate::artifact::Section::Records, b"")]).unwrap();
+        let h_wrong = crate::kernel::recorded::store_for_test(&dir, &artifacts.header(4, Origin::Built), &wrong, &[(crate::artifact::Section::Records, b"")]).unwrap();
         let a_wrong = crate::artifact::Artifact::open(&dir, &h_wrong).unwrap();
         assert!(!artifacts.manifest_matches(4, &a_wrong).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
@@ -999,6 +1010,7 @@ mod tests {
         let ax0 = vec![crate::kernel::worker::Component::Str("ax0".into())];
         let ax1 = vec![crate::kernel::worker::Component::Str("ax1".into())];
         let artifacts = Artifacts {
+            compared: Vec::new(),
             dir: PathBuf::new(),
             cached: None,
             base: [0; 32],
@@ -1152,6 +1164,7 @@ mod tests {
         let mod_names: Vec<String> = ["M0", "M1", "M2", "M3", "M4"].into_iter().map(String::from).collect();
         let n = mod_names.len();
         let mut artifacts = Artifacts {
+            compared: Vec::new(),
             dir: PathBuf::new(),
             cached: None,
             base: [0; 32],

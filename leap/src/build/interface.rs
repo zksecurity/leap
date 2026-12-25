@@ -445,7 +445,7 @@ pub(crate) struct DigestInputs<'a> {
     pub(crate) visibility: &'a serde_json::Value,
     pub(crate) recursion: &'a serde_json::Value,
     pub(crate) partial_axioms: &'a [serde_json::Value],
-    pub(crate) constants_bytes: &'a [u8],
+    pub(crate) constants: crate::artifact::Hashed<'a>,
     pub(crate) records_bytes: &'a [u8],
     pub(crate) module_data_bytes: &'a [u8],
     pub(crate) regions: Option<&'a crate::elab::lean_meta::ExportedRegions>,
@@ -1604,10 +1604,9 @@ fn hash_public_records(names: &Names, records: &[Record], exported_names: &FxHas
 }
 
 /// Raw BLAKE3 hashes of the artifact sections computed while hashing `SelfDigests`, so
-/// `artifact::store_refs_prehashed` does not hash the same payload buffers a second time.
+/// `kernel::recorded::store_module` does not hash the same payload buffers a second time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SectionHashes {
-    pub(crate) constants: Hash,
     pub(crate) records: Hash,
     pub(crate) entries: Option<Hash>,
     pub(crate) cold_entries: Option<Hash>,
@@ -1623,7 +1622,7 @@ pub(crate) fn compute_self_digests(input: &DigestInputs<'_>) -> SelfDigests {
 /// Compute `(pub_hash, meta_hash, all_hash, kernel_pub_hash)` and return the raw section hashes so
 /// the artifact writer can reuse them without re-hashing.
 pub(crate) fn compute_self_digests_with_hashes(input: &DigestInputs<'_>) -> (SelfDigests, SectionHashes) {
-    let constants_hash = *blake3::hash(input.constants_bytes).as_bytes();
+    let constants_hash = input.constants.hash();
     let records_hash = *blake3::hash(input.records_bytes).as_bytes();
     static H: std::sync::LazyLock<blake3::Hasher> =
         std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap interface self all v1"));
@@ -1656,7 +1655,6 @@ pub(crate) fn compute_self_digests_with_hashes(input: &DigestInputs<'_>) -> (Sel
         (None, None, None)
     };
     let hashes = SectionHashes {
-        constants: constants_hash,
         records: records_hash,
         entries: entries_hash,
         cold_entries: cold_entries_hash,
@@ -2313,12 +2311,12 @@ mod tests {
         let d1 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &c1, records: &rec_v1, parser: &parser,
             visibility: &vis_v1, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"c1", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"c1"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         let d2 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &c2, records: &rec_v2, parser: &parser,
             visibility: &vis_v2, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"c2", records_bytes: b"r2", module_data_bytes: b"m2", regions: None,
+            constants: crate::artifact::Hashed::of(b"c2"), records_bytes: b"r2", module_data_bytes: b"m2", regions: None,
         });
 
         assert_eq!(d1.pub_hash, d2.pub_hash, "private decl, theorem proof, and DeclRanges must not change pub_hash");
@@ -2339,12 +2337,12 @@ mod tests {
         let d_ne1 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &[&pub_def, &pub_thm_v1], records: &rec_v1, parser: &parser,
             visibility: &vis_nonexposed, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"ne1", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"ne1"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         let d_ne2 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &[&pub_def_ne_v2, &pub_thm_v1], records: &rec_v1, parser: &parser,
             visibility: &vis_nonexposed, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"ne2", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"ne2"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         assert_eq!(d_ne1.pub_hash, d_ne2.pub_hash, "non-exposed public def body edit preserves pub_hash");
         assert_ne!(d_ne1.kernel_pub_hash, d_ne2.kernel_pub_hash, "non-exposed public def body edit must invalidate kernel_pub_hash");
@@ -2359,7 +2357,7 @@ mod tests {
         let d_sorry = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &[&pub_def, &pub_thm_sorry], records: &rec_v1, parser: &parser,
             visibility: &vis_v1, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"sorry", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"sorry"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         assert_eq!(d1.pub_hash, d_sorry.pub_hash, "theorem proof edit to sorry preserves pub_hash");
         assert_ne!(d1.kernel_pub_hash, d_sorry.kernel_pub_hash, "introducing sorryAx in a public theorem must invalidate kernel_pub_hash");
@@ -2371,7 +2369,7 @@ mod tests {
         let with_other = |theorem: &Const| compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &[&other, theorem], records: &[], parser: &parser,
             visibility: &vis_both, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"two", records_bytes: b"", module_data_bytes: b"", regions: None,
+            constants: crate::artifact::Hashed::of(b"two"), records_bytes: b"", module_data_bytes: b"", regions: None,
         });
         let both = with_other(&pub_thm_sorry);
         let one = with_other(&pub_thm_v1);
@@ -2387,7 +2385,7 @@ mod tests {
         let d3 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &c3, records: &rec_v1, parser: &parser,
             visibility: &vis_v1, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"c3", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"c3"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         assert_ne!(d1.pub_hash, d3.pub_hash, "public def body edit must invalidate pub_hash");
     }
@@ -2410,12 +2408,12 @@ mod tests {
         let d1 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &[], records: &[], parser: &parser,
             visibility: &vis, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"c1", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"c1"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         let d2 = compute_self_digests(&DigestInputs {
             header: &header, st: &st, env: &env, module: None, consts: &[&priv_thm], records: &[], parser: &parser,
             visibility: &vis, recursion: &serde_json::json!([]), partial_axioms: &[],
-            constants_bytes: b"c2", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
+            constants: crate::artifact::Hashed::of(b"c2"), records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         assert_ne!(d1.pub_hash, d2.pub_hash, "non-module edit must invalidate all digests");
     }
@@ -2597,12 +2595,12 @@ mod tests {
         let d_standin = compute_self_digests(&DigestInputs {
             header: &hdr_standin, st: &st, env: &env, module: None, consts: &cs_standin, records: &recs_standin, parser: &parser,
             visibility: &vis, recursion: &rec_a, partial_axioms: &pa_a,
-            constants_bytes: b"s", records_bytes: b"rs", module_data_bytes: b"ms", regions: None,
+            constants: crate::artifact::Hashed::of(b"s"), records_bytes: b"rs", module_data_bytes: b"ms", regions: None,
         });
         let d_built = compute_self_digests(&DigestInputs {
             header: &hdr_built, st: &st, env: &env, module: None, consts: &cs_built, records: &recs_built, parser: &parser,
             visibility: &vis, recursion: &rec_b, partial_axioms: &pa_b,
-            constants_bytes: b"b", records_bytes: b"rb", module_data_bytes: b"mb", regions: None,
+            constants: crate::artifact::Hashed::of(b"b"), records_bytes: b"rb", module_data_bytes: b"mb", regions: None,
         });
         assert_eq!(d_standin.pub_hash, d_built.pub_hash, "canonical StandIn and Built interfaces must share pub_hash");
         assert_eq!(d_standin.kernel_pub_hash, d_built.kernel_pub_hash, "canonical StandIn and Built interfaces must share kernel_pub_hash");
@@ -2612,7 +2610,7 @@ mod tests {
         let digest = |cs: &[&Const], recs: &[Record]| compute_self_digests(&DigestInputs {
             header: &hdr_built, st: &st, env: &env, module: None, consts: cs, records: recs, parser: &parser,
             visibility: &vis, recursion: &rec_b, partial_axioms: &pa_b,
-            constants_bytes: b"b", records_bytes: b"rb", module_data_bytes: b"mb", regions: None,
+            constants: crate::artifact::Hashed::of(b"b"), records_bytes: b"rb", module_data_bytes: b"mb", regions: None,
         }).pub_hash;
 
         // 1) Hygienic binder base name change (`x✝` -> `y✝`) must invalidate.
@@ -2664,7 +2662,7 @@ mod tests {
                 (Section::Module, b"{\"renames\":[],\"recursion\":{},\"visibility\":{\"module\":true}}".to_vec()),
             ];
             let sec_refs: Vec<(Section, &[u8])> = secs.iter().map(|(s, b)| (*s, b.as_slice())).collect();
-            let h = crate::artifact::store(&store, &header, &[], &sec_refs).unwrap();
+            let h = crate::kernel::recorded::store_for_test(&store, &header, &[], &sec_refs).unwrap();
             made.push((name, h));
         }
 

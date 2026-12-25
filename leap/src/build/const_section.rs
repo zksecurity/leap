@@ -1302,6 +1302,66 @@ impl<'a> ConstSection<'a> {
         (flags & 0xff) == 1 && (flags & (1 << 9)) == 0
     }
 
+    /// Name node `id`'s prefix, a node before it, and its last component. Node 0 is the anonymous name.
+    pub(crate) fn name_part(&self, id: u32) -> (u32, crate::kernel::recorded::Part<'a>) {
+        let node = self.name_node(id);
+        (node.pre, if node.num == 0 { crate::kernel::recorded::Part::Str(self.sym_str(node.val as u32)) } else { crate::kernel::recorded::Part::Num(node.val) })
+    }
+
+    /// The name and the number of universe parameters in constant `idx`'s record, which its entry in the index repeats.
+    pub(crate) fn record_name_and_lparams(&self, idx: usize) -> (u32, u32) {
+        let mut head = self.record_head(idx);
+        (head.name, head.lparams.u32())
+    }
+
+    /// Where constant `idx`'s flags word is in the section.
+    pub(crate) fn flags_at(&self, idx: usize) -> usize {
+        self.record_head(idx).rest.1 - 4
+    }
+
+    pub(crate) fn name_count(&self) -> usize { self.num_names }
+
+    /// What the section records of constant `idx` but its terms and its block, its names' nodes as `name` numbers them.
+    pub(crate) fn recorded(&self, idx: usize, mut name: impl FnMut(u32, crate::kernel::recorded::Role) -> u32) -> crate::kernel::recorded::Recorded {
+        use crate::kernel::recorded::{Kind, Recorded, Role::{Declaration, Parameter}};
+        let RecordHead { mut lparams, flags, rest: mut c, .. } = self.record_head(idx);
+        let lparams = lparams.u32s().into_iter().map(|id| name(id, Parameter)).collect();
+        let kind = match flags & 0xff {
+            0 => Kind::Axiom,
+            1 => {
+                c.u32();
+                let hints = match (flags >> 10) & 3 {
+                    0 => Hints::Opaque,
+                    1 => Hints::Abbrev,
+                    _ => Hints::Regular(c.u32()),
+                };
+                Kind::Definition { partial: flags & (1 << 9) != 0, hints }
+            }
+            2 => Kind::Theorem,
+            3 => Kind::Opaque,
+            4 => Kind::Quotient(((flags >> 16) & 0xff) as u8),
+            5 => {
+                let (params, indices, nested) = (c.u32(), c.u32(), c.u32());
+                let all = c.u32s().into_iter().map(|id| name(id, Declaration)).collect();
+                let constructors = c.u32s().into_iter().map(|id| name(id, Declaration)).collect();
+                Kind::Inductive { params, indices, nested, recursive: flags & (1 << 9) != 0, reflexive: flags & (1 << 10) != 0, all, constructors }
+            }
+            6 => Kind::Constructor { induct: name(c.u32(), Declaration), index: c.u32(), params: c.u32(), fields: c.u32() },
+            7 => {
+                let (params, indices, motives, minors) = (c.u32(), c.u32(), c.u32(), c.u32());
+                c.u32s();
+                let rules = (0..c.u32()).map(|_| {
+                    let rule = (name(c.u32(), Declaration), c.u32());
+                    c.u32();
+                    rule
+                }).collect();
+                Kind::Recursor { params, indices, motives, minors, k: flags & (1 << 9) != 0, rules }
+            }
+            t => panic!("unknown constant kind tag {t}"),
+        };
+        Recorded { lparams, unsafe_: flags & (1 << 8) != 0, kind }
+    }
+
     /// Decode name node `id` into a [`crate::kernel::worker::WireName`] without interning into `Names`.
     fn decode_wire_name(&self, id: u32) -> crate::kernel::worker::WireName {
         let mut chain = Vec::new();

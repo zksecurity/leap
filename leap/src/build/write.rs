@@ -304,6 +304,10 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        // Constructors are written with their types: one without its type would be left out unseen.
+        if let Some(c) = cs.iter().find(|c| !done.contains(&c.name)) {
+            panic!("{}: a constructor without its inductive type", w.st.names.display(c.name));
+        }
     }
 
     fn nat(&mut self, x: impl Into<u64>) {

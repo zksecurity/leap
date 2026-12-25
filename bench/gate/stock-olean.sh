@@ -4097,6 +4097,25 @@ assert rows["TightHb.OkAfter"]["status"] == "built" and rows["TightHb.OkAfter"].
 _, _, rows_ok = run_leap(["build", "--no-ansi", "--olean-only", "DefaultLim.Heavy"])
 assert rows_ok["DefaultLim.Heavy"]["status"] == "built" and rows_ok["DefaultLim.Heavy"].get("olean") is True and not rows_ok["DefaultLim.Heavy"].get("cached"), rows_ok["DefaultLim.Heavy"]
 
+# 6b'. A conversion whose listing differs from what the kernel recorded, found after the commit
+#      (LEAP_TEST_RECORDED_FAULT): built from source, or failed under --olean-only, and nothing of the conversion is kept.
+for flags in ([], ["--olean-only"]):
+    wipe_user_modules()
+    _, out, rows = run_leap(
+        ["build", "--no-ansi", *flags, "--jobs", "1", "DefaultLim.Heavy", "TightHb.OkAfter"],
+        expect_ok=not flags,
+        extra_env={"LEAP_TEST_RECORDED_FAULT": "DefaultLim.Heavy:Converted"},
+    )
+    heavy = rows["DefaultLim.Heavy"]
+    if flags:
+        assert heavy["status"] == "failed" and heavy["stage"] == "olean" and "the module lists" in heavy["reason"], heavy
+    else:
+        assert heavy["status"] == "built" and not heavy.get("olean"), heavy
+    assert rows["TightHb.OkAfter"]["status"] == "built" and rows["TightHb.OkAfter"].get("olean") is True, rows["TightHb.OkAfter"]
+    _, _, rows_ok = run_leap(["build", "--no-ansi", *flags, "DefaultLim.Heavy"])
+    again = rows_ok["DefaultLim.Heavy"]
+    assert again["status"] == "built" and bool(again.get("olean")) == bool(flags) and bool(again.get("cached")) != bool(flags), again
+
 # 6c. Unsupervised direct `build-worker` mode (no LEAP_BUILD_RECOVERY) with post-commit-store failure:
 #     must NOT retry from source in-process; must fail cleanly at stage=olean, poison the worker kernel for
 #     any subsequent module on that same unsupervised worker, and write zero user cache.

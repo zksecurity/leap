@@ -2633,7 +2633,7 @@ impl BuildKernel {
     /// Commit the entered module: its kernel section's BLAKE3 and bytes. The module's last submission selected its
     /// environment, which has every declaration the kernel holds (`Worker::absent` is empty): a section never holds a
     /// declaration the module's environment does not have.
-    pub fn commit_module(&mut self, provenance: Provenance) -> Result<(crate::artifact::Hash, Vec<u8>), RequestError> {
+    pub fn commit_module(&mut self, provenance: Provenance) -> Result<(crate::artifact::Hash, Committed), RequestError> {
         match self {
             Self::Background(w) => {
                 w.settle_transaction()?;
@@ -2946,6 +2946,23 @@ pub struct Worker {
     reported: Totals,
 }
 
+/// What the kernel answers when it commits a module: its section, and the names of the module's declarations that it took as
+/// identical to an import's, which have no row there.
+#[derive(Debug, PartialEq)]
+pub struct Committed {
+    section: Vec<u8>,
+    pub(crate) redeclared: Vec<WireName>,
+}
+
+impl std::ops::Deref for Committed {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.section }
+}
+
+impl AsRef<[u8]> for Committed {
+    fn as_ref(&self) -> &[u8] { self }
+}
+
 /// An in-flight kernel session asynchronously checking a repacked module (`BeginModule` + `CheckStrict`) inside
 /// `kernel-worker`, whose socket fd can be polled alongside lane pidfds without threads in the zygote process.
 pub struct RepackSession {
@@ -2970,7 +2987,7 @@ impl RepackSession {
 
     /// Wait for the pending `CheckStrict` reply, commit the module in the session (recording `(module, hash)` in
     /// `TrustState`), and return `(new_kernel_hash, new_kernel_bytes)`.
-    pub fn finish(mut self) -> Result<(crate::artifact::Hash, Vec<u8>), String> {
+    pub fn finish(mut self) -> Result<(crate::artifact::Hash, Committed), String> {
         if self.has_check
             && let Err(err) = self.worker.answer()?
         {
@@ -3423,14 +3440,19 @@ impl Worker {
     }
 
     /// No reply, an incomplete success or a reported post-commit failure all lose this kernel.
-    fn commit(&mut self, provenance: Provenance) -> Result<(crate::artifact::Hash, Vec<u8>), RequestError> {
+    fn commit(&mut self, provenance: Provenance) -> Result<(crate::artifact::Hash, Committed), RequestError> {
         self.request(&Request::CommitModule(provenance));
         let mut bytes = self.transaction_reply()?;
-        if bytes.len() < 32 {
-            return Err(RequestError::Irreversible(self.retire("short kernel commit response".into())));
-        }
-        let section = bytes.split_off(32);
-        Ok((bytes.try_into().expect("a section hash"), section))
+        let parsed = (|| {
+            let names = u64::from_le_bytes(bytes.get(32..40)?.try_into().ok()?);
+            let end = usize::try_from(names).ok()?.checked_add(40)?;
+            Some((bincode::deserialize(bytes.get(40..end)?).ok()?, end))
+        })();
+        let Some((redeclared, end)) = parsed else {
+            return Err(RequestError::Irreversible(self.retire("malformed kernel commit response".into())));
+        };
+        let section = bytes.split_off(end);
+        Ok((bytes[..32].try_into().expect("a section hash"), Committed { section, redeclared }))
     }
 
     /// The answer to the request sent last; a kernel process that ended panics ([`Self::answer`]).
@@ -5823,9 +5845,12 @@ fn requests(
                 })
             }
             Request::CommitModule(provenance) => {
+                let redeclared = std::mem::take(&mut kernel.to.redeclared);
+                let redeclared: Vec<WireName> = redeclared.into_iter().map(|n| wire_name(&store.as_ref().expect("the store of what was declared").names, n)).collect();
                 module.commit(kernel, &mut endpoint.wire_axioms, provenance).map(|(index, hash, mut bytes)| {
                     installed = Some(Installed::Commit(index, hash));
-                    bytes.splice(0..0, hash);
+                    let redeclared = bincode::serialize(&redeclared).expect("serialize names");
+                    bytes.splice(0..0, hash.into_iter().chain((redeclared.len() as u64).to_le_bytes()).chain(redeclared));
                     bytes
                 })
             }
@@ -6918,6 +6943,103 @@ mod tests {
         assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &partials[1]], Some(2)).is_ok());
     }
 
+    /// The kernel makes a block's recursors itself: a submitted one must be the same, in its type and each of its rules.
+    #[test]
+    fn a_submitted_recursor_must_be_the_kernels() {
+        let mut st = Store::empty();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let t = st.names.of("Rec.T");
+        let [leaf, node] = ["leaf", "node"].map(|n| st.names.str(t, n));
+        let tree = st.cnst(t, &[]);
+        let to_tree = st.pi(Name::ANON, crate::expr::BI::Default, tree, tree);
+        let constant = |name, ty, kind| Const { name, lparams: vec![], ty, kind, unsafe_: false };
+        let block = [
+            constant(t, ty, Kind::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, reflexive: false, nnested: 0 }),
+            constant(leaf, tree, Kind::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }),
+            constant(node, to_tree, Kind::Ctor { induct: t, cidx: 1, nparams: 0, nfields: 1 }),
+        ];
+        let made = module_kernel().inductive(&mut st, &block).unwrap();
+        let check = |st: &Store, cs: &[Const]| h(0).check(&mut module_kernel(), st, &cs.iter().collect::<Vec<_>>(), None);
+        assert_eq!(check(&st, &made), Ok(()));
+        let rec = made.iter().position(|c| matches!(c.kind, Kind::Rec { .. })).unwrap();
+        let prop = st.prop();
+        let v = st.names.of("v");
+        let changes: [&dyn Fn(&mut Const); 7] = [
+            &|c| c.ty = prop,
+            &|c| c.lparams = vec![v],
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[0].rhs = prop },
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[1].rhs = rules[0].rhs },
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[1].nfields = 0 },
+            &|c| { let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() }; rules[1].ctor = rules[0].ctor },
+            &|c| c.name = v,
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut cs = made.clone();
+            change(&mut cs[rec]);
+            assert!(check(&st, &cs).is_err(), "change {i}");
+        }
+        // A constructor or recursor comes with its inductive type.
+        assert_eq!(check(&st, &made[1..2]), Err("Rec.T.leaf: a constructor without its inductive type".into()));
+        assert_eq!(check(&st, &made[rec..]), Err("Rec.T.rec: its inductive block has no Rec.T".into()));
+        assert_eq!(check(&st, &[made[0].clone(), made[1].clone()]), Err("Rec.T: its inductive block has no Rec.T.node".into()));
+        let order = [made[1].clone(), made[rec].clone(), made[2].clone(), made[0].clone()];
+        assert_eq!(check(&st, &order), Ok(()));
+    }
+
+    /// A declaration the kernel took as something else than what was submitted is an internal error, which gives no
+    /// verdict on it: a wrong definition in a partial block, whose bodies the kernel doesn't check, is no checked one.
+    #[test]
+    fn the_kernel_must_have_what_was_submitted() {
+        use leap_kernel::declaration::{Declaration, MutualDefinition, Safety, Signature};
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let names = ["Had.partial", "Had.wild", "Had.safe"].map(|n| st.names.of(n));
+        let mut kernel = module_kernel();
+        for (name, safety) in names.into_iter().zip([Safety::Partial, Safety::Unsafe, Safety::Safe]) {
+            let to = &mut kernel.to;
+            let signature = Signature { name: to.name(&st, &mut kernel.input, name), params: vec![], ty: to.expr(&st, &mut kernel.input, ty) };
+            let value = to.expr(&st, &mut kernel.input, prop);
+            let hints = leap_kernel::env::Hints::Opaque;
+            kernel.input.declare(match safety {
+                Safety::Safe => Declaration::Definition { signature, value, hints, safety },
+                _ => Declaration::MutualDefinitions { defs: vec![MutualDefinition { signature, value, hints }], safety },
+            }).unwrap();
+        }
+        let def = |name, partial, unsafe_| Const { name, lparams: vec![], ty, unsafe_,
+            kind: Kind::Def { value: prop, hints: Hints::Opaque, all: Block::Alone, partial } };
+        for (i, &name) in names.iter().enumerate() {
+            for (j, (partial, unsafe_)) in [(true, false), (false, true), (false, false)].into_iter().enumerate() {
+                let c = def(name, partial, unsafe_);
+                let result = kernel.to.confirm(&st, &mut kernel.input, &c);
+                assert_eq!(result.is_ok(), i == j);
+                assert_eq!(matches!(kernel.to.diagnostic.take(), Some(Diagnostic::Internal)), i != j);
+            }
+            for kind in [Kind::Axiom, Kind::Thm { value: prop.into(), all: Block::Alone }, Kind::Opaque { value: prop, all: Block::Alone }, Kind::Quot(0)] {
+                let c = Const { kind, ..def(name, false, i == 1) };
+                assert!(kernel.to.confirm(&st, &mut kernel.input, &c).is_err());
+            }
+        }
+        let none = def(st.names.of("Had.none"), false, false);
+        assert!(kernel.to.confirm(&st, &mut kernel.input, &none).is_err());
+    }
+
+    /// The hash and the section of a committed module's reply.
+    fn without_names(reply: &[u8]) -> Vec<u8> {
+        let ((hash, section), _) = committed(Ok(reply.to_vec()));
+        [&hash[..], &section].concat()
+    }
+
+    /// A committed module's section with its hash, and the declarations the kernel had already.
+    fn committed(result: Result<Vec<u8>, RequestError>) -> (([u8; 32], Vec<u8>), Vec<WireName>) {
+        let mut bytes = result.unwrap();
+        let end = 40 + u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
+        let section = bytes.split_off(end);
+        ((bytes[..32].try_into().unwrap(), section), bincode::deserialize(&bytes[40..]).unwrap())
+    }
+
     /// A kernel with an entered module.
     fn module_kernel() -> Kernel {
         let mut kernel = test_kernel();
@@ -7049,7 +7171,7 @@ mod tests {
             send(&mut first, &request).unwrap();
         }
         let new_kernel = || test_kernel();
-        let section = |result: Result<Vec<u8>, RequestError>| { let mut bytes = result.unwrap(); let rest = bytes.split_off(32); (<[u8; 32]>::try_from(bytes).unwrap(), rest) };
+        let section = |result: Result<Vec<u8>, RequestError>| committed(result).0;
         let dir = std::env::temp_dir().join(format!("leap-sections-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let at = |name: &str, (hash, bytes): &([u8; 32], Vec<u8>)| {
@@ -7323,7 +7445,7 @@ mod tests {
         let header = crate::artifact::Header {
             module: "LazyKernel".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
         };
-        let hash = crate::artifact::store(&store_dir, &header, &[], &[(crate::artifact::Section::Constants, &const_bytes)]).unwrap();
+        let hash = crate::kernel::recorded::store_for_test(&store_dir, &header, &[], &[(crate::artifact::Section::Constants, &const_bytes)]).unwrap();
         let art = crate::artifact::Artifact::open(&store_dir, &hash).unwrap();
         let (off, len, _) = art.place(crate::artifact::Section::Constants).unwrap();
         drop(art);
@@ -7430,7 +7552,7 @@ mod tests {
         let prop = st.prop();
         let x = Const { name: st.names.of("x"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         let packet = |c: &Const| Writer::transport(&st, &[c]);
-        let section = |result: Result<Vec<u8>, RequestError>| { let mut bytes = result.unwrap(); let rest = bytes.split_off(32); (<[u8; 32]>::try_from(bytes).unwrap(), rest) };
+        let section = |result: Result<Vec<u8>, RequestError>| committed(result).0;
         let mut first = Vec::new();
         for request in [register(0), register(1), register(2),
             Request::BeginModule(wire_mod(native(0))), check(packet(&x)), Request::CommitModule(Provenance::Source),
@@ -7447,17 +7569,31 @@ mod tests {
         }
         let copy = section(receive::<Response>(&mut output).unwrap().result);
         let module2 = NativeModule { imports: vec![(1, copy.0)], ..native(2) };
+        // One that is retracted is not among them.
+        let mut retracted = Vec::new();
+        for request in [Request::BeginModule(wire_mod(module2.clone())), Request::Tentative(packet(&x), None, Budget::NONE), Request::Retract(0), Request::CommitModule(Provenance::Source), Request::Quit] {
+            send(&mut retracted, &request).unwrap();
+        }
+        let mut output = Vec::new();
+        requests(&mut kernel, &mut retracted.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
+        let mut output = output.as_slice();
+        for _ in 0..3 { assert!(receive::<Response>(&mut output).unwrap().result.unwrap().is_empty()); }
+        assert!(committed(receive::<Response>(&mut output).unwrap().result).1.is_empty());
+        let module3 = NativeModule { name: "Module3".into(), index: 3, ..module2 };
         let mut second = Vec::new();
-        for request in [Request::BeginModule(wire_mod(module2)), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for request in [register(3), Request::BeginModule(wire_mod(module3)), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut second, &request).unwrap();
         }
         let mut output = Vec::new();
         requests(&mut kernel, &mut second.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
         let mut output = output.as_slice();
+        assert!(receive::<Response>(&mut output).unwrap().result.is_ok());
         for i in 0..3 {
             let Response { result, .. } = receive(&mut output).unwrap();
-            let bytes = result.unwrap_or_else(|e| panic!("module 2, response {i}: {e:?}"));
-            if i == 1 { assert!(bytes.is_empty(), "module 2's check refused its redeclaration: {:?}", bincode::deserialize::<Vec<Refusal>>(&bytes).map(|r| r.len())); }
+            let bytes = result.unwrap_or_else(|e| panic!("module 3, response {i}: {e:?}"));
+            // The kernel says that it had the declaration, for which its section has no row.
+            if i == 2 { assert_eq!(committed(Ok(bytes)).1, [name(&st, x.name)]); continue; }
+            if i == 1 { assert!(bytes.is_empty(), "module 3's check refused its redeclaration: {:?}", bincode::deserialize::<Vec<Refusal>>(&bytes).map(|r| r.len())); }
         }
     }
 
@@ -8002,6 +8138,7 @@ mod tests {
         let mut cursor = other_out.as_slice();
         for _ in 0..3 { receive::<Response>(&mut cursor).unwrap().result.unwrap(); }
         let committed_bytes = receive::<Response>(&mut cursor).unwrap().result.unwrap();
+        let committed_bytes = without_names(&committed_bytes);
         let forged_hash: crate::artifact::Hash = committed_bytes[..32].try_into().unwrap();
         let forged_sec = &committed_bytes[32..];
         let sec_path = dir.join("forged.sec");
@@ -8063,6 +8200,7 @@ mod tests {
         let mut cursor = out1.as_slice();
         for _ in 0..3 { receive::<Response>(&mut cursor).unwrap().result.unwrap(); }
         let bytes_a = receive::<Response>(&mut cursor).unwrap().result.unwrap();
+        let bytes_a = without_names(&bytes_a);
         let hash_a: crate::artifact::Hash = bytes_a[..32].try_into().unwrap();
         let path_a = dir.join("a.sec");
         std::fs::write(&path_a, &bytes_a[32..]).unwrap();
@@ -8078,6 +8216,7 @@ mod tests {
         let mut cursor = other_out.as_slice();
         for _ in 0..3 { receive::<Response>(&mut cursor).unwrap().result.unwrap(); }
         let bytes_b = receive::<Response>(&mut cursor).unwrap().result.unwrap();
+        let bytes_b = without_names(&bytes_b);
         let hash_b: crate::artifact::Hash = bytes_b[..32].try_into().unwrap();
         let path_b = dir.join("b.sec");
         std::fs::write(&path_b, &bytes_b[32..]).unwrap();
@@ -8160,6 +8299,7 @@ mod tests {
             let mut cursor = out.as_slice();
             for _ in 0..3 { receive::<Response>(&mut cursor).unwrap().result.unwrap(); }
             let bytes = receive::<Response>(&mut cursor).unwrap().result.unwrap();
+            let bytes = without_names(&bytes);
             let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
             std::fs::write(&path, &bytes[32..]).unwrap();
             SectionAt { path, offset: 0, len: (bytes.len() - 32) as u64, hash }
@@ -8226,11 +8366,7 @@ mod tests {
             kind: Kind::Def { value: a_ref, hints: Hints::Regular(1), all: Block::Alone, partial: false },
             unsafe_: false,
         };
-        let section = |result: Result<Vec<u8>, RequestError>| {
-            let mut bytes = result.unwrap();
-            let rest = bytes.split_off(32);
-            (<[u8; 32]>::try_from(bytes).unwrap(), rest)
-        };
+        let section = |result: Result<Vec<u8>, RequestError>| committed(result).0;
         let run = |stream: Vec<u8>| {
             let mut output = Vec::new();
             requests(&mut test_kernel(), &mut stream.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
@@ -9124,6 +9260,7 @@ mod tests {
             let mut cur = out.as_slice();
             for _ in 0..3 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
             let bytes = receive::<Response>(&mut cur).unwrap().result.unwrap();
+            let bytes = without_names(&bytes);
             let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
             let path = dir.join(fname);
             std::fs::write(&path, &bytes[32..]).unwrap();
@@ -9815,6 +9952,7 @@ mod tests {
             let mut cur = out.as_slice();
             for _ in 0..3 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
             let bytes = receive::<Response>(&mut cur).unwrap().result.unwrap();
+            let bytes = without_names(&bytes);
             let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
             let path = dir.join(fname);
             std::fs::write(&path, &bytes[32..]).unwrap();
@@ -9954,6 +10092,7 @@ mod tests {
             let mut cur = out.as_slice();
             for _ in 0..3 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
             let bytes = receive::<Response>(&mut cur).unwrap().result.unwrap();
+            let bytes = without_names(&bytes);
             let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
             let path = dir.join(fname);
             std::fs::write(&path, &bytes[32..]).unwrap();
@@ -10065,6 +10204,7 @@ mod tests {
             let mut cur = out.as_slice();
             for _ in 0..3 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
             let bytes = receive::<Response>(&mut cur).unwrap().result.unwrap();
+            let bytes = without_names(&bytes);
             let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
             let path = dir.join(fname);
             std::fs::write(&path, &bytes[32..]).unwrap();
@@ -10185,6 +10325,7 @@ mod tests {
         let mut cur = out1.as_slice();
         for _ in 0..3 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
         let m0_bytes = receive::<Response>(&mut cur).unwrap().result.unwrap();
+        let m0_bytes = without_names(&m0_bytes);
         let m0_hash: crate::artifact::Hash = m0_bytes[..32].try_into().unwrap();
 
         // Pass 1: check M1 (populating `kernel.to.names` with `Pkg.Other.Helper` at low IDs) then `Fork`.
@@ -11377,6 +11518,7 @@ mod tests {
                 let res = receive::<Response>(&mut cur).unwrap().result.unwrap();
                 if i == reply_idx { bytes = res; }
             }
+            let bytes = without_names(&bytes);
             let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
             let path = dir.join(fname);
             std::fs::write(&path, &bytes[32..]).unwrap();
@@ -11530,7 +11672,7 @@ mod tests {
         prod.begin_module(m0.clone()).unwrap();
         prod.check(&st, &env, &[&p_const]).unwrap();
         let (h0, b0_sec) = prod.commit_module(Provenance::Source).unwrap();
-        let at0 = write_sec("m0.sec", h0, b0_sec);
+        let at0 = write_sec("m0.sec", h0, b0_sec.to_vec());
 
         let mod_with = |index: u32, name: &str, with_p: bool| NativeModule {
             index,
@@ -11545,17 +11687,17 @@ mod tests {
         prod.begin_module(mod_with(1, "M1", true)).unwrap();
         prod.check(&st, &env, &[&ok1]).unwrap();
         let (h1, b1_sec) = prod.commit_module(Provenance::Source).unwrap();
-        let at1 = write_sec("m1.sec", h1, b1_sec);
+        let at1 = write_sec("m1.sec", h1, b1_sec.to_vec());
 
         prod.begin_module(mod_with(2, "M2", true)).unwrap();
         prod.check(&st, &env, &[&ok2]).unwrap();
         let (h2, b2_sec) = prod.commit_module(Provenance::Source).unwrap();
-        let at2 = write_sec("m2.sec", h2, b2_sec);
+        let at2 = write_sec("m2.sec", h2, b2_sec.to_vec());
 
         prod.begin_module(mod_with(3, "M3", false)).unwrap();
         prod.check(&st, &env, &[&uses_p]).unwrap();
         let (h3, b3_sec) = prod.commit_module(Provenance::Source).unwrap();
-        let at3 = write_sec("m3.sec", h3, b3_sec);
+        let at3 = write_sec("m3.sec", h3, b3_sec.to_vec());
         drop(prod);
 
         // Sanity: importing M3 WITHOUT partial axiom `p` succeeds; WITH `p` is refused by the kernel.

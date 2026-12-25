@@ -1023,6 +1023,35 @@ impl Meta {
         }
     }
 
+    /// The constant named `n` that module `m` can have from its imports.
+    pub(crate) fn imported_constant(&self, m: u32, n: Name) -> Option<&Const> {
+        let modules = self.modules.as_ref().expect("the build's modules");
+        let i = self.loaded_copy_in(m, &modules.loaded(m), &modules.visible(m), n)?;
+        (modules.of_const(i) != m).then(|| self.env.at(&self.st, i))
+    }
+
+    /// Whether `c`, listed by module `m`, can stand for the constant of its name that `m`'s imports have, as [`Meta::adopt_const`] and
+    /// [`Meta::adopt_stand_in_const`] compare them: its type and its value, but for a theorem's proof. The import's theorem
+    /// can be `c`'s axiom here.
+    pub(crate) fn is_imported_constant(&mut self, m: u32, c: &Const, lossy: bool) -> bool {
+        let modules = self.modules.as_ref().expect("the build's modules");
+        let (loaded, visible) = (modules.loaded(m), modules.visible(m));
+        let Some(i) = self.loaded_copy_in(m, &loaded, &visible, c.name) else { return false };
+        if self.modules.as_ref().is_some_and(|modules| modules.of_const(i) == m) { return false; }
+        self.can_adopt_const_at_in(Some(m), Some(&loaded), i, c)
+            || matches!(self.check_stand_in_adoption(m, &loaded, &visible, c, Exported::Absent, false, lossy), Ok(Some(_)))
+    }
+
+    /// The constants named `n` that module `m`'s imports installed.
+    pub(crate) fn imported_constants(&self, m: u32, n: Name) -> Vec<&Const> {
+        let modules = self.modules.as_ref().expect("the build's modules");
+        let Some(i) = self.env.index_of(n) else { return Vec::new() };
+        let loaded = modules.loaded(m);
+        let one = [i as u32];
+        self.env.copies(n).unwrap_or(&one).iter().map(|&i| i as usize)
+            .filter(|&i| modules.of_const(i) != m && loaded.contains(modules.of_const(i))).map(|i| self.env.at(&self.st, i)).collect()
+    }
+
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the
     /// module itself (Lean's import loads them all, its realizations found there), chosen deterministically by
     /// visibility tier, import rank, and module name regardless of parallel build order.
