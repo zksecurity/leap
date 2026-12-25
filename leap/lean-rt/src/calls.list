@@ -586,3 +586,5 @@ Lean.Meta.LazyDiscrTree.PreDiscrTree.push as lazy_discr_pre_push
 Lean.Environment.registerNamespace as register_namespace
 Lean.NameSet.contains as name_set_contains
 Lean.NameSet.insert as name_set_insert
+Lean.getSymbolStem as get_symbol_stem
+Lean.mkMangledBoxedName as mk_mangled_boxed_name
