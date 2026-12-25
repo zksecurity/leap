@@ -20,7 +20,7 @@
 #   core-tests    Lean core and the Lean tests (bench/gate/shard-core-tests.sh), then CompPoly's,
 #                 CompStark's and Aeneas's guard modules (bench/gate/shard-projects.sh) with the same release build,
 #                 over the projects' published baseline when it fits (bench/ci/baseline.sh), judged together by verdict.py
-#   unit          the checks job's work, and beside it the elaborator's, lean-rt's, lean-native's and the kernel's unit
+#   unit          the checks job's work, and beside it a release build and the elaborator's, lean-rt's, lean-native's and the kernel's unit
 #                 tests (bench/gate/unit-tests.sh), judged by verdict.py
 #   fixtures      the elaborator's checkpoint and fixture tests (bench/gate/shard-fixtures.sh) with a release build;
 #                 a test that stops only for want of stock's export of a new fixture is unchecked until validation
@@ -188,8 +188,13 @@ run() {
       ;;
     unit)
       local tests
-      # Beside the checks, whose failure ends the job at once. An error of the data's is the job's result, too.
-      (inputs && bash bench/gate/unit-tests.sh "$out/unit") & tests=$!
+      # Beside the checks, whose failure ends the job at once. The tests start target/release/leap-elab's kernel worker: the
+      # merge's, not an older one that the checkout holds. A build or data that fails is the job's result, too.
+      (
+        (cd leap && cargo build --release -q) || result failure "Release build failed (cargo build --release)"
+        inputs
+        bash bench/gate/unit-tests.sh "$out/unit"
+      ) & tests=$!
       checks
       wait "$tests" || status=$?
       [ ! -e "$out/status.json" ] || exit 0
