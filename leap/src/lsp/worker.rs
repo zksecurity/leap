@@ -313,33 +313,251 @@ impl WorkerIo {
 /// The worker's protocol output.
 type Out = Arc<Mutex<BufWriter<Box<dyn io::Write + Send>>>>;
 
+/// Target end position required before answering a `textDocument/codeAction` or
+/// `codeAction/resolve` request (`None` when the whole document is required, as in
+/// `source` / `source.organizeImports` / `allUnknownIdentifiers`).
+fn code_action_end_pos(method: &str, params: &Value) -> Option<Position> {
+    let parse_pos = |v: &Value| -> Option<Position> {
+        Some(Position {
+            line: v.get("line")?.as_u64()? as u32,
+            character: v.get("character")?.as_u64()? as u32,
+        })
+    };
+    match method {
+        "textDocument/codeAction" => {
+            if params
+                .pointer("/context/only")
+                .and_then(Value::as_array)
+                .is_some_and(|only| {
+                    only.iter()
+                        .filter_map(Value::as_str)
+                        .any(|k| k == "source" || k == "source.organizeImports")
+                })
+            {
+                return None;
+            }
+            Some(
+                params
+                    .pointer("/range/end")
+                    .and_then(parse_pos)
+                    .unwrap_or_default(),
+            )
+        }
+        "codeAction/resolve" => {
+            if params
+                .pointer("/data/providerName")
+                .and_then(Value::as_str)
+                == Some("allUnknownIdentifiers")
+            {
+                return None;
+            }
+            Some(
+                params
+                    .pointer("/data/params/range/end")
+                    .and_then(parse_pos)
+                    .unwrap_or_default(),
+            )
+        }
+        _ => Some(Position::default()),
+    }
+}
+
+/// Whether a queued `textDocument/codeAction` or `codeAction/resolve` request can be answered
+/// from the snapshots elaborated up to `elaborated_end` bytes.
+fn code_action_ready_at(method: &str, params_json: &str, file_map: &FileMap, elaborated_end: usize) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(params_json) else {
+        return true;
+    };
+    match code_action_end_pos(method, &val) {
+        None => elaborated_end >= file_map.text().len(),
+        Some(end_pos) => file_map.lsp_to_utf8(end_pos) <= elaborated_end,
+    }
+}
+
+/// Apply `changes` to `file_map` and return the earliest LSP `Position` modified across them
+/// (`None` if `changes` is empty or leaves the text byte-for-byte identical).
+fn apply_changes_earliest_pos(
+    file_map: &mut FileMap,
+    changes: &[TextDocumentContentChangeEvent],
+) -> Option<Position> {
+    let mut earliest: Option<Position> = None;
+    for change in changes {
+        let pos = if let Some(range) = change.range {
+            Some(range.start)
+        } else {
+            let old = file_map.text();
+            let new = change.text.as_str();
+            let ob = old.as_bytes();
+            let nb = new.as_bytes();
+            let first_diff = ob
+                .iter()
+                .zip(nb.iter())
+                .position(|(a, b)| a != b)
+                .or_else(|| (ob.len() != nb.len()).then_some(ob.len().min(nb.len())));
+            first_diff.map(|mut i| {
+                while i > 0 && !old.is_char_boundary(i) {
+                    i -= 1;
+                }
+                file_map.utf8_to_lsp(i)
+            })
+        };
+        if let Some(p) = pos {
+            earliest = Some(match earliest {
+                Some(prev) => prev.min(p),
+                None => p,
+            });
+        }
+        file_map.apply_changes(std::slice::from_ref(change));
+    }
+    earliest
+}
+
+#[derive(Clone, Debug)]
+struct CodeActionHold {
+    id: RequestId,
+    version: i64,
+    end_pos: Option<Position>,
+    /// Set once the main loop has pulled the request into `PendingRequests`, so idle consistency
+    /// assertions never race with a fresh request still in transit on `rx`.
+    accepted: bool,
+}
+
 /// In-flight `textDocument/codeAction` and `codeAction/resolve` requests keyed by the document
-/// version active when each arrived in `read_events`.
+/// version active when each arrived in `read_events`, bounded by each request's target end position.
 ///
-/// Stock Lean (`Lean/Server/Requests.lean:179-182`, `Lean/Server/FileWorker.lean:833-863`) only
-/// cancels code actions on `$/cancelRequest` (never on `didChange`) and lets the pre-edit document
-/// finish elaborating for them. Holding edit cancellation while any non-cancelled code action for
-/// `version` is still pending reproduces that behavior in Leap's single-session worker.
+/// Stock Lean (`Lean/Server/Requests.lean:179-182`, `Lean/Server/FileWorker.lean:833-863`,
+/// `Lean/Language/Lean.lean:611-615`) cancels an old document from the first changed command onward
+/// and waits only for the command containing the code action's range. Holding edit cancellation
+/// until that range is elaborated (and releasing immediately when an edit touches at or before it)
+/// reproduces that behavior without delaying edits behind the rest of the stale file.
 #[derive(Clone, Default)]
-struct CodeActionHolds(Arc<Mutex<Vec<(RequestId, i64)>>>);
+struct CodeActionHolds(Arc<Mutex<Vec<CodeActionHold>>>);
 
 impl CodeActionHolds {
-    fn add(&self, id: RequestId, version: i64) {
-        self.0.lock().expect("code_action_holds lock").push((id, version));
+    fn add(&self, id: RequestId, version: i64, end_pos: Option<Position>) {
+        self.0
+            .lock()
+            .expect("code_action_holds lock")
+            .push(CodeActionHold { id, version, end_pos, accepted: false });
+    }
+
+    fn mark_accepted(&self, id: &RequestId) {
+        let mut guard = self.0.lock().expect("code_action_holds lock");
+        if let Some(h) = guard.iter_mut().find(|h| &h.id == id) {
+            h.accepted = true;
+        }
     }
 
     fn remove(&self, id: &RequestId) -> Option<i64> {
         let mut guard = self.0.lock().expect("code_action_holds lock");
-        let idx = guard.iter().position(|(rid, _)| rid == id)?;
-        Some(guard.remove(idx).1)
+        let idx = guard.iter().position(|h| &h.id == id)?;
+        Some(guard.remove(idx).version)
+    }
+
+    fn clear(&self) {
+        self.0.lock().expect("code_action_holds lock").clear();
+    }
+
+    /// Release holds on versions older than `edit_version` whose target range is at or after
+    /// `edit_start` (or requires the whole document), since stock cancels from the edit onward.
+    fn invalidate_from(&self, edit_version: i64, edit_start: Position) {
+        self.0
+            .lock()
+            .expect("code_action_holds lock")
+            .retain(|h| h.version >= edit_version || h.end_pos.is_some_and(|ep| ep < edit_start));
     }
 
     fn holds_version(&self, version: i64) -> bool {
-        self.0.lock().expect("code_action_holds lock").iter().any(|(_, v)| *v == version)
+        self.0
+            .lock()
+            .expect("code_action_holds lock")
+            .iter()
+            .any(|h| h.version == version)
     }
 
     fn holds_before(&self, version: i64) -> bool {
-        self.0.lock().expect("code_action_holds lock").iter().any(|(_, v)| *v < version)
+        self.0
+            .lock()
+            .expect("code_action_holds lock")
+            .iter()
+            .any(|h| h.version < version)
+    }
+
+    fn has_accepted_not_in(&self, items: &[(RequestId, String, String)]) -> bool {
+        self.0
+            .lock()
+            .expect("code_action_holds lock")
+            .iter()
+            .any(|h| h.accepted && !items.iter().any(|(id, _, _)| id == &h.id))
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.lock().expect("code_action_holds lock").is_empty()
+    }
+}
+
+/// Queue of worker requests paired with `CodeActionHolds` so every removal releases any hold in
+/// one place (and dropping the queue clears any remaining holds).
+struct PendingRequests {
+    items: Vec<(RequestId, String, String)>,
+    holds: CodeActionHolds,
+}
+
+impl PendingRequests {
+    fn new(holds: CodeActionHolds) -> Self {
+        Self { items: Vec::new(), holds }
+    }
+
+    fn push(&mut self, item: (RequestId, String, String)) {
+        self.holds.mark_accepted(&item.0);
+        self.items.push(item);
+    }
+
+    fn debug_assert_idle_consistent(&self, version: i64) {
+        debug_assert!(
+            !self.holds.holds_before(version) && !self.holds.has_accepted_not_in(&self.items),
+            "leaked code-action hold for version <= {version} while worker is idle"
+        );
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, (RequestId, String, String)> {
+        self.items.iter()
+    }
+
+    fn remove(&mut self, idx: usize) -> (RequestId, String, String) {
+        let item = self.items.remove(idx);
+        self.holds.remove(&item.0);
+        item
+    }
+
+    /// Pop a request for cooperative dispatch inside `elaborate`; ownership of any active hold
+    /// transfers to `send_response`, which releases it once the response is written.
+    fn take_for_coop(&mut self, idx: usize) -> (RequestId, String, String) {
+        self.items.remove(idx)
+    }
+
+    fn remove_by_id(&mut self, id: &RequestId) -> Option<(RequestId, String, String)> {
+        let idx = self.items.iter().position(|(rid, _, _)| rid == id)?;
+        Some(self.remove(idx))
+    }
+
+    fn drain_all(&mut self) -> Vec<(RequestId, String, String)> {
+        let drained: Vec<_> = self.items.drain(..).collect();
+        for (id, _, _) in &drained {
+            self.holds.remove(id);
+        }
+        drained
+    }
+}
+
+impl Drop for PendingRequests {
+    fn drop(&mut self) {
+        self.holds.clear();
     }
 }
 
@@ -351,6 +569,7 @@ fn read_events(
     reader_latest: Arc<AtomicI64>,
     reader_exiting: Arc<AtomicBool>,
     code_action_holds: CodeActionHolds,
+    mut reader_file_map: FileMap,
     reader_out: Out,
 ) {
     loop {
@@ -369,6 +588,9 @@ fn read_events(
                             .text_document
                             .version
                             .unwrap_or_else(|| reader_latest.load(Ordering::Acquire) + 1);
+                        if let Some(edit_start) = apply_changes_earliest_pos(&mut reader_file_map, &change.content_changes) {
+                            code_action_holds.invalidate_from(next_v, edit_start);
+                        }
                         reader_latest.store(next_v, Ordering::Release);
                         if !code_action_holds.holds_before(next_v) {
                             crate::lsp::set_cancelled(true);
@@ -444,7 +666,11 @@ fn read_events(
                 | "$/lean/rpc/connect"
                 | "$/lean/rpc/call" => {
                     if matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve") {
-                        code_action_holds.add(id.clone(), reader_latest.load(Ordering::Acquire));
+                        code_action_holds.add(
+                            id.clone(),
+                            reader_latest.load(Ordering::Acquire),
+                            code_action_end_pos(&method, &params),
+                        );
                     }
                     if tx
                         .send(WorkerEvent::Request { id, method, params_json: params.to_string() })
@@ -544,13 +770,14 @@ pub fn run(_args: &[String]) -> i32 {
     // Dedicated stdin reader thread so `didChange` preempts in-flight elaboration immediately
     // and `textDocument/documentColor` never blocks on elaboration.
     {
-        let (latest, exiting, holds, out) = (
+        let (latest, exiting, holds, reader_map, out) = (
             latest_version.clone(),
             exiting.clone(),
             code_action_holds.clone(),
+            FileMap::new(&init.text),
             protocol_out.clone(),
         );
-        thread::spawn(move || read_events(Box::new(stdin), tx, latest, exiting, holds, out));
+        thread::spawn(move || read_events(Box::new(stdin), tx, latest, exiting, holds, reader_map, out));
     }
 
     let io_out = WorkerIo {
@@ -704,15 +931,21 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
     let code_action_holds = CodeActionHolds::default();
     let (tx, rx) = mpsc::channel::<WorkerEvent>();
     let mut pending_version = init.version;
+    let mut reader_file_map = FileMap::new(&init.text);
     for event in pending {
         match &event {
             WorkerEvent::DidChange(change) => {
                 pending_version = change.text_document.version.unwrap_or(pending_version + 1);
+                if let Some(edit_start) = apply_changes_earliest_pos(&mut reader_file_map, &change.content_changes) {
+                    code_action_holds.invalidate_from(pending_version, edit_start);
+                }
             }
-            WorkerEvent::Request { id, method, .. }
+            WorkerEvent::Request { id, method, params_json }
                 if matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve") =>
             {
-                code_action_holds.add(id.clone(), pending_version);
+                let end_pos = serde_json::from_str::<Value>(params_json)
+                    .map_or(Some(Position::default()), |v| code_action_end_pos(method, &v));
+                code_action_holds.add(id.clone(), pending_version, end_pos);
             }
             WorkerEvent::Cancel(id) => {
                 code_action_holds.remove(id);
@@ -728,7 +961,7 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
             code_action_holds.clone(),
             protocol_out.clone(),
         );
-        thread::spawn(move || read_events(Box::new(input), tx, latest, exiting, holds, out));
+        thread::spawn(move || read_events(Box::new(input), tx, latest, exiting, holds, reader_file_map, out));
     }
     let mut io_out = WorkerIo {
         out: protocol_out,
@@ -885,8 +1118,9 @@ fn serve(l: Loop, session: Option<LspSession>) -> i32 {
 fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
     let Loop { mut io_out, mut file_map, mut imports, mut version, mut processed_version, latest_version, exiting, code_action_holds, rx, module_name } = l;
     let mut waiters: Vec<(RequestId, i64)> = Vec::new();
-    let mut pending_requests: Vec<(RequestId, String, String)> = Vec::new();
+    let mut pending_requests = PendingRequests::new(code_action_holds.clone());
     let mut deferred_events: Vec<WorkerEvent> = Vec::new();
+    let mut elaborated_end_for_version: (i64, usize) = (-1, 0);
     let stats_enabled = std::env::var_os("LEAP_LSP_STATS").is_some();
     // Background housekeeping queued after elaboration completes; interactive requests and new edits
     // preempt every step so goals, hover, and completion never wait behind refs or cleanup.
@@ -988,6 +1222,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         }
                     },
                     |elaborated_end| {
+                        elaborated_end_for_version = (my_version, elaborated_end);
                         let mut saw_did_change = deferred_events
                             .iter()
                             .any(|e| matches!(e, WorkerEvent::DidChange(_)));
@@ -1014,20 +1249,20 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     }
                                 }
                                 WorkerEvent::Cancel(cancel_id) => {
-                                    if holds_ref.remove(&cancel_id).is_some()
-                                        && latest_ref.load(Ordering::Acquire) > my_version
-                                        && !holds_ref.holds_version(my_version)
-                                    {
-                                        crate::lsp::set_cancelled(true);
-                                    }
+                                    let removed_hold = holds_ref.remove(&cancel_id).is_some();
                                     coop_notifications.push_back(CooperativeAction::DropCodeActionDoc(cancel_id.clone()));
-                                    if let Some(idx) = pending_requests.iter().position(|(id, _, _)| *id == cancel_id) {
-                                        let (id, _, _) = pending_requests.remove(idx);
+                                    if let Some((id, _, _)) = pending_requests.remove_by_id(&cancel_id) {
                                         let mut guard = out_for_coop.lock().expect("stdout lock");
                                         let _ = jsonrpc::write_message(
                                             &mut *guard,
                                             &Message::error(id, ErrorCode::RequestCancelled, ""),
                                         );
+                                    }
+                                    if removed_hold
+                                        && latest_ref.load(Ordering::Acquire) > my_version
+                                        && !holds_ref.holds_version(my_version)
+                                    {
+                                        crate::lsp::set_cancelled(true);
                                     }
                                     // Always defer so `drop_code_action_doc` runs even if elaboration exits
                                     // before `coop_notifications` is drained.
@@ -1051,16 +1286,17 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     "$/lean/rpc/connect"
                                         | "$/leap/finishCodeAction"
                                         | "$/leap/finishCodeActionResolve"
-                                )
+                                ) || (matches!(m.as_str(), "textDocument/codeAction" | "codeAction/resolve")
+                                    && code_action_ready_at(m, p, &file_map, elaborated_end))
                             } else {
                                 request_ready_at(m, p, &file_map, elaborated_end)
                             }
                         }) {
-                            let (id, method, params_json) = pending_requests.remove(idx);
-                            holds_ref.remove(&id);
+                            let (id, method, params_json) = pending_requests.take_for_coop(idx);
                             if method == "textDocument/completion"
                                 && let Some(list) = imports.try_complete(&uri_for_coop, &file_map, &params_json)
                             {
+                                holds_ref.remove(&id);
                                 let mut guard = out_for_coop.lock().expect("stdout lock");
                                 let _ = jsonrpc::write_message(&mut *guard, &Message::response(id, list));
                                 continue;
@@ -1077,7 +1313,14 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             sticky_diags: Vec::new(),
                             accumulated_diags: Vec::new(),
                         };
+                        let hold_id = id.clone();
                         let _ = send_server_envelope(&tmp, id, raw);
+                        if holds_ref.remove(&hold_id).is_some()
+                            && latest_ref.load(Ordering::Acquire) > my_version
+                            && !holds_ref.holds_version(my_version)
+                        {
+                            crate::lsp::set_cancelled(true);
+                        }
                     },
                 )
             } else {
@@ -1116,6 +1359,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     pending_memory_release = !edit_pending;
                 }
                 ElaborateOutcome::Fatal => {
+                    code_action_holds.invalidate_from(version + 1, Position::default());
+                    elaborated_end_for_version = (-1, 0);
                     let _ = io_out.emit_module_refs_failure(version, &module_name);
                     processed_version = version;
                     if flush_waiters(&io_out, &mut waiters, processed_version).is_err() {
@@ -1187,9 +1432,12 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         // Stock `FileWorker` dispatches `codeAction` / `codeAction/resolve` on the
                         // pre-edit document snapshot before processing a subsequent `didChange`,
                         // and finishes in-flight unknown-identifier queries against that snapshot
-                        // (`Lean/Server/Requests.lean:179-182`).
+                        // (`Lean/Server/Requests.lean:179-182`). If an edit above the range
+                        // cancelled elaboration before reaching the target command, stock returns
+                        // an empty code action list (or snapshot-not-found on resolve) rather than
+                        // ContentModified (`Lean/Server/CodeActions/Basic.lean:126,155`).
                         let mut keep_reqs = Vec::new();
-                        for (id, method, params_json) in pending_requests.drain(..) {
+                        for (id, method, params_json) in pending_requests.drain_all() {
                             if matches!(
                                 method.as_str(),
                                 "$/lean/rpc/connect"
@@ -1197,23 +1445,36 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     | "$/leap/finishCodeActionResolve"
                             ) {
                                 keep_reqs.push((id, method, params_json));
-                            } else if !need_elaborate
-                                && processed_version >= prev_version
-                                && session.is_some()
-                                && matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
-                            {
-                                code_action_holds.remove(&id);
-                                let _ = dispatch_worker_request(
-                                    session.as_mut(),
-                                    &file_map,
-                                    &mut imports,
-                                    &io_out,
-                                    id,
-                                    &method,
-                                    &params_json,
-                                );
+                            } else if matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve") {
+                                let snap_ready = session.is_some()
+                                    && ((!need_elaborate && processed_version >= prev_version)
+                                        || (elaborated_end_for_version.0 == prev_version
+                                            && code_action_ready_at(
+                                                &method,
+                                                &params_json,
+                                                &file_map,
+                                                elaborated_end_for_version.1,
+                                            )));
+                                if snap_ready {
+                                    let _ = dispatch_worker_request(
+                                        session.as_mut(),
+                                        &file_map,
+                                        &mut imports,
+                                        &io_out,
+                                        id,
+                                        &method,
+                                        &params_json,
+                                    );
+                                } else if method == "textDocument/codeAction" {
+                                    let _ = io_out.write_msg(&Message::response(id, json!([])));
+                                } else {
+                                    let _ = io_out.write_msg(&Message::error(
+                                        id,
+                                        ErrorCode::InternalError,
+                                        "snapshot not found",
+                                    ));
+                                }
                             } else {
-                                code_action_holds.remove(&id);
                                 let _ = io_out.write_msg(&Message::error(
                                     id,
                                     ErrorCode::ContentModified,
@@ -1222,7 +1483,10 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             }
                         }
                         file_map.apply_changes(&change.content_changes);
-                        pending_requests = keep_reqs;
+                        elaborated_end_for_version = (-1, 0);
+                        for req in keep_reqs {
+                            pending_requests.push(req);
+                        }
                         pending_refs_version = None;
                         pending_memory_release = false;
                         if session.is_none() {
@@ -1293,8 +1557,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     if let Some(idx) = waiters.iter().position(|(id, _)| *id == cancel_id) {
                         let (id, _) = waiters.remove(idx);
                         let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
-                    } else if let Some(idx) = pending_requests.iter().position(|(id, _, _)| *id == cancel_id) {
-                        let (id, _, _) = pending_requests.remove(idx);
+                    } else if let Some((id, _, _)) = pending_requests.remove_by_id(&cancel_id) {
                         let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
                     }
                 }
@@ -1336,7 +1599,6 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
         };
         if let Some(idx) = next_req {
             let (id, method, params_json) = pending_requests.remove(idx);
-            code_action_holds.remove(&id);
             if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
                 return 1;
             }
@@ -1397,6 +1659,9 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
         if disconnected {
             S::finish_run();
             return 0;
+        }
+        if pending_requests.is_empty() && deferred_events.is_empty() && !need_elaborate {
+            pending_requests.debug_assert_idle_consistent(version);
         }
         match rx.recv() {
             Ok(ev) => deferred_events.push(ev),
@@ -1809,7 +2074,15 @@ mod tests {
 
     struct MidElabSession {
         log: Arc<Mutex<Vec<String>>>,
-        on_elab: Box<dyn FnMut(i64, &dyn Fn() -> bool, &mut dyn FnMut(ElaborateEvent), &mut dyn FnMut(usize) -> Option<CooperativeAction>) -> ElaborateOutcome>,
+        on_elab: Box<
+            dyn FnMut(
+                i64,
+                &dyn Fn() -> bool,
+                &mut dyn FnMut(ElaborateEvent),
+                &mut dyn FnMut(usize) -> Option<CooperativeAction>,
+                &mut dyn FnMut(RequestId, Result<String, String>),
+            ) -> ElaborateOutcome,
+        >,
         on_dispatch: Box<dyn FnMut(&RequestId, &str)>,
     }
 
@@ -1822,10 +2095,10 @@ mod tests {
             is_cancelled: &dyn Fn() -> bool,
             mut emit: impl FnMut(ElaborateEvent),
             mut poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
-            _send_response: impl FnMut(RequestId, Result<String, String>),
+            mut send_response: impl FnMut(RequestId, Result<String, String>),
         ) -> ElaborateOutcome {
             self.log.lock().unwrap().push(format!("elab:v{version}"));
-            (self.on_elab)(version, is_cancelled, &mut emit, &mut poll_action)
+            (self.on_elab)(version, is_cancelled, &mut emit, &mut poll_action, &mut send_response)
         }
         fn kernel_failure(&self) -> Option<&str> { None }
         fn save_learned(&self) {}
@@ -1843,43 +2116,60 @@ mod tests {
     }
 
     #[test]
-    fn mid_elaboration_code_action_survives_did_change() {
+    fn mid_elaboration_code_action_dispatches_at_range_and_cancels_rest_of_stale_file() {
         let buf = SharedBuf::default();
-        let (l, tx, latest, _exiting, holds) = test_loop_with_holds(&buf);
+        let (mut l, tx, latest, _exiting, holds) = test_loop_with_holds(&buf);
+        l.file_map = FileMap::new("def a := 1\ndef b := 2\n");
         let log = Arc::new(Mutex::new(Vec::<String>::new()));
 
         let tx_elab = tx.clone();
         let latest_elab = latest.clone();
         let holds_elab = holds.clone();
+        let log_elab = log.clone();
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, emit, poll_action| {
+            on_elab: Box::new(move |v, is_cancelled, emit, poll_action, send_response| {
                 if v == 1 {
-                    // Arrive mid-elaboration: codeAction, hover at byte 0, and didChange v2.
-                    holds_elab.add(RequestId::Int(40), 1);
+                    let ca_params = r#"{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}}"#;
+                    // Arrive mid-elaboration: codeAction on line 0, hover at byte 0, and didChange v2 on line 1.
+                    holds_elab.add(RequestId::Int(40), 1, Some(Position { line: 0, character: 5 }));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(40),
                         method: "textDocument/codeAction".into(),
-                        params_json: "{}".into(),
+                        params_json: ca_params.into(),
                     }).unwrap();
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(41),
                         method: "textDocument/hover".into(),
                         params_json: r#"{"position":{"line":0,"character":0}}"#.into(),
                     }).unwrap();
+                    // Edit on line 1 (below line 0) leaves the line-0 codeAction hold intact.
+                    holds_elab.invalidate_from(2, Position { line: 1, character: 0 });
                     latest_elab.store(2, Ordering::Release);
                     tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
-                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 1\ndef b := 99\n".into() }],
                     })).unwrap();
-                    // Poll mid-elaboration: hover must NOT dispatch while edit v2 is pending,
-                    // and v1 elaboration must NOT be cancelled while codeAction 40 is held.
-                    assert!(poll_action(11).is_none(), "hover must not run cooperatively after didChange");
-                    assert!(!is_cancelled(), "v1 must finish elaborating for held codeAction");
+                    // Before reaching line 0 char 5: neither hover nor codeAction dispatches, and v1 stays live.
+                    assert!(poll_action(3).is_none(), "hover must not run cooperatively after didChange");
+                    assert!(!is_cancelled(), "v1 must keep elaborating until codeAction 40's range is reached");
                     // Stale v1 progress/diagnostics after didChange must be suppressed.
                     emit(ElaborateEvent::Progress { start_byte: 0, end_byte: 11 });
                     emit(ElaborateEvent::Diagnostics { diagnostics: Vec::new(), is_incremental: false });
+                    // Once command 0 (bytes 0..11) finishes, codeAction 40 dispatches cooperatively and
+                    // releasing its hold cancels the rest of v1 immediately (never elaborating line 1).
+                    match poll_action(11) {
+                        Some(CooperativeAction::Request { id, method, .. }) => {
+                            assert_eq!(id, RequestId::Int(40));
+                            assert_eq!(method, "textDocument/codeAction");
+                            log_elab.lock().unwrap().push(format!("coop:{method}"));
+                            send_response(id, Ok(json!({"ok": method}).to_string()));
+                        }
+                        _ => panic!("expected cooperative dispatch of codeAction 40"),
+                    }
+                    assert!(is_cancelled(), "is_cancelled() must turn true immediately after held codeAction dispatches");
+                    return ElaborateOutcome::Cancelled;
                 } else if v == 2 {
                     tx_done.send(WorkerEvent::Exit).unwrap();
                 }
@@ -1889,9 +2179,10 @@ mod tests {
         };
         drop(tx);
         assert_eq!(serve_with(l, Some(mock)), 0);
+        assert!(holds.is_empty(), "all codeAction holds must be released");
 
         let events = log.lock().unwrap().clone();
-        assert_eq!(events, vec!["elab:v1", "req:textDocument/codeAction", "elab:v2"]);
+        assert_eq!(events, vec!["elab:v1", "coop:textDocument/codeAction", "elab:v2"]);
         let msgs = read_all_messages(&buf);
         assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(40), .. })));
         assert!(msgs.iter().any(|m| matches!(
@@ -1908,6 +2199,58 @@ mod tests {
     }
 
     #[test]
+    fn mid_elaboration_edit_above_code_action_cancels_immediately_and_returns_empty() {
+        let buf = SharedBuf::default();
+        let (mut l, tx, latest, _exiting, holds) = test_loop_with_holds(&buf);
+        l.file_map = FileMap::new("def a := 1\ndef b := 2\n");
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let latest_elab = latest.clone();
+        let holds_elab = holds.clone();
+        let tx_done = tx.clone();
+        let mock = MidElabSession {
+            log: log.clone(),
+            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action, _send_response| {
+                if v == 1 {
+                    let ca_params = r#"{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}}}"#;
+                    holds_elab.add(RequestId::Int(45), 1, Some(Position { line: 1, character: 5 }));
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(45),
+                        method: "textDocument/codeAction".into(),
+                        params_json: ca_params.into(),
+                    }).unwrap();
+                    // Edit on line 0 (above line 1) invalidates the hold immediately.
+                    holds_elab.invalidate_from(2, Position { line: 0, character: 9 });
+                    latest_elab.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 9\ndef b := 2\n".into() }],
+                    })).unwrap();
+                    assert!(is_cancelled(), "edit above codeAction range must cancel v1 immediately");
+                    let _ = poll_action(0);
+                    return ElaborateOutcome::Cancelled;
+                } else if v == 2 {
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+                ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
+            }),
+            on_dispatch: Box::new(|_, _| {}),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+        assert!(holds.is_empty(), "all codeAction holds must be released");
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(events, vec!["elab:v1", "elab:v2"]);
+        let msgs = read_all_messages(&buf);
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            Message::Response { id: RequestId::Int(45), result } if *result == json!([])
+        )), "expected empty codeAction response when edit above range cancelled elaboration, got {msgs:?}");
+    }
+
+    #[test]
     fn mid_elaboration_cancelled_code_action_preempts_for_did_change() {
         let buf = SharedBuf::default();
         let (l, tx, latest, _exiting, holds) = test_loop_with_holds(&buf);
@@ -1919,13 +2262,13 @@ mod tests {
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action| {
+            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action, _send_response| {
                 if v == 1 {
-                    holds_elab.add(RequestId::Int(50), 1);
+                    holds_elab.add(RequestId::Int(50), 1, Some(Position { line: 0, character: 8 }));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(50),
                         method: "textDocument/codeAction".into(),
-                        params_json: "{}".into(),
+                        params_json: r#"{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":8}}}"#.into(),
                     }).unwrap();
                     latest_elab.store(2, Ordering::Release);
                     tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
@@ -1946,6 +2289,7 @@ mod tests {
         };
         drop(tx);
         assert_eq!(serve_with(l, Some(mock)), 0);
+        assert!(holds.is_empty(), "all codeAction holds must be released");
 
         let events = log.lock().unwrap().clone();
         assert_eq!(events, vec!["elab:v1", "elab:v2"]);
@@ -1968,26 +2312,26 @@ mod tests {
         let tx_done = tx.clone();
         let mock = MidElabSession {
             log: log.clone(),
-            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action| {
+            on_elab: Box::new(move |v, is_cancelled, _emit, poll_action, _send_response| {
                 if v == 1 {
                     // v1 codeAction, then edit to v2, then v2 codeAction, then edit to v3, then v3 hover —
                     // all arriving while v1 is still elaborating.
-                    holds_elab.add(RequestId::Int(60), 1);
+                    holds_elab.add(RequestId::Int(60), 1, Some(Position { line: 0, character: 8 }));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(60),
                         method: "textDocument/codeAction".into(),
-                        params_json: "{}".into(),
+                        params_json: r#"{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":8}}}"#.into(),
                     }).unwrap();
                     latest_elab.store(2, Ordering::Release);
                     tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
                         content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
                     })).unwrap();
-                    holds_elab.add(RequestId::Int(61), 2);
+                    holds_elab.add(RequestId::Int(61), 2, Some(Position { line: 0, character: 8 }));
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(61),
                         method: "textDocument/codeAction".into(),
-                        params_json: "{}".into(),
+                        params_json: r#"{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":8}}}"#.into(),
                     }).unwrap();
                     latest_elab.store(3, Ordering::Release);
                     tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
@@ -1999,7 +2343,7 @@ mod tests {
                         method: "textDocument/hover".into(),
                         params_json: r#"{"position":{"line":0,"character":4}}"#.into(),
                     }).unwrap();
-                    assert!(poll_action(11).is_none());
+                    assert!(poll_action(4).is_none());
                     assert!(!is_cancelled());
                 }
                 ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
@@ -2012,6 +2356,7 @@ mod tests {
         };
         drop(tx);
         assert_eq!(serve_with(l, Some(mock)), 0);
+        assert!(holds.is_empty(), "all codeAction holds must be released");
 
         let events = log.lock().unwrap().clone();
         assert_eq!(
@@ -2032,5 +2377,53 @@ mod tests {
                 "expected response for request {id}, got {msgs:?}"
             );
         }
+    }
+
+    #[test]
+    fn code_action_end_pos_and_earliest_edit_pos_match_bounds() {
+        assert_eq!(
+            code_action_end_pos(
+                "textDocument/codeAction",
+                &json!({"range":{"start":{"line":2,"character":4},"end":{"line":2,"character":9}},"context":{"diagnostics":[]}})
+            ),
+            Some(Position { line: 2, character: 9 })
+        );
+        assert_eq!(
+            code_action_end_pos(
+                "textDocument/codeAction",
+                &json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"context":{"only":["source.organizeImports"]}})
+            ),
+            None
+        );
+        assert_eq!(
+            code_action_end_pos(
+                "codeAction/resolve",
+                &json!({"data":{"providerName":"unknownIdentifiers","params":{"range":{"start":{"line":3,"character":1},"end":{"line":3,"character":7}}}}})
+            ),
+            Some(Position { line: 3, character: 7 })
+        );
+        assert_eq!(
+            code_action_end_pos(
+                "codeAction/resolve",
+                &json!({"data":{"providerName":"allUnknownIdentifiers","params":{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}}})
+            ),
+            None
+        );
+
+        let mut fm = FileMap::new("def a := 1\ndef b := 2\n");
+        let p1 = apply_changes_earliest_pos(
+            &mut fm,
+            &[TextDocumentContentChangeEvent { range: None, text: "def a := 1\ndef b := 9\n".into() }],
+        );
+        assert_eq!(p1, Some(Position { line: 1, character: 9 }));
+        let p2 = apply_changes_earliest_pos(
+            &mut fm,
+            &[TextDocumentContentChangeEvent {
+                range: Some(Range { start: Position { line: 0, character: 9 }, end: Position { line: 0, character: 10 } }),
+                text: "7".into(),
+            }],
+        );
+        assert_eq!(p2, Some(Position { line: 0, character: 9 }));
+        assert_eq!(fm.text(), "def a := 7\ndef b := 9\n");
     }
 }

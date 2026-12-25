@@ -1708,7 +1708,7 @@ impl LspSession {
         macro_rules! finish_pending_entry {
             ($pk:expr, $finish_ok:expr, $take_cp:expr, $linters_end:expr) => {{
                 let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint } = $pk;
-                if is_cancelled() {
+                if active_request.is_none() && is_cancelled() {
                     pending_import_lints.clear();
                     self.cx.e.suppress_elab_errors = false;
                     let last_idx = snap_idx.saturating_sub(1);
@@ -1756,7 +1756,7 @@ impl LspSession {
                         }
                     }
                 }
-                if is_cancelled() {
+                if active_request.is_none() && is_cancelled() {
                     pending_import_lints.clear();
                     self.cx.e.suppress_elab_errors = false;
                     let last_idx = snap_idx.saturating_sub(1);

@@ -169,14 +169,14 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         cur_ver, cur_src = next_ver, next_src
         client.wait_for_diagnostics(main_uri, cur_ver)
 
-        # 3. `didChange` arriving while the document version targeted by `codeAction` is still
-        #    elaborating (#789): write `didChange(mid_ver)` + `codeAction` + `didChange(post_ver)`
-        #    atomically so `mid_ver` is never yet finished when `post_ver` arrives. Both servers
-        #    must finish `mid_ver` for the `codeAction` and return edits targeting `mid_ver`.
+        # 3a. `didChange` below the `codeAction` range while `mid_ver` is still elaborating (#789):
+        #     write `didChange(mid_ver)` + `codeAction` + `didChange(post_ver)` atomically so
+        #     `mid_ver` is not yet finished when `post_ver` arrives. Both servers answer the
+        #     `codeAction` with edits targeting `mid_ver`.
         mid_ver = cur_ver + 1
         post_ver = cur_ver + 2
-        mid_src = cur_src + "\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 1\n"
-        post_src = cur_src + "\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 2\n"
+        mid_src = cur_src + "\ndef aboveMidElab : Nat := 1\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 1\n"
+        post_src = cur_src + "\ndef aboveMidElab : Nat := 1\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 2\n"
         _, q_mid = client.notify_request_notify(
             "textDocument/didChange",
             {
@@ -213,6 +213,49 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
                     f"expected edit for pre-edit version {mid_ver}, got {ch} ({title})"
                 )
         cur_ver, cur_src = post_ver, post_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
+        # 3b. `didChange` in a declaration ABOVE the `codeAction` range while `mid2_ver` is still
+        #     elaborating: stock cancels from the changed command onward and returns `[]` promptly
+        #     (without `-32801 ContentModified` and without holding the stale elaboration).
+        mid2_ver = cur_ver + 1
+        above_ver = cur_ver + 2
+        mid2_src = cur_src.replace(
+            "def aboveMidElab : Nat := 1\n",
+            "def aboveMidElab : Nat := 10\n",
+        ) + "def midElabDef2 : Nat := extraSpecialValue 17\n"
+        above_src = cur_src.replace(
+            "def aboveMidElab : Nat := 1\n",
+            "def aboveMidElab : Nat := 20\n",
+        ) + "def midElabDef2 : Nat := extraSpecialValue 17\n"
+        _, q_above = client.notify_request_notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": mid2_ver},
+                "contentChanges": [{"text": mid2_src}],
+            },
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(mid2_src, "extraSpecialValue 17", "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": above_ver},
+                "contentChanges": [{"text": above_src}],
+            },
+        )
+        above_resp = q_above.get(timeout=30.0)
+        assert "error" not in above_resp, (
+            f"expected empty codeAction result after edit above range, got: {above_resp}"
+        )
+        out["did_change_mid_elab_above"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (above_resp.get("result") or [])
+        ]
+        assert out["did_change_mid_elab_above"] == [], out["did_change_mid_elab_above"]
+        cur_ver, cur_src = above_ver, above_src
         client.wait_for_diagnostics(main_uri, cur_ver)
 
         if check_cancel:
