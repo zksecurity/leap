@@ -863,3 +863,53 @@ fn assign_overwrite_invalidates_grew_since_and_restores_prior_value() {
     m.restore(empty);
     assert_eq!(m.assignment(id), None);
 }
+
+#[test]
+fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
+    fn delayed(m: &mut Meta, param: Expr, body: Expr) -> Expr {
+        let prop = m.st.prop();
+        let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let d = m.new_mvar(ty, MKind::SyntheticOpaque);
+        let p = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(id) = m.st.get(d) else { unreachable!() };
+        let E::MVar(pending) = m.st.get(p) else { unreachable!() };
+        m.assign_delayed(id, vec![m.fvar_id(param)], pending);
+        m.assign(pending, body);
+        d
+    }
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let binary = m.st.pi(Name::ANON, BI::Default, prop, unary);
+    let pair = m.push_local_raw(Name::ANON, binary, None, BI::Default);
+    let g = m.push_local_raw(Name::ANON, unary, None, BI::Default);
+    let a = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let gx = m.st.app(g, x);
+    let alias = m.push_local_alias(m.lctx, m.fvar_id(x), prop, None, false);
+    let ga = m.st.app(g, alias);
+    let both = m.st.apps(pair, &[gx, ga]);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    // gx predates alias. Substituting alias must still replace x in gx.
+    assert!(gx.0 < alias.0 && both.0 < y.0);
+    for (outer, inner) in [(x, alias), (alias, x)] {
+        let shadow = delayed(&mut m, inner, both);
+        let independent = delayed(&mut m, y, both);
+        let shadow_b = m.st.app(shadow, b);
+        let independent_b = m.st.app(independent, b);
+        // Share both across a shadowing scope and a sibling that may inherit it.
+        let children = m.st.apps(pair, &[shadow_b, independent_b]);
+        let body = m.st.apps(pair, &[both, children]);
+        let d = delayed(&mut m, outer, body);
+        let call = m.st.app(d, a);
+        let g_a = m.st.app(g, a);
+        let g_b = m.st.app(g, b);
+        let left = m.st.apps(pair, &[g_a, g_a]);
+        let right = m.st.apps(pair, &[g_b, g_b]);
+        let nested = m.st.apps(pair, &[right, left]);
+        let expected = m.st.apps(pair, &[left, nested]);
+        assert_eq!(m.instantiate_mvars(call), expected);
+        assert_eq!(m.instantiate_mvars(call), expected);
+    }
+}
