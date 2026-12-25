@@ -1821,3 +1821,10 @@ fn do_for_macro_matches_stock() {
 fn nested_proofs_wf_repeated_closure_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
 }
+
+/// `attribute [-instance]` erases from Lean's `instanceExtension` as well as the native scope,
+/// reports missing `[instance]` attributes, and restores on section exit.
+#[test]
+fn erase_instance_matches_stock() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/erase_instance_compat.lean"))]);
+}
