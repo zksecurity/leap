@@ -416,6 +416,8 @@ enum Request {
 /// (`crate::build::recovery::replay_after`).
 pub const LOST_IDLE: &str = "kernel lost while idle";
 pub const LOST_IN_REQUEST: &str = "kernel lost during a request";
+/// What precedes the exit status of a lost kernel's process in either message, from the client that started it.
+pub const KERNEL_ENDED: &str = "; its process ended with ";
 
 /// Previously installed declarations in transport order, followed by one candidate batch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -3148,8 +3150,18 @@ impl Worker {
 
     /// A lost or malformed reply or failed rollback can leave a live process with unusable state.
     /// End it before a replacement waits for the child. A session owns only its connection.
-    fn retire(&mut self, reason: String) -> String {
-        if let Some(child) = &mut self.child { let _ = child.kill(); }
+    fn retire(&mut self, mut reason: String) -> String {
+        if let Some(child) = &mut self.child {
+            // Its end of the connection closes a moment before it can be waited for.
+            let ended = (0..50).find_map(|i| {
+                if i > 0 { std::thread::sleep(std::time::Duration::from_millis(10)); }
+                child.try_wait().ok().flatten()
+            });
+            match ended {
+                Some(status) => reason = format!("{reason}{KERNEL_ENDED}{status}"),
+                None => { let _ = child.kill(); }
+            }
+        }
         self.lost = Some(reason.clone());
         format!("{LOST_IN_REQUEST}: {reason}")
     }
@@ -7327,6 +7339,18 @@ mod tests {
         let mut output = Vec::new();
         let err = requests(&mut kernel, &mut input.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap_err();
         assert!(err.contains("kernel worker read"), "{err}");
+    }
+
+    #[test]
+    fn a_request_reports_how_its_kernel_process_ended() {
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+        let mut kernel = BuildKernel::start_bin(&bin).unwrap();
+        leap_sys::process::kill(kernel.worker_pid().unwrap() as i32, false).unwrap();
+        let err = kernel.publish_frozen().unwrap_err();
+        assert!(err.starts_with(LOST_IN_REQUEST) && err.ends_with(&format!("{KERNEL_ENDED}signal: 9 (SIGKILL)")), "{err}");
+        assert!(kernel.publish_frozen().unwrap_err().starts_with(LOST_IDLE));
     }
 
     #[test]
