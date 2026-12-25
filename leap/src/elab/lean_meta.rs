@@ -8183,9 +8183,19 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let base_opts = options::lean_ir(&mut meta.rt)
             .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?;
+        let full_reset = options::postpone_compile_in(base_opts.borrow());
         let f = fun(&mut meta.rt, "Leap.resumePostponedCommand");
         let cmd = partial(&mut meta.rt, f, vec![base_opts.clone().erase()])
             .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?;
+        let self_env = if full_reset {
+            let module = meta.rt.elab().module;
+            Some(
+                env::enter_lean_ir_self(&mut meta.rt, module)
+                    .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?,
+            )
+        } else {
+            None
+        };
         let mut threw = false;
         let r = meta.run_lean_command_impl(
             |rt| {
@@ -8195,6 +8205,9 @@ impl<C: Core> Elab<C> {
                     ref_stx: Obj::<lean_rt::views::Syntax>::missing(),
                     command: true,
                 })?.into_mut();
+                if let Some(resume_env) = &self_env {
+                    spec.set_env(resume_env.ref_handle().to_owned());
+                }
                 spec.set_opts(base_opts.clone());
                 Ok(spec.into_obj())
             },
@@ -8206,6 +8219,9 @@ impl<C: Core> Elab<C> {
             },
             |rt, before, after, parser| take_up_environment(rt, before, after, Some(parser)),
         );
+        if full_reset {
+            env::exit_lean_ir_self(&mut meta.rt);
+        }
         drop(meta);
         match r {
             Ok(Some(recs)) => {

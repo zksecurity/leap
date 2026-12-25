@@ -4558,11 +4558,19 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
     IO (Bool × Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) :=
   runCommandWith s cmd .missing Prod.mk
 
+/-- Extra IR constant names from the `lean` elaboration pass that `.olean` / `.olean.private`
+record in `ModuleData.extraConstNames` (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`). -/
+def leanIrSelfExtraConsts (env : Environment) : Array Name :=
+  let envPub := env.setExporting true
+  Lean.IR.declMapExt.getEntries env |>.toArray.map (·.name)
+    |>.filter fun n => !envPub.contains n && (Compiler.LCNF.isDeclPublic envPub n || isDeclMeta envPub n)
+
 /-- Reset local compiler extensions to match `LeanIR.lean`'s fresh compilation process before
 recompiling all postponed declarations of a `compiler.postponeCompile = true` module in
 declaration order. Preserves `@[extern]` entries in `impureSigExt` (+ `setDeclPublic`) and
-`IR.declMapExt` as `LeanIR.lean:118-131` does, and keeps `@[extern]` entries in `declMetaExt`
-to emulate `LeanIR.lean`'s module-level entries for externs. -/
+`IR.declMapExt` as `LeanIR.lean:118-131` does; leaves `declMetaExt` intact because `isDeclMeta`
+reads the union of the self-imported `lean`-run entries and local state and Leap exports the
+module after the self-import view exits. -/
 private def resetCompilerForLeanIR (env : Environment) : Environment :=
   let unbox : Name → Name
     | .str f "_boxed" => f
@@ -4571,8 +4579,6 @@ private def resetCompilerForLeanIR (env : Environment) : Environment :=
     if isExtern env sig.name then acc.push sig else acc
   let externIr := (Lean.IR.declMapExt.getEntries env).reverse.filter fun d =>
     isExtern env (unbox d.name)
-  let externMeta := (Lean.declMetaExt.getEntries env).reverse.filter fun n =>
-    isExtern env (unbox n)
   let env := PersistentEnvExtension.setState Compiler.LCNF.baseExt env {}
   let env := PersistentEnvExtension.setState Compiler.LCNF.monoExt env {}
   let env := Compiler.LCNF.impureExt.setState env {}
@@ -4590,8 +4596,6 @@ private def resetCompilerForLeanIR (env : Environment) : Environment :=
   let env := Lean.closedTermCacheExt.setState env {}
   let env := Compiler.LCNF.simpleGroundDeclExt.setState env {}
   let env := Compiler.LCNF.auxDeclCacheExt.toEnvExtension.setState env ([], {})
-  let env := PersistentEnvExtension.setState Lean.declMetaExt env ([], {})
-  let env := externMeta.foldl (fun env n => Lean.declMetaExt.addEntry env n) env
   let env := PersistentEnvExtension.setState Lean.IR.declMapExt env ([], {})
   externIr.foldl (fun env d => Lean.IR.declMapExt.addEntry env d) env
 
@@ -4608,9 +4612,9 @@ private def resetScopedForLeanIR {α σ : Type} [Inhabited σ]
 `LeanIR.lean`'s compilation loop under `baseOpts` (`compiler.inLeanIR := true`,
 `maxHeartbeats := 0`). When `compiler.postponeCompile` is enabled at the module level, resets
 local compiler extensions first (preserving `@[extern]` entries), temporarily resets `CSimp.ext`
-and `Meta.instanceExtension` to drop `[local]` entries and active `open scoped` scopes, and
-recompiles every postponed entry in declaration order, including `meta` and on-demand `#eval`
-definitions. -/
+and `Meta.instanceExtension` to drop `[local]` entries and active `open scoped` scopes, preserves
+`extraModUses` across the resume pass, and recompiles every postponed entry in declaration order,
+including `meta` and on-demand `#eval` definitions. -/
 def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ => do
   let env ← getEnv
   let decls := (Compiler.LCNF.postponedCompileDeclsExt.getEntries env).reverse
@@ -4621,6 +4625,7 @@ def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ =
     return
   let csimpSaved := Compiler.CSimp.ext.ext.toEnvExtension.getState env
   let instSaved := Meta.instanceExtension.ext.toEnvExtension.getState env
+  let extraUsesSaved := extraModUses.toEnvExtension.getState env
   if fullReset then
     let env ← resetScopedForLeanIR Compiler.CSimp.ext env
     let env ← resetScopedForLeanIR Meta.instanceExtension env
@@ -4640,7 +4645,8 @@ def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ =
     if fullReset then
       modifyEnv fun env =>
         let env := Compiler.CSimp.ext.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env csimpSaved
-        Meta.instanceExtension.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env instSaved
+        let env := Meta.instanceExtension.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env instSaved
+        extraModUses.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env extraUsesSaved
 
 /-- Lean's parser extension takes up the entries a command of the native elaborator registered (`scope`: 0 global, 1
 scoped to `ns`, 2 local), as `addSyntaxNodeKind`, `addToken`, `registerParserCategory` and the parser attributes add them;

@@ -312,8 +312,9 @@ fn lookup_ext<C: Core>(
     // branch has work pending.
     let ei = ext_idx(env_ext);
     let active_scope = checked_env.scope() == 0 || rt.host.exts.realizations.active() == checked_env.scope();
+    let self_view_active = rt.host.exts.lean_ir_self.as_ref().is_some_and(|v| !v.suspended);
     let memo_key = (ei << 1) | sig as usize;
-    let imported: Obj = if active_scope && !name.is_scalar() {
+    let imported: Obj = if active_scope && !name.is_scalar() && !self_view_active {
         let current = rt.elab().module;
         if rt.host.exts.compiler_entries.mod_key != Some(current) {
             rt.host.exts.compiler_entries.clear_module_cache();
@@ -376,6 +377,7 @@ fn lookup_ext<C: Core>(
             }
         }
     } else {
+        let exporting = checked_env.exporting() && checked_env.is_module();
         let imported_entry = |rt: &mut Rt<H<C>>| -> R<Obj> {
             if let Some(module) = lean_module_idx(rt, name)? {
                 let current = rt.elab().module;
@@ -417,10 +419,19 @@ fn lookup_ext<C: Core>(
                 if let Some(entry) = found {
                     return Ok(some_obj(entry));
                 }
+            } else if super::lean_ir_self_matches(rt, name, exporting) {
+                let self_arr = super::lean_ir_self_entries(rt, ei, ext)?;
+                if let Some(entry) = Entries::find_sorted(self_arr.borrow(), name, sig) {
+                    return Ok(some_obj(entry));
+                }
             }
             Ok(Obj::scalar(0))
         };
-        kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
+        if self_view_active {
+            imported_entry(rt)?
+        } else {
+            kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
+        }
     };
     if !imported.borrow().is_scalar() { return Ok(Some(imported)); }
 

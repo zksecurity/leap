@@ -4870,6 +4870,9 @@ fn postpone_compile_imported_defs_match_stock() {
         "theorem localCsimp_eq : @localCsimpSlow = @localCsimpFast := funext fun n => Nat.add_comm n 2\n",
         "attribute [local csimp] localCsimp_eq\n",
         "public def useLocalCsimp (n : Nat) : Nat := localCsimpSlow n\n",
+        "@[inline] public def inlineLocalCsimp (n : Nat) : Nat := localCsimpSlow n\n",
+        "#eval inlineLocalCsimp 1\n",
+        "public def callInlineLocalCsimp (n : Nat) : Nat := inlineLocalCsimp n\n",
         "public def scopedCsimpSlow (n : Nat) : Nat := n + 3\n",
         "public def scopedCsimpFast (n : Nat) : Nat := 3 + n\n",
         "namespace ScopedCsimp\n",
@@ -4890,6 +4893,11 @@ fn postpone_compile_imported_defs_match_stock() {
         "public def runtimeEvalSecond (x : Nat) : Nat := applyTwice (· + 3) x\n",
         "public def evaledSecond (x : Nat) : Nat := applyTwice (· + 3) x\n",
         "#eval evaledSecond 1\n",
+        "public def callEvaledSecond (x : Nat) : Nat := evaledSecond x\n",
+        "public def runtimeInlineOwner (x : Nat) : Nat := applyTwice (· + 5) x\n",
+        "@[inline] public def inlineForced (x : Nat) : Nat := applyTwice (· + 5) x\n",
+        "#eval inlineForced 1\n",
+        "public def callInlineForced (x : Nat) : Nat := inlineForced x\n",
         "@[extern \"lean_nat_add\"] public opaque extAdd (a b : Nat) : Nat\n",
         "public def callExtAdd (a b : Nat) : Nat := extAdd a b\n",
     );
@@ -4916,8 +4924,11 @@ fn postpone_compile_imported_defs_match_stock() {
         "  IO.println (runtimeSpecUser 5)\n",
         "  IO.println (runtimeSpecFirst 5)\n",
         "  IO.println (runtimeEvalSecond 5)\n",
+        "  IO.println (callEvaledSecond 5)\n",
+        "  IO.println (callInlineForced 5)\n",
+        "  IO.println (callInlineLocalCsimp 5)\n",
         "  IO.println (callExtAdd 2 3)\n",
-        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}:{evaledEarly 3}:{metaVal}:{metaCallsPostponed 4}:{metaSpecUser 5}:{runtimeSpecUser 5}:{runtimeSpecFirst 5}:{metaSpecSecond 5}:{runtimeEvalSecond 5}:{evaledSecond 5}\"\n",
+        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}:{evaledEarly 3}:{metaVal}:{metaCallsPostponed 4}:{metaSpecUser 5}:{runtimeSpecUser 5}:{runtimeSpecFirst 5}:{metaSpecSecond 5}:{runtimeEvalSecond 5}:{evaledSecond 5}:{callEvaledSecond 5}:{callInlineForced 5}:{callInlineLocalCsimp 5}\"\n",
     );
 
     let ws = root.join("ws");
@@ -4934,32 +4945,12 @@ fn postpone_compile_imported_defs_match_stock() {
         fs::write(ws.join(rel), src).unwrap();
     }
 
-    let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7:9:9:11:11";
-    // Tracked in #813: stock `leanir` imports the module's own `.olean.private`, so a `meta` def
-    // compiled during elaboration leaves its old `_lam_0` in `monoExt`'s imported entries and
-    // `leanir` bumps its lifted lambda index to `_lam_1`, while Leap's in-process reset produces
-    // `_lam_0`. Normalize only `_lam_<n>` auxiliary lambda indices while keeping all user
-    // declaration names, specialization owners (`.spec_0`), and IR bodies exact.
-    let norm_lam_idx = |s: &str| -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut rest = s;
-        while let Some(pos) = rest.find("._lam_") {
-            out.push_str(&rest[..pos + "._lam_".len()]);
-            rest = &rest[pos + "._lam_".len()..];
-            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-            if digits > 0 {
-                out.push('N');
-                rest = &rest[digits..];
-            }
-        }
-        out.push_str(rest);
-        out
-    };
+    let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7:9:9:11:11:11:15:7";
     let ir_lines = |out: &str| -> Vec<String> {
         let mut lines: Vec<String> = out
             .lines()
             .filter(|l| l.starts_with("DEFERRED_IR_NAME:") || l.starts_with("DEFERRED_IR_BODY:"))
-            .map(&norm_lam_idx)
+            .map(str::to_owned)
             .collect();
         lines.sort();
         lines
@@ -4991,6 +4982,7 @@ fn postpone_compile_imported_defs_match_stock() {
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeSpecFirst.spec_0")
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeEvalSecond.spec_0")
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.metaSpecUser.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.metaSpecUser.spec_0._lam_1")
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.deferredOwnSpec.spec_0")
             && stock_ir.iter().any(|l| l.starts_with("DEFERRED_IR_BODY:useLocalCsimp=") && l.contains("localCsimpSlow"))
             && stock_ir.iter().any(|l| l.starts_with("DEFERRED_IR_BODY:useScopedCsimp=") && l.contains("scopedCsimpSlow"))
