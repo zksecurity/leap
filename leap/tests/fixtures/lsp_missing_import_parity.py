@@ -43,6 +43,7 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
     check_file = project_dir / "App" / "Check.lean"
     self_disk_file = project_dir / "App" / "SelfDisk.lean"
     self_missing_file = project_dir / "App" / "SelfMissing.lean"
+    cyc_a_file = project_dir / "App" / "CycA.lean"
     outside_file = project_dir / "Outside.lean"
     for mode in ("always", "never"):
         client = LspClient(cmd, project_dir, env=extra_env)
@@ -55,6 +56,13 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 ("self_import", check_file, "import App.Check\ndef x := 1\n"),
                 ("on_disk_self_import", self_disk_file, "import App.SelfDisk\ndef s := 1\n"),
                 ("self_buf_disk_missing", self_missing_file, "import App.SelfMissing\ndef sm := 1\n"),
+                ("disk_self_from_other", check_file, "import App.SelfDisk\ndef x := 1\n"),
+                ("mutual_cycle_member", cyc_a_file, "import App.CycB\ndef cycA := 1\n"),
+                ("mutual_cycle_from_other", check_file, "import App.CycA\ndef x := 1\n"),
+                ("mutual_cycle_tail", check_file, "import App.CycTail\ndef x := 1\n"),
+                ("mutual_cycle_3hop", check_file, "import App.Cyc3A\ndef x := 1\n"),
+                ("mutual_cycle_self_buf", cyc_a_file, "import App.CycA\ndef cycA := 1\n"),
+                ("mutual_cycle_outside", outside_file, "import App.CycA\ndef x := 1\n"),
                 ("transitive_missing", check_file, "import App.Mid\ndef x := 1\n"),
                 ("transitive_missing_2hop", check_file, "import App.Mid2\ndef x := 1\n"),
                 ("missing_plus_bad", check_file, "import App.Missing\nimport App.Bad\ndef x := 1\n"),
@@ -72,6 +80,7 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 if mode == "never" and name not in (
                     "in_pkg_missing",
                     "on_disk_self_import",
+                    "mutual_cycle_from_other",
                     "transitive_missing",
                     "missing_plus_bad",
                     "tool_missing",
@@ -179,6 +188,26 @@ assert any(
     "error: App/SelfMissing.lean: bad import 'App.SelfMissing'" in line
     for line in leap_res["always:self_buf_disk_missing"][0][3]
 ), leap_res["always:self_buf_disk_missing"]
+assert any(
+    line == "error: build cycle detected:"
+    for line in leap_res["always:mutual_cycle_member"][0][3]
+), leap_res["always:mutual_cycle_member"]
+assert any(
+    line == "  app/+App.CycA:metaExportInfo"
+    for line in leap_res["always:mutual_cycle_from_other"][0][3]
+), leap_res["always:mutual_cycle_from_other"]
+assert any(
+    line == "error: App/CycTail.lean: bad import 'App.CycA'"
+    for line in leap_res["always:mutual_cycle_tail"][0][3]
+), leap_res["always:mutual_cycle_tail"]
+assert any(
+    line == "  app/+App.Cyc3C:precompileImports"
+    for line in leap_res["always:mutual_cycle_3hop"][0][3]
+), leap_res["always:mutual_cycle_3hop"]
+assert any(
+    line == "error: build cycle detected:"
+    for line in leap_res["never:mutual_cycle_from_other"][0][3]
+), leap_res["never:mutual_cycle_from_other"]
 assert any(
     line == "\u2716 [K/N] Building App.Bad"
     for line in leap_res["always:missing_plus_bad"][0][3]
