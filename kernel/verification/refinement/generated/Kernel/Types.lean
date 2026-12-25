@@ -1132,7 +1132,7 @@ structure node_memo.NodeMemo (T : Type _) where
   pages : alloc.vec.Vec (Option (alloc.vec.Vec T))
 
 /-- [leap_kernel::declaration::identical::Fingerprints]
-    Source: 'src/declaration/identical.rs', lines 141:0-146:1 -/
+    Source: 'src/declaration/identical.rs', lines 148:0-153:1 -/
 structure declaration.identical.Fingerprints where
   exprs : std.collections.hash.map.HashMap Std.U32 Std.U128
     rustc_hash.FxBuildHasher alloc.alloc.Global
@@ -3553,18 +3553,18 @@ structure declaration.identical.Equal where
     rustc_hash.FxBuildHasher alloc.alloc.Global
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure#1}]
-    Source: 'src/declaration/identical.rs', lines 462:20-462:72 -/
+    Source: 'src/declaration/identical.rs', lines 469:20-469:72 -/
 @[reducible]
 def declaration.identical.Input.identical_mutual_definitions.closure_1 :=
   parse.Input
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure}]
-    Source: 'src/declaration/identical.rs', lines 456:47-456:67 -/
+    Source: 'src/declaration/identical.rs', lines 463:47-463:67 -/
 @[reducible]
 def declaration.identical.Input.identical_mutual_definitions.closure := Unit
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration::{closure}]
-    Source: 'src/declaration/identical.rs', lines 419:85-419:106 -/
+    Source: 'src/declaration/identical.rs', lines 426:85-426:106 -/
 @[reducible]
 def declaration.identical.Input.identical_redeclaration.closure := Std.U128
 
@@ -3836,7 +3836,7 @@ def parse.artifact.decls.BlockReader.declaration.closure := Unit
 def quotient.single_inductive.closure := Unit
 
 /-- [leap_kernel::parse::artifact::decls::InductiveMember]
-    Source: 'src/artifact/decls.rs', lines 751:0-755:1 -/
+    Source: 'src/artifact/decls.rs', lines 753:0-757:1 -/
 @[discriminant isize]
 inductive parse.artifact.decls.InductiveMember where
 | Former : Std.Usize → parse.artifact.decls.InductiveMember
@@ -4247,7 +4247,7 @@ def parse.transaction.next_checkpoint.closure_1 := Unit
 def parse.transaction.next_checkpoint.closure := Unit
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}]
-    Source: 'src/parse/views.rs', lines 1314:42-1314:99 -/
+    Source: 'src/parse/views.rs', lines 1339:42-1339:99 -/
 @[reducible]
 def parse.views.Input.register_installed.closure :=
   storage.Base (Option (alloc.sync.Arc Str))

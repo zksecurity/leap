@@ -8252,7 +8252,7 @@ def env.Environment.unknown_constant
       message
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_dependency_visibility]:
-    Source: 'src/parse/views.rs', lines 1275:4-1280:5 -/
+    Source: 'src/parse/views.rs', lines 1300:4-1305:5 -/
 def parse.views.Input.check_dependency_visibility
   (self : parse.Input) («name» : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -55456,7 +55456,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::get_dependency]:
-    Source: 'src/parse/views.rs', lines 1271:4-1274:5 -/
+    Source: 'src/parse/views.rs', lines 1296:4-1299:5 -/
 def parse.views.Input.get_dependency
   (self : parse.Input) («name» : Std.U32) :
   Result (core.result.Result env.Decl (error_ast.Error error.Diagnostic))
@@ -58817,7 +58817,7 @@ def scope_backend.Storage.try_view_node
     o self
 
 /-- [leap_kernel::declaration::identical::absorb]:
-    Source: 'src/declaration/identical.rs', lines 152:0-156:1 -/
+    Source: 'src/declaration/identical.rs', lines 159:0-163:1 -/
 def declaration.identical.absorb
   (h : Std.U128) (word : Std.U64) : Result Std.U128 := do
   let i ← lift (Std.UScalar.wrapping_shr_IScalar h 64#i32)
@@ -58833,7 +58833,7 @@ def declaration.identical.absorb
   _root_.Aeneas.Std.Result.ok (i6 ||| i7)
 
 /-- [leap_kernel::declaration::identical::absorb_nat]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 182:4-190:5 -/
+    Source: 'src/declaration/identical.rs', lines 189:4-197:5 -/
 @[rust_loop]
 def declaration.identical.absorb_nat_loop
   (digits : alloc.vec.Vec Std.U32) (len : Std.Usize) (h : Std.U128)
@@ -58866,7 +58866,7 @@ def declaration.identical.absorb_nat_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::absorb_nat]:
-    Source: 'src/declaration/identical.rs', lines 177:0-192:1 -/
+    Source: 'src/declaration/identical.rs', lines 184:0-199:1 -/
 def declaration.identical.absorb_nat
   (h : Std.U128) (value : num_bigint.biguint.BigUint) : Result Std.U128 := do
   let digits ← num_bigint.biguint.BigUint.to_u32_digits value
@@ -58879,7 +58879,7 @@ def declaration.identical.absorb_nat
   declaration.identical.absorb_nat_loop digits len h1 0#usize
 
 /-- [leap_kernel::declaration::identical::absorb_bytes]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 166:4-173:5 -/
+    Source: 'src/declaration/identical.rs', lines 173:4-180:5 -/
 @[rust_loop]
 def declaration.identical.absorb_bytes_loop
   (bytes : Slice Std.U8) (h : Std.U128) (start : Std.Usize) :
@@ -58909,7 +58909,7 @@ def declaration.identical.absorb_bytes_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::absorb_bytes]:
-    Source: 'src/declaration/identical.rs', lines 163:0-175:1 -/
+    Source: 'src/declaration/identical.rs', lines 170:0-182:1 -/
 def declaration.identical.absorb_bytes
   (h : Std.U128) (bytes : Slice Std.U8) : Result Std.U128 := do
   let i := Slice.len bytes
@@ -58918,7 +58918,7 @@ def declaration.identical.absorb_bytes
   declaration.identical.absorb_bytes_loop bytes h1 0#usize
 
 /-- [leap_kernel::declaration::identical::absorb_wide]:
-    Source: 'src/declaration/identical.rs', lines 158:0-160:1 -/
+    Source: 'src/declaration/identical.rs', lines 165:0-167:1 -/
 def declaration.identical.absorb_wide
   (h : Std.U128) (word : Std.U128) : Result Std.U128 := do
   let i ← lift (Std.UScalar.wrapping_shr_IScalar word 64#i32)
@@ -58928,13 +58928,13 @@ def declaration.identical.absorb_wide
   declaration.identical.absorb i2 i3
 
 /-- [leap_kernel::declaration::identical::SEED]
-    Source: 'src/declaration/identical.rs', lines 148:0-148:61 -/
+    Source: 'src/declaration/identical.rs', lines 155:0-155:61 -/
 @[global_simps, irreducible]
 def declaration.identical.SEED : Std.U128 :=
   48181483302151357469556550866566148932#u128
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::name]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 214:8-236:9 -/
+    Source: 'src/declaration/identical.rs', lines 221:8-243:9 -/
 @[rust_loop]
 def declaration.identical.Fingerprints.name_loop
   (todo : alloc.vec.Vec (Std.U32 × Bool))
@@ -59026,7 +59026,7 @@ def declaration.identical.Fingerprints.name_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::name]:
-    Source: 'src/declaration/identical.rs', lines 212:4-238:5 -/
+    Source: 'src/declaration/identical.rs', lines 219:4-245:5 -/
 def declaration.identical.Fingerprints.name
   (self : declaration.identical.Fingerprints) (env1 : env.Environment)
   (root : Std.U32) :
@@ -59046,7 +59046,7 @@ def declaration.identical.Fingerprints.name
   _root_.Aeneas.Std.Result.ok (i, self1)
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::level]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 241:8-265:9 -/
+    Source: 'src/declaration/identical.rs', lines 248:8-272:9 -/
 @[rust_loop]
 def declaration.identical.Fingerprints.level_loop
   (todo : alloc.vec.Vec (Std.U32 × Bool))
@@ -59174,7 +59174,7 @@ def declaration.identical.Fingerprints.level_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::level]:
-    Source: 'src/declaration/identical.rs', lines 239:4-267:5 -/
+    Source: 'src/declaration/identical.rs', lines 246:4-274:5 -/
 def declaration.identical.Fingerprints.level
   (self : declaration.identical.Fingerprints) (t : term.Terms)
   (env1 : env.Environment) (root : Std.U32) :
@@ -59318,7 +59318,7 @@ def parse.views.Input.declaration_identity
     | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::constant]:
-    Source: 'src/declaration/identical.rs', lines 196:4-210:5 -/
+    Source: 'src/declaration/identical.rs', lines 203:4-217:5 -/
 def declaration.identical.Fingerprints.constant
   (self : declaration.identical.Fingerprints) (input : parse.Input)
   (n : Std.U32) :
@@ -59388,7 +59388,7 @@ def declaration.identical.Fingerprints.constant
   | some h => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok h, self)
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::constant_expr]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 272:8-275:9 -/
+    Source: 'src/declaration/identical.rs', lines 279:8-282:9 -/
 @[rust_loop]
 def declaration.identical.Fingerprints.constant_expr_loop
   (args : Slice Std.U32) (self : declaration.identical.Fingerprints)
@@ -59409,7 +59409,7 @@ def declaration.identical.Fingerprints.constant_expr_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::constant_expr]:
-    Source: 'src/declaration/identical.rs', lines 268:4-277:5 -/
+    Source: 'src/declaration/identical.rs', lines 275:4-284:5 -/
 def declaration.identical.Fingerprints.constant_expr
   (self : declaration.identical.Fingerprints) (input : parse.Input)
   («name» : Std.U32) (args : Slice Std.U32) :
@@ -59432,7 +59432,7 @@ def declaration.identical.Fingerprints.constant_expr
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self1)
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::expr]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 281:8-335:5 -/
+    Source: 'src/declaration/identical.rs', lines 288:8-342:5 -/
 @[rust_loop]
 def declaration.identical.Fingerprints.expr_loop
   (ret : alloc.vec.Vec (Std.U32 × Bool))
@@ -59733,7 +59733,7 @@ def declaration.identical.Fingerprints.expr_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::declaration::identical::Fingerprints}::expr]:
-    Source: 'src/declaration/identical.rs', lines 278:4-335:5 -/
+    Source: 'src/declaration/identical.rs', lines 285:4-342:5 -/
 def declaration.identical.Fingerprints.expr
   (self : declaration.identical.Fingerprints) (input : parse.Input)
   (root : Std.U32) :
@@ -59748,7 +59748,7 @@ def declaration.identical.Fingerprints.expr
     input.env
 
 /-- [leap_kernel::declaration::identical::{impl core::default::Default for leap_kernel::declaration::identical::Fingerprints}::default]:
-    Source: 'src/declaration/identical.rs', lines 140:9-140:16
+    Source: 'src/declaration/identical.rs', lines 147:9-147:16
     Visibility: public -/
 def declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default
   : Result declaration.identical.Fingerprints := do
@@ -59768,7 +59768,7 @@ def declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default
     { exprs := hm, levels := hm1, names := hm2, constants := hm3 }
 
 /-- Trait implementation: [leap_kernel::declaration::identical::{impl core::default::Default for leap_kernel::declaration::identical::Fingerprints}]
-    Source: 'src/declaration/identical.rs', lines 140:9-140:16 -/
+    Source: 'src/declaration/identical.rs', lines 147:9-147:16 -/
 @[reducible]
 def declaration.identical.Fingerprints.Insts.CoreDefaultDefault :
   core.default.Default declaration.identical.Fingerprints := {
@@ -59777,7 +59777,7 @@ def declaration.identical.Fingerprints.Insts.CoreDefaultDefault :
 }
 
 /-- [leap_kernel::declaration::identical::fingerprint_of]:
-    Source: 'src/declaration/identical.rs', lines 129:0-134:1 -/
+    Source: 'src/declaration/identical.rs', lines 136:0-141:1 -/
 def declaration.identical.fingerprint_of
   (input : parse.Input) (e : Std.U32) :
   Result ((core.result.Result Std.U128 (error_ast.Error error.Diagnostic)) ×
@@ -87305,7 +87305,7 @@ def declaration.identical.Equal.signature
   else _root_.Aeneas.Std.Result.ok (false, self)
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_constructor]:
-    Source: 'src/declaration/identical.rs', lines 562:4-597:5 -/
+    Source: 'src/declaration/identical.rs', lines 569:4-604:5 -/
 def declaration.identical.Input.identical_constructor
   (self : parse.Input) (eq : declaration.identical.Equal)
   (c : declaration.Constructor) (parent : Std.U32) (block_params : Std.U32) :
@@ -87411,7 +87411,7 @@ def declaration.identical.Input.identical_constructor
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, eq1)
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_type]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 551:8-560:5 -/
+    Source: 'src/declaration/identical.rs', lines 558:8-567:5 -/
 @[rust_loop]
 def declaration.identical.Input.identical_type_loop
   (i : parse.Input) (eq : declaration.identical.Equal)
@@ -87471,7 +87471,7 @@ def declaration.identical.Input.identical_type_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_type]:
-    Source: 'src/declaration/identical.rs', lines 519:4-560:5 -/
+    Source: 'src/declaration/identical.rs', lines 526:4-567:5 -/
 def declaration.identical.Input.identical_type
   (self : parse.Input) (eq : declaration.identical.Equal)
   (i : declaration.Inductive) (block_params : Std.U32)
@@ -87601,7 +87601,7 @@ def declaration.identical.Equal.Insts.CoreDefaultDefault.default
   _root_.Aeneas.Std.Result.ok { exprs := hs, levels := hs1 }
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_block]: loop 1:
-    Source: 'src/declaration/identical.rs', lines 513:8-517:5 -/
+    Source: 'src/declaration/identical.rs', lines 520:8-524:5 -/
 @[rust_loop]
 def declaration.identical.Input.identical_block_loop0_loop0
   (iter : core.slice.iter.Iter declaration.Inductive) (self : parse.Input)
@@ -87625,7 +87625,7 @@ def declaration.identical.Input.identical_block_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_block]: loop 2:
-    Source: 'src/declaration/identical.rs', lines 495:12-504:13 -/
+    Source: 'src/declaration/identical.rs', lines 502:12-511:13 -/
 @[rust_loop]
 def declaration.identical.Input.identical_block_loop0_loop1
   (iter : core.slice.iter.Iter declaration.Constructor) (i : parse.Input)
@@ -87671,7 +87671,7 @@ def declaration.identical.Input.identical_block_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_block]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 485:8-517:5 -/
+    Source: 'src/declaration/identical.rs', lines 492:8-524:5 -/
 @[rust_loop]
 def declaration.identical.Input.identical_block_loop0
   (iter : core.slice.iter.Iter declaration.Inductive) (self : parse.Input)
@@ -87748,7 +87748,7 @@ def declaration.identical.Input.identical_block_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_block]:
-    Source: 'src/declaration/identical.rs', lines 480:4-517:5 -/
+    Source: 'src/declaration/identical.rs', lines 487:4-524:5 -/
 def declaration.identical.Input.identical_block
   (self : parse.Input) (block : declaration.InductiveBlock) :
   Result (core.result.Result Bool (error_ast.Error error.Diagnostic))
@@ -87763,7 +87763,7 @@ def declaration.identical.Input.identical_block
     (alloc.vec.Vec.new Std.U32) used false false
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::declaration::MutualDefinition,), bool> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/declaration/identical.rs', lines 462:20-462:72 -/
+    Source: 'src/declaration/identical.rs', lines 469:20-469:72 -/
 def
   declaration.identical.Input.identical_mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared2Shared0MutualDefinitionBool.call_mut
   (c : declaration.identical.Input.identical_mutual_definitions.closure_1)
@@ -87782,7 +87782,7 @@ def
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::declaration::MutualDefinition,), bool> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/declaration/identical.rs', lines 462:20-462:72 -/
+    Source: 'src/declaration/identical.rs', lines 469:20-469:72 -/
 def
   declaration.identical.Input.identical_mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0MutualDefinitionBool.call_once
   (c : declaration.identical.Input.identical_mutual_definitions.closure_1)
@@ -87795,7 +87795,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::declaration::MutualDefinition,), bool> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure#1}<'_0, '_1>}]
-    Source: 'src/declaration/identical.rs', lines 462:20-462:72 -/
+    Source: 'src/declaration/identical.rs', lines 469:20-469:72 -/
 @[reducible]
 def
   declaration.identical.Input.identical_mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0MutualDefinitionBool
@@ -87807,7 +87807,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::declaration::MutualDefinition,), bool> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure#1}<'_0, '_1>}]
-    Source: 'src/declaration/identical.rs', lines 462:20-462:72 -/
+    Source: 'src/declaration/identical.rs', lines 469:20-469:72 -/
 @[reducible]
 def
   declaration.identical.Input.identical_mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared2Shared0MutualDefinitionBool
@@ -87821,7 +87821,7 @@ def
 }
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnMut<(&'_0 leap_kernel::declaration::MutualDefinition,), u32> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure}<'_0>}::call_mut]:
-    Source: 'src/declaration/identical.rs', lines 456:47-456:67 -/
+    Source: 'src/declaration/identical.rs', lines 463:47-463:67 -/
 def
   declaration.identical.Input.identical_mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0MutualDefinitionU32.call_mut
   (_ : declaration.identical.Input.identical_mutual_definitions.closure)
@@ -87832,7 +87832,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.signature.name, ())
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::declaration::MutualDefinition,), u32> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure}<'_0>}::call_once]:
-    Source: 'src/declaration/identical.rs', lines 456:47-456:67 -/
+    Source: 'src/declaration/identical.rs', lines 463:47-463:67 -/
 def
   declaration.identical.Input.identical_mutual_definitions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MutualDefinitionU32.call_once
   (_ : declaration.identical.Input.identical_mutual_definitions.closure)
@@ -87845,7 +87845,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::declaration::MutualDefinition,), u32> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure}<'_0>}]
-    Source: 'src/declaration/identical.rs', lines 456:47-456:67 -/
+    Source: 'src/declaration/identical.rs', lines 463:47-463:67 -/
 @[reducible]
 def
   declaration.identical.Input.identical_mutual_definitions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MutualDefinitionU32
@@ -87857,7 +87857,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{impl core::ops::function::FnMut<(&'_0 leap_kernel::declaration::MutualDefinition,), u32> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure}<'_0>}]
-    Source: 'src/declaration/identical.rs', lines 456:47-456:67 -/
+    Source: 'src/declaration/identical.rs', lines 463:47-463:67 -/
 @[reducible]
 def
   declaration.identical.Input.identical_mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0MutualDefinitionU32
@@ -87871,7 +87871,7 @@ def
 }
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration::{impl core::ops::function::FnOnce<(u128,), bool> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration::{closure}<'_0>}::call_once]:
-    Source: 'src/declaration/identical.rs', lines 419:85-419:106 -/
+    Source: 'src/declaration/identical.rs', lines 426:85-426:106 -/
 def
   declaration.identical.Input.identical_redeclaration.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool.call_once
   (c : declaration.identical.Input.identical_redeclaration.closure)
@@ -87881,7 +87881,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args = c))
 
 /-- Trait implementation: [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration::{impl core::ops::function::FnOnce<(u128,), bool> for leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration::{closure}<'_0>}]
-    Source: 'src/declaration/identical.rs', lines 419:85-419:106 -/
+    Source: 'src/declaration/identical.rs', lines 426:85-426:106 -/
 @[reducible]
 def
   declaration.identical.Input.identical_redeclaration.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool
@@ -87893,7 +87893,7 @@ def
 }
 
 /-- [leap_kernel::declaration::identical::hints_equal]:
-    Source: 'src/declaration/identical.rs', lines 338:0-344:1 -/
+    Source: 'src/declaration/identical.rs', lines 345:0-351:1 -/
 def declaration.identical.hints_equal
   (a : env.Hints) (b : env.Hints) : Result Bool := do
   match a with
@@ -87914,7 +87914,7 @@ def declaration.identical.hints_equal
 mutual
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration]:
-    Source: 'src/declaration/identical.rs', lines 357:4-451:5 -/
+    Source: 'src/declaration/identical.rs', lines 364:4-458:5 -/
 def declaration.identical.Input.identical_redeclaration
   (self : parse.Input) (new : declaration.Declaration) :
   Result (core.result.Result Bool (error_ast.Error error.Diagnostic))
@@ -88260,7 +88260,7 @@ def declaration.identical.Input.identical_redeclaration
 partial_fixpoint
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions]: loop 0:
-    Source: 'src/declaration/identical.rs', lines 470:8-477:9 -/
+    Source: 'src/declaration/identical.rs', lines 477:8-484:9 -/
 @[rust_loop]
 def declaration.identical.Input.identical_mutual_definitions_loop
   (iter : core.slice.iter.Iter declaration.MutualDefinition)
@@ -88284,7 +88284,7 @@ def declaration.identical.Input.identical_mutual_definitions_loop
 partial_fixpoint
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions]:
-    Source: 'src/declaration/identical.rs', lines 455:4-479:5 -/
+    Source: 'src/declaration/identical.rs', lines 462:4-486:5 -/
 def declaration.identical.Input.identical_mutual_definitions
   (self : parse.Input) (defs : Slice declaration.MutualDefinition)
   (safety : declaration.Safety) :
@@ -97701,7 +97701,7 @@ def parse.views.ModuleViews.register
           })
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_artifact_declaration]:
-    Source: 'src/parse/views.rs', lines 1265:4-1269:5 -/
+    Source: 'src/parse/views.rs', lines 1290:4-1294:5 -/
 def parse.views.Input.register_artifact_declaration
   (self : parse.Input) («name» : Std.U32) (display : Std.U32) :
   Result parse.Input
@@ -97712,6 +97712,127 @@ def parse.views.Input.register_artifact_declaration
   then parse.views.Input.refresh_context { self with views := mv } false
   else _root_.Aeneas.Std.Result.ok { self with views := mv }
 
+/-- [leap_kernel::declaration::identical::same_replay_type]:
+    Source: 'src/declaration/identical.rs', lines 122:0-125:1 -/
+def declaration.identical.same_replay_type
+  (t : term.Terms) (prior : Std.U32) (incoming : Std.U32) : Result Bool := do
+  let equal ← declaration.identical.Equal.Insts.CoreDefaultDefault.default
+  let (b, equal1) ← declaration.identical.Equal.expr equal t prior incoming
+  if b
+  then
+    let i ← std.collections.hash.set.HashSet.len equal1.levels
+    _root_.Aeneas.Std.Result.ok (Decidable.decide (i = 0#usize))
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::share_replayed_type_among]: loop 0:
+    Source: 'src/parse/views.rs', lines 1279:14-1289:5 -/
+@[rust_loop]
+def parse.views.Input.share_replayed_type_among_loop
+  (candidates : Slice Std.U32) (self : parse.Input) (d : env.Decl)
+  (i : Std.Usize) :
+  Result env.Decl
+  := do
+  let i1 := Slice.len candidates
+  if i < i1
+  then
+    let m ← env.Environment.impl.decls self.env
+    let i2 ← Slice.index_usize candidates i
+    let o ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m i2
+    let s ←
+      match o with
+      | none => _root_.Aeneas.Std.Result.ok (Sum.inl d)
+      | some prior =>
+        do
+        let d1 ← lift (alloc.sync.Arc.deref prior)
+        let b ← parse.views.is_theorem d1
+        if b
+        then
+          let d2 ← lift (alloc.sync.Arc.deref prior)
+          if d2.unsafe_
+          then _root_.Aeneas.Std.Result.ok (Sum.inl d)
+          else
+            let d3 ← lift (alloc.sync.Arc.deref prior)
+            if d3.partial
+            then _root_.Aeneas.Std.Result.ok (Sum.inl d)
+            else
+              let d4 ← lift (alloc.sync.Arc.deref prior)
+              let b1 ←
+                alloc.vec.partial_eq.PartialEqVec.eq core.cmp.PartialEqU32
+                  d4.params d.params
+              let s1 ←
+                if b1
+                then
+                  do
+                  let d5 ← lift (alloc.sync.Arc.deref prior)
+                  let b2 ←
+                    declaration.identical.same_replay_type self.t d5.ty d.ty
+                  if b2
+                  then
+                    let d6 ← lift (alloc.sync.Arc.deref prior)
+                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                      { d with ty := d6.ty })
+                  else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+              match s1 with
+              | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl d)
+              | Sum.inr d5 => _root_.Aeneas.Std.Result.ok (Sum.inr d5)
+        else _root_.Aeneas.Std.Result.ok (Sum.inl d)
+    match s with
+    | Sum.inl d1 =>
+      let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+      parse.views.Input.share_replayed_type_among_loop candidates self d1 i3
+    | Sum.inr d1 => _root_.Aeneas.Std.Result.ok d1
+  else _root_.Aeneas.Std.Result.ok d
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::share_replayed_type_among]:
+    Source: 'src/parse/views.rs', lines 1277:4-1289:5 -/
+@[reducible]
+def parse.views.Input.share_replayed_type_among
+  (self : parse.Input) (d : env.Decl) (candidates : Slice Std.U32) :
+  Result env.Decl
+  := do
+  parse.views.Input.share_replayed_type_among_loop candidates self d 0#usize
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::share_replayed_type]:
+    Source: 'src/parse/views.rs', lines 1267:4-1276:5 -/
+def parse.views.Input.share_replayed_type
+  (self : parse.Input) (d : env.Decl) (display : Std.U32) :
+  Result env.Decl
+  := do
+  let b ← parse.views.is_theorem d
+  if b
+  then
+    if d.unsafe_
+    then _root_.Aeneas.Std.Result.ok d
+    else
+      if d.partial
+      then _root_.Aeneas.Std.Result.ok d
+      else
+        let o ←
+          storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+            U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+            core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+            (core.borrow.Borrow.Blanket Std.U32)
+            PairU32VecU32.Insts.Leap_kernelStoragePageRecord self.views.copies
+            display
+        match o with
+        | none =>
+          if display != d.name
+          then
+            let s ← lift (Array.to_slice (Array.make 1#usize [ display ]))
+            parse.views.Input.share_replayed_type_among self d s
+          else _root_.Aeneas.Std.Result.ok d
+        | some copies =>
+          let s ← alloc.vec.Vec.as_slice alloc.alloc.Global copies
+          parse.views.Input.share_replayed_type_among self d s
+  else _root_.Aeneas.Std.Result.ok d
+
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::has_partial_axioms]:
     Source: 'src/parse/views.rs', lines 941:4-943:5 -/
 def parse.views.Input.has_partial_axioms
@@ -97721,7 +97842,7 @@ def parse.views.Input.has_partial_axioms
   _root_.Aeneas.Std.Result.ok (! b)
 
 /-- [leap_kernel::parse::artifact::decls::{leap_kernel::parse::artifact::decls::InductiveMember}::from_kind]:
-    Source: 'src/artifact/decls.rs', lines 758:4-764:5 -/
+    Source: 'src/artifact/decls.rs', lines 760:4-766:5 -/
 def parse.artifact.decls.InductiveMember.from_kind
   (kind : env.Kind) : Result parse.artifact.decls.InductiveMember := do
   match kind with
@@ -97734,7 +97855,7 @@ def parse.artifact.decls.InductiveMember.from_kind
   | _ => _root_.Aeneas.Std.Result.ok parse.artifact.decls.InductiveMember.Other
 
 /-- [leap_kernel::parse::artifact::decls::{impl core::clone::Clone for leap_kernel::parse::artifact::decls::InductiveMember}::clone]:
-    Source: 'src/artifact/decls.rs', lines 750:9-750:14
+    Source: 'src/artifact/decls.rs', lines 752:9-752:14
     Visibility: public -/
 def parse.artifact.decls.InductiveMember.Insts.CoreCloneClone.clone
   (self : parse.artifact.decls.InductiveMember) :
@@ -97743,7 +97864,7 @@ def parse.artifact.decls.InductiveMember.Insts.CoreCloneClone.clone
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::artifact::decls::{impl core::clone::Clone for leap_kernel::parse::artifact::decls::InductiveMember}]
-    Source: 'src/artifact/decls.rs', lines 750:9-750:14 -/
+    Source: 'src/artifact/decls.rs', lines 752:9-752:14 -/
 @[reducible]
 def parse.artifact.decls.InductiveMember.Insts.CoreCloneClone :
   core.clone.Clone parse.artifact.decls.InductiveMember := {
@@ -97751,7 +97872,7 @@ def parse.artifact.decls.InductiveMember.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [leap_kernel::parse::artifact::decls::{impl core::marker::Copy for leap_kernel::parse::artifact::decls::InductiveMember}]
-    Source: 'src/artifact/decls.rs', lines 750:16-750:20 -/
+    Source: 'src/artifact/decls.rs', lines 752:16-752:20 -/
 @[reducible]
 def parse.artifact.decls.InductiveMember.Insts.CoreMarkerCopy :
   core.marker.Copy parse.artifact.decls.InductiveMember := {
@@ -97759,7 +97880,7 @@ def parse.artifact.decls.InductiveMember.Insts.CoreMarkerCopy :
 }
 
 /-- [leap_kernel::parse::artifact::decls::resolve_member]:
-    Source: 'src/artifact/decls.rs', lines 849:0-861:1 -/
+    Source: 'src/artifact/decls.rs', lines 851:0-863:1 -/
 def parse.artifact.decls.resolve_member
   (input : parse.Input)
   («local» : std.collections.hash.map.HashMap Std.U32
@@ -97786,7 +97907,7 @@ def parse.artifact.decls.resolve_member
   | some member => _root_.Aeneas.Std.Result.ok member
 
 /-- [leap_kernel::parse::artifact::decls::validate_rules]: loop 0:
-    Source: 'src/artifact/decls.rs', lines 876:4-884:1 -/
+    Source: 'src/artifact/decls.rs', lines 878:4-886:1 -/
 @[rust_loop]
 def parse.artifact.decls.validate_rules_loop
   («local» : std.collections.hash.map.HashMap Std.U32
@@ -97821,7 +97942,7 @@ def parse.artifact.decls.validate_rules_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::validate_rules]:
-    Source: 'src/artifact/decls.rs', lines 863:0-884:1 -/
+    Source: 'src/artifact/decls.rs', lines 865:0-886:1 -/
 def parse.artifact.decls.validate_rules
   (input : parse.Input)
   («local» : std.collections.hash.map.HashMap Std.U32
@@ -97851,7 +97972,7 @@ def parse.artifact.decls.validate_rules
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::artifact::decls::validate_family]: loop 1:
-    Source: 'src/artifact/decls.rs', lines 839:4-845:5 -/
+    Source: 'src/artifact/decls.rs', lines 841:4-847:5 -/
 @[rust_loop]
 def parse.artifact.decls.validate_family_loop0_loop0
   («local» : std.collections.hash.map.HashMap Std.U32
@@ -97898,7 +98019,7 @@ def parse.artifact.decls.validate_family_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::validate_family]: loop 0:
-    Source: 'src/artifact/decls.rs', lines 831:4-847:1 -/
+    Source: 'src/artifact/decls.rs', lines 833:4-849:1 -/
 @[rust_loop]
 def parse.artifact.decls.validate_family_loop0
   («local» : std.collections.hash.map.HashMap Std.U32
@@ -97960,7 +98081,7 @@ def parse.artifact.decls.validate_family_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::validate_family]:
-    Source: 'src/artifact/decls.rs', lines 817:0-847:1 -/
+    Source: 'src/artifact/decls.rs', lines 819:0-849:1 -/
 def parse.artifact.decls.validate_family
   («local» : std.collections.hash.map.HashMap Std.U32
   parse.artifact.decls.InductiveMember rustc_hash.FxBuildHasher
@@ -98003,7 +98124,7 @@ def parse.artifact.decls.validate_family
         | Sum.inr _ => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::artifact::decls::add_constructors]: loop 0:
-    Source: 'src/artifact/decls.rs', lines 811:4-814:5 -/
+    Source: 'src/artifact/decls.rs', lines 813:4-816:5 -/
 @[rust_loop]
 def parse.artifact.decls.add_constructors_loop
   (ctors : Slice Std.U32)
@@ -98026,7 +98147,7 @@ def parse.artifact.decls.add_constructors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::add_constructors]:
-    Source: 'src/artifact/decls.rs', lines 809:0-815:1 -/
+    Source: 'src/artifact/decls.rs', lines 811:0-817:1 -/
 @[reducible]
 def parse.artifact.decls.add_constructors
   (ctors : Slice Std.U32)
@@ -98038,7 +98159,7 @@ def parse.artifact.decls.add_constructors
   parse.artifact.decls.add_constructors_loop ctors listed 0#usize
 
 /-- [leap_kernel::parse::artifact::decls::validate_inductive_links]: loop 0:
-    Source: 'src/artifact/decls.rs', lines 772:4-783:5 -/
+    Source: 'src/artifact/decls.rs', lines 774:4-785:5 -/
 @[rust_loop]
 def parse.artifact.decls.validate_inductive_links_loop0
   (declarations : Slice env.Decl)
@@ -98080,7 +98201,7 @@ def parse.artifact.decls.validate_inductive_links_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::validate_inductive_links]: loop 1:
-    Source: 'src/artifact/decls.rs', lines 785:4-807:1 -/
+    Source: 'src/artifact/decls.rs', lines 787:4-809:1 -/
 @[rust_loop]
 def parse.artifact.decls.validate_inductive_links_loop1
   (declarations : Slice env.Decl) (input : parse.Input)
@@ -98176,7 +98297,7 @@ def parse.artifact.decls.validate_inductive_links_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::validate_inductive_links]:
-    Source: 'src/artifact/decls.rs', lines 767:0-807:1 -/
+    Source: 'src/artifact/decls.rs', lines 769:0-809:1 -/
 def parse.artifact.decls.validate_inductive_links
   (input : parse.Input) (declarations : Slice env.Decl) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -98322,7 +98443,7 @@ def parse.artifact.decls.BlockReader.read_block_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::{leap_kernel::parse::artifact::decls::BlockReader<'_0>}::read_block]: loop 2:
-    Source: 'src/artifact/decls.rs', lines 740:8-745:9 -/
+    Source: 'src/artifact/decls.rs', lines 740:8-747:9 -/
 @[rust_loop]
 def parse.artifact.decls.BlockReader.read_block_loop0_loop1
   (d : parse.artifact.decls.Directory) (declarations : alloc.vec.Vec env.Decl)
@@ -98336,25 +98457,27 @@ def parse.artifact.decls.BlockReader.read_block_loop0_loop1
   match o with
   | none => _root_.Aeneas.Std.Result.ok (Sum.inl (input, r))
   | some declaration1 =>
-    let (r1, input1) ← parse.Input.insert_decl input declaration1
+    let i1 ← lift (Std.Usize.wrapping_add start i)
+    let display ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        d.display i1
+    let declaration2 ←
+      parse.views.Input.share_replayed_type input declaration1 display
+    let (r1, input1) ← parse.Input.insert_decl input declaration2
     match r1 with
     | core.result.Result.Ok _ =>
-      let i1 ← lift (Std.Usize.wrapping_add start i)
-      let i2 ←
-        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
-          d.display i1
       let input2 ←
         parse.views.Input.register_artifact_declaration input1
-          declaration1.name i2
-      let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+          declaration1.name display
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
       parse.artifact.decls.BlockReader.read_block_loop0_loop1 d declarations1
-        input2 r start i3
+        input2 r start i2
     | core.result.Result.Err _ =>
       _root_.Aeneas.Std.Result.ok (Sum.inr (r1, input1, r))
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::{leap_kernel::parse::artifact::decls::BlockReader<'_0>}::read_block]: loop 0:
-    Source: 'src/artifact/decls.rs', lines 700:8-747:5 -/
+    Source: 'src/artifact/decls.rs', lines 700:8-749:5 -/
 @[rust_loop]
 def parse.artifact.decls.BlockReader.read_block_loop0
   (self : parse.artifact.decls.BlockReader) (i : Std.U32) (input : parse.Input)
@@ -98594,7 +98717,7 @@ def parse.artifact.decls.BlockReader.read_block_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::artifact::decls::{leap_kernel::parse::artifact::decls::BlockReader<'_0>}::read_block]:
-    Source: 'src/artifact/decls.rs', lines 690:4-747:5 -/
+    Source: 'src/artifact/decls.rs', lines 690:4-749:5 -/
 @[reducible]
 def parse.artifact.decls.BlockReader.read_block
   (self : parse.artifact.decls.BlockReader) (input : parse.Input)
@@ -99866,7 +99989,7 @@ def storage.packed.DenseIndex.new
   _root_.Aeneas.Std.Result.ok d
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::forget_fingerprints]:
-    Source: 'src/declaration/identical.rs', lines 349:4-351:5 -/
+    Source: 'src/declaration/identical.rs', lines 356:4-358:5 -/
 def declaration.identical.Input.forget_fingerprints
   (self : parse.Input) : Result parse.Input := do
   let f ← declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default
@@ -110937,7 +111060,7 @@ def declaration.Declaration.names
     _root_.Aeneas.Std.Result.ok (names, alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}<'_0>}::call_once]:
-    Source: 'src/parse/views.rs', lines 1314:42-1314:99 -/
+    Source: 'src/parse/views.rs', lines 1339:42-1339:99 -/
 def
   parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.views.Input.register_installed.closure) (tupled_args : Std.U32) :
@@ -110950,7 +111073,7 @@ def
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}<'_0>}]
-    Source: 'src/parse/views.rs', lines 1314:42-1314:99 -/
+    Source: 'src/parse/views.rs', lines 1339:42-1339:99 -/
 @[reducible]
 def
   parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
@@ -110961,7 +111084,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 0:
-    Source: 'src/parse/views.rs', lines 1286:8-1289:9 -/
+    Source: 'src/parse/views.rs', lines 1311:8-1314:9 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop0
   (types : Slice Std.U32) (self : parse.Input)
@@ -110981,7 +111104,7 @@ def parse.views.Input.register_installed_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 1:
-    Source: 'src/parse/views.rs', lines 1296:12-1317:5 -/
+    Source: 'src/parse/views.rs', lines 1321:12-1342:5 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop1
   (i : parse.Input) (installed : alloc.vec.Vec Std.U32) (i1 : Std.Usize)
@@ -111004,7 +111127,7 @@ def parse.views.Input.register_installed_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 2:
-    Source: 'src/parse/views.rs', lines 1305:8-1310:9 -/
+    Source: 'src/parse/views.rs', lines 1330:8-1335:9 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop2
   (self : parse.Input) (installed : alloc.vec.Vec Std.U32) (changed : Bool)
@@ -111027,7 +111150,7 @@ def parse.views.Input.register_installed_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]:
-    Source: 'src/parse/views.rs', lines 1283:4-1317:5 -/
+    Source: 'src/parse/views.rs', lines 1308:4-1342:5 -/
 def parse.views.Input.register_installed
   (self : parse.Input) (names : Slice Std.U32) (types : Slice Std.U32) :
   Result parse.Input
