@@ -117,6 +117,13 @@ impl Equal {
     }
 }
 
+/// Replay may reuse an expression handle only when selection also sees the same
+/// universe handles. The level memo records every comparison of distinct handles.
+pub(crate) fn same_replay_type(t: &Terms, prior: Expr, incoming: Expr) -> bool {
+    let mut equal = Equal::default();
+    equal.expr(t, prior, incoming) && equal.levels.is_empty()
+}
+
 /// The structural fingerprint of the closed expression `e`: 128 bits folded
 /// over its nodes, with constants and projected structures by their
 /// declaration identity ([`Input::declaration_identity`]), universe parameters

@@ -1262,6 +1262,29 @@ impl Input {
         }
         Ok(())
     }
+    /// Siblings need not see each other. Share only the type of an exact copy,
+    /// without resolving constants through their display names.
+    pub(super) fn share_replayed_type(&self, d: &mut Decl, display: Name) {
+        if !is_theorem(d) || d.unsafe_ || d.partial {
+            return;
+        }
+        let candidates = match self.views.copies.get(&display) {
+            Some(copies) => copies.as_slice(),
+            None if display != d.name => &[display],
+            None => return,
+        };
+        let mut i = 0;
+        while i < candidates.len() {
+            if let Some(prior) = self.env.decls().get(&candidates[i])
+                && is_theorem(prior) && !prior.unsafe_ && !prior.partial && prior.params == d.params
+                && crate::declaration::same_replay_type(&self.t, prior.ty, d.ty)
+            {
+                d.ty = prior.ty;
+                return;
+            }
+            i += 1;
+        }
+    }
     pub(super) fn register_artifact_declaration(&mut self, name: Name, display: Name) {
         if self.views.register(name, display, &self.env) {
             self.refresh_context(false);
