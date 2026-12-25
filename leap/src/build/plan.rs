@@ -1567,6 +1567,11 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
 /// A trace may name no source, as after `lake exe cache get`. Such a build counts as one of the source only in a pinned Git checkout,
 /// one of `pinned` ([`pinned_dirs`]), and when it is newer than the source: Git writes a source anew that a move of the pin changes, so
 /// a build from before the move is older. Elsewhere it may be of any source.
+///
+/// The times can mislead: a build of another revision may be restored with new times after the checkout, and a move of the pin may
+/// point a source that is a link at an older file. A script then runs the pinned source, where stock's `lean` runs the older build
+/// (#915). Taking no build without a recorded source as one of the source there is would make leap convert all of a fetched Mathlib,
+/// which takes minutes, though it has the same modules cached.
 pub fn built_from(name: &str, file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
     traced_source_is(name, file, olean).unwrap_or_else(|| {
         let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
