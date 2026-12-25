@@ -285,7 +285,7 @@ impl Module {
 const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0005";
 const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0005";
 
-/// Extra metadata carried alongside a per-invocation run plan (`LPRN0004`) so trimmed workspace run plans
+/// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
 #[derive(Default)]
 pub struct RunPlanMeta {
@@ -768,8 +768,8 @@ impl Plan {
         Self::load_for_run(path).0
     }
 
-    /// Load a build plan file (per-invocation `LPRN0003` with optional precomputed native keys and trimmed
-    /// precompiled dependency names, `LPBN0003` binary plan, or JSON plan).
+    /// Load a build plan file (per-invocation run plan with optional precomputed native keys and trimmed
+    /// precompiled dependency names, binary plan, or JSON plan).
     pub fn load_for_run(path: &Path) -> (Plan, RunPlanMeta) {
         let text = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         if let Some(decoded) = Self::from_run_bin(&text) {
@@ -792,7 +792,7 @@ impl Plan {
             .collect()
     }
 
-    /// Encode this plan in a compact binary format (`LPBN0003`) for fast internal cache and daemon IPC reads.
+    /// Encode this plan in a compact binary format (`PLAN_BIN_MAGIC`) for fast internal cache and daemon IPC reads.
     pub fn to_bin(&self) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let body = bincode::serialize(&bin).expect("serialize binary build plan");
@@ -802,7 +802,7 @@ impl Plan {
         out
     }
 
-    /// Encode a per-invocation run plan (`LPRN0003`), optionally carrying precomputed transitive native
+    /// Encode a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`), optionally carrying precomputed transitive native
     /// fingerprints for the kept modules and the names of precompiled dependency modules omitted by trimming.
     pub fn to_run_bin(
         &self,
@@ -4900,7 +4900,7 @@ mod tests {
             .collect();
         let precompiled_deps = vec!["Dep.Native".to_owned()];
         let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps);
-        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode LPRN0003");
+        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode run plan binary");
         assert_eq!(decoded.modules.len(), 1);
         assert_eq!(decoded.precompiled_modules(&meta.precompiled_deps), vec!["Dep.Native".to_owned()]);
         assert_eq!(full_pre.precompiled_modules(&[]), vec!["Dep.Native".to_owned()]);

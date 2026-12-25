@@ -3548,7 +3548,7 @@ impl Workspace {
             leap,
             &self.dir,
             &self.prefix,
-            &[String::from("__workspace_catalog_v2")],
+            &[String::from("__workspace_catalog_v3")],
         ))
     }
 
