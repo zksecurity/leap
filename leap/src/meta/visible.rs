@@ -84,6 +84,39 @@ fn select_public_copy(
     best.map(|(_, i, form)| (i, form))
 }
 
+/// Direct-mapped cache for [`Meta::seen_form_non_exporting::<false>`] when an enclosing native
+/// `View::Public` / `View::Exported` scope prevents sharing `Meta::seen_cache`.
+pub(super) struct SeenNonExportingCache {
+    stamp: std::cell::Cell<(usize, usize, usize, u64, u64)>,
+    epoch: std::cell::Cell<u8>,
+    slots: [std::cell::Cell<u64>; 1024],
+}
+
+impl SeenNonExportingCache {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            stamp: std::cell::Cell::new((usize::MAX, 0, 0, 0, 0)),
+            epoch: std::cell::Cell::new(0),
+            slots: std::array::from_fn(|_| std::cell::Cell::new(0)),
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bump(&self, stamp: (usize, usize, usize, u64, u64)) -> u8 {
+        self.stamp.set(stamp);
+        let mut epoch = self.epoch.get().wrapping_add(1);
+        if epoch == 0 {
+            for slot in self.slots.iter() {
+                slot.set(0);
+            }
+            epoch = 1;
+        }
+        self.epoch.set(epoch);
+        epoch
+    }
+}
+
 impl Meta {
     /// Whether the current declaration sees entries module `m` added.
     #[inline]
@@ -226,10 +259,53 @@ impl Meta {
     /// independent of any enclosing native `View::Public` or `View::Exported` scope.
     #[inline]
     pub(crate) fn seen_form_non_exporting<const KERNEL: bool>(&self, n: Name) -> Option<(usize, bool)> {
-        if !KERNEL && !self.exported_lookup && self.view == super::View::Declaration {
-            return self.seen_form::<false>(n);
+        if !KERNEL {
+            if !self.exported_lookup && self.view == super::View::Declaration {
+                return self.seen_form::<false>(n);
+            }
+            let cache = self.seen_non_exporting_cache.get_or_init(SeenNonExportingCache::new);
+            let stamp = (
+                self.env.revision(),
+                self.env.len(),
+                self.env.kernel_only_len(),
+                self.modules.as_ref().map_or(0, |m| m.seen_stamp()),
+                self.visible_constants.as_ref().map_or(0, |v| v.unique_id()),
+            );
+            let mut epoch = cache.epoch.get();
+            if cache.stamp.get() != stamp {
+                epoch = cache.bump(stamp);
+            }
+            let idx = (n.0.wrapping_mul(0x9E37_79B9) >> 22) as usize;
+            let slot = &cache.slots[idx];
+            let word = slot.get();
+            if (word as u32) == n.0 && ((word >> 56) as u8) == epoch {
+                let payload = ((word >> 32) as u32) & 0x00FF_FFFF;
+                return if payload == 0x00FF_FFFF {
+                    None
+                } else {
+                    Some(((payload >> 1) as usize, (payload & 1) != 0))
+                };
+            }
+            return self.seen_form_non_exporting_miss(n, slot, epoch);
         }
         self.seen_form_non_exporting_slow::<KERNEL>(n)
+    }
+
+    #[inline(never)]
+    fn seen_form_non_exporting_miss(&self, n: Name, slot: &std::cell::Cell<u64>, epoch: u8) -> Option<(usize, bool)> {
+        match self.seen_form_non_exporting_slow::<false>(n) {
+            Some((i, axiom)) => {
+                if i < ((1 << 23) - 1) {
+                    let payload = ((i as u32) << 1) | (axiom as u32);
+                    slot.set(u64::from(n.0) | (u64::from(payload) << 32) | (u64::from(epoch) << 56));
+                }
+                Some((i, axiom))
+            }
+            None => {
+                slot.set(u64::from(n.0) | (0x00FF_FFFFu64 << 32) | (u64::from(epoch) << 56));
+                None
+            }
+        }
     }
 
     #[inline(never)]
@@ -304,7 +380,7 @@ impl Meta {
     /// Lean's `hasExposedBody`: whether `n` has its value in the current environment's public view.
     pub fn has_exposed_body(&self, n: Name) -> bool {
         if let Some(entry) = self.aux.entry(n) {
-            return self.find_aux(entry, self.is_export_module()).is_some_and(|c| c.has_value());
+            return self.find_aux_with(entry, self.is_export_module()).is_some_and(|c| c.has_value());
         }
         if self.modules.as_ref().is_some_and(|ms| ms.current.is_some_and(|c| !ms.is_module(c))) {
             return self.find(n).is_some_and(|c| c.has_value());

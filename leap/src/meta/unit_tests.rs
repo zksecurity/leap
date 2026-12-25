@@ -786,16 +786,32 @@ fn non_exporting_and_kernel_lookups_ignore_native_public_and_exported_views() {
         }, export);
     }
 
+    let late_name = m.st.names.of("PublicViewTest.lateDef");
     for view in [View::Public, View::Exported] {
         m.switch_view(view);
         assert!(!m.find(unexposed).unwrap().has_value(), "native find in {view:?} sees unexposed def as axiom");
-        assert!(m.find_non_exporting(unexposed).unwrap().has_value(), "find_non_exporting in {view:?} sees body");
-        assert!(m.find_kernel(unexposed).unwrap().has_value(), "find_kernel in {view:?} sees body");
-        assert!(m.find_non_exporting(priv_name).unwrap().has_value(), "find_non_exporting in {view:?} sees private def");
-        assert!(m.find_kernel(priv_name).unwrap().has_value(), "find_kernel in {view:?} sees private def");
-        assert!(m.contains_kernel(priv_name), "contains_kernel in {view:?} sees private def");
+        // Look up twice so both cache fill and cache hit paths are checked.
+        for _ in 0..2 {
+            assert!(m.find_non_exporting(unexposed).unwrap().has_value(), "find_non_exporting in {view:?} sees body");
+            assert!(m.find_kernel(unexposed).unwrap().has_value(), "find_kernel in {view:?} sees body");
+            assert!(m.find_non_exporting(priv_name).unwrap().has_value(), "find_non_exporting in {view:?} sees private def");
+            assert!(m.find_kernel(priv_name).unwrap().has_value(), "find_kernel in {view:?} sees private def");
+            assert!(m.contains_kernel(priv_name), "contains_kernel in {view:?} sees private def");
+            assert!(m.find_non_exporting(late_name).is_none(), "missing const stays absent before add");
+        }
     }
     assert!(m.find(priv_name).is_none(), "native find in View::Exported hides private def");
+
+    // Adding a previously cached-as-absent constant must invalidate `seen_non_exporting_cache`.
+    m.add_const(Const {
+        name: late_name,
+        lparams: vec![],
+        ty,
+        kind: Kind::Def { value: val, hints: Hints::Regular(0), all: crate::env::Block::Alone, partial: false },
+        unsafe_: false,
+    }, crate::modules::Exported::Axiom);
+    assert!(m.find_non_exporting(late_name).unwrap().has_value(), "cache invalidates on add_const");
+    assert!(!m.find(late_name).unwrap().has_value(), "native find in View::Exported still sees axiom");
 }
 
 /// Asking for a pending `decide +kernel` check without an active kernel must record `kernel_missed`,
