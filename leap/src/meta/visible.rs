@@ -1044,6 +1044,11 @@ impl Meta {
 
     /// The constants named `n` that module `m`'s imports installed.
     pub(crate) fn imported_constants(&self, m: u32, n: Name) -> Vec<&Const> {
+        self.imported_positions(m, n).into_iter().map(|i| self.env.at(&self.st, i)).collect()
+    }
+
+    /// Their positions in the environment.
+    pub(crate) fn imported_positions(&self, m: u32, n: Name) -> Vec<usize> {
         let modules = self.modules.as_ref().expect("the build's modules");
         let Some(i) = self.env.index_of(n) else { return Vec::new() };
         let loaded = modules.loaded(m);
@@ -1052,7 +1057,7 @@ impl Meta {
             .filter(|&i| {
                 let owner = modules.of_const(i);
                 loaded.contains(owner) && !modules.is_same_module(owner, m)
-            }).map(|i| self.env.at(&self.st, i)).collect()
+            }).collect()
     }
 
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the

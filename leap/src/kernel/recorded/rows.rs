@@ -4,9 +4,11 @@
 //! position, but for the rows this section lists. It lies before the Constants section, so a partial artifact has it.
 //! Only the comparison that stores a module writes it, from the kernel section itself; a reader takes it as it takes the
 //! listing.
-use super::Names;
+use super::proofs::same_name;
+use super::{Names, Part};
 use crate::artifact::{Artifact, Hash, Section};
 use crate::build::const_section::{ConstSection, ConstSectionLayout};
+use rustc_hash::FxHashMap;
 use std::path::Path;
 
 /// The kernel section's number of rows, and by row those the listing has at another position, with that position.
@@ -64,6 +66,11 @@ impl Rows {
     pub(super) fn position(&self, row: u32) -> Option<u32> {
         (row < self.count).then(|| self.moved.binary_search_by_key(&row, |&(row, _)| row).map_or(row, |i| self.moved[i].1))
     }
+
+    /// The row of the constant at `position` of the listing; none for one without.
+    pub(super) fn row(&self, position: u32) -> Option<u32> {
+        self.moved.iter().find(|&&(_, at)| at == position).map(|&(row, _)| row).or_else(|| (self.position(position) == Some(position)).then_some(position))
+    }
 }
 
 /// The names of the rows of an import's kernel section, by its listing. Its artifact's file is closed.
@@ -73,6 +80,7 @@ pub(crate) struct ImportRows {
     constants: std::ops::Range<usize>,
     layout: ConstSectionLayout,
     rows: Rows,
+    pub(super) module: String,
     /// The hash of the kernel section.
     pub(super) kernel: Hash,
 }
@@ -87,7 +95,7 @@ impl ImportRows {
         let kernel = artifact.place(Section::Kernel)?.2;
         let (map, constants) = artifact.into_section(Section::Constants)?;
         let constants = constants.start..constants.end.min(map.len());
-        Ok(Self { map, constants, layout, rows, kernel })
+        Ok(Self { map, constants, layout, rows, module: module.to_owned(), kernel })
     }
 
     /// Whether the constant of `row` has the name `number` of `names`; none when there is no such row.
@@ -103,9 +111,28 @@ impl ImportRows {
         Some(id == number)
     }
 
+    /// The rows of the constants that have the names `ids` of `listing`, none for a name whose constant has no row.
+    pub(super) fn of_names(&self, listing: &ConstSection<'_>, ids: &[u32]) -> Vec<Option<u32>> {
+        let mut by_last: FxHashMap<Part<'_>, smallvec::SmallVec<[usize; 2]>> = FxHashMap::default();
+        for (i, &id) in ids.iter().enumerate() { by_last.entry(listing.name_part(id).1).or_default().push(i); }
+        let own = self.listing();
+        let mut rows = vec![None; ids.len()];
+        for position in 0..own.const_count() {
+            let id = own.const_name_and_lparams(position).0;
+            for &i in by_last.get(&own.name_part(id).1).into_iter().flatten() {
+                if same_name(&own, id, listing, ids[i]) { rows[i] = self.rows.row(position as u32); }
+            }
+        }
+        rows
+    }
+
+    fn listing(&self) -> ConstSection<'_> {
+        ConstSection::from_layout(&self.map[self.constants.clone()], self.layout)
+    }
+
     fn constant(&self, row: u32) -> Option<(ConstSection<'_>, u32)> {
         let position = self.rows.position(row)?;
-        let listing = ConstSection::from_layout(&self.map[self.constants.clone()], self.layout);
+        let listing = self.listing();
         let id = listing.const_name_and_lparams(position as usize).0;
         Some((listing, id))
     }
@@ -121,6 +148,7 @@ mod tests {
         let rows = Rows::of([None, Some(0), Some(2), Some(1), None, Some(3)].into_iter());
         assert_eq!(rows, Rows { count: 4, moved: vec![(0, 1), (1, 3), (3, 5)] });
         assert_eq!([0, 1, 2, 3, 4].map(|row| rows.position(row)), [Some(1), Some(3), Some(2), Some(5), None]);
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|position| rows.row(position)), [None, Some(0), Some(2), Some(1), None, Some(3)]);
         // The section's bytes, which are not among the encodings of `artifact::FORMAT`: others need another version.
         let words = [4u32, 3, 0, 1, 1, 3, 3, 5];
         assert_eq!(rows.encode(), words.map(u32::to_le_bytes).concat());

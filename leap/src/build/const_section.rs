@@ -1337,6 +1337,12 @@ impl<'a> ConstSection<'a> {
         c.take(len)
     }
 
+    /// The node of theorem `idx`'s proof.
+    pub(crate) fn proof(&self, idx: usize) -> Option<u32> {
+        let RecordHead { flags, rest: mut c, .. } = self.record_head(idx);
+        (flags & 0xff == 2).then(|| c.u32())
+    }
+
     /// The nodes of constant `idx`'s terms, but for a theorem's proof, a rule's constructor by its name's node.
     pub(crate) fn terms(&self, idx: usize) -> crate::kernel::recorded::Terms<u32> {
         let RecordHead { ty, flags, rest: mut c, .. } = self.record_head(idx);
@@ -1375,6 +1381,7 @@ impl<'a> ConstSection<'a> {
     }
 
     pub(crate) fn name_count(&self) -> usize { self.num_names }
+    pub(crate) fn level_count(&self) -> usize { self.num_levels }
 
     /// What the section records of constant `idx` but its terms and its block, its names' nodes as `name` numbers them.
     pub(crate) fn recorded(&self, idx: usize, mut name: impl FnMut(u32, crate::kernel::recorded::Role) -> u32) -> crate::kernel::recorded::Recorded {

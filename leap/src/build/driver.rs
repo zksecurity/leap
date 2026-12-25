@@ -1804,7 +1804,7 @@ fn build_with(
         }
         // The constants it lists that were compared with its kernel section's, and with an import's.
         if let Some(c) = cx.artifacts.compared(k) {
-            line["compared"] = json!({"recorded": c.recorded, "imported": c.imported});
+            line["compared"] = json!({"recorded": c.recorded, "imported": c.imported, "proofs": c.proofs, "ambiguousProofs": c.ambiguous});
         }
         held.on_stand_ins[k] = upstream || matches!(stood_in, Some(None)) || from_olean_module;
         held.stand_in[k] = matches!(stood_in, Some(None)) || from_olean_module;

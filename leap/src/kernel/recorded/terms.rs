@@ -21,6 +21,10 @@ pub(crate) struct Terms<N> {
 pub(crate) trait Imports {
     /// The rows of `module`, which is in the module's import closure, in the artifact it has there.
     fn rows(&mut self, module: &str) -> Result<Rc<ImportRows>, String>;
+    /// The same of the module that is `module` in the build's order.
+    fn rows_at(&mut self, module: u32) -> Result<Rc<ImportRows>, String>;
+    /// Where that module is in the canonical order of the module's import closure.
+    fn rank_of(&mut self, module: u32) -> usize;
 }
 
 const NONE: u32 = u32::MAX;
@@ -72,6 +76,18 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
             if !self.same_constant(name, row)? || !self.same(a, b)? { return Ok(Some("rule")); }
         }
         Ok(None)
+    }
+
+    /// The constants of imports the kernel's terms have, by the numbers of their names: the module and the row of each, none
+    /// where there is more than one.
+    pub(super) fn imported(&self) -> FxHashMap<u32, Option<(&'a str, u32)>> {
+        let mut found = FxHashMap::default();
+        for &(row, name) in &self.constants {
+            if row.own().is_some() { continue; }
+            let place = (self.kernel.referenced[row.slot as usize].0, row.index);
+            found.entry(name).and_modify(|other| if *other != Some(place) { *other = None }).or_insert(Some(place));
+        }
+        found
     }
 
     /// The node `node` without the metadata on it; none when it, or the metadata, is among the nodes that end the listing,

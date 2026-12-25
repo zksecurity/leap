@@ -787,23 +787,42 @@ pub(crate) struct PartialAxiomIndex {
 pub(super) struct ImportsOf<'a> {
     artifacts: &'a Artifacts,
     k: usize,
-    /// Module `k`'s import closure by name, the toolchain's modules too.
-    closure: Option<rustc_hash::FxHashMap<&'a str, usize>>,
+    /// Module `k`'s import closure in canonical order, the toolchain's modules too, and by name.
+    closure: Option<(Vec<usize>, rustc_hash::FxHashMap<&'a str, usize>)>,
+}
+
+impl<'a> ImportsOf<'a> {
+    fn closure(&mut self) -> &(Vec<usize>, rustc_hash::FxHashMap<&'a str, usize>) {
+        let (artifacts, k) = (self.artifacts, self.k);
+        self.closure.get_or_insert_with(|| {
+            let closure = artifacts.closure(k);
+            let by_name = closure.iter().map(|&j| (artifacts.names[j].as_str(), j)).collect();
+            (closure, by_name)
+        })
+    }
 }
 
 impl crate::kernel::recorded::Imports for ImportsOf<'_> {
     fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
-        let artifacts = self.artifacts;
-        let closure = self.closure.get_or_insert_with(|| artifacts.closure(self.k).into_iter().map(|j| (artifacts.names[j].as_str(), j)).collect());
-        let j = *closure.get(module).ok_or_else(|| format!("the kernel section refers to {module}, which the module doesn't import"))?;
+        let j = *self.closure().1.get(module).ok_or_else(|| format!("the kernel section refers to {module}, which the module doesn't import"))?;
+        self.rows_at(j as u32)
+    }
+
+    fn rows_at(&mut self, module: u32) -> Result<std::rc::Rc<ImportRows>, String> {
+        let (artifacts, j) = (self.artifacts, module as usize);
+        let module = &*artifacts.names[j];
         let (hash, store) = if j < artifacts.deps { (artifacts.dep_artifacts[j].0, &*artifacts.dep_store) } else {
-            let hash = artifacts.artifact(j).ok_or_else(|| format!("the kernel section refers to {module}, which is not in the environment"))?;
+            let hash = artifacts.artifact(j).ok_or_else(|| format!("{module} is not in the environment"))?;
             (hash, artifacts.store_of(&hash))
         };
         if let Some(rows) = artifacts.rows.borrow().get(&hash) { return Ok(rows.clone()); }
         let rows = std::rc::Rc::new(ImportRows::open(store, &hash, module)?);
         artifacts.rows.borrow_mut().insert(hash, rows.clone());
         Ok(rows)
+    }
+
+    fn rank_of(&mut self, module: u32) -> usize {
+        self.closure().0.iter().position(|&j| j == module as usize).expect("a module of the import closure")
     }
 }
 
