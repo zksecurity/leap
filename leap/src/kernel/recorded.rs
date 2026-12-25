@@ -498,7 +498,7 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
     if fault(module, route) {
         return Err(compare(&with_another_safety(constants), kernel, imports).err().expect("a listing with another safety"));
     }
-    let Comparison { listing, mut compared, without, rows, theorems, places, unplaced } = compare(constants, kernel, imports)?;
+    let Comparison { listing, mut compared, without, rows, theorems, own, others } = compare(constants, kernel, imports)?;
     for i in without {
         if !terms::in_prefix(&listing, i) { return Err("the module lists a constant whose terms are among its proofs".into()); }
         let c = {
@@ -523,29 +523,32 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
             return Err(format!("the module lists {} with another {what} than an import has", display()));
         }
     }
-    if !theorems.is_empty() { compare_proofs(&listing, theorems, places, &unplaced, imports, meta, m, &mut compared)?; }
+    if !theorems.is_empty() { compare_proofs(&listing, theorems, &own, &others, imports, meta, m, &mut compared)?; }
     Ok(Checked { constants, kernel, rows: rows.encode(), compared })
 }
 
 /// Compare the proofs of the listing's `theorems`, given by position with the fingerprints the kernel section has, and count
-/// them in `compared`. `places` has the constants of all names in terms but those of `unplaced`, which only proofs have.
+/// them in `compared`. `own` has the rows of the module's own constants, by name, and `others` the names of imports' that
+/// terms have, each with the module and the row the kernel's have there, if they have one.
 ///
-/// Those are first looked for where the environment has them, which can be fewer modules than the kernel has them of. So a
-/// proof that isn't the kernel's by them is compared again by all of the module's imports, before it is refused.
+/// A proof can have another module's constant of a name than those, and the environment can have a constant of fewer modules
+/// than the kernel. So a proof that isn't the kernel's by them is compared again by all of the module's imports, before it is
+/// refused.
 #[allow(clippy::too_many_arguments)]
-fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, places: Vec<Option<(&str, u32)>>, unplaced: &[u32], imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
-    let closure = if unplaced.is_empty() { vec![] } else { imports.closure() };
+fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
+    let closure = if others.is_empty() { vec![] } else { imports.closure() };
     let modules = meta.modules.as_ref().expect("the build's modules");
     let mut held: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for &id in unplaced {
+    for &(id, _) in others.iter().filter(|(_, place)| place.is_none()) {
         let Some(name) = listing.find_name(id, &meta.st.names) else { continue };
         for i in meta.imported_positions(m, name) { held.entry(modules.kernel_index(modules.of_const(i))).or_default().push(id); }
     }
+    let every: Vec<u32> = others.iter().map(|&(id, _)| id).collect();
     let mut left = theorems;
     for all in [false, true] {
         let mut found: FxHashMap<u32, (std::rc::Rc<ImportRows>, u32, Doubt)> = FxHashMap::default();
         for &module in &closure {
-            let ids = if all { unplaced } else { held.get(&module).map_or(&[][..], |ids| ids) };
+            let ids = if all { &every } else { held.get(&module).map_or(&[][..], |ids| ids) };
             if ids.is_empty() { continue; }
             let import = imports.rows_at(module)?;
             for (row, &id) in import.of_names(listing, ids).into_iter().zip(ids) {
@@ -556,11 +559,17 @@ fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, plac
                 found.insert(id, (import.clone(), row, doubt));
             }
         }
-        let places: Vec<Place<'_>> = places.iter().enumerate().map(|(id, place)| match (*place, found.get(&(id as u32))) {
-            (Some((module, row)), _) => Place { doubt: Doubt::Sure, module, row },
-            (None, Some((import, row, doubt))) => Place { doubt: *doubt, module: &import.module, row: *row },
-            (None, None) => Place { doubt: Doubt::Missing, module: "", row: 0 },
+        let mut places: Vec<Place<'_>> = own.rows.iter().map(|row| match *row {
+            Some(row) => Place { doubt: Doubt::Sure, module: own.module, row },
+            None => Place { doubt: Doubt::Missing, module: "", row: 0 },
         }).collect();
+        for &(id, place) in others {
+            if let Some((import, row, doubt)) = found.get(&id) {
+                places[id as usize] = Place { doubt: *doubt, module: &import.module, row: *row };
+            } else if let Some((module, row)) = place.filter(|_| !all) {
+                places[id as usize] = Place { doubt: Doubt::Only, module, row };
+            }
+        }
         let prints = proofs::fingerprints(listing, &places);
         let mut unlike = Vec::new();
         for (position, recorded) in left {
@@ -579,6 +588,12 @@ fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, plac
         left = unlike;
     }
     Ok(())
+}
+
+/// The module of a listing, and by the listing's names the rows of its own constants.
+struct Own<'a> {
+    module: &'a str,
+    rows: Vec<Option<u32>>,
 }
 
 /// The name of the listing's constant at `position`.
@@ -629,10 +644,10 @@ struct Comparison<'a> {
     rows: Rows,
     /// The theorems with a row, by their positions in the listing, and the fingerprints of their proofs.
     theorems: Vec<(usize, u128)>,
-    /// The module and the row of the constant each name of the listing stands for in a term, but for those in `unplaced`:
-    /// constants of imports that only proofs have. Both are empty without theorems.
-    places: Vec<Option<(&'a str, u32)>>,
-    unplaced: Vec<u32>,
+    /// The rows of the module's constants that terms name, and the names of imports' constants with the row the kernel's terms
+    /// have, if they do: some only proofs have. Both are empty without theorems.
+    own: Own<'a>,
+    others: Vec<(u32, Option<(&'a str, u32)>)>,
 }
 
 /// Compare what the constants section `constants` lists with what the kernel section `kernel` records: each constant once,
@@ -682,20 +697,19 @@ fn compare<'a>(constants: &'a [u8], kernel: &'a [u8], imports: &mut dyn Imports)
         return Err(format!("the kernel has {}, which the module doesn't list", walk.names.display(missing.name)));
     }
     let theorems: Vec<(usize, u128)> = positions.iter().enumerate().filter_map(|(i, row)| Some((i, kernel.declared[(*row)? as usize].proof?))).collect();
-    let (mut places, mut unplaced) = (Vec::new(), Vec::new());
+    let (mut own, mut others) = (Own { module: kernel.module, rows: Vec::new() }, Vec::new());
     if !theorems.is_empty() {
-        places.resize(listing.name_count(), None);
+        own.rows.resize(listing.name_count(), None);
         let imported = walk.imported();
         for id in proofs::named(&listing) {
             let name = walk.table.number(&mut walk.names, id);
-            let place = row(name).map(|row| (kernel.module, row)).or_else(|| imported.get(&name).copied().flatten());
-            if place.is_none() { unplaced.push(id); }
-            places[id as usize] = place;
+            own.rows[id as usize] = row(name);
+            if row(name).is_none() { others.push((id, imported.get(&name).copied().flatten())); }
         }
     }
     drop(walk);
     let compared = Compared { recorded, imported: without.len(), ..Compared::default() };
-    Ok(Comparison { listing, compared, without, rows: Rows::of(positions.into_iter()), theorems, places, unplaced })
+    Ok(Comparison { listing, compared, without, rows: Rows::of(positions.into_iter()), theorems, own, others })
 }
 
 /// Whether `name` is the constant that a kernel section names by `row` of the kernel section `kernel` of `module`.
@@ -1056,20 +1070,23 @@ mod tests {
         }
     }
 
-    /// The modules of a store, in canonical order, by name.
-    struct Stored<'a>(&'a Path, Vec<(&'a str, Hash)>);
+    /// The modules of a store in the build's order, and the closure of the one compared.
+    struct Stored<'a> {
+        dir: &'a Path,
+        modules: Vec<(&'a str, Hash)>,
+        closure: Vec<u32>,
+    }
 
     impl Imports for Stored<'_> {
         fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
-            let (_, hash) = self.1.iter().find(|(name, _)| *name == module).ok_or("no import")?;
-            ImportRows::open(self.0, hash, module).map(std::rc::Rc::new)
+            let i = self.modules.iter().position(|(name, _)| *name == module).ok_or("no import")?;
+            self.rows_at(i as u32)
         }
         fn rows_at(&mut self, module: u32) -> Result<std::rc::Rc<ImportRows>, String> {
-            self.rows(["M", "Other"][module as usize])
+            let (module, hash) = &self.modules[module as usize];
+            ImportRows::open(self.dir, hash, module).map(std::rc::Rc::new)
         }
-        fn closure(&mut self) -> Vec<u32> {
-            self.1.iter().map(|(name, _)| ["M", "Other"].iter().position(|n| n == name).unwrap() as u32).collect()
-        }
+        fn closure(&mut self) -> Vec<u32> { self.closure.clone() }
     }
 
     /// A term's constant of an import is the one its listing has in the row's place, by the rows of the artifact the build
@@ -1125,7 +1142,7 @@ mod tests {
         let [right, typed, structured] = [right, typed, structured].map(|own| nested.iter().cloned().chain(own).collect::<Vec<_>>());
         let own = importer.input.commit_module_artifact(entered, &module(1, "N", &imports), Provenance::Source).unwrap().bytes;
 
-        let compare = |constants: &[Const], hash: Hash| super::compare(&listing(&st, constants), &own, &mut Stored(&dir, vec![("M", hash)])).map(|found| found.rows);
+        let compare = |constants: &[Const], hash: Hash| super::compare(&listing(&st, constants), &own, &mut Stored { dir: &dir, modules: vec![("M", hash)], closure: vec![0] }).map(|found| found.rows);
         assert_eq!(compare(&right, hash), Ok(Rows { count: right.len() as u32, moved: vec![] }));
         assert_eq!(compare(&typed, hash), Err("the module lists N.of with another type than the kernel has".into()));
         assert_eq!(compare(&structured, hash), Err("the module lists N.field with another value than the kernel has".into()));
@@ -1213,7 +1230,10 @@ mod tests {
         let nobody = meta.st.cnst(nobody, &[]);
         let check = |meta: &mut Meta, module: u32, order: &[usize], value: Expr| {
             let bytes = listing(&meta.st, &[theorem(lemma, by_ax), theorem(thm, value)]);
-            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut Stored(&dir, order.iter().map(|&i| hashes[i]).collect()), meta, module, false).map(|checked| checked.compared)
+            // By their positions in `hashes`: `Other` is one of the last two.
+            let modules = vec![hashes[0], hashes[if order.contains(&2) { 2 } else { 1 }]];
+            let mut imports = Stored { dir: &dir, modules, closure: order.iter().map(|&i| u32::from(i > 0)).collect() };
+            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut imports, meta, module, false).map(|checked| checked.compared)
         };
         let found = |proofs, chosen, ambiguous| Ok(Compared { recorded: 2, imported: 0, proofs, chosen, ambiguous });
         let another = Err("the module lists N.thm with another proof than the kernel has".into());
@@ -1236,6 +1256,95 @@ mod tests {
         assert_eq!(check(&mut meta, one, &[0], through), found(2, 0, 0));
         assert_eq!(check(&mut meta, one, &[0], by_ax), another);
         assert_eq!(check(&mut meta, two, &[1, 0], through), found(2, 2, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The kernel makes a nested type's recursors with the constants the container's constructor has. Those can be another module's
+    /// than the ones of the same names in a proof beside them.
+    #[test]
+    fn a_recursor_can_have_another_modules_constant_than_a_proof() {
+        let mut st = Store::empty();
+        let names = ["P", "ax", "F", "h", "A.Carrier", "A.Carrier.mk", "N.Tree", "N.Tree.node", "N.result"].map(|n| st.names.of(n));
+        let [p, ax, f, h, carrier, mk, tree, node, result] = names;
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let (prop, ty) = (st.prop(), st.sort(one));
+        let constant = |name, ty, kind| Const { name, lparams: vec![], ty, kind, unsafe_: false };
+        let arrow = |st: &mut Store, a, b| st.pi(Name::ANON, BI::Default, a, b);
+        let (of_p, by_ax, by_h) = (st.cnst(p, &[]), st.cnst(ax, &[]), st.cnst(h, &[]));
+        let family = arrow(&mut st, of_p, ty);
+        let theorem = |name, value: Expr| constant(name, of_p, K::Thm { value: value.into(), all: Block::Alone });
+        let carried = {
+            let (of_carrier, of_f, bound, outer) = (st.cnst(carrier, &[]), st.cnst(f, &[]), st.bvar(1), st.bvar(2));
+            let (tagged, whole) = (st.app(of_f, by_h), st.app(of_carrier, outer));
+            let filled = arrow(&mut st, bound, whole);
+            let filled = arrow(&mut st, tagged, filled);
+            [
+                constant(carrier, arrow(&mut st, ty, ty), K::Induct { nparams: 1, nindices: 0, all: vec![carrier], ctors: vec![mk], is_rec: false, reflexive: false, nnested: 0 }),
+                constant(mk, arrow(&mut st, ty, filled), K::Ctor { induct: carrier, cidx: 0, nparams: 1, nfields: 2 }),
+            ]
+        };
+        let nested = {
+            let (of_carrier, of_tree) = (st.cnst(carrier, &[]), st.cnst(tree, &[]));
+            let inner = st.app(of_carrier, of_tree);
+            [
+                constant(tree, ty, K::Induct { nparams: 0, nindices: 0, all: vec![tree], ctors: vec![node], is_rec: true, reflexive: false, nnested: 1 }),
+                constant(node, arrow(&mut st, inner, of_tree), K::Ctor { induct: tree, cidx: 0, nparams: 0, nfields: 1 }),
+            ]
+        };
+        // `A` and `Z` each have an `h`. `N` sees `Z`'s, the last in the canonical order.
+        let modules: [(&str, &[u32], &[Const], Vec<Const>); 4] = [
+            ("Base", &[], &[], vec![constant(p, prop, K::Axiom), constant(ax, of_p, K::Axiom), constant(f, family, K::Axiom)]),
+            ("A", &[0], &carried, vec![theorem(h, by_ax)]),
+            ("Z", &[0], &[], vec![theorem(h, by_ax)]),
+            ("N", &[1, 2], &nested, vec![theorem(result, by_h)]),
+        ];
+        let dir = std::env::temp_dir().join(format!("leap-recorded-recursor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        for (i, module) in modules.iter().enumerate() { input.name_native_module(i as u32, module.0).unwrap(); }
+        let (mut stored, mut sections, mut listed) = (Vec::new(), Vec::new(), Vec::new());
+        let mut kernel = Vec::new();
+        for (i, (name, imports, block, others)) in modules.iter().enumerate() {
+            let direct: Vec<_> = imports.iter().map(|&j| leap_kernel::parse::artifact::Import { module: j, hash: sections[j as usize] }).collect();
+            let entry = Module { index: i as u32, name, toolchain: [0; 32], imports: &direct, partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+            let mut session = Kernel::from_input(input);
+            let entered = session.input.begin_module_artifact(&entry).unwrap();
+            session.check_finished(&st, &others.iter().collect::<Vec<_>>()).unwrap();
+            let mut constants = others.clone();
+            if !block.is_empty() { constants.extend(session.inductive(&mut st, block).unwrap()); }
+            kernel = session.input.commit_module_artifact(entered, &entry, Provenance::Source).unwrap().bytes;
+            input = session.input;
+            sections.push(*blake3::hash(&kernel).as_bytes());
+            let bytes = listing(&st, &constants);
+            let rows = super::compare(&bytes, &kernel, &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![] }).unwrap().rows.encode();
+            let header = Header { module: name.to_string(), origin: artifact::Origin::Built, base: [0; 32], direct: vec![] };
+            stored.push((*name, store_for_test(&dir, &header, &[], &[(Section::Constants, &bytes), (Section::Kernel, &kernel), (Section::Rows, &rows)]).unwrap()));
+            listed.push(constants);
+        }
+        let mut meta = Meta::new(st, Env::new(vec![]), Default::default());
+        let mut known = Modules::empty();
+        let index = modules.each_ref().map(|(name, imports, ..)| {
+            let name = meta.st.names.of(name);
+            (name, known.add_module(name, &imports.iter().map(|&j| (j, true, false, false)).collect::<Vec<_>>(), true))
+        });
+        meta.modules = Some(known);
+        for ((name, _), constants) in index.iter().zip(&listed).take(3) {
+            meta.enter_module(*name);
+            for c in constants { meta.add_const(c.clone(), Exported::AsIs); }
+        }
+        let own = listed.pop().unwrap();
+        // The recursors have `A`'s `h` alone.
+        let bytes = listing(&meta.st, &own);
+        let found = super::compare(&bytes, &kernel, &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![] }).unwrap();
+        assert_eq!(found.others.iter().filter_map(|(_, place)| *place).filter(|(module, _)| *module != "Base").map(|(module, _)| module).collect::<rustc_hash::FxHashSet<_>>(), ["A"].into_iter().collect());
+        let mut check = |own: &[Const]| {
+            let bytes = listing(&meta.st, own);
+            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2] }, &mut meta, index[3].1, false).map(|checked| checked.compared)
+        };
+        assert_eq!(check(&own), Ok(Compared { recorded: own.len(), imported: 0, proofs: 1, chosen: 1, ambiguous: 0 }));
+        let mut changed = own.clone();
+        changed[0] = theorem(result, by_ax);
+        assert_eq!(check(&changed), Err("the module lists N.result with another proof than the kernel has".into()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

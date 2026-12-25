@@ -3277,7 +3277,7 @@ impl<'a> Zygote<'a> {
     /// kernel took those named in `redeclared` as identical to an import's when it made the section now.
     fn check_recorded<'s>(&mut self, k: usize, route: crate::kernel::recorded::Route, old: &'s Artifact, kernel: &'s [u8], redeclared: &[crate::kernel::worker::WireName]) -> Result<crate::kernel::recorded::Checked<'s>, String> {
         let m = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules")).index;
-let checked = crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.imports(k), &mut self.cx.e.m, m, self.cx.reference.is_some())?;
+        let checked = crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.imports(k), &mut self.cx.e.m, m, self.cx.reference.is_some())?;
         self.cx.artifacts.set_compared(k, checked.compared);
         Ok(checked)
     }

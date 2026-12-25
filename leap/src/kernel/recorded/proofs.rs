@@ -11,7 +11,7 @@ use crate::level::LNode;
 /// How sure it is which constant of the kernel's a name stands for, or the names of a proof.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Doubt {
-    /// The module's own, or that of a row the kernel section refers to.
+    /// The module's own.
     Sure,
     /// The only one found.
     Only,

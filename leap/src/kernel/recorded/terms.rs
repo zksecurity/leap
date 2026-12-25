@@ -79,7 +79,8 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
     }
 
     /// The constants of imports the kernel's terms have, by the numbers of their names: the module and the row of each, none
-    /// where there is more than one.
+    /// where there is more than one. A recursor's terms can have another one of a name than the module sees, as the kernel
+    /// takes over an import's constructor's.
     pub(super) fn imported(&self) -> FxHashMap<u32, Option<(&'a str, u32)>> {
         let mut found = FxHashMap::default();
         for &(row, name) in &self.constants {
