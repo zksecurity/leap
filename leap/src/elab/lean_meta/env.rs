@@ -8882,7 +8882,9 @@ impl<C: Core> crate::elab::Elab<C> {
 
     /// Restore all `asyncMode := .local` module extension states and reconcile `Core.State.env`
     /// back to `mark` when a native realization exits so realization-local extension writes do not
-    /// leak into the enclosing command or Lean tactic state.
+    /// leak into the enclosing command or Lean tactic state. Unlike `realize_const_body`,
+    /// `as_realization_of` does not observe success/error; passing `made_now` unconditionally is
+    /// safe because any failing native realization rolls back its caller's environment and state.
     pub(in crate::elab) fn restore_realization_exts(&mut self, mark: RealizationExtsMark) {
         let Some(mut meta) = super::Meta::enter(self) else { return };
         let rt = &mut meta.rt;
