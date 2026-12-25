@@ -24,10 +24,12 @@ BUILD_TIME_RE = re.compile(r"^(\u2716 \[K/N\] Building .+?) \(\d+(?:\.\d+)?m?s\)
 
 
 def normalize_setup_msg(msg: str, project_dir: Path) -> list[str]:
-    """Normalize only polling-dependent `[k/n]` job counters, wall-clock build durations, stock
-    Lake's `trace: .> LEAN_PATH=...` command line, and the project path."""
+    """Normalize polling-dependent `[k/n]` job counters, wall-clock build durations, the project
+    path, and stock Lake's `trace: .> LEAN_PATH=...` command line (tracked in #844)."""
     out = []
     for line in msg.splitlines():
+        # Tracked in #844: stock Lake prints its `lean` command line in failing dependency blocks;
+        # Leap's in-process build does not emit a `trace: .> LEAN_PATH=...` line.
         if line.startswith("trace: .> LEAN_PATH="):
             continue
         line = JOB_COUNTER_RE.sub(r"\1[K/N]\2", line)
