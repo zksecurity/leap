@@ -78,13 +78,14 @@ impl WorkspaceLayout {
     }
 }
 
-/// A workspace package in `ws.packages` order, carrying its unique `keyName`, directory, and `leanLibDir`.
+/// A workspace package in `ws.packages` order, carrying its unique `keyName`, directory, `leanLibDir`, and `irDir`.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePkg {
     pub key_name: String,
     pub dir: PathBuf,
     pub lean_lib_dir: String,
+    pub ir_dir: String,
 }
 
 /// A workspace library in `Workspace.findModule?` search order (packages forward, `pkg.leanLibs` reversed).
@@ -305,8 +306,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0006";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0006";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0007";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0007";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -1666,6 +1667,7 @@ pub struct PkgMeta {
     pub key_name: String,
     pub dir: PathBuf,
     pub lean_lib_dir: String,
+    pub ir_dir: String,
     #[serde(default)]
     pub default_targets: Vec<String>,
     #[serde(default)]
@@ -1888,7 +1890,7 @@ impl WorkspaceLib {
 
     /// Source file path (`Lake.Module.leanFile`) for `module` in this library.
     pub fn src_file(&self, module: &str) -> PathBuf {
-        mod_to_file_path(&self.src_dir, &split_lean_name(module))
+        mod_to_file_path(&self.src_dir, module, "lean")
     }
 }
 
@@ -1911,6 +1913,7 @@ impl WorkspaceLayout {
                     key_name: p.key_name.clone(),
                     dir: p.dir.clone(),
                     lean_lib_dir: p.lean_lib_dir.clone(),
+                    ir_dir: p.ir_dir.clone(),
                 })
                 .collect(),
             libraries: libs
@@ -1962,9 +1965,9 @@ impl WorkspaceLayout {
         out
     }
 
-    /// The Lake `leanLibDir` (`LEAN_PATH` entry) of the package that owns `module` (searching each
-    /// package's libraries then executable roots in `Workspace.findTargetModule?` order).
-    pub fn module_lean_lib_dir(&self, module: &str) -> Option<&str> {
+    /// The workspace package that owns `module` (searching each package's libraries then
+    /// executable roots in `Workspace.findTargetModule?` order).
+    pub fn module_pkg(&self, module: &str) -> Option<&WorkspacePkg> {
         let parts = split_lean_name(module);
         for pkg in &self.packages {
             let owned = self
@@ -1976,10 +1979,15 @@ impl WorkspaceLayout {
                     .iter()
                     .any(|e| e.pkg_key_name == pkg.key_name && e.root == module);
             if owned {
-                return Some(pkg.lean_lib_dir.as_str());
+                return Some(pkg);
             }
         }
         None
+    }
+
+    /// The Lake `leanLibDir` (`LEAN_PATH` entry) of the package that owns `module`.
+    pub fn module_lean_lib_dir(&self, module: &str) -> Option<&str> {
+        self.module_pkg(module).map(|pkg| pkg.lean_lib_dir.as_str())
     }
 
     /// Mirror `Workspace.findModuleBySrc?` (`Lake/Config/Workspace.lean:293`, `LeanExe.lean:138-140`):
@@ -2081,12 +2089,13 @@ fn find_ws_lib_by_src<'a>(abs_file: &'a Path, parsed_libs: &[ParsedLib<'_>], cwd
     None
 }
 
-/// `Lean.modToFilePath src_dir mod_name "lean"`.
-fn mod_to_file_path(src_dir: &Path, mod_parts: &[&str]) -> PathBuf {
-    let mut path = src_dir.to_path_buf();
+/// `Lean.modToFilePath dir mod_name ext`.
+pub fn mod_to_file_path(dir: &Path, module: &str, ext: &str) -> PathBuf {
+    let mod_parts = split_lean_name(module);
+    let mut path = dir.to_path_buf();
     for (i, part) in mod_parts.iter().enumerate() {
         if i + 1 == mod_parts.len() {
-            path.push(format!("{part}.lean"));
+            path.push(format!("{part}.{ext}"));
         } else {
             path.push(part);
         }
@@ -2210,10 +2219,7 @@ fn resolve_from_meta_with_kept(
     let file_of = |name: &str, mref: ModRef| -> PathBuf {
         match mref {
             ModRef::Seed(i) => meta.seed_modules[i].file.clone(),
-            ModRef::Lib(i) => {
-                let parts = split_lean_name(name);
-                mod_to_file_path(&meta.libs[i].src_dir, &parts)
-            }
+            ModRef::Lib(i) => mod_to_file_path(&meta.libs[i].src_dir, name, "lean"),
         }
     };
 
@@ -2423,8 +2429,7 @@ fn resolve_from_meta_with_kept(
             }
             ModRef::Lib(i) => {
                 let lib = &meta.libs[i];
-                let parts = split_lean_name(name);
-                let lean_file = mod_to_file_path(&lib.src_dir, &parts);
+                let lean_file = mod_to_file_path(&lib.src_dir, name, "lean");
                 let rel_file = rel_path_from(&lib.pkg_dir, &lean_file);
                 let server_options = lib.server_options.as_ref().filter(|so| so.get() != lib.settings.get()).cloned();
                 (
@@ -2778,8 +2783,7 @@ fn elab_only_modules(targets: &[Target], elab_only: &[usize]) -> Vec<String> {
 }
 
 fn seed_from_lib(lib: &LibMeta, mod_name: &str) -> SeedModuleMeta {
-    let parts = split_lean_name(mod_name);
-    let file = mod_to_file_path(&lib.src_dir, &parts);
+    let file = mod_to_file_path(&lib.src_dir, mod_name, "lean");
     let rel_file = rel_path_from(&lib.pkg_dir, &file);
     SeedModuleMeta {
         name: mod_name.to_owned(),
@@ -3214,7 +3218,7 @@ mod tests {
         assert!(glob_matches(GlobKind::AndSubmodules, &["A"], &["A"]));
         assert!(glob_matches(GlobKind::AndSubmodules, &["A"], &["A", "B"]));
         assert_eq!(
-            mod_to_file_path(Path::new("/src"), &["A", "b.c"]),
+            mod_to_file_path(Path::new("/src"), "A.«b.c»", "lean"),
             Path::new("/src/A/b.c.lean")
         );
         assert_eq!(rel_path_from("/pkg", Path::new("/pkg/A/B.lean")), "A/B.lean");
@@ -4103,8 +4107,8 @@ mod tests {
                 }
             ],
             "packages": [
-                {"baseName": "ws", "keyName": "ws", "dir": tmp.to_str().unwrap(), "leanLibDir": tmp.join(".lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["App"], "customTargets": ["auditModules"]},
-                {"baseName": "dep", "keyName": "dep", "dir": tmp.join("dep").to_str().unwrap(), "leanLibDir": tmp.join("dep/.lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
+                {"baseName": "ws", "keyName": "ws", "dir": tmp.to_str().unwrap(), "leanLibDir": tmp.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["App"], "customTargets": ["auditModules"]},
+                {"baseName": "dep", "keyName": "dep", "dir": tmp.join("dep").to_str().unwrap(), "leanLibDir": tmp.join("dep/.lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join("dep/.lake/build/ir").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
             ],
             "env": [],
             "rootLeanOptions": [],
@@ -4294,8 +4298,8 @@ mod tests {
                 }
             ],
             "packages": [
-                {"baseName": "ws", "keyName": "ws", "dir": tmp.to_str().unwrap(), "leanLibDir": tmp.join(".lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["LibB"], "customTargets": []},
-                {"baseName": "dep", "keyName": "dep", "dir": tmp.join("dep").to_str().unwrap(), "leanLibDir": tmp.join("dep/.lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
+                {"baseName": "ws", "keyName": "ws", "dir": tmp.to_str().unwrap(), "leanLibDir": tmp.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["LibB"], "customTargets": []},
+                {"baseName": "dep", "keyName": "dep", "dir": tmp.join("dep").to_str().unwrap(), "leanLibDir": tmp.join("dep/.lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join("dep/.lake/build/ir").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
             ],
             "env": [],
             "rootLeanOptions": [],
@@ -4433,7 +4437,7 @@ mod tests {
                 "hasNatives": false, "elabOnlyDefault": false
             }],
             "exes": [],
-            "packages": [{ "baseName": "pkg", "keyName": "pkg", "dir": ws.to_str().unwrap(), "leanLibDir": ws.join(".lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["Lib"], "customTargets": [] }],
+            "packages": [{ "baseName": "pkg", "keyName": "pkg", "dir": ws.to_str().unwrap(), "leanLibDir": ws.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": ws.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["Lib"], "customTargets": [] }],
             "env": [],
             "rootLeanOptions": [],
             "rootLeanArgs": [],
@@ -4626,8 +4630,8 @@ mod tests {
             ],
             "exes": [],
             "packages": [
-                {"keyName": "app", "baseName": "app", "dir": root.to_str().unwrap(), "leanLibDir": root.join(".lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["App"], "customTargets": []},
-                {"keyName": "dep", "baseName": "dep", "dir": root.join("dep").to_str().unwrap(), "leanLibDir": root.join("dep/.lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
+                {"keyName": "app", "baseName": "app", "dir": root.to_str().unwrap(), "leanLibDir": root.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": root.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["App"], "customTargets": []},
+                {"keyName": "dep", "baseName": "dep", "dir": root.join("dep").to_str().unwrap(), "leanLibDir": root.join("dep/.lake/build/lib/lean").to_str().unwrap(), "irDir": root.join("dep/.lake/build/ir").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
             ],
             "env": []
         }))
@@ -4767,7 +4771,7 @@ mod tests {
                 "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
             }],
             "exes": [],
-            "packages": [{"keyName": "app", "baseName": "app", "dir": root.to_str().unwrap(), "leanLibDir": root.join(".lake/build/lib/lean").to_str().unwrap(), "defaultTargets": ["App"], "customTargets": []}],
+            "packages": [{"keyName": "app", "baseName": "app", "dir": root.to_str().unwrap(), "leanLibDir": root.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": root.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["App"], "customTargets": []}],
             "env": [],
             "keptChecked": true,
             "keptText": null
@@ -5045,11 +5049,13 @@ mod tests {
                         key_name: "app".into(),
                         dir: PathBuf::from("/ws"),
                         lean_lib_dir: "/ws/.lake/build/lib/lean".into(),
+                        ir_dir: "/ws/.lake/build/ir".into(),
                     },
                     WorkspacePkg {
                         key_name: "dep".into(),
                         dir: PathBuf::from("/ws/.lake/packages/dep"),
                         lean_lib_dir: "/ws/.lake/packages/dep/.lake/build/lib/lean".into(),
+                        ir_dir: "/ws/.lake/packages/dep/.lake/build/ir".into(),
                     },
                 ],
                 libraries: vec![
