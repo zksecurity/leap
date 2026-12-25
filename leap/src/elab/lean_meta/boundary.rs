@@ -4453,15 +4453,15 @@ lean_rt::prim! {
         if !t.m.native(rt) { return rt.fallback_fn((stx, tac, goals, tctx, tsref, ctx, sref, cctx, csref, w)); }
         let is_calc = match stx.borrow().view() {
             lean_rt::views::SyntaxView::Node(n) => {
-                n.args().len() >= 2
+                n.args().len() == 2
                     && super::syntax::native_name_ref(&mut rt.host, n.kind()) == rt.host.elab_ref().k.tactic_calc
             }
             _ => false,
         };
         if !is_calc { return rt.fallback_fn((stx, tac, goals, tctx, tsref, ctx, sref, cctx, csref, w)); }
+        let elab_name = super::syntax::native_name_ref(&mut rt.host, tac.elaborator());
         with_term_state(rt, tsref, |rt| eval_tactic_with(rt, stx.borrow(), tac, goals, t, |e, stx, goals| {
-            let steps = stx.arg(1);
-            e.with_ref(&stx.arg(0), |e| e.eval_calc(&steps, goals))
+            e.eval_calc_stx(stx, Some(elab_name), goals)
         }))
     }
 }
