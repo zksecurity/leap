@@ -15986,13 +15986,12 @@ lean_rt::prim! {
     }
 }
 
-/// The module's program run once the module is elaborated, as its executable runs: the module's own initializers
-/// (`Leap.runMainModuleInits`; its imports' ran with the runtime), then `main` in the module's environment with the
-/// shell arguments `args`. Its process exit code; an initializer's error is an uncaught exception, as the executable
-/// reports it.
+/// The module's program run once the module is elaborated, as its executable runs: the program's deferred static
+/// import initializers (outside `STOCK_STARTUP_ROOTS` and `LeapMeta`, in topological module order), the module's own
+/// initializers (`Leap.runMainModuleInits`), then `main` in the module's environment with the shell arguments `args`.
+/// Its process exit code; an initializer's error is an uncaught exception, as the executable reports it.
 pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_path: &str) -> R<u32> {
     let module = rt.elab().module;
-    let env = environment(rt, module)?;
     let list = args.iter().rev().fold(Obj::scalar(0), |tail, a| Obj::ctor(1, [Obj::string(a), tail], 0));
     let main = Obj::<lean_rt::views::Name>::of_str("main");
     // The process's standard streams, not those the build's commands set up (`#eval`'s isolated streams), written to
@@ -16001,13 +16000,98 @@ pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_p
     let to_process = std::mem::replace(&mut rt.host.console_to_process, true);
     // The program's own executable, which a program that runs itself again (`IO.appPath`) runs.
     let toolchain_app = std::mem::replace(&mut rt.io.app_path, app_path.to_owned());
-    rt.host.eval_envs.push(env.clone());
-    let result = run_inits_and_main(rt, env.ref_handle(), main.borrow(), list.borrow());
-    rt.host.eval_envs.pop();
+    let result = (|| {
+        if let Some(code) = run_program_inits(rt, module)? {
+            return Ok(code);
+        }
+        let env = environment(rt, module)?;
+        rt.host.eval_envs.push(env.clone());
+        let res = run_inits_and_main(rt, env.ref_handle(), main.borrow(), list.borrow());
+        rt.host.eval_envs.pop();
+        res
+    })();
     rt.host.console_to_process = to_process;
     rt.io.app_path = toolchain_app;
     rt.io.set_streams(streams);
     result
+}
+
+/// Run the deferred static-import initializers of a `--run-main` program (`MetaHost::program_inits`) inside the
+/// program's own process, in topological module order. Returns `Some(1)` if an initializer throws an `IO.Error`
+/// (reporting it on stderr as stock's executable does), or `None` once all have completed.
+fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>> {
+    let program_inits = std::mem::take(&mut rt.host.program_inits);
+    if program_inits.is_empty() {
+        return Ok(None);
+    }
+    let already_ran: FxHashSet<u32> = rt.host.initialized_images.iter()
+        .flat_map(|(_, fns)| fns.iter().copied())
+        .collect();
+    let registered = registered_extensions(rt)?;
+    let mut ran_any = false;
+    let mut err_out: Option<Obj> = None;
+    rt.initializing += 1;
+    let loop_res: R<()> = (|| {
+        for (image, inits) in program_inits {
+            rt.host.pending_inits.remove(&image);
+            let name = rt.host.im.module_name(image);
+            let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
+            let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
+            super::io_value(rt, out, "the program's initializers")?;
+            let mut completed = Vec::new();
+            for f in inits {
+                if already_ran.contains(&f) {
+                    continue;
+                }
+                ran_any = true;
+                match rt.run_pending_init(f)? {
+                    Ok(()) => completed.push(f),
+                    Err(e) => {
+                        err_out = Some(e);
+                        return Ok(());
+                    }
+                }
+            }
+            if !completed.is_empty() {
+                std::sync::Arc::make_mut(&mut rt.host.initialized_images).push((image, completed));
+            }
+        }
+        Ok(())
+    })();
+    rt.initializing -= 1;
+    loop_res?;
+    if let Some(error) = err_out {
+        let message = lean_rt::calls::io_error_to_string(rt, error)?;
+        eprintln!("uncaught exception: {}", message.borrow().as_str());
+        return Ok(Some(1));
+    }
+    if ran_any {
+        if registered_extensions(rt)? != registered {
+            rt.host.record_exts = None;
+            rt.host.exts.decoded = None;
+            rt.host.exts.scoped_descrs = None;
+            rt.host.exts.summary_merge_fns = None;
+            rt.host.exts.record_takers.clear();
+        }
+        // Program `[builtin_init]` and `[init]` initializers can populate builtin tables read by any
+        // extension's `mkInitial` (e.g. `KeyedDeclsAttribute` tables and `parserExtension`). Drop every
+        // cached initial/imported extension state before constructing the program's environment.
+        rt.host.exts.scoped_imports.clear();
+        rt.host.exts.dependency_states.clear();
+        rt.host.exts.lane_dependency_states.clear();
+        rt.host.exts.lane_scoped_finalized.clear();
+        rt.host.exts.lane_published_layer.clear();
+        rt.host.exts.source_map_states.clear();
+        rt.host.exts.lane_source_map_states.clear();
+        rt.host.exts.imported_states.clear();
+        rt.host.exts.empty_import_states = Default::default();
+        rt.host.exts.registries.clear();
+        rt.host.exts.envs.clear();
+        rt.host.exts.resolve_env = None;
+        forget_states(rt);
+        rt.host.exts.realizations.finish_initializers(module);
+    }
+    Ok(None)
 }
 
 fn run_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
