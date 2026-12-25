@@ -8596,15 +8596,97 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
-/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
-fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+/// The persistent extension object for `Lean.namespacesExt`, if loaded.
+fn namespaces_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     if let Some(p) = rt.host.exts.namespaces_ext {
-        return Ok(Some(p.field(0)));
+        return Ok(Some(p));
     }
     let Some(f) = rt.find_str(NAMESPACES_EXT) else { return Ok(None) };
     let p = rt.call_values(f, Vec::new())?.persist();
     rt.host.exts.namespaces_ext = Some(p);
-    Ok(Some(p.field(0)))
+    Ok(Some(p))
+}
+
+/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
+fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    Ok(namespaces_pext(rt)?.map(|p| p.field(0)))
+}
+
+/// Visibility stored for `key` in a `Std.DHashMap.Raw Name Visibility` (`SMap.map₁`).
+fn namespace_hashmap_vis(map: Ref<'_, lean::HashMapRaw<lean::Name, Any>>, key: Ref<'_, lean::Name>) -> Option<usize> {
+    let buckets = map.buckets();
+    let len = buckets.len();
+    if len == 0 {
+        return None;
+    }
+    let h = lean_rt::name::hash(key);
+    let fold = h ^ (h >> 32);
+    let idx = ((fold ^ (fold >> 16)) as usize) & (len - 1);
+    let mut cur = buckets.get(idx)?;
+    while let lean::AssocListView::Cons(c) = cur.view() {
+        if lean_rt::name::eq(c.key(), key) {
+            return Some(c.value().unbox());
+        }
+        cur = c.tail();
+    }
+    None
+}
+
+/// The namespaces that `env1` adds to `Lean.namespacesExt` beyond `env0_root`.
+///
+/// Matches stock `Lean.namespacesExt` (`Lean/Namespace.lean`): `registerNamespace` inserts into
+/// `map₂` whenever the namespace is not already `.public` (including namespaces from private
+/// imports in `module` files and from all imports in non-`module` files, which sit in `map₁` with
+/// `.private` visibility), and `exportEntriesFn` exports every key in `map₂`.
+pub(super) fn added_namespaces<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env0_root: &State,
+    env1: Ref<'_>,
+) -> R<Vec<Obj<lean::Name>>> {
+    let Some(pext) = namespaces_pext(rt)? else {
+        return Err(Trap("missing Lean.namespacesExt".into()));
+    };
+    let s0 = persistent_state_default_in(rt, pext, Env::of(env0_root.ref_handle())?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let s1 = persistent_state_default_in(rt, pext, Env::of(env1)?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let (s0, s1) = (s0.borrow(), s1.borrow());
+    if s0.same(s1) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut map1_added = Vec::new();
+    if !s0.field1().same(s1.field1()) {
+        for bucket in s1.field1().buckets().iter() {
+            let mut cur = bucket;
+            while let lean::AssocListView::Cons(c) = cur.view() {
+                let k = c.key();
+                let new_vis = c.value().unbox();
+                let old_vis = namespace_hashmap_vis(s0.field1(), k);
+                if old_vis.is_none() || (new_vis == 1 && old_vis != Some(1)) {
+                    let h = lean_rt::name::hash(k);
+                    let in_old_map2 = super::phm::phm_find(s0.field2(), h, |ok| Ok::<_, ()>(lean_rt::name::eq(ok, k)))
+                        .unwrap().is_some();
+                    if !in_old_map2 {
+                        map1_added.push(k);
+                        out.push(k.to_owned());
+                    }
+                }
+                cur = c.tail();
+            }
+        }
+    }
+    if !s0.field2().same(s1.field2()) {
+        let mut diff = Vec::new();
+        let mut removed = false;
+        super::phm::phm_diff(Some(s0.field2()), s1.field2(), &lean_rt::name::eq, &mut diff, &mut removed);
+        for (k, _, old_val) in diff {
+            if old_val.is_none() && !map1_added.iter().any(|&m1k| lean_rt::name::eq(m1k, k)) {
+                out.push(k.to_owned());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Saved `Lean.namespacesExt` state in `rt.host.exts` (both `base` and `forwarded_exts`), restored
