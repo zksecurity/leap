@@ -1807,3 +1807,10 @@ declare_config_elab readBigConfig BigCfg
     assert!(epr_pos < solver_pos, "expected stock to emit EprSymBreak before SolverMode: {stock_defs:?}");
     assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
 }
+
+/// A Lean `@[term_elab]` returning an assigned metavariable keeps that metavariable across `runTerm`
+/// instead of instantiating it before `ensure_has_type`, matching stock `elabUsingElabFnsAux`.
+#[test]
+fn run_term_preserves_assigned_mvars() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/run_term_assigned_mvar.lean"))]);
+}
