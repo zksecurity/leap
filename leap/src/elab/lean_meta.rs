@@ -10346,10 +10346,23 @@ impl<C: Core> Elab<C> {
         self.handler_macro_version = 0;
     }
 
+    /// Latch the current macro state version and meta epoch after a handler cache miss.
+    fn latch_handler_cache(&mut self, version: Option<u64>) {
+        let Some(version) = version else { return };
+        if self.handler_macro_version != version {
+            self.lean_handlers.clear();
+            self.macro_candidates_of.clear();
+            self.handler_macro_version = version;
+        }
+        self.handler_meta_epoch = lend::meta_epoch();
+    }
+
     /// Invalidate `lean_handlers` / `macro_candidates_of` whenever the environment's `macroAttribute` state has changed.
     fn sync_handler_caches(&mut self) {
         let epoch = lend::meta_epoch();
         if self.handler_meta_epoch == epoch {
+            #[cfg(debug_assertions)]
+            self.assert_handler_cache_synced();
             return;
         }
         let Some(mut meta) = Meta::enter_sync(self) else {
@@ -10358,12 +10371,31 @@ impl<C: Core> Elab<C> {
         };
         let version = meta.sync_macro_state();
         drop(meta);
-        if self.handler_macro_version != version {
-            self.lean_handlers.clear();
-            self.macro_candidates_of.clear();
-            self.handler_macro_version = version;
-        }
-        self.handler_meta_epoch = lend::meta_epoch();
+        self.latch_handler_cache(Some(version));
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_handler_cache_synced(&mut self) {
+        let cached_version = self.handler_macro_version;
+        let Some(mut meta) = Meta::enter_sync(self) else {
+            return;
+        };
+        let version = meta.rt.host.macro_state_version;
+        debug_assert_eq!(
+            cached_version, version,
+            "sync_handler_caches fast path missed macro_state_version change"
+        );
+        let Some(ext) = meta.rt.host.macro_extension.clone() else {
+            return;
+        };
+        let module = meta.rt.host.elab_ref().module;
+        let slow = env::environment(&mut meta.rt, module)
+            .and_then(|e| env::built_state(&mut meta.rt, ext.ref_handle(), env::Env::of(e.ref_handle())?))
+            .expect("debug shadow check: macro attribute state");
+        debug_assert_eq!(
+            slow, meta.rt.host.macro_state,
+            "sync_handler_caches fast path missed macroAttribute state change"
+        );
     }
 
     /// The handler Lean's `expandEval` runs for a tactic of kind `kind` whose declaration it records,
@@ -10373,14 +10405,7 @@ impl<C: Core> Elab<C> {
         let key = (self.module, kind, self.active_namespaces_hash(), self.records_exporting());
         if let Some(&h) = self.lean_handlers.get(&key) { return Ok(h); }
         let (h, version) = self.lean_tactic_handler_uncached(kind)?;
-        if let Some(version) = version {
-            if self.handler_macro_version != version {
-                self.lean_handlers.clear();
-                self.macro_candidates_of.clear();
-                self.handler_macro_version = version;
-            }
-            self.handler_meta_epoch = lend::meta_epoch();
-        }
+        self.latch_handler_cache(version);
         self.lean_handlers.insert(key, h);
         Ok(h)
     }
@@ -10966,14 +10991,7 @@ impl<C: Core> Elab<C> {
                 (found, Some(version))
             }
         };
-        if let Some(version) = version {
-            if self.handler_macro_version != version {
-                self.lean_handlers.clear();
-                self.macro_candidates_of.clear();
-                self.handler_macro_version = version;
-            }
-            self.handler_meta_epoch = lend::meta_epoch();
-        }
+        self.latch_handler_cache(version);
         let c: std::rc::Rc<[_]> = found.into();
         self.macro_candidates_of.insert(key, c.clone());
         c
