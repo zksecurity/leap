@@ -889,17 +889,21 @@ fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
     let gx = m.st.app(g, x);
     let alias = m.push_local_alias(m.lctx, m.fvar_id(x), prop, None, false);
     let ga = m.st.app(g, alias);
-    let both = m.st.apps(pair, &[gx, ga]);
     let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
-    // gx predates alias. Substituting alias must still replace x in gx.
-    assert!(gx.0 < alias.0 && both.0 < y.0);
+    let both = m.st.apps(pair, &[gx, ga]);
+    // The term is newer than y, but its cached bound shows that every free variable is older.
+    assert!(gx.0 < alias.0 && y.0 < both.0);
+    assert_eq!(m.abstract_fvars_newer(both, &[m.fvar_id(y)]), both);
+    assert!(m.fvbound_get(both).unwrap() < y.0);
     for (outer, inner) in [(x, alias), (alias, x)] {
-        let shadow = delayed(&mut m, inner, both);
         let independent = delayed(&mut m, y, both);
-        let shadow_b = m.st.app(shadow, b);
         let independent_b = m.st.app(independent, b);
-        // Share both across a shadowing scope and a sibling that may inherit it.
-        let children = m.st.apps(pair, &[shadow_b, independent_b]);
+        let shadow = delayed(&mut m, inner, both);
+        let shadow_b = m.st.app(shadow, b);
+        // Inherit the outer result before shadowing it. Check it again in a fresh sibling.
+        let independent_a = m.st.app(independent, a);
+        let after = m.st.apps(pair, &[shadow_b, independent_a]);
+        let children = m.st.apps(pair, &[independent_b, after]);
         let body = m.st.apps(pair, &[both, children]);
         let d = delayed(&mut m, outer, body);
         let call = m.st.app(d, a);
@@ -907,9 +911,32 @@ fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
         let g_b = m.st.app(g, b);
         let left = m.st.apps(pair, &[g_a, g_a]);
         let right = m.st.apps(pair, &[g_b, g_b]);
-        let nested = m.st.apps(pair, &[right, left]);
+        let tail = m.st.apps(pair, &[right, left]);
+        let nested = m.st.apps(pair, &[left, tail]);
         let expected = m.st.apps(pair, &[left, nested]);
         assert_eq!(m.instantiate_mvars(call), expected);
         assert_eq!(m.instantiate_mvars(call), expected);
     }
+
+    // With only y in scope, the cached bound lets us skip the entire term.
+    let independent = delayed(&mut m, y, both);
+    let unchanged = m.st.app(independent, b);
+    assert_eq!(m.instantiate_mvars(unchanged), both);
+
+    // Substituting a second alias must reach the first, lifting the open argument
+    // under the inner binder even when the same term was just visited outside it.
+    let second = m.push_local_alias(m.lctx, m.fvar_id(alias), prop, None, false);
+    let under = m.st.pi(Name::ANON, BI::Default, prop, ga);
+    let body = m.st.apps(pair, &[ga, under]);
+    let d = delayed(&mut m, second, body);
+    let b0 = m.st.bvar(0);
+    let b1 = m.st.bvar(1);
+    let call = m.st.app(d, b0);
+    let input = m.st.pi(Name::ANON, BI::Default, prop, call);
+    let g0 = m.st.app(g, b0);
+    let g1 = m.st.app(g, b1);
+    let inner = m.st.pi(Name::ANON, BI::Default, prop, g1);
+    let result = m.st.apps(pair, &[g0, inner]);
+    let expected = m.st.pi(Name::ANON, BI::Default, prop, result);
+    assert_eq!(m.instantiate_mvars(input), expected);
 }
