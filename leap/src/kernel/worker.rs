@@ -1,7 +1,7 @@
 //! The file build's kernel process. Requests carry self-contained declarations, retaining metadata for readback.
 //! The kernel environment survives requests; decoded elaborator terms live only for one request. Inductive
 //! recursors return to the elaborator for binder-name reconstruction.
-use super::{Diagnostic, Kernel};
+use super::{Diagnostic, Kernel, Mutual};
 use crate::build::write::Writer;
 use crate::env::{Const, Env, Hints, Block, Kind, Store};
 use crate::expr::Expr;
@@ -379,7 +379,7 @@ enum Request {
     CheckDetails,
     /// Check a stand-in module's declarations atomically under one uniform limit, with no fallback axiom
     /// substitution or per-declaration skipping on refusal.
-    CheckStrict(#[serde(with = "bytes")] Vec<u8>, CheckLimit),
+    CheckStrict(#[serde(with = "bytes")] Vec<u8>, Vec<Mutual>, CheckLimit),
     Inductive(#[serde(with = "bytes")] Vec<u8>),
     /// Check a batch and keep it installed as a tentative layer: the elaborator publishes it next, or retracts it.
     /// The prefix retains each installation's limits; the candidates use the caller's explicit limits.
@@ -880,7 +880,7 @@ impl BuildKernel {
         name: &str,
         extra_imports: &[(NativeModule, SectionAt, bool)],
         native: NativeModule,
-        packet: Option<Vec<u8>>,
+        packet: Option<(Vec<u8>, Vec<Mutual>)>,
         provenance: Provenance,
     ) -> Result<RepackSession, String> {
         let Self::Background(mut worker) = Self::connect(name)? else {
@@ -905,8 +905,8 @@ impl BuildKernel {
         let wire = worker.wire_module(native);
         worker.request(&Request::BeginModule(wire));
         worker.answer()??;
-        let has_check = if let Some(bytes) = packet {
-            worker.request(&Request::CheckStrict(bytes, Limits::NONE.check_limit()));
+        let has_check = if let Some((bytes, blocks)) = packet {
+            worker.request(&Request::CheckStrict(bytes, blocks, Limits::NONE.check_limit()));
             true
         } else {
             false
@@ -928,8 +928,8 @@ impl BuildKernel {
     /// Check a stand-in module's declarations atomically under `limits`: every declaration must be accepted by the
     /// kernel (no `addAsAxiom` fallback, no omitted declarations, no per-unit recovery after failure). Explicit zero
     /// limits remain unlimited, matching Lean's kernel semantics. On refusal the kernel checkpoint is rolled back
-    /// and a typed [`StandInCheckError`] is returned.
-    pub fn check_stand_in(&mut self, st: &Store, env: &Env, cs: &[&Const], limits: &Limits) -> Result<(), StandInCheckError> {
+    /// and a typed [`StandInCheckError`] is returned. The definitions of each of `blocks` are one mutual block.
+    pub fn check_stand_in(&mut self, st: &Store, env: &Env, cs: &[&Const], blocks: &[Mutual], limits: &Limits) -> Result<(), StandInCheckError> {
         match self {
             Self::Background(w) => {
                 w.finish().map_err(|message| {
@@ -980,9 +980,9 @@ impl BuildKernel {
                 let env = Declarations::branch(env, branch.as_ref(), w.own_from);
                 // Every newly added stand-in declaration is strictly checked in this fresh module scope,
                 // never skipped via prior `Kept` keys or unresolved names.
-                let (packet, written) = Writer::transport_ordered_in(st, env.env, cs);
+                let (packet, written) = strict_packet(st, env.env, cs, blocks);
                 w.report = None;
-                w.request(&Request::CheckStrict(packet, limits.check_limit()));
+                w.request(&Request::CheckStrict(packet, blocks.to_vec(), limits.check_limit()));
                 match w.done_unless(limits.cancelled) {
                     Ok(_) => {
                         w.kept.add_layer(st, env, &written);
@@ -999,7 +999,7 @@ impl BuildKernel {
             Self::Local(k) => {
                 static UNCANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let cp = ModuleCheckpoint::new(k).map_err(|message| StandInCheckError { kind: "kernel", message, report: None })?;
-                let res = leap_kernel::limits::with_limits(limits.heartbeats, limits.max_rec_depth, &UNCANCELLED, || k.check_finished(st, cs));
+                let res = leap_kernel::limits::with_limits(limits.heartbeats, limits.max_rec_depth, &UNCANCELLED, || k.check_finished_batch(st, cs, blocks));
                 match res {
                     Ok(()) => {
                         k.input.commit_checkpoint(&cp.input).map_err(|e| StandInCheckError { kind: "kernel", message: e.to_string(), report: None })?;
@@ -5569,12 +5569,12 @@ fn requests(
                 tentative.layer(kernel, |kernel| check_recovering(kernel, st, &cs.iter().collect::<Vec<_>>(), &budgets))
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
-            Request::CheckStrict(bytes, budget) => {
+            Request::CheckStrict(bytes, blocks, budget) => {
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_ref().unwrap();
                 let cs: Vec<_> = cs.iter().collect();
-                tentative.layer(kernel, |kernel| budget.check(kernel, st, &cs, None)).map(|()| Vec::new())
+                tentative.layer(kernel, |kernel| budget.check(kernel, st, &cs, &blocks)).map(|()| Vec::new())
             }
             Request::Tentative(bytes, mutual, budget) => {
                 let cs = decode(&mut store, &bytes);
@@ -5776,7 +5776,7 @@ fn probe_declarations(
         // A checked-environment read asks for the prefix itself. A synchronous
         // addDecl needs only its candidate's verdict in that environment.
         if candidates.is_empty() { return Ok(refused) }
-        budget.candidates.check(kernel, st, candidates, mutual.then_some(candidates.len()))?;
+        budget.candidates.check(kernel, st, candidates, mutual_suffix(candidates, mutual.then_some(candidates.len()))?.as_slice())?;
         Ok(Vec::new())
     })();
     let rollback = kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string());
@@ -5786,8 +5786,8 @@ fn probe_declarations(
 }
 
 impl CheckLimit {
-    fn check(self, kernel: &mut Kernel, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
-        leap_kernel::limits::with_limits(self.heartbeats, self.max_rec_depth, cancel_flag(), || kernel.check_finished_batch(st, cs, mutual))
+    fn check(self, kernel: &mut Kernel, st: &Store, cs: &[&Const], blocks: &[Mutual]) -> Result<(), String> {
+        leap_kernel::limits::with_limits(self.heartbeats, self.max_rec_depth, cancel_flag(), || kernel.check_finished_batch(st, cs, blocks))
     }
 
     fn unit(unit: &[(usize, &Const)], budgets: &[Self]) -> Self {
@@ -5799,28 +5799,47 @@ impl CheckLimit {
     }
 }
 
+/// The constants `cs` for [`Request::CheckStrict`], and in the order they are written in: that of `cs`, but for the members of
+/// an inductive block, which stand together in it. So `blocks` are where they were.
+pub(crate) fn strict_packet<'a>(st: &Store, env: &Env, cs: &[&'a Const], blocks: &[Mutual]) -> (Vec<u8>, Vec<&'a Const>) {
+    let (packet, written) = Writer::transport_ordered_in(st, env, cs);
+    for block in blocks {
+        let block = block.start as usize..block.end as usize;
+        assert!(cs[block.clone()].iter().map(|c| c.name).eq(written[block].iter().map(|c| c.name)), "a mutual block keeps its place");
+    }
+    (packet, written)
+}
+
+/// The block of the last `count` constants of `cs`, which a caller grouped.
+fn mutual_suffix(cs: &[&Const], count: Option<usize>) -> Result<Option<Mutual>, String> {
+    count.map(|count| {
+        let start = cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?;
+        Ok(start as u32..cs.len() as u32)
+    }).transpose()
+}
+
 /// A tentative layer is atomic: a prefix refusal propagates without installing an axiom.
 fn check_within(kernel: &mut Kernel, st: &Store, cs: &[&Const], mutual: Option<usize>, budget: Budget) -> Result<(), String> {
     let (prefix, candidates) = cs.split_at(budget.prefix.len());
     if let Some(first) = budget.prefix.first() {
         if budget.prefix.iter().all(|b| b == first) {
-            first.check(kernel, st, prefix, None)?;
+            first.check(kernel, st, prefix, &[])?;
         } else {
             for unit in units(st, prefix) {
                 let limit = CheckLimit::unit(&unit, &budget.prefix);
                 let decls: Vec<_> = unit.into_iter().map(|(_, c)| c).collect();
-                limit.check(kernel, st, &decls, None)?;
+                limit.check(kernel, st, &decls, &[])?;
             }
         }
     }
     if candidates.is_empty() { return Ok(()) }
-    budget.candidates.check(kernel, st, candidates, mutual)
+    budget.candidates.check(kernel, st, candidates, mutual_suffix(candidates, mutual)?.as_slice())
 }
 
 #[cfg(test)]
 fn validate(kernel: &mut Kernel, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
     let checkpoint = ModuleCheckpoint::new(kernel)?;
-    let result = kernel.to.declare_batch(st, &mut kernel.input, cs, mutual)
+    let result = kernel.to.declare_batch(st, &mut kernel.input, cs, mutual_suffix(cs, mutual)?.as_slice())
         .and_then(|()| kernel.input.flush().map_err(|e| e.to_string()));
     let rollback = kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string());
     kernel.to.rollback(checkpoint.memo);
@@ -8217,7 +8236,7 @@ mod tests {
         // 1. Tiny heartbeat cap rejects `c_deep` with `kind == "timeout"` and rolls back cleanly.
         bk.begin_module(native(0)).unwrap();
         let tight_hb = Limits { heartbeats: 10, max_rec_depth: 512, cancelled: &|| false };
-        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_succ, &c_deep], &tight_hb).unwrap_err();
+        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_succ, &c_deep], &[], &tight_hb).unwrap_err();
         assert_eq!(err.kind, "timeout", "expected timeout kind, got {err:?}");
         assert!(matches!(err.report.as_ref().map(|r| &r.exception), Some(crate::kernel::report::Exception::DeterministicTimeout)));
         assert!(!bk.declared(&st, nat_n), "atomic CheckStrict must roll back prefix on failure");
@@ -8227,7 +8246,7 @@ mod tests {
         // 2. Tiny maxRecDepth rejects `c_deep` (48 nested apps > 1*16 frames) with `kind == "maxRecDepth"`.
         bk.begin_module(native(0)).unwrap();
         let tight_depth = Limits { heartbeats: 0, max_rec_depth: 1, cancelled: &|| false };
-        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_succ, &c_deep], &tight_depth).unwrap_err();
+        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_succ, &c_deep], &[], &tight_depth).unwrap_err();
         assert_eq!(err.kind, "maxRecDepth", "expected maxRecDepth kind, got {err:?}");
         assert!(matches!(err.report.as_ref().map(|r| &r.exception), Some(crate::kernel::report::Exception::DeepRecursion)));
         assert!(!bk.declared(&st, nat_n));
@@ -8246,7 +8265,7 @@ mod tests {
         // 4. Explicit zero limits (`heartbeats: 0, max_rec_depth: 0`) remain unlimited and commit cleanly
         // on the very same worker after earlier refusals and rollbacks.
         bk.begin_module(native(2)).unwrap();
-        bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_succ, &c_deep], &Limits::NONE).unwrap();
+        bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_succ, &c_deep], &[], &Limits::NONE).unwrap();
         let (_hash, section) = bk.commit_module(Provenance::StandIn).unwrap();
         assert!(!section.is_empty());
         assert!(bk.declared(&st, deep_n));
@@ -8959,7 +8978,7 @@ mod tests {
         let bad_idx = env.push(c_bad_target.clone());
         bk.published(&st, &env, bad_idx);
         bk.begin_module(native(1)).unwrap();
-        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_bad_target], &Limits::NONE).unwrap_err();
+        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_bad_target], &[], &Limits::NONE).unwrap_err();
         assert_eq!(err.kind, "kernel", "expected kernel rejection of ill-typed target, got {err:?}");
         assert!(!bk.declared(&st, target_n), "atomic CheckStrict must roll back on refusal");
         bk.rollback_module().unwrap();
@@ -8970,7 +8989,7 @@ mod tests {
         if let BuildKernel::Background(w) = &mut bk {
             w.kept.confirmed.insert(Confirmed::At(bad_idx));
         }
-        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_bad_target], &Limits::NONE).unwrap_err();
+        let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_bad_target], &[], &Limits::NONE).unwrap_err();
         assert_eq!(err.kind, "kernel", "check_stand_in must not skip via prior Kept::confirmed");
         bk.rollback_module().unwrap();
         if let BuildKernel::Background(w) = &mut bk {
@@ -8982,25 +9001,25 @@ mod tests {
         let valid_idx = env.push(c_valid.clone());
         bk.begin_module(native(2)).unwrap();
         if let BuildKernel::Background(w) = &mut bk { w.kept.preliminary_only.insert(valid_idx); }
-        assert!(bk.check_stand_in(&st, &env, &[&c_valid], &Limits::NONE).is_err());
+        assert!(bk.check_stand_in(&st, &env, &[&c_valid], &[], &Limits::NONE).is_err());
         assert!(bk.commit_module(Provenance::StandIn).is_err());
         bk.rollback_module().unwrap();
 
         bk.begin_module(native(2)).unwrap();
         bk.park([Installation { name: valid_n, index: valid_idx }]);
-        assert!(bk.check_stand_in(&st, &env, &[&c_valid], &Limits::NONE).is_err());
+        assert!(bk.check_stand_in(&st, &env, &[&c_valid], &[], &Limits::NONE).is_err());
         assert!(bk.commit_module(Provenance::StandIn).is_err());
         bk.rollback_module().unwrap();
 
         bk.begin_module(native(2)).unwrap();
         bk.check_tentative(&mut st, &env, &[], &[&c_nat, &c_zero, &c_good_target], false, &Limits::NONE).unwrap();
-        assert!(bk.check_stand_in(&st, &env, &[&c_valid], &Limits::NONE).is_err());
+        assert!(bk.check_stand_in(&st, &env, &[&c_valid], &[], &Limits::NONE).is_err());
         assert!(bk.commit_module(Provenance::StandIn).is_err());
         bk.rollback_module().unwrap();
 
         // 4. Untouched valid stand-in control commits cleanly on the same worker.
         bk.begin_module(native(3)).unwrap();
-        bk.check_stand_in(&st, &env, &[&c_valid], &Limits::NONE).unwrap();
+        bk.check_stand_in(&st, &env, &[&c_valid], &[], &Limits::NONE).unwrap();
         let (_hash, section) = bk.commit_module(Provenance::StandIn).unwrap();
         assert!(!section.is_empty());
         assert!(bk.declared(&st, valid_n));
@@ -9867,7 +9886,7 @@ mod tests {
         for r in [
             Request::RegisterModules(vec![(0, "M0".into()), (1, "M1".into()), (2, "M2".into())]),
             Request::BeginModule(wire_mod(m0.clone())),
-            Request::CheckStrict(pkt_m0, h(0)),
+            Request::CheckStrict(pkt_m0, Vec::new(), h(0)),
             Request::CommitModule(Provenance::Source),
         ] {
             send(&mut reqs1, &r).unwrap();
@@ -9885,7 +9904,7 @@ mod tests {
         let mut reqs2 = Vec::new();
         for r in [
             Request::BeginModule(wire_mod(m1)),
-            Request::CheckStrict(pkt_m1, h(0)),
+            Request::CheckStrict(pkt_m1, Vec::new(), h(0)),
             Request::CommitModule(Provenance::Source),
             Request::Fork("unused-session".into(), 0),
         ] {
@@ -9902,7 +9921,7 @@ mod tests {
         let mut reqs3 = Vec::new();
         for r in [
             Request::BeginModule(wire_mod(m2)),
-            Request::CheckStrict(pkt_m2, h(0)),
+            Request::CheckStrict(pkt_m2, Vec::new(), h(0)),
             Request::CommitModule(Provenance::Source),
             Request::Quit,
         ] {
@@ -9913,6 +9932,54 @@ mod tests {
         assert_eq!(stop2, Stop::Quit);
         let mut cur = out3.as_slice();
         for _ in 0..3 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
+    }
+
+    /// A module checked again has the section it had, on both of the ways to check it: with a block of three unsafe
+    /// definitions between safe ones, that a program put in one declaration though none names another, and an unsafe
+    /// definition alone, which names itself.
+    #[test]
+    fn a_module_checked_again_keeps_its_blocks() {
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let [first, u, v, w, alone, last] = ["first", "u", "v", "w", "alone", "last"].map(|n| st.names.of(n));
+        let itself = st.cnst(alone, &[]);
+        let constants: Vec<Const> = [first, u, v, w, alone, last].into_iter().map(|name| Const { name, lparams: vec![], ty,
+            kind: Kind::Def { value: if name == alone { itself } else { prop }, hints: Hints::Opaque, all: Block::Alone, partial: false },
+            unsafe_: ![first, last].contains(&name) }).collect();
+        let env = crate::env::Env::new(Vec::new());
+        let module = || NativeModule { index: 0, name: "M0".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true,
+            expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        let start = || {
+            let mut kernel = BuildKernel::start_bin(&bin).unwrap();
+            kernel.register_modules(&[(0, "M0".into())]).unwrap();
+            kernel
+        };
+        let checked = |cs: &[&Const], blocks: &[Mutual]| {
+            let mut kernel = start();
+            kernel.begin_module(module()).unwrap();
+            kernel.check_stand_in(&st, &env, cs, blocks, &Limits::NONE).unwrap();
+            kernel.commit_module(Provenance::Source).unwrap()
+        };
+        let had = checked(&constants.iter().collect::<Vec<_>>(), &[1..4]);
+        let listed: Vec<&Const> = [5, 2, 0, 4, 3, 1].map(|i| &constants[i]).to_vec();
+        let ordered = super::super::section_order::in_section_order(&had.1, listed, |c| wire_name(&st.names, c.name));
+        assert_eq!(ordered.blocks, [1..4]);
+        assert!(checked(&ordered.constants, &ordered.blocks) == had);
+        // Their bodies would make them three declarations.
+        assert!(checked(&ordered.constants, &[]) != had);
+
+        let mut kernel = start();
+        kernel.publish_frozen().unwrap();
+        let name = format!("leap-test-keeps-blocks-{}", std::process::id());
+        kernel.fork_async(&name, 1).unwrap();
+        let (packet, _) = strict_packet(&st, &env, &ordered.constants, &ordered.blocks);
+        let session = BuildKernel::start_repack_session(&name, &[], module(), Some((packet, ordered.blocks)), Provenance::Source).unwrap();
+        assert!(session.finish().unwrap() == had);
     }
 
     #[test]
@@ -9956,9 +10023,9 @@ mod tests {
         let m2 = NativeModule { index: 2, name: "M2".into(), imports: vec![(0, m0_hash)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
         let m3 = NativeModule { index: 3, name: "M3".into(), imports: vec![(0, m0_hash)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
 
-        let r1 = BuildKernel::start_repack_session(&s1, &[], m1.clone(), Some(Writer::transport(&st, &[&c_left])), Provenance::Source).unwrap();
-        let r2 = BuildKernel::start_repack_session(&s2, &[], m2.clone(), Some(Writer::transport(&st, &[&c_right])), Provenance::Source).unwrap();
-        let r3 = BuildKernel::start_repack_session(&s3, &[], m3, Some(Writer::transport(&st, &[&c_bad])), Provenance::Source).unwrap();
+        let r1 = BuildKernel::start_repack_session(&s1, &[], m1.clone(), Some((Writer::transport(&st, &[&c_left]), Vec::new())), Provenance::Source).unwrap();
+        let r2 = BuildKernel::start_repack_session(&s2, &[], m2.clone(), Some((Writer::transport(&st, &[&c_right]), Vec::new())), Provenance::Source).unwrap();
+        let r3 = BuildKernel::start_repack_session(&s3, &[], m3, Some((Writer::transport(&st, &[&c_bad]), Vec::new())), Provenance::Source).unwrap();
 
         let (h1, b1) = r1.finish().unwrap();
         let (h2, b2) = r2.finish().unwrap();

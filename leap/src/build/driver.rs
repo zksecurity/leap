@@ -6291,7 +6291,7 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
             (Some(kernel), _) => {
                 let res = kernel.begin_module(meta.root_kernels.sources.image_module(native))
                     .map_err(OleanError::transaction)
-                    .and_then(|()| kernel.check_stand_in(&meta.st, &meta.env, &added, limits).map_err(OleanError::kernel))
+                    .and_then(|()| kernel.check_stand_in(&meta.st, &meta.env, &added, &[], limits).map_err(OleanError::kernel))
                     .and_then(|()| kernel.commit_module(crate::kernel::worker::Provenance::StandIn).map_err(OleanError::transaction));
                 match res {
                     Err(OleanError::Retryable { kind, reason }) => match kernel.rollback_module() {
