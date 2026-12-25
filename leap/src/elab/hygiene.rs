@@ -199,6 +199,20 @@ impl<C: Core> Elab<C> {
         })
     }
 
+    /// `withInitQuotContext` run by Lean code: enter the context, and leave it for the enclosing one.
+    pub(super) fn enter_init_quot_context(&mut self, hint: u64) -> DeclQuotOuter {
+        let (idx, next, handlers, scope) = self.enter_quot_context(hint);
+        DeclQuotOuter { idx, next, handlers, scope }
+    }
+
+    pub(super) fn leave_init_quot_context(&mut self, outer: DeclQuotOuter) {
+        self.command_scope = outer.scope;
+        QUOT.with(|q| {
+            let mut q = q.borrow_mut();
+            (q.idx, q.next, q.handlers) = (outer.idx, outer.next, outer.handlers);
+        });
+    }
+
     /// The top-level command's context, from the hash of its source (`hint`); a command without source keeps the
     /// enclosing one.
     pub(super) fn enter_command_quot_context(&mut self, hint: Option<u64>) {

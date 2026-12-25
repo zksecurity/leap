@@ -4479,6 +4479,37 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
+    /// `Command.withInitQuotContext (hint?) (act)` in `CommandElabM`: the native elaborator's quotation context, its index
+    /// among those the module has used, is the one `act` runs in.
+    fn with_init_quot_context[C: Core](rt: H<C>) for lean_rt::overrides::CommandWithInitQuotContext => (hint, act, cctx, csref, w) -> Obj<IoResult<Any>> {
+        if !elaborates_command_in(rt, csref) { return rt.fallback_fn((hint, act, cctx, csref, w)); }
+        let Some(hint) = hint.borrow().get().map(|n| lean_rt::interp::unbox_scalar_ref(&lean_rt::ir::Ty::U64, n.erase())) else {
+            return rt.apply_obj(act, [cctx.to_owned().erase(), csref.to_owned().erase(), Obj::scalar(0)]);
+        };
+        let next = csref.with_value(rt, |st| st.next_macro_scope().to_owned());
+        super::advance_macro_scope(next.borrow())?;
+        let outer = rt.elab().enter_init_quot_context(hint);
+        let set_next = |rt: &mut Rt<H<C>>, next| csref.modify(rt, |st| {
+            let mut st = st.into_mut();
+            st.set_next_macro_scope(next);
+            (st.into_obj(), ())
+        });
+        let result = set_next(rt, Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize)).and_then(|()| {
+            let module = rt.elab().module;
+            let context = crate::elab::hygiene::quot_context(&mut rt.elab().m.st().names, module);
+            let context = super::syntax::lean_name_owned(&mut rt.host, context);
+            let mut inner = cctx.to_owned().into_mut();
+            inner.set_quot_context(Obj::some(context));
+            inner.set_curr_macro_scope(Obj::<Nat>::small(crate::elab::hygiene::FRONTEND_SCOPE as usize));
+            rt.apply_obj(act, [inner.into_obj().erase(), csref.to_owned().erase(), Obj::scalar(0)])
+        });
+        rt.elab().leave_init_quot_context(outer);
+        set_next(rt, next)?;
+        result
+    }
+}
+
+lean_rt::prim! {
     /// `Command.elabDeclaration (stx)` in `CommandElabM`.
     fn elab_declaration[C: Core](rt: H<C>) for lean_rt::overrides::CommandElabDeclaration => (stx, cctx, csref, w) -> Obj<IoResult<Any>> {
         if !elaborates_command_in(rt, csref) { return rt.fallback_fn((stx, cctx, csref, w)); }
@@ -4776,6 +4807,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(set_aux_decl_ngen::<C>());
     rt.over_sig(set_computed_fields::<C>());
     rt.over_sig(elab_command::<C>());
+    rt.over_sig(with_init_quot_context::<C>());
     rt.over_sig(elab_declaration::<C>());
     for &(n, f) in ps {
         rt.over_typed(n, f);
