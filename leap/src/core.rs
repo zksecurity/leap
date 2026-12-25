@@ -991,7 +991,7 @@ impl Core for Meta {
         }).collect();
         let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
+            name: self.st.names.module_text(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }

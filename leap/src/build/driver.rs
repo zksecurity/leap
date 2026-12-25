@@ -46,7 +46,7 @@ fn load_preferred_stand_ins(leap_only: bool) -> FxHashMap<String, crate::artifac
     };
     let mut out = FxHashMap::default();
     for line in text.lines() {
-        let Some((module, hex)) = line.split_once(' ') else { continue };
+        let Some((module, hex)) = line.rsplit_once(' ') else { continue };
         let Ok(hash) = crate::artifact::of_hex(hex) else { continue };
         out.insert(module.to_owned(), hash);
     }
@@ -5994,7 +5994,7 @@ fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer
 }
 
 fn stock_files(cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
-    let module = cx.e.m.st.names.display(definer).to_string();
+    let module = cx.e.m.st.names.module_text(definer);
     let file = sources[&definer];
     match crate::build::plan::lake_olean(&module, file) {
         Some(olean) if crate::build::plan::source_traced(&module, file, &olean) => crate::elab::lean_meta::StockFiles::of(&olean),

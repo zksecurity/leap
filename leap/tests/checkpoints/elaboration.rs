@@ -1753,7 +1753,7 @@ declare_config_elab readBigConfig BigCfg
     let mut leap_cmd = Command::new(&leap);
     leap_cmd
         .current_dir(root)
-        .args(["lean", "Order.lean"])
+        .args(["env", "lean", "Order.lean"])
         .env("HOME", &home)
         .env("ELAN_HOME", &elan)
         .env("LEAP_NATIVE", "off")

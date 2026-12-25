@@ -158,3 +158,25 @@ def batchedLaterFail : StateM Nat Nat := do
   let c : Nat := "bad"
   b := b + c
   pure b
+
+-- Batched reassignments inside a `while` loop whose continuation creates deferred instance
+-- metavariables (matches `Lean.LibrarySuggestions.Selector.intersperse`): the synthetic unit
+-- binder from `continueWithUnit` must stay in `lctx` and be eliminated on exit.
+def batchedWhileDeferredMVar (xs ys : Array Nat) (limit : Nat) : Id (Array Nat) := do
+  let mut acc := #[]
+  let mut i := 0
+  let mut j := 0
+  while h : i < xs.size ∧ j < ys.size ∧ acc.size < limit do
+    let total := i + j
+    if total % 2 == 0 then
+      acc := acc.push xs[i]
+      i := i + 1
+    else
+      acc := acc.push ys[j]
+      j := j + 1
+  while h : i < xs.size ∧ acc.size < limit do
+    acc := acc.push xs[i]
+    i := i + 1
+  return acc
+
+#guard (batchedWhileDeferredMVar #[10, 20, 30] #[1, 2] 4).run == #[10, 1, 20, 2]
