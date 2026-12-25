@@ -140,7 +140,10 @@ impl<C: Core> Elab<C> {
             match self.m.st_ref().get(e) {
                 E::Lam(..) | E::Let(..) => {
                     let saved = self.m.lctx();
-                    let eager = self.m.st_ref().has_mvar(e);
+                    // Keep the eager instantiated path when `cache == false` (e.g. WF predef) so
+                    // repeated binder terms across distinct outer contexts share via `AnpMemo` on
+                    // instantiated terms, matching Lean's `checkCache`.
+                    let eager = !cache || self.m.st_ref().has_mvar(e);
                     let r = if eager {
                         let e_inst = if bvars.is_empty() || self.m.st_ref().ex.closed(e) {
                             e
@@ -250,7 +253,7 @@ impl<C: Core> Elab<C> {
                 }
                 E::Pi(..) => {
                     let saved = self.m.lctx();
-                    let eager = self.m.st_ref().has_mvar(e);
+                    let eager = !cache || self.m.st_ref().has_mvar(e);
                     let r = if eager {
                         let e_inst = if bvars.is_empty() || self.m.st_ref().ex.closed(e) {
                             e
@@ -748,7 +751,7 @@ mod tests {
         let measure = |e: &mut Elab<Meta>, n: usize| -> u64 {
             let term = build_no_proof(e, n);
             let before = crate::units::by_path()[crate::units::Path::Store as usize];
-            let out = e.abstract_nested_proofs(term, base_n, false).unwrap();
+            let out = e.abstract_nested_proofs(term, base_n, true).unwrap();
             let after = crate::units::by_path()[crate::units::Path::Store as usize];
             assert_eq!(out, term, "proof-free term should be returned unchanged");
             after - before
@@ -770,7 +773,7 @@ mod tests {
             let lam = e.m.st.lam(x_n, BI::Default, a_ty, cur);
             cur = e.m.st.app(wrap, lam);
         }
-        let out = e.abstract_nested_proofs(cur, base_n, false).unwrap();
+        let out = e.abstract_nested_proofs(cur, base_n, true).unwrap();
         assert_ne!(out, cur, "nested non-atomic proof under deferred lambdas should be abstracted");
         let mut leaf = out;
         for _ in 0..4 {
@@ -866,5 +869,42 @@ mod tests {
         assert_eq!(deep_args, vec![b1]);
         let depth_proof_2 = e.m.n("Depth._proof_2");
         assert!(e.m.find(depth_proof_2).is_none(), "second aux theorem must not be created across depths");
+
+        // 3. Repeated binder term whose proof mentions both outer `x` and its own binder `y`:
+        //    `fun x => pair (wrap fun w => wrap fun y => useP (add x y) (mkP (add x y)))
+        //                   (wrap fun z => wrap fun y => useP (add x y) (mkP (add x y)))`
+        let b2 = e.m.st.bvar(2);
+        let w_n = e.m.n("w");
+        let add_xy = e.m.st.apps(add, &[b2, b0]);
+        let pf_xy = e.m.st.app(mk, add_xy);
+        let use_xy = e.m.st.apps(use_p, &[add_xy, pf_xy]);
+        let inner_y = e.m.st.lam(y_n, BI::Default, a_ty, use_xy);
+        let wrap_y = e.m.st.app(wrap, inner_y);
+        let lam_w = e.m.st.lam(w_n, BI::Default, a_ty, wrap_y);
+        let branch_w = e.m.st.app(wrap, lam_w);
+        let lam_z2 = e.m.st.lam(z_n, BI::Default, a_ty, wrap_y);
+        let branch_z2 = e.m.st.app(wrap, lam_z2);
+        let binder_body = e.m.st.apps(pair, &[branch_w, branch_z2]);
+        let binder_term = e.m.st.lam(x_n, BI::Default, a_ty, binder_body);
+        let base_binder = e.m.n("Binder");
+        let out_binder = e.abstract_nested_proofs(binder_term, base_binder, false).unwrap();
+        let E::Lam(_, _, _, out_binder_body) = e.m.st.get(out_binder) else { panic!("expected lam") };
+        let (_, binder_args) = e.m.st.app_args(out_binder_body);
+        let extract_double_wrapped_aux = |st: &crate::env::Store, wrapped: Expr| -> (Name, Vec<Expr>) {
+            let E::App(_, lam1) = st.get(wrapped) else { panic!("expected outer wrap app") };
+            let E::Lam(_, _, _, body1) = st.get(lam1) else { panic!("expected outer lam") };
+            let E::App(_, lam2) = st.get(body1) else { panic!("expected inner wrap app") };
+            let E::Lam(_, _, _, body2) = st.get(lam2) else { panic!("expected inner lam") };
+            let (_, args) = st.app_args(body2);
+            let (h, h_args) = st.app_args(args[1]);
+            (st.const_name(h).expect("aux const"), h_args.to_vec())
+        };
+        let (aux_w, args_w) = extract_double_wrapped_aux(&e.m.st, binder_args[0]);
+        let (aux_z2, args_z2) = extract_double_wrapped_aux(&e.m.st, binder_args[1]);
+        assert_eq!(aux_w, aux_z2, "repeated binder term under distinct outer binders must reuse one aux theorem");
+        assert_eq!(args_w, vec![b2, b0]);
+        assert_eq!(args_z2, vec![b2, b0]);
+        let binder_proof_2 = e.m.n("Binder._proof_2");
+        assert!(e.m.find(binder_proof_2).is_none(), "second aux theorem must not be created for repeated binder term");
     }
 }
