@@ -47,7 +47,7 @@ pub(super) enum Cause {
 
 impl Cause {
     pub fn stage(&self) -> &'static str {
-        match self { Self::Panic(_) => "panic", Self::Signal(_) => "crash", Self::OutOfMemory => "oom", Self::KernelLost { .. } => "kernel" }
+        match self { Self::Panic(_) => "panic", Self::Signal(_) | Self::KernelLost { .. } => "crash", Self::OutOfMemory => "oom" }
     }
 
     pub fn reason(&self) -> String {
@@ -2289,7 +2289,7 @@ mod tests {
         fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{LOST_IN_REQUEST}: end of file{KERNEL_ENDED}signal: 9 (SIGKILL)\n")).unwrap();
         assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
         let cause = kfail["M"].build.as_ref().unwrap();
-        assert_eq!((cause.stage(), cause.reason().as_str()), ("kernel", "the kernel process checking this module ended before it was \
+        assert_eq!((cause.stage(), cause.reason().as_str()), ("crash", "the kernel process checking this module ended before it was \
             done, and so did one started for this module alone. The last one was killed (SIGKILL), as the system does when memory \
             runs out: a check in this module may need more memory than there is"));
 
