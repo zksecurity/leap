@@ -643,11 +643,18 @@ impl<C: Core> Elab<C> {
     }
 
     /// Run `f` as a realization for `owner` (`realizeConst`'s action): in the environment `owner`'s context holds
-    /// ([`Elab::can_realize_for`]).
+    /// ([`Elab::can_realize_for`]). Namespaces registered during the realization stay local to it (`namespacesExt` has
+    /// `asyncMode := .local`) and are restored on exit.
     pub(in crate::elab) fn as_realization_of<T>(&mut self, owner: Name, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved_namespaces = self.command.file_namespaces.clone();
+        let saved_ns_ext = self.realization_namespaces_mark();
         self.realizing.push(owner);
         let r = f(self);
         self.realizing.pop();
+        self.command.file_namespaces = saved_namespaces;
+        if let Some(mark) = saved_ns_ext {
+            self.restore_realization_namespaces(mark);
+        }
         r
     }
 
