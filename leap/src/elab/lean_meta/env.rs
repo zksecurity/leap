@@ -6416,7 +6416,9 @@ lean_rt::prim! {
             return rt.fallback_fn((env, name));
         }
         let exporting = checked_env.exporting() && checked_env.is_module();
-        realize::with_environment(rt, checked_env, |rt| Ok(current_module_idx(rt, name, exporting)?.is_some() as u8))
+        realize::with_environment(rt, checked_env, |rt| {
+            Ok((lean_module_idx(rt, name)?.is_some() || lean_ir_self_matches(rt, name, exporting)) as u8)
+        })
     }
 }
 lean_rt::prim! {
@@ -14655,27 +14657,43 @@ fn single_module_server_entries<C: Core>(
     Ok(SingleModule::Entries(es.filter(|&a| non_empty_array(a)).map(State::of)))
 }
 
-/// Append `item` to a Lean `Array` object, returning a fresh owned `Array`.
-fn append_lean_array(arr: Ref<'_>, item: Obj) -> Obj {
-    let n = arr.array_size();
-    let mut items = Vec::with_capacity(n + 1);
-    for i in 0..n {
-        items.push(arr.array_get(i).to_owned());
-    }
+/// Clone typed Lean `Array T` with `item` appended at the end.
+fn append_typed_array<T>(arr: Obj<lean_rt::view::Array<T>>, item: Obj<T>) -> Obj<lean_rt::view::Array<T>> {
+    let mut items = Vec::with_capacity(arr.borrow().len() + 1);
+    items.extend(arr.borrow().iter().map(Ref::to_owned));
     items.push(item);
-    Obj::array(items.into_iter())
+    Obj::array_of(items.into_iter())
+}
+
+/// Run `f` while temporarily suspending the active `leanir` self-import view, always restoring
+/// `suspended = false` before returning so `?` inside `f` cannot leave the view suspended.
+fn with_lean_ir_self_suspended<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
+        view.suspended = true;
+    }
+    let res = f(rt);
+    if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
+        view.suspended = false;
+    }
+    res
 }
 
 /// Activate the `leanir`-equivalent self-import view for `module` (`LeanIR.lean:94-156`) and return
 /// a temporary `Environment` whose `header` appends `module` (`importAll := true`, `isExported := true`,
 /// `irPhases := .runtime`) at `self_idx`. Call [`exit_lean_ir_self`] when the resume pass finishes.
+///
+/// `header.moduleName2Idx` and `header.moduleData` are intentionally left unchanged: `moduleName2Idx`
+/// is always an opaque placeholder (`Lean.Environment.getModuleIdx?` is intercepted by
+/// `module_idx_of_name`, which consults `lean_ir_self`), and `resumeCompilation` / `LCNF` / `IR`
+/// never read `header.moduleData` (extension entries go through `getModuleEntries` and
+/// `getModuleIREntries`).
 pub(super) fn enter_lean_ir_self<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
     let lean_env = environment(rt, module)?;
     let self_idx = imported(rt, module)?.srcs.len();
     let local_const_end = rt.elab().m.env().len();
 
-    // Match `getIRExtraConstNames env .exported` (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`)
-    // via Lean's own `Compiler.LCNF.isDeclPublic` and `isDeclMeta`.
+    // Match `getIRExtraConstNames env (if env.header.isModule then .exported else .private)`
+    // (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`).
     let extra_fn = super::fun(rt, "Leap.leanIrSelfExtraConsts");
     let extra_arr = rt.call_objs(extra_fn, vec![lean_env.ref_handle().to_owned()])?;
     let mut extra_consts: FxHashSet<Name> = Default::default();
@@ -14684,33 +14702,32 @@ pub(super) fn enter_lean_ir_self<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<
         extra_consts.insert(super::syntax::native_name_ref(&mut rt.host, name_obj));
     }
 
-    let self_name = super::syntax::lean_name_owned(&mut rt.host, module).erase();
-    let self_import = import_obj(self_name.clone(), true, true, false);
-    let mut self_imp = Obj::ctor(0, [self_import], 2);
-    self_imp.set_scalar_field::<u8>(1, 0, crate::modules::IrPhases::Runtime as u8);
-    self_imp.set_scalar_field::<u8>(1, 1, 1);
+    let self_imp = imported_module_cached(
+        rt,
+        Src::Build(module, ModuleId(0)),
+        module,
+        true,
+        true,
+        false,
+        crate::modules::IrPhases::Runtime,
+        true,
+    )
+    .downcast::<lean::EffectiveImport>()
+    .map_err(Trap)?;
+    let self_name = self_imp.to_import().module();
 
     let checked = Env::of(lean_env.ref_handle())?;
-    let orig_header = checked.kernel().field(7);
-    let modules = append_lean_array(orig_header.field(3), self_imp.clone());
-    let module_names = append_lean_array(orig_header.field(4), self_name);
-    let import_all = append_lean_array(orig_header.field(6), self_imp);
-    let mut resume_header = Obj::ctor(
-        0,
-        [
-            orig_header.field(0).to_owned(),
-            orig_header.field(1).to_owned(),
-            orig_header.field(2).to_owned(),
-            modules,
-            module_names,
-            orig_header.field(5).to_owned(),
-            import_all,
-            orig_header.field(7).to_owned(),
-        ],
-        5,
-    );
-    resume_header.set_scalar_field::<u32>(8, 0, orig_header.scalar_field::<u32>(8, 0));
-    resume_header.set_scalar_field::<u8>(8, 4, orig_header.scalar_field::<u8>(8, 4));
+    let mut resume_header = checked
+        .kernel()
+        .field(7)
+        .downcast::<lean::EnvironmentHeader>()
+        .map_err(Trap)?
+        .to_owned()
+        .into_mut();
+    resume_header.update_modules(|arr| append_typed_array(arr, self_imp.to_owned()));
+    resume_header.update_module_names(|arr| append_typed_array(arr, self_name.to_owned()));
+    resume_header.update_import_all_modules(|arr| append_typed_array(arr, self_imp.to_owned()));
+    let resume_header = resume_header.into_obj().erase();
 
     let resume_env = if checked.full() {
         let base = checked.get().field(0);
@@ -14748,17 +14765,9 @@ fn lean_ir_self_entries<C: Core>(rt: &mut Rt<H<C>>, ei: usize, ext: Ref<'_>) -> 
     if let Some(cached) = rt.host.exts.lean_ir_self.as_ref().and_then(|v| v.self_entries.get(&ei)) {
         return Ok(cached.ref_handle().to_owned());
     }
-    let lean_env = {
-        let view = rt.host.exts.lean_ir_self.as_mut().expect("active lean_ir_self");
-        view.suspended = true;
-        view.lean_env.ref_handle().to_owned()
-    };
     let pext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_owned();
-    let res = lean_rt::calls::export_entries_unsafe(rt, lean_env, pext);
-    if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
-        view.suspended = false;
-    }
-    let out = res?;
+    let lean_env = rt.host.exts.lean_ir_self.as_ref().expect("active lean_ir_self").lean_env.ref_handle().to_owned();
+    let out = with_lean_ir_self_suspended(rt, |rt| lean_rt::calls::export_entries_unsafe(rt, lean_env, pext))?;
     let priv_entries = out.borrow().field(2).to_owned();
     if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
         view.self_entries.insert(ei, State::of(priv_entries.borrow()));

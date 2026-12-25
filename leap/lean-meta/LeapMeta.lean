@@ -22,6 +22,7 @@ import all Lean.Compiler.LCNF.Specialize
 import all Lean.Compiler.LCNF.ElimDeadBranches
 import all Lean.Compiler.LCNF.SimpleGroundExpr
 import all Lean.Compiler.MetaAttr
+import all Lean.Compiler.IR.CompilerM
 public import Lean.Elab.PreDefinition.Structural.Eqns
 public import Lean.Meta.Tactic.Cbv.CbvSimproc
 import all Lean.Meta.Tactic.Cbv.Main
@@ -4561,9 +4562,7 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
 /-- Extra IR constant names from the `lean` elaboration pass that `.olean` / `.olean.private`
 record in `ModuleData.extraConstNames` (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`). -/
 def leanIrSelfExtraConsts (env : Environment) : Array Name :=
-  let envPub := env.setExporting true
-  Lean.IR.declMapExt.getEntries env |>.toArray.map (·.name)
-    |>.filter fun n => !envPub.contains n && (Compiler.LCNF.isDeclPublic envPub n || isDeclMeta envPub n)
+  Lean.IR.getIRExtraConstNames env (if env.header.isModule then .exported else .private)
 
 /-- Reset local compiler extensions to match `LeanIR.lean`'s fresh compilation process before
 recompiling all postponed declarations of a `compiler.postponeCompile = true` module in

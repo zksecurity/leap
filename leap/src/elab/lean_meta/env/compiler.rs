@@ -312,6 +312,9 @@ fn lookup_ext<C: Core>(
     // branch has work pending.
     let ei = ext_idx(env_ext);
     let active_scope = checked_env.scope() == 0 || rt.host.exts.realizations.active() == checked_env.scope();
+    // While the scoped `leanir` self-import view is active (only under `compiler.postponeCompile`),
+    // bypass `imported_memo` and `kept_query` so self-imported entries stay isolated from the
+    // normal module caches and can resolve through `lean_ir_self_entries`.
     let self_view_active = rt.host.exts.lean_ir_self.as_ref().is_some_and(|v| !v.suspended);
     let memo_key = (ei << 1) | sig as usize;
     let imported: Obj = if active_scope && !name.is_scalar() && !self_view_active {
