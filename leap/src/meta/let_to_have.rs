@@ -354,7 +354,7 @@ impl Meta {
                     return err("unexpected bound variable");
                 }
             }
-            E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Const(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) => e,
+            E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Const(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => e,
             E::App(f, a) => {
                 let f2 = self.lth_visit_unchecked(f, ds, scope_id, st)?;
                 let a2 = self.lth_visit_unchecked(a, ds, scope_id, st)?;

@@ -366,6 +366,10 @@ impl Store {
                         let sh = string_hash(self.ex.strs[i as usize].as_bytes());
                         cache.insert(e, mix_hash(3, sh) as u32);
                     }
+                    E::ByteArray(i) => {
+                        let bh = string_hash(&self.ex.byte_arrays[i as usize]);
+                        cache.insert(e, mix_hash(3, bh) as u32);
+                    }
                     E::App(f, a) => {
                         stack.push((e, true));
                         if !cache.contains_key(&a) { stack.push((a, false)); }
