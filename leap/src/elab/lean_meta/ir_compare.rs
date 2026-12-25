@@ -14,6 +14,7 @@ use lean_rt::interp::Rt;
 type H<C> = super::MetaHost<C>;
 
 mod name_constants;
+pub mod executable;
 use name_constants::Constants;
 
 /// A name in the IR, compared and hashed structurally.
@@ -1042,6 +1043,38 @@ mod tests {
     fn capturing_pap_copy(caller: &str, callee: &str) -> Obj {
         let arg = Obj::ctor(0, [Obj::scalar(1)], 0);
         unary_copy(caller, Obj::ctor(7, [name(callee), Obj::array([arg].into_iter())], 0))
+    }
+
+    #[test]
+    fn executable_checks_forwarded_captures() {
+        let scoped = Obj::<LeanName>::num(Obj::of_str("f._lam_1._@.M._hyg"), Obj::<Nat>::small(2));
+        let boxed = lean_rt::name::mk_str(scoped.clone(), "_boxed");
+        let eager = "g._elam_2._at_.h.spec_1";
+        let a = [
+            constant(name("f._lam_0"), 0),
+            decl(scoped.clone().erase(), Obj::ctor(6, [name("f._lam_0"), Obj::array(std::iter::empty())], 0)),
+            decl(boxed.clone().erase(), Obj::ctor(6, [scoped.erase(), Obj::array(std::iter::empty())], 0)),
+        ];
+        let b = [
+            call(eager, boxed.erase()), capturing_pap_copy("anotherHelper", eager),
+            call("publicEntry", name("anotherHelper")), call("unrelated", name("publicEntry")),
+        ];
+        let empty = Obj::array(std::iter::empty());
+        let constants = Obj::array([name("publicEntry")].into_iter());
+        let mut graph = executable::Forwarders::default();
+        graph.module(0, empty.borrow(), a.iter().map(Obj::borrow), |_| [None; 2]);
+        graph.module(1, constants.borrow(), b.iter().map(Obj::borrow), |_| [Some("ours"), Some("stock")]);
+        let mut affected = FxHashMap::default();
+        graph.affected([decl_name(a[0].borrow())].into_iter().collect(), |name, owner, aliases| {
+            affected.insert(name, (owner, aliases));
+        });
+        assert_eq!(affected.len(), 4);
+        for d in &a[1..] {
+            assert_eq!(affected[&decl_name(d.borrow())], (0, [None; 2]));
+        }
+        for d in &b[..2] {
+            assert_eq!(affected[&decl_name(d.borrow())], (1, [Some("ours"), Some("stock")]));
+        }
     }
 
     #[test]

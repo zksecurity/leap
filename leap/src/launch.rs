@@ -1,5 +1,5 @@
-//! Program executables (`launch/format.rs`): `leap build` makes one for each executable target ([`write_executable`]),
-//! and leap-elab runs it (`run-program`, [`run_program`]) on the toolchain dependency set the program was built over,
+//! Launchers for executable targets that run on Leap ([`write_executable`]).
+//! leap-elab runs a launcher (`run-program`, [`run_program`]) on the toolchain dependency set the program was built over,
 //! installed as leap's toolchain: the runtime's own images and native code are that set's, so a run reads no stock
 //! file. The program's dependency set is made once from the user cache's artifacts (`~/.cache/leap/sets/KEY`).
 #[path = "launch/format.rs"]
@@ -18,10 +18,13 @@ pub fn write_executable(file: &Path, payload: &Payload) {
     format::append(&mut bytes, payload);
     std::fs::create_dir_all(file.parent().expect("the executable's directory")).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
     // Written beside its place and renamed into it, so that a running program's file is never rewritten in place.
-    let staging = file.with_extension("tmp");
-    std::fs::write(&staging, &bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", staging.display())));
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).expect("make the executable executable");
-    std::fs::rename(&staging, file).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
+    crate::cli::publish_file(file, |staging| {
+        use std::io::Write;
+        let mut out = std::fs::File::create_new(staging)?;
+        out.write_all(&bytes)?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        out.sync_all()
+    }).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
 }
 
 /// `run-program EXECUTABLE ARG…`: the program executable `exe` run with the arguments `args`, its exit status. Its

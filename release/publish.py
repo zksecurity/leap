@@ -11,7 +11,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
    names another commit; the CHANGELOG has a section of each TAG; and the lists of releases (step 5) can be made.
 2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
-   SHA256SUMS of the tarballs; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+   its compiler kit leap-kit-TAG-PLATFORM.tar.zst; SHA256SUMS of the archives; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
 3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
 4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
@@ -73,8 +73,9 @@ class Release:
         return "" if platform == "linux-x86_64" else f"-{platform}"
 
     def files(self, platform: str) -> list[str]:
-        """PLATFORM's own files, its tarball last."""
-        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), f"leap-{self.tag}-{platform}.tar.gz"]
+        """PLATFORM's own files, the two archives last."""
+        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), f"leap-{self.tag}-{platform}.tar.gz",
+                f"leap-kit-{self.tag}-{platform}.tar.zst"]
 
 
 def sha256(path: Path) -> str:
@@ -148,8 +149,12 @@ def check(release: Release) -> None:
     notes(release)
     for platform, build in release.builds.items():
         name = f"leap-{release.revision[:10]}-{platform}"
-        if (build / "SHA256SUMS").read_text() != f"{sha256(build / f'{name}.tar.gz')}  {name}.tar.gz\n":
-            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz")
+        kit = f"leap-kit-{release.revision[:10]}-{platform}.tar.zst"
+        archives = [f"{name}.tar.gz", kit]
+        if (build / "SHA256SUMS").read_text() != "".join(f"{sha256(build / f)}  {f}\n" for f in archives):
+            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz and {kit}")
+        if sha256(build / kit) != json.loads((build / "metadata.json").read_text()).get("executableKit"):
+            raise Refused(f"{build}'s metadata.json does not match {kit}")
         with tarfile.open(build / f"{name}.tar.gz") as tar:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
@@ -184,6 +189,7 @@ def make(release: Release, out: Path) -> None:
                 if tar.wait():
                     raise Refused(f"packing {name} failed")
             suffix = release.suffix(platform)
+            shutil.copy(build / f"leap-kit-{release.revision[:10]}-{platform}.tar.zst", out / f"leap-kit-{release.tag}-{platform}.tar.zst")
             shutil.copy(metadata, out / f"metadata{suffix}.json")
             shutil.copy(build / "build.json", out / f"build{suffix}.json")
             shutil.rmtree(Path(tmp) / name)
@@ -192,7 +198,7 @@ def make(release: Release, out: Path) -> None:
 
 def sums(release: Release, out: Path, platforms: list[str]) -> str:
     """The SHA256SUMS of RELEASE's tarballs of PLATFORMS in OUT."""
-    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.files(p)[-1:])
+    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.files(p)[-2:])
 
 
 def state(tag: str) -> str:

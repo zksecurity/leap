@@ -80,6 +80,8 @@ fn command() {
         Some("lsp-template") => std::process::exit(lsp::template::serve()),
         Some("kernel-worker") => kernel::worker::serve(),
         Some("native-env") => elab::lean_meta::native_env(&args[2..]),
+        Some("executable-abi") => elab::lean_meta::compare_executable_abi(std::path::Path::new(&args[2])),
+        Some("executable-inputs") => cli::executable::check_inputs(std::path::Path::new(&args[2])),
         Some("tactic-dump") => {
             // tactic-dump PROJECT DEPS EXPORT META PARSE OUT MODULE START END [--parser-bootstrap SET] [TRACE…]:
             // MODULE's tactic trace in a build of MODULE and the project modules it imports over the dependency set DEPS.
