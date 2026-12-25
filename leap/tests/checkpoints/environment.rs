@@ -1408,7 +1408,26 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     write("Late.lean", "import More\ndef late := more + 40\n");
     build(&stock, &["build", "Late"]);
     write("Late.lean", late);
-    for bin in [&stock, &leap, &leap] { assert_eq!(runs_late(bin), (Some(0), "41\n".to_owned(), String::new()), "{}", bin.display()); }
+    let prints_late = |when: &str| for bin in [&stock, &leap, &leap] {
+        assert_eq!(runs_late(bin), (Some(0), "41\n".to_owned(), String::new()), "{} {when}", bin.display());
+    };
+    prints_late("over a build of another source");
+    // Nor does a run over a file that is not whole yet leave anything behind, which it builds from a source with the same imports.
+    write("Late.lean", "import More\ndef late := more + 50\n");
+    let olean = dir.join(".lake/build/lib/lean/Late.olean");
+    let whole = fs::read(&olean).unwrap();
+    fs::write(&olean, &whole[..1024]).unwrap();
+    runs_late(&leap);
+    fs::write(&olean, &whole).unwrap();
+    prints_late("over a file made whole");
+    // A trace without a source, as of a fetched build, leaves open which it was, also when leap has built the source there is.
+    build(&leap, &["env", "lean", "LateScript.lean"]);
+    let trace = olean.with_extension("trace");
+    let mut fetched: serde_json::Value = serde_json::from_slice(&fs::read(&trace).unwrap()).unwrap();
+    fetched["synthetic"] = true.into();
+    for part in ["inputs", "log"] { fetched[part] = serde_json::json!([]); }
+    fs::write(&trace, serde_json::to_vec(&fetched).unwrap()).unwrap();
+    prints_late("over a fetched build");
     // Scripts over different libraries of stock's build, run side by side.
     let scripts: Vec<_> = (0..4).map(|k| {
         write(&format!("Side{k}.lean"), &format!("def side{k} := {k}\n"));
