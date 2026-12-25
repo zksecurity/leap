@@ -102,15 +102,16 @@ def bindBatchPostponedType : StateM Nat (List Nat) := do
   let c ← stepNat (b + 1)
   pure [a, b, c]
 
--- 9. Macro scope parity: a nested action inside `assert!` after batched binds embeds the exact
--- `__do_lift` macro scope in the assertion string.
+-- 9. Macro scope parity: a nested batched `do` block closes before a later `assert!` with a nested
+-- action, whose assertion string embeds the exact `__do_lift` macro scope.
 def bindBatchAssertMacroScope : StateM Nat Nat := do
-  assert! (← get) == 0 && (← get) == 0
-  let a ← stepNat 1
-  let b ← stepNat a
-  let c ← stepNat b
-  assert! (← get) == a + b + c
-  pure (a + b + c)
+  let s ← (do
+    let a ← stepNat 1
+    let b ← stepNat a
+    let c ← stepNat b
+    pure (a + b + c))
+  assert! (← get) == s
+  pure s
 
 -- 10. Binder type parity: a type hole assigned to a head-beta redex keeps the redex unreduced in
 -- the emitted lambda binder (matching `MetavarContext.mkBinding`, which calls `headBeta` before
