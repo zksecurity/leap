@@ -2569,8 +2569,9 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
 
 /// Merge `(key, value_bytes, row_observed)` rows sharing `base_observed` into the context-keyed table at `entry`
 /// (snapshotting `base_observed` once and each row's isolated observations independently). A row replaces those its key
-/// has for the same environment. This bounds keys at [`MAX_KEYED_ROWS`] and each key's rows at [`KEEP`] (LRU), compacts
-/// unreferenced snapshots, and bounds context entries in `entry`'s parent directory at [`KEEP`].
+/// has for the same environment. This bounds keys at [`MAX_KEYED_ROWS`] and each key's rows at [`KEEP`], dropping those
+/// written longest ago, compacts unreferenced snapshots, and bounds context entries in `entry`'s parent directory at
+/// [`KEEP`].
 pub fn store_keyed_values(
     entry: &Path,
     base_observed: &Observed,
@@ -2637,7 +2638,12 @@ fn store_keyed_values_snapshots_capped(
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    // A row of a damaged table may name a snapshot that is not there, whose index one appended below would take.
     let base_idx = table.snaps.len();
+    table.rows.retain(|_, rows| {
+        rows.retain(|r| r.base_snap < base_idx && r.lib_snap < base_idx);
+        !rows.is_empty()
+    });
     let mut clean_base = base_observed.clone();
     clean_base.clear_captured();
     table.snaps.push(KeyedSnapshot { observed: clean_base, snapshot: base_snapshot.clone() });
@@ -2652,7 +2658,7 @@ fn store_keyed_values_snapshots_capped(
         let kept = rows.entry(k.to_owned()).or_default();
         kept.retain(|r| {
             let new = [&snaps[base_idx], &snaps[lib_idx]];
-            [r.base_snap, r.lib_snap].iter().any(|&old| snaps.get(old).is_none_or(|old| new.iter().any(|new| !old.same_env(new))))
+            [r.base_snap, r.lib_snap].iter().any(|&old| new.iter().any(|new| !snaps[old].same_env(new)))
         });
         kept.push(KeyedRow { value: v.to_vec(), base_snap: base_idx, lib_snap: lib_idx, seq });
         kept.drain(..kept.len().saturating_sub(KEEP));
@@ -3232,6 +3238,35 @@ mod tests {
         assert_eq!(rows(), (KEEP, 2 * KEEP));
         assert_eq!(look(&editor), None);
         assert_eq!(look(&env("/other0", "cc")).as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn storing_keyed_values_drops_rows_that_name_no_snapshot() {
+        let dir = Dir::new("keyed-damaged");
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let table_path = entry.join("table.json");
+        let obs = Observed::default();
+        let load = || serde_json::from_slice::<KeyedTable>(&std::fs::read(&table_path).unwrap()).unwrap();
+        // Far past the snapshots, and at the index the next one appended takes; in either field, for the key that is
+        // written again and for another one.
+        for past in [0, 100_000] {
+            for lib in [false, true] {
+                let _ = std::fs::remove_dir_all(&entry);
+                assert!(store_keyed_values(&entry, &obs, &[("pkg A", b"old", &obs), ("pkg B", b"old", &obs)], &[]));
+                let mut table = load();
+                let index = table.snaps.len() + past;
+                for row in table.rows.values_mut().flatten() {
+                    *(if lib { &mut row.lib_snap } else { &mut row.base_snap }) = index;
+                }
+                std::fs::write(&table_path, serde_json::to_vec(&table).unwrap()).unwrap();
+                assert!(lookup_keyed_values(&entry, &["pkg A", "pkg B"], &[]).is_empty());
+
+                assert!(store_keyed_values(&entry, &obs, &[("pkg A", b"new", &obs)], &[]));
+                assert_eq!(lookup_keyed_values(&entry, &["pkg A", "pkg B"], &[]), [("pkg A".to_owned(), b"new".to_vec())]);
+                let table = load();
+                assert_eq!((table.rows.len(), table.rows["pkg A"].len(), table.snaps.len()), (1, 1, 2));
+            }
+        }
     }
 
     #[test]
