@@ -2429,8 +2429,7 @@ fn resolve_from_meta_with_kept(
             }
             ModRef::Lib(i) => {
                 let lib = &meta.libs[i];
-                let parts = split_lean_name(name);
-                let lean_file = mod_to_file_path(&lib.src_dir, &parts);
+                let lean_file = mod_to_file_path(&lib.src_dir, name, "lean");
                 let rel_file = rel_path_from(&lib.pkg_dir, &lean_file);
                 let server_options = lib.server_options.as_ref().filter(|so| so.get() != lib.settings.get()).cloned();
                 (
@@ -2784,8 +2783,7 @@ fn elab_only_modules(targets: &[Target], elab_only: &[usize]) -> Vec<String> {
 }
 
 fn seed_from_lib(lib: &LibMeta, mod_name: &str) -> SeedModuleMeta {
-    let parts = split_lean_name(mod_name);
-    let file = mod_to_file_path(&lib.src_dir, &parts);
+    let file = mod_to_file_path(&lib.src_dir, mod_name, "lean");
     let rel_file = rel_path_from(&lib.pkg_dir, &file);
     SeedModuleMeta {
         name: mod_name.to_owned(),
@@ -3220,7 +3218,7 @@ mod tests {
         assert!(glob_matches(GlobKind::AndSubmodules, &["A"], &["A"]));
         assert!(glob_matches(GlobKind::AndSubmodules, &["A"], &["A", "B"]));
         assert_eq!(
-            mod_to_file_path(Path::new("/src"), &["A", "b.c"]),
+            mod_to_file_path(Path::new("/src"), "A.«b.c»", "lean"),
             Path::new("/src/A/b.c.lean")
         );
         assert_eq!(rel_path_from("/pkg", Path::new("/pkg/A/B.lean")), "A/B.lean");

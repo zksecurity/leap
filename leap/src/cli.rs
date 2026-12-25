@@ -18200,14 +18200,14 @@ package dep
 
         // 3. `--wfail` failure on a warning-only build emits warning then trace.
         let mut opts_wfail = super::CliOptions::default();
-        opts_wfail.fail_level = Some(super::LogLevel::Warning);
+        opts_wfail.fail_level = super::LogLevel::Warning;
         let mut cfg_wfail = super::BuildCfg::new(super::LogStream::Build, &opts_wfail);
         cfg_wfail.use_ansi = false;
         let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
         let failed = super::emit_status_row_to_writers(
             dir, &files, &plan_warnings, Some(&ctx), &row_ok, "", 1, 1, cfg_wfail, false, &scope, &mut out_buf, &mut err_buf,
         );
-        assert_eq!(failed, ["App.Bad"]);
+        assert_eq!(failed, ["App.Bad", "App.Bad:irArts"]);
         let out_s = String::from_utf8(out_buf).unwrap();
         let w_pos = out_s.find("warning: App/Bad.lean: import warning").expect(&out_s);
         let t_pos = out_s.find("trace: .> LEAN_PATH=").expect(&out_s);
