@@ -469,7 +469,9 @@ impl Meta {
                 if let Some(v) = self.assignment(m) {
                     self.get_assignment_pass1(m, v, cache, already_norm)
                 } else if let Some(pending) = self.dassign.get(&m).map(|d| d.pending) {
-                    if let Some(pv) = self.assignment(pending) {
+                    if self.pending_norm_valid(pending).is_some() {
+                        (e, false)
+                    } else if let Some(pv) = self.assignment(pending) {
                         let _ = self.get_assignment_pass1(pending, pv, cache, already_norm);
                         (e, true)
                     } else {
@@ -510,6 +512,7 @@ impl Meta {
                         } else {
                             let mut has_del = false;
                             if let Some(pending) = self.dassign.get(&m).map(|d| d.pending)
+                                && self.pending_norm_valid(pending).is_none()
                                 && let Some(pv) = self.assignment(pending)
                             {
                                 let _ = self.get_assignment_pass1(pending, pv, cache, already_norm);
@@ -622,11 +625,90 @@ impl Meta {
         let Some(pv) = self.assignment(pending) else {
             return false;
         };
+        if self.pending_norm_valid(pending).is_some() {
+            return true;
+        }
         let mut cache = self.st.pool.take();
         let mut already_norm: FxHashMap<u32, (Expr, bool)> = FxHashMap::default();
         let _ = self.get_assignment_pass1(pending, pv, &mut cache, &mut already_norm);
         self.st.pool.give(cache);
         true
+    }
+
+    /// Check whether `pending` is still an outer-normalized, unresolvable delayed pending goal.
+    /// Advances `trail_len` on a clean hit so repeated checks over growing trails stay O(1) amortized.
+    fn pending_norm_valid(&mut self, pending: u32) -> Option<OuterBounds> {
+        let entry = self.pending_norm.get_mut(&pending)?;
+        if entry.undo_epoch != self.undo_epoch || entry.trail_len > self.trail.len() {
+            self.pending_norm.remove(&pending);
+            return None;
+        }
+        let delta = self.trail.len() - entry.trail_len;
+        if delta > 64 {
+            self.pending_norm.remove(&pending);
+            return None;
+        }
+        let (min_m, max_m, has_l) = (entry.min_mvar, entry.max_mvar, entry.has_lmvar);
+        for undo in &self.trail[entry.trail_len..] {
+            let hit = match *undo {
+                super::Undo::Assign(m)
+                | super::Undo::SetAssignment(m, ..)
+                | super::Undo::Delayed(m, ..)
+                | super::Undo::Reassign(m, ..) => m >= min_m && m <= max_m,
+                super::Undo::LAssign(..) | super::Undo::LReassign(..) => has_l,
+                _ => false,
+            };
+            if hit {
+                self.pending_norm.remove(&pending);
+                return None;
+            }
+        }
+        entry.trail_len = self.trail.len();
+        let bounds = OuterBounds { min_mvar: min_m, max_mvar: max_m, has_lmvar: has_l, recordable: true };
+        #[cfg(debug_assertions)]
+        self.debug_verify_pending_norm(pending, bounds);
+        Some(bounds)
+    }
+
+    /// Shadow-verify in debug builds that a `pending_norm` cache hit is truly a no-op: `pending`
+    /// remains unresolvable, neither Pass 1 nor Pass 2 mutates its assignment or trail, and the
+    /// cached bounds still cover all reachable metavariables.
+    #[cfg(debug_assertions)]
+    fn debug_verify_pending_norm(&mut self, pending: u32, cached: OuterBounds) {
+        let saved_pending = std::mem::take(&mut self.pending_norm);
+        let assign_before = self.assignment(pending).expect("cached pending_norm mvar must be assigned");
+        let trail_before = self.trail.len();
+        let wb_before = self.delayed_wb_epoch;
+
+        let mut cache = self.st.pool.take();
+        let mut already_norm: FxHashMap<u32, (Expr, bool)> = FxHashMap::default();
+        let (v1, _) = self.get_assignment_pass1(pending, assign_before, &mut cache, &mut already_norm);
+        self.st.pool.give(cache);
+        debug_assert_eq!(v1, assign_before, "pending_norm hit had stale pass-1 assignment for ?{pending}");
+        debug_assert_eq!(self.assignment(pending), Some(assign_before), "pending_norm hit wrote back in pass-1 for ?{pending}");
+        debug_assert_eq!(self.trail.len(), trail_before, "pending_norm hit mutated trail in pass-1 for ?{pending}");
+
+        let mut buf = Pass2Buffers::default();
+        let mut pass2 = DelayedPass2::new(self, &mut buf);
+        debug_assert!(!pass2.is_resolvable_pending(pending), "pending_norm hit became resolvable for ?{pending}");
+        let pb_fresh = pass2.normalize_pending_outer(pending);
+        debug_assert_eq!(self.delayed_wb_epoch, wb_before, "pending_norm hit wrote back in pass-2 for ?{pending}");
+        debug_assert_eq!(self.assignment(pending), Some(assign_before), "pending_norm hit changed assignment in pass-2 for ?{pending}");
+        debug_assert_eq!(self.trail.len(), trail_before, "pending_norm hit mutated trail in pass-2 for ?{pending}");
+        debug_assert!(
+            pb_fresh.min_mvar >= cached.min_mvar && pb_fresh.max_mvar <= cached.max_mvar,
+            "pending_norm hit bounds [{}, {}] failed to cover fresh [{}, {}] for ?{pending}",
+            cached.min_mvar,
+            cached.max_mvar,
+            pb_fresh.min_mvar,
+            pb_fresh.max_mvar,
+        );
+        debug_assert!(
+            !pb_fresh.has_lmvar || cached.has_lmvar,
+            "pending_norm hit missed level metavariable for ?{pending}",
+        );
+
+        self.pending_norm = saved_pending;
     }
 
     /// Outer-mode write-back of a normalized pending goal's assignment in its declaration's local
@@ -1763,6 +1845,111 @@ mod tests {
         assert_eq!(m.collect_forward_deps(m.lctx, &[y_id, x_id]), vec![x_id, y_id]);
         m.lctx = saved_lctx;
     }
+
+    #[test]
+    fn unresolvable_delayed_chain_skips_retraversal_and_invalidates() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let f_n = m.n("f");
+        let f = m.st.cnst(f_n, &[]);
+        let x_n = m.n("x");
+        let u = m.new_lmvar();
+        let LNode::MVar(u_id) = m.st.lv.get(u) else { unreachable!() };
+        let sort_u = m.st.sort(u);
+        let one = m.st.lv.one();
+        let sort_one = m.st.sort(one);
+
+        // Pre-allocate an outer MVar below the chain's ID range (like `kResultTy` in `do`),
+        // and build a depth-64 chain of unresolvable delayed assignments `?d_i -> ?b_i`
+        // where each `?b_i` references an unassigned `?hole_i` and the inner delayed `?d_{i+1}`.
+        const N: usize = 64;
+        let outer_kty: Vec<u32> = (0..N).map(|_| {
+            let mv = m.new_mvar(prop, MKind::Natural);
+            let E::MVar(id) = m.st.get(mv) else { unreachable!() };
+            id
+        }).collect();
+        let holes: Vec<Expr> = (0..N).map(|_| m.new_mvar(prop, MKind::SyntheticOpaque)).collect();
+        let hole_ids: Vec<u32> = holes.iter().map(|&e| {
+            let E::MVar(id) = m.st.get(e) else { unreachable!() };
+            id
+        }).collect();
+
+        let visits = || crate::units::by_path()[crate::units::Path::Traverse as usize];
+        let start_visits = visits();
+
+        let mut cur = m.st.apps(f, &[holes[N - 1], sort_u]);
+        for i in (0..N).rev() {
+            let saved_lctx = m.lctx;
+            let xf = m.push_local_raw(x_n, prop, None, BI::Default);
+            let x_id = m.fvar_id(xf);
+            let pending = m.new_mvar(prop, MKind::SyntheticOpaque);
+            let E::MVar(pending_id) = m.st.get(pending) else { unreachable!() };
+            let delayed_ty = m.st.pi(x_n, BI::Default, prop, prop);
+            let delayed = m.new_mvar_in(delayed_ty, saved_lctx, MKind::SyntheticOpaque, Name::ANON);
+            let E::MVar(delayed_id) = m.st.get(delayed) else { unreachable!() };
+            m.assign_delayed(delayed_id, vec![x_id], pending_id);
+            let body = if i == N - 1 {
+                m.st.apps(f, &[xf, cur])
+            } else {
+                m.st.apps(f, &[holes[i], xf, cur])
+            };
+            m.assign(pending_id, body);
+            m.lctx = saved_lctx;
+
+            // Simulate enclosing `do` bind assigning unrelated outer `kResultTy` and a fresh `Bind` inst.
+            m.assign(outer_kty[i], prop);
+            let fresh_inst = m.new_mvar(prop, MKind::Synthetic);
+            let E::MVar(fresh_inst_id) = m.st.get(fresh_inst) else { unreachable!() };
+            m.assign(fresh_inst_id, prop);
+
+            let b0 = m.st.bvar(0);
+            let app = m.st.app(delayed, b0);
+            cur = m.st.lam(x_n, BI::Default, prop, app);
+            let inst = m.instantiate_mvars(cur);
+            assert_eq!(inst, cur);
+        }
+
+        let total_visits = visits() - start_visits;
+        // Without `PendingNorm`, depth-64 chain re-walks all inner pending goals at every step (> 20k visits).
+        // Debug builds shadow-verify every cache hit by re-traversing, so assert the visit bound in release builds.
+        #[cfg(not(debug_assertions))]
+        assert!(total_visits < 25 * N as u64, "expected linear Traverse visits, got {total_visits}");
+        #[cfg(debug_assertions)]
+        let _ = total_visits;
+
+        // Assigning the level MVar inside the deepest pending goal invalidates the chain and propagates `Sort 1`.
+        let before_lvl = m.save();
+        m.lassign_set(u_id, one);
+        let _ = m.instantiate_mvars(cur);
+        // Assigning all holes resolves every delayed assignment across the chain.
+        for &hid in &hole_ids {
+            m.assign(hid, prop);
+        }
+        let resolved = m.instantiate_mvars(cur);
+        assert!(!m.st.ex.has_mvar(resolved), "expected all delayed mvars resolved");
+        assert!(!m.st.ex.has_lmvar(resolved), "expected level mvar instantiated inside chain");
+        let mut stack = vec![resolved];
+        let mut found_sort_one = false;
+        while let Some(e) = stack.pop() {
+            if e == sort_one {
+                found_sort_one = true;
+                break;
+            }
+            match m.st.get(e) {
+                E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => stack.extend([a, b]),
+                E::Let(_, t, v, b, _) => stack.extend([t, v, b]),
+                E::Proj(_, _, x) | E::MData(_, x) => stack.push(x),
+                _ => {}
+            }
+        }
+        assert!(found_sort_one, "expected Sort 1 in resolved chain");
+
+        // Rolling back restores the unresolvable chain cleanly (`undo_epoch` invalidation).
+        m.restore(before_lvl);
+        let rolled = m.instantiate_mvars(cur);
+        assert_eq!(rolled, cur);
+        assert!(m.st.ex.has_mvar(rolled));
+    }
 }
 
 /// Scope-aware cache for Pass 2 (`src/library/scope_cache.h`): caches `(Expr, depth) -> Expr`
@@ -2080,13 +2267,48 @@ struct FVarSubstEntry {
     value: Expr,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PendingNorm {
+    trail_len: usize,
+    undo_epoch: u64,
+    min_mvar: u32,
+    max_mvar: u32,
+    has_lmvar: bool,
+}
+
+#[derive(Clone, Copy)]
+struct OuterBounds {
+    min_mvar: u32,
+    max_mvar: u32,
+    has_lmvar: bool,
+    recordable: bool,
+}
+
+impl OuterBounds {
+    const EMPTY: Self = Self { min_mvar: u32::MAX, max_mvar: 0, has_lmvar: false, recordable: true };
+    const UNRECORDABLE: Self = Self { min_mvar: u32::MAX, max_mvar: 0, has_lmvar: false, recordable: false };
+    #[inline]
+    fn include_mvar(&mut self, m: u32) {
+        self.min_mvar = self.min_mvar.min(m);
+        self.max_mvar = self.max_mvar.max(m);
+    }
+    #[inline]
+    fn merge(&mut self, other: Self) {
+        self.min_mvar = self.min_mvar.min(other.min_mvar);
+        self.max_mvar = self.max_mvar.max(other.max_mvar);
+        self.has_lmvar |= other.has_lmvar;
+        self.recordable &= other.recordable;
+    }
+}
+
 #[derive(Default)]
 struct Pass2Buffers {
     fvar_subst: FxHashMap<u32, FVarSubstEntry>,
-    outer_cache: FxHashMap<Expr, Expr>,
+    outer_cache: FxHashMap<Expr, (Expr, OuterBounds)>,
     cache: ScopeCache,
     lift: LiftCache,
     already_normalized: FxHashSet<u32>,
+    normalized_bounds: FxHashMap<u32, OuterBounds>,
     resolvable_expr: FxHashMap<Expr, bool>,
     /// `0` = in-progress (cycle guard), `1` = resolvable, `2` = not resolvable.
     resolvable_pending: FxHashMap<u32, u8>,
@@ -2099,6 +2321,7 @@ impl Pass2Buffers {
         self.cache.clear();
         self.lift.clear();
         crate::shared::clear_set(&mut self.already_normalized);
+        crate::shared::clear_map(&mut self.normalized_bounds);
         crate::shared::clear_map(&mut self.resolvable_expr);
         crate::shared::clear_map(&mut self.resolvable_pending);
     }
@@ -2116,6 +2339,8 @@ struct DelayedPass2<'a> {
     min_fvar_bound: u32,
     depth: u32,
     result_scope: u32,
+    /// Reachable metavariable bounds accumulated while normalizing a term in outer mode.
+    cur_bounds: OuterBounds,
 }
 
 impl<'a> DelayedPass2<'a> {
@@ -2129,6 +2354,7 @@ impl<'a> DelayedPass2<'a> {
             min_fvar_bound: u32::MAX,
             depth: 0,
             result_scope: 0,
+            cur_bounds: OuterBounds::EMPTY,
         }
     }
     #[inline]
@@ -2142,6 +2368,10 @@ impl<'a> DelayedPass2<'a> {
     fn is_resolvable_pending(&mut self, pending: u32) -> bool {
         if let Some(&st) = self.buf.resolvable_pending.get(&pending) {
             return st == 1;
+        }
+        if self.m.pending_norm_valid(pending).is_some() {
+            self.buf.resolvable_pending.insert(pending, 2);
+            return false;
         }
         self.buf.resolvable_pending.insert(pending, 0);
         let Some(v) = self.m.assignment(pending) else {
@@ -2210,26 +2440,49 @@ impl<'a> DelayedPass2<'a> {
     }
     /// Outer mode: normalize and write back direct MVar assignments (so downstream code like
     /// `MutualDef.mkInitialUsedFVarsMap` observes resolved inner delayed MVars on stored
-    /// assignments of non-resolvable outer delayed MVars).
-    /// Inner mode: no write-back (results contain fvar-substituted terms).
-    fn get_assignment(&mut self, mid: u32) -> Option<Expr> {
-        let a = self.m.assignment(mid)?;
-        if self.in_outer_mode() {
-            if !self.buf.already_normalized.insert(mid) {
-                return Some(a);
-            }
-            let a_new = self.visit(a);
-            if a_new != a {
-                let a_new = self.m.fvars_in_context(self.m.mdecl(mid).lctx, a_new);
-                if a_new != a {
-                    self.m.reassign_delayed_wb(mid, a_new);
-                }
-                return Some(a_new);
-            }
-            Some(a)
-        } else {
-            Some(self.visit(a))
+    /// assignments of non-resolvable outer delayed MVars), and record reachable bounds for
+    /// unresolvable pending goals so later `instantiate_mvars` calls skip re-traversing them.
+    fn normalize_pending_outer(&mut self, mid: u32) -> OuterBounds {
+        debug_assert!(self.in_outer_mode());
+        let Some(a) = self.m.assignment(mid) else {
+            return OuterBounds::EMPTY;
+        };
+        if let Some(&pb) = self.buf.normalized_bounds.get(&mid) {
+            return pb;
         }
+        if !self.buf.already_normalized.insert(mid) {
+            return OuterBounds::UNRECORDABLE;
+        }
+        let saved_bounds = self.cur_bounds;
+        self.cur_bounds = OuterBounds::EMPTY;
+        let a_new = self.visit(a);
+        let mut pb = self.cur_bounds;
+        self.cur_bounds = saved_bounds;
+        let final_a = if a_new != a {
+            let v = self.m.fvars_in_context(self.m.mdecl(mid).lctx, a_new);
+            if v != a {
+                self.m.reassign_delayed_wb(mid, v);
+            }
+            v
+        } else {
+            a
+        };
+        pb.include_mvar(mid);
+        pb.has_lmvar |= self.m.st.ex.has_lmvar(final_a);
+        self.buf.normalized_bounds.insert(mid, pb);
+        if pb.recordable && !self.is_resolvable_pending(mid) {
+            self.m.pending_norm.insert(
+                mid,
+                PendingNorm {
+                    trail_len: self.m.trail.len(),
+                    undo_epoch: self.m.undo_epoch,
+                    min_mvar: pb.min_mvar,
+                    max_mvar: pb.max_mvar,
+                    has_lmvar: pb.has_lmvar,
+                },
+            );
+        }
+        pb
     }
     fn visit_delayed(&mut self, fvars: &[u32], pending: u32, args: &[Expr]) -> Expr {
         let visited_args: SmallVec<[Expr; 8]> = args.iter().map(|&a| self.visit(a)).collect();
@@ -2325,11 +2578,34 @@ impl<'a> DelayedPass2<'a> {
             let (_, args) = self.m.st.app_args(e);
             if d.fvars.len() <= args.len() {
                 if self.is_resolvable_pending(d.pending) {
-                    return self.visit_delayed(&d.fvars, d.pending, &args);
+                    let r = self.visit_delayed(&d.fvars, d.pending, &args);
+                    if self.in_outer_mode() {
+                        self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(r);
+                        if self.m.st.ex.has_mvar(r) {
+                            self.cur_bounds.recordable = false;
+                        }
+                    }
+                    return r;
                 }
                 // Non-resolvable delayed MVar (outer mode): normalize pending value with write-back.
                 debug_assert!(self.in_outer_mode());
-                let _ = self.get_assignment(d.pending);
+                self.cur_bounds.include_mvar(mid);
+                self.cur_bounds.include_mvar(d.pending);
+                let pb = match self.m.pending_norm_valid(d.pending) {
+                    Some(pb) => pb,
+                    None => self.normalize_pending_outer(d.pending),
+                };
+                self.cur_bounds.merge(pb);
+                let mut changed = false;
+                let mut new_args: SmallVec<[Expr; 8]> = SmallVec::with_capacity(args.len());
+                for arg in args {
+                    let a2 = self.visit(arg);
+                    changed |= a2 != arg;
+                    new_args.push(a2);
+                }
+                return if changed { self.m.st.apps(head, &new_args) } else { e };
+            } else if self.in_outer_mode() {
+                self.cur_bounds.recordable = false;
             }
         }
         let new_f = self.visit_in::<true>(f);
@@ -2342,21 +2618,32 @@ impl<'a> DelayedPass2<'a> {
     }
     fn visit_in<const NON_MVAR_HEAD: bool>(&mut self, e: Expr) -> Expr {
         if self.can_prune(e) {
+            if self.in_outer_mode() {
+                self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(e);
+            }
             return e;
         }
         crate::units::unit(crate::units::Path::Traverse);
         let outer = self.in_outer_mode();
         let cache_depth = if self.open_subst_count == 0 { 0 } else { self.depth };
         if outer {
-            if let Some(&r) = self.buf.outer_cache.get(&e) {
+            if let Some(&(r, b)) = self.buf.outer_cache.get(&e) {
+                self.cur_bounds.merge(b);
                 return r;
             }
             if let Some((v, ep, uep, _)) = self.m.imv_memo.get(e.0)
                 && uep == self.m.undo_epoch
                 && (ep == self.m.imv_epoch() || !self.m.st.ex.has_any_mvar(Expr(v)))
+                && (!self.cur_bounds.recordable || !self.m.st.ex.has_mvar(Expr(v)))
             {
                 let r = Expr(v);
-                self.buf.outer_cache.insert(e, r);
+                let b = if !self.m.st.ex.has_mvar(r) {
+                    OuterBounds { has_lmvar: self.m.st.ex.has_lmvar(r), ..OuterBounds::EMPTY }
+                } else {
+                    OuterBounds::UNRECORDABLE
+                };
+                self.buf.outer_cache.insert(e, (r, b));
+                self.cur_bounds.merge(b);
                 return r;
             }
         } else {
@@ -2380,6 +2667,10 @@ impl<'a> DelayedPass2<'a> {
         }
         let saved_result_scope = self.result_scope;
         self.result_scope = 0;
+        let saved_bounds = self.cur_bounds;
+        if outer {
+            self.cur_bounds = OuterBounds::EMPTY;
+        }
 
         let r = match self.m.st.get(e) {
             E::FVar(x) => {
@@ -2387,7 +2678,15 @@ impl<'a> DelayedPass2<'a> {
                 self.result_scope = saved_result_scope.max(self.result_scope);
                 return r;
             }
-            E::MVar(_) => {
+            E::MVar(m) => {
+                if outer {
+                    self.cur_bounds = saved_bounds;
+                    if self.m.dassign.contains_key(&m) {
+                        self.cur_bounds.recordable = false;
+                    } else {
+                        self.cur_bounds.include_mvar(m);
+                    }
+                }
                 self.result_scope = saved_result_scope.max(self.result_scope);
                 return e;
             }
@@ -2430,7 +2729,11 @@ impl<'a> DelayedPass2<'a> {
             _ => e,
         };
         if outer {
-            self.buf.outer_cache.insert(e, r);
+            self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(r);
+            let node_bounds = self.cur_bounds;
+            self.cur_bounds = saved_bounds;
+            self.cur_bounds.merge(node_bounds);
+            self.buf.outer_cache.insert(e, (r, node_bounds));
             if self.m.delayed_wb_epoch == self.wb_start {
                 self.m.imv_memo.put(e.0, r.0, self.m.imv_epoch(), self.m.undo_epoch, true);
             }
@@ -2438,7 +2741,7 @@ impl<'a> DelayedPass2<'a> {
             r
         } else {
             if self.result_scope == 0 && self.m.st.ex.has_mvar(e) {
-                self.buf.outer_cache.insert(e, r);
+                self.buf.outer_cache.insert(e, (r, OuterBounds::UNRECORDABLE));
                 if self.m.delayed_wb_epoch == self.wb_start {
                     self.m.imv_memo.put(e.0, r.0, self.m.imv_epoch(), self.m.undo_epoch, true);
                 }
