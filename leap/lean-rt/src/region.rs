@@ -1207,10 +1207,10 @@ impl Compactor {
                             } else if t == TASK {
                                 r_o.task_result().map_or(std::ptr::null_mut(), |v| std::ptr::with_exposed_provenance_mut(v.addr()))
                             } else {
-                                std::ptr::with_exposed_provenance_mut(r_o.local_ref_borrow().addr())
+                                r_o.try_local_ref_borrow().map_or(std::ptr::null_mut(), |v| std::ptr::with_exposed_provenance_mut(v.addr()))
                             };
                             if v.is_null() {
-                                return Err(fail("an unforced thunk".into()));
+                                return Err(fail(if t == REF { "an empty reference" } else { "an unforced thunk" }.into()));
                             }
                             let vals_start = vals.len();
                             vals.push(0);

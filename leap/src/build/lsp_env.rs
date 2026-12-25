@@ -32,6 +32,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// Workspace set directory and layout passed to the worker so missing-import formatting can
+/// identify leap-built roots (without on-disk `.olean` files) lazily on the error path.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WorkspaceRootIndex {
+    pub ws_set_dir: PathBuf,
+    pub layout: plan::WorkspaceLayout,
+}
+
 /// Inputs needed to initialize an incremental LSP session for one open Lean file.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionConfig {
@@ -51,6 +59,8 @@ pub(crate) struct SessionConfig {
     pub precompiled: Vec<String>,
     /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` + `<toolchain>/lib/lean`).
     pub olean_search_path: Vec<String>,
+    /// Workspace dependency set and layout for lazy built-root lookup on missing-import errors.
+    pub workspace_roots: Option<WorkspaceRootIndex>,
     /// Whether the LSP client supports `isSilent` diagnostics.
     pub silent_diagnostic_support: bool,
     /// Raw `InitializeParams` JSON forwarded from the client (for `LeapServer`).
@@ -69,6 +79,7 @@ pub(crate) enum ElaborateEvent {
 /// Interactive work serviced cooperatively between commands during `LspSession::elaborate`.
 pub(crate) enum CooperativeAction {
     Request { id: crate::lsp::jsonrpc::RequestId, method: String, params_json: String },
+    DropCodeActionDoc(crate::lsp::jsonrpc::RequestId),
     RpcKeepAlive(String),
     RpcRelease(String),
 }
@@ -200,6 +211,10 @@ pub(crate) struct LspSession {
     lean_file_map: Option<lean_rt::obj::Obj>,
     sticky_messages: Vec<String>,
     cached_doc: Option<lean_rt::obj::Obj>,
+    /// Pre-edit `EditableDocument` snapshots keyed by client request id, saved when phase 1 of a
+    /// `codeAction` / `codeAction/resolve` returns `__leapQueryModule`, taken on finish, and
+    /// dropped on cancellation (matching stock `Lean/Server/Requests.lean:179-182`).
+    code_action_docs: FxHashMap<crate::lsp::jsonrpc::RequestId, lean_rt::obj::Obj>,
     /// Temporary working directory (persisted terms backing file), cleaned up on drop.
     work_dir: PathBuf,
     /// Where the template the session's worker was forked from takes what the worker learned.
@@ -327,19 +342,54 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
+/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`): under the first directory of
+/// `search_path` that has anything of the module's root, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
+    let root = crate::name::module_parts(module).next().unwrap_or(module);
+    let dir = search_path.iter().find(|dir| {
+        Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.contains(dir)
+    })?;
+    // Lean's `/` on paths: an entry that ends in one keeps it.
+    Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+}
+
+/// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
+/// built in leap's dependency set (`modules.txt`). Called only on the missing-import error path.
+fn built_root_dirs(ws_roots: Option<&WorkspaceRootIndex>, root: &str) -> Vec<String> {
+    let Some(ws) = ws_roots else { return Vec::new() };
+    let Ok(modules_txt) = std::fs::read_to_string(ws.ws_set_dir.join("modules.txt")) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for line in modules_txt.lines() {
+        let Some((m, _)) = line.trim().rsplit_once(' ') else { continue };
+        if (m == root || m.strip_prefix(root).is_some_and(|rest| rest.starts_with('.')))
+            && let Some(dir) = ws.layout.module_lean_lib_dir(m)
+            && !dirs.iter().any(|d| d == dir)
+        {
+            dirs.push(dir.to_owned());
+        }
+    }
+    dirs
+}
+
 /// Format the missing-import error message matching stock Lean's `findOLean` (`Lean/Util/Path.lean:141-156`)
 /// and `readModuleDataPartsOfMod` (`Lean/Environment.lean:2480-2483`).
-fn format_unknown_import(first: &str, search_path: &[String]) -> String {
-    let root = first.split('.').next().unwrap_or(first);
-    let root_dir = search_path.iter().find(|p| {
-        let dir_path = format!("{p}/{root}");
-        let file_path = format!("{p}/{root}.olean");
-        Path::new(&dir_path).is_dir() || Path::new(&file_path).exists()
-    });
-    if let Some(dir) = root_dir {
-        let m_file = format!("{dir}/{}.olean", first.replace('.', "/"));
-        format!("object file '{m_file}' of module {first} does not exist")
+pub(crate) fn format_unknown_import(
+    first: &str,
+    search_path: &[String],
+    ws_roots: Option<&WorkspaceRootIndex>,
+) -> String {
+    let root = crate::name::module_parts(first).next().unwrap_or(first);
+    format_import_not_found(first, search_path, &built_root_dirs(ws_roots, root))
+}
+
+/// [`format_unknown_import`] with the directories `built` of `search_path` that have leap's builds of the module's root.
+pub(crate) fn format_import_not_found(first: &str, search_path: &[String], built: &[String]) -> String {
+    if let Some(file) = find_olean(first, search_path, built) {
+        format!("object file '{}' of module {first} does not exist", file.display())
     } else {
+        let root = crate::name::module_parts(first).next().unwrap_or(first);
         format!(
             "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries:\n{}",
             search_path.join("\n")
@@ -349,12 +399,18 @@ fn format_unknown_import(first: &str, search_path: &[String]) -> String {
 
 /// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
 /// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`.
-fn unknown_imports(text: &str, search_path: &[String], missing: Vec<String>) -> (usize, String) {
+fn unknown_imports(
+    text: &str,
+    search_path: &[String],
+    ws_roots: Option<&WorkspaceRootIndex>,
+    missing: Vec<String>,
+) -> (usize, String) {
     let header_start = crate::parse::module::raw_header_start_pos(text);
-    (header_start, format_unknown_import(&missing[0], search_path))
+    (header_start, format_unknown_import(&missing[0], search_path, ws_roots))
 }
 
 /// Build a single-module `Layout` over `base` + `extra` + `target_module`.
+#[allow(clippy::too_many_arguments)]
 fn build_session_layout(
     base: &DependencySet,
     extra: &[super::deps::Module],
@@ -364,6 +420,7 @@ fn build_session_layout(
     is_module: bool,
     direct_imports: &[plan::Import],
     search_path: &[String],
+    ws_roots: Option<&WorkspaceRootIndex>,
 ) -> Result<Layout, String> {
     let mut names: Vec<String> = base.names().map(String::from).collect();
     let mut imports = base.imports();
@@ -396,7 +453,7 @@ fn build_session_layout(
     let mut target_imports = Vec::with_capacity(direct_imports.len());
     for imp in direct_imports {
         let &j = index.get(imp.module.as_str()).ok_or_else(|| {
-            format_unknown_import(&imp.module, search_path)
+            format_unknown_import(&imp.module, search_path, ws_roots)
         })?;
         target_imports.push((j, imp.flags()));
     }
@@ -494,6 +551,30 @@ pub(crate) fn fatal_header_diagnostic(file_map: &FileMap, byte_pos: usize, msg: 
     LeanDiagnostic {
         range,
         full_range: Some(range),
+        severity: Some(DiagnosticSeverity::Error as u8),
+        is_silent: None,
+        code: None,
+        source: Some("Lean 4".into()),
+        message: msg,
+        tags: None,
+        lean_tags: None,
+    }
+}
+
+/// Construct a Lake file-setup header diagnostic matching stock Lean's `diagnosticsOfHeaderError`
+/// (`Lean/Language/Basic.lean:485-492`) and `msgToInteractiveDiagnostic` (`range` capped to line 1
+/// on multiline files, `fullRange` spanning `(0, 0)..eof`).
+pub(crate) fn setup_header_diagnostic(file_map: &FileMap, msg: String) -> LeanDiagnostic {
+    let start = crate::lsp::protocol::Position { line: 0, character: 0 };
+    let full_end = file_map.end_position();
+    let end = if full_end.line > 0 {
+        crate::lsp::protocol::Position { line: 1, character: 0 }
+    } else {
+        full_end
+    };
+    LeanDiagnostic {
+        range: Range { start, end },
+        full_range: Some(Range { start, end: full_end }),
         severity: Some(DiagnosticSeverity::Error as u8),
         is_silent: None,
         code: None,
@@ -746,6 +827,7 @@ impl LspBase {
             stock_ir_heads: FxHashMap::default(),
             stock_helpers: FxHashMap::default(),
             stock_oleans: FxHashMap::default(),
+            search_path: Vec::new(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),
             recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
@@ -945,7 +1027,7 @@ impl LspSession {
         let (_, direct_imports) = plan::parse_imports(text)?;
         let set = DependencySet::load(&config.set_dir);
         let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &config.olean_search_path, missing))?;
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
         // when a workspace rebuild changes the subset of workspace modules in `ws.set()`.
@@ -1006,7 +1088,7 @@ impl LspSession {
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
         let set = DependencySet::load(&config.set_dir);
         let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &config.olean_search_path, missing))?;
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
@@ -1038,6 +1120,7 @@ impl LspSession {
             is_module,
             &direct_imports,
             &config.olean_search_path,
+            config.workspace_roots.as_ref(),
         )
         .map_err(|e| (0usize, e))?;
         let old_target_k = layout.names.len() - 1;
@@ -1387,6 +1470,7 @@ impl LspSession {
             lean_file_map,
             sticky_messages: Vec::new(),
             cached_doc: None,
+            code_action_docs: FxHashMap::default(),
             work_dir,
             learned_dir,
             set_reader_lease,
@@ -1884,6 +1968,9 @@ impl LspSession {
                             CooperativeAction::RpcRelease(p) => {
                                 let _ = self.rpc_release(&p);
                             }
+                            CooperativeAction::DropCodeActionDoc(id) => {
+                                self.drop_code_action_doc(&id);
+                            }
                             CooperativeAction::Request { id, method, params_json } => {
                                 active_request = Some(id);
                                 if request_needs_diagnostics(&method, &params_json) {
@@ -1891,7 +1978,7 @@ impl LspSession {
                                     drain_pending_kernel!();
                                 }
                                 check_internal_failure!();
-                                let res = self.dispatch_request(&method, &params_json);
+                                let res = self.dispatch_request(active_request.as_ref().unwrap(), &method, &params_json);
                                 check_internal_failure!();
                                 send_response(active_request.take().unwrap(), res);
                             }
@@ -2577,6 +2664,53 @@ impl LspSession {
         out
     }
 
+    fn handle_code_action_request(
+        &mut self,
+        id: &crate::lsp::jsonrpc::RequestId,
+        fn_name: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
+        lsp_phase("request: begin");
+        let (doc, init) = self.ensure_document()?;
+        lsp_phase("request: document");
+        let out = self.cx.e.lean_meta_lsp_request(fn_name, doc.borrow(), init.borrow(), params_json)?;
+        lsp_phase(fn_name);
+        let is_query_module = serde_json::from_str::<serde_json::Value>(&out)
+            .ok()
+            .and_then(|v| {
+                v.get("ok")?
+                    .as_object()
+                    .map(|o| o.contains_key("__leapQueryModule"))
+            })
+            .unwrap_or(false);
+        if is_query_module {
+            self.code_action_docs.insert(id.clone(), doc);
+        }
+        Ok(out)
+    }
+
+    fn handle_finish_code_action_request(
+        &mut self,
+        id: &crate::lsp::jsonrpc::RequestId,
+        fn_name: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
+        lsp_phase("request: begin");
+        let doc = self
+            .code_action_docs
+            .remove(id)
+            .ok_or_else(|| "code action snapshot unavailable".to_owned())?;
+        let init = self.init_params_obj.clone().ok_or_else(|| "initParams unavailable".to_owned())?;
+        lsp_phase("request: document");
+        let out = self.cx.e.lean_meta_lsp_request(fn_name, doc.borrow(), init.borrow(), params_json);
+        lsp_phase(fn_name);
+        out
+    }
+
+    pub(crate) fn drop_code_action_doc(&mut self, id: &crate::lsp::jsonrpc::RequestId) {
+        self.code_action_docs.remove(id);
+    }
+
     /// Advance background `$/leap/moduleRefs` collection by at most one uncached snapshot so
     /// interactive requests and edits can preempt between snapshots; once every snapshot is cached,
     /// encode and return the notification JSON for `version`.
@@ -2608,7 +2742,12 @@ impl LspSession {
             .map(ModuleRefsStep::Ready)
     }
 
-    pub(crate) fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String> {
+    pub(crate) fn dispatch_request(
+        &mut self,
+        id: &crate::lsp::jsonrpc::RequestId,
+        method: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
         match method {
             "$/lean/rpc/connect" => self.rpc_connect(),
             "textDocument/hover" => self.handle_hover(params_json),
@@ -2627,10 +2766,10 @@ impl LspSession {
             "textDocument/semanticTokens/full" => self.handle_lean_request("LeapServer.handleSemanticTokensFull", params_json),
             "textDocument/semanticTokens/range" => self.handle_lean_request("LeapServer.handleSemanticTokensRange", params_json),
             "textDocument/inlayHint" => self.handle_lean_request("LeapServer.handleInlayHints", params_json),
-            "textDocument/codeAction" => self.handle_lean_request("LeapServer.handleCodeAction", params_json),
-            "codeAction/resolve" => self.handle_lean_request("LeapServer.handleCodeActionResolve", params_json),
-            "$/leap/finishCodeAction" => self.handle_lean_request("LeapServer.finishCodeAction", params_json),
-            "$/leap/finishCodeActionResolve" => self.handle_lean_request("LeapServer.finishCodeActionResolve", params_json),
+            "textDocument/codeAction" => self.handle_code_action_request(id, "LeapServer.handleCodeAction", params_json),
+            "codeAction/resolve" => self.handle_code_action_request(id, "LeapServer.handleCodeActionResolve", params_json),
+            "$/leap/finishCodeAction" => self.handle_finish_code_action_request(id, "LeapServer.finishCodeAction", params_json),
+            "$/leap/finishCodeActionResolve" => self.handle_finish_code_action_request(id, "LeapServer.finishCodeActionResolve", params_json),
             _ => Err(format!("No request handler found for '{method}'")),
         }
     }
@@ -2857,6 +2996,22 @@ mod tests {
     use crate::build::deps::Layers;
 
     #[test]
+    fn a_module_is_looked_for_under_the_first_directory_with_its_root() {
+        let dir = std::env::temp_dir().join(format!("leap-find-olean-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/Lib")).unwrap();
+        std::fs::create_dir_all(dir.join("b/Lib")).unwrap();
+        std::fs::write(dir.join("b/Lib/Sub.olean"), "").unwrap();
+        std::fs::write(dir.join("b/Other.olean"), "").unwrap();
+        let path: Vec<String> = ["a", "b"].iter().map(|d| dir.join(d).display().to_string()).collect();
+        let find = |module| super::find_olean(module, &path, &[]);
+        assert_eq!(find("Lib.Sub"), Some(dir.join("a/Lib/Sub.olean")), "an empty directory hides the next one's file");
+        assert_eq!(find("Other.Sub"), Some(dir.join("b/Other/Sub.olean")));
+        assert_eq!(find("Nope"), None);
+        assert_eq!(super::find_olean("Nope", &path, &path[1..]), Some(dir.join("b/Nope.olean")), "leap's own build of the root");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn header_error_beyond_eof_uses_lean_position() {
         let map = super::FileMap::new("import Init\n/-");
         let (pos, msg) = super::plan::parse_imports(map.text()).err().unwrap();
@@ -2904,7 +3059,7 @@ mod tests {
             format!("{}/", tc_lib.display()),
         ];
 
-        let unknown = super::format_unknown_import("NoSuch.Mod", &sp);
+        let unknown = super::format_unknown_import("NoSuch.Mod", &sp, None);
         assert_eq!(
             unknown,
             format!(
@@ -2914,7 +3069,7 @@ mod tests {
             )
         );
 
-        let missing_tc = super::format_unknown_import("Init.NoSuch.Child", &sp);
+        let missing_tc = super::format_unknown_import("Init.NoSuch.Child", &sp, None);
         assert_eq!(
             missing_tc,
             format!(
@@ -2925,8 +3080,57 @@ mod tests {
 
         // Unbuilt workspace root without a directory or `.olean` on `search_path` reports unknown prefix,
         // matching `Lean.findOLean`, rather than guessing an arbitrary search-path entry.
-        let unbuilt_ws = super::format_unknown_import("App.Missing", &sp);
+        let unbuilt_ws = super::format_unknown_import("App.Missing", &sp, None);
         assert!(unbuilt_ws.starts_with("unknown module prefix 'App'\n\nNo directory 'App' or file 'App.olean'"));
+
+        // A workspace root built in leap's dependency set (no `.olean` on disk) matches its own
+        // package's `leanLibDir` on `search_path` lazily on the error path and reports the object-file message.
+        let ws_set_dir = tmp.join("ws_set");
+        std::fs::create_dir_all(&ws_set_dir).unwrap();
+        std::fs::write(
+            ws_set_dir.join("modules.txt"),
+            "Init.Prelude 0000000000000000000000000000000000000000000000000000000000000000\n\
+             Tool 1111111111111111111111111111111111111111111111111111111111111111\n\
+             Other.Mod 2222222222222222222222222222222222222222222222222222222222222222\n",
+        ).unwrap();
+        let ws_roots = super::WorkspaceRootIndex {
+            ws_set_dir,
+            layout: crate::build::plan::WorkspaceLayout {
+                packages: vec![
+                    crate::build::plan::WorkspacePkg {
+                        key_name: "app".into(),
+                        dir: tmp.join("ws"),
+                        lean_lib_dir: ws_lib.display().to_string(),
+                    },
+                    crate::build::plan::WorkspacePkg {
+                        key_name: "other".into(),
+                        dir: tmp.join("other"),
+                        lean_lib_dir: "/other/lib/lean".into(),
+                    },
+                ],
+                libraries: vec![crate::build::plan::WorkspaceLib {
+                    pkg_key_name: "other".into(),
+                    src_dir: tmp.join("other"),
+                    roots: vec!["Other".into()],
+                    globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
+                    should_precompile_imports: false,
+                }],
+                exe_roots: vec![crate::build::plan::WorkspaceExe {
+                    pkg_key_name: "app".into(),
+                    root: "Tool".into(),
+                    src_file: tmp.join("ws/Tool.lean"),
+                    should_precompile_imports: false,
+                }],
+            },
+        };
+        let built_ws = super::format_unknown_import("Tool.Missing", &sp, Some(&ws_roots));
+        assert_eq!(
+            built_ws,
+            format!("object file '{}/Tool/Missing.olean' of module Tool.Missing does not exist", ws_lib.display()),
+        );
+        // Built roots only match their own `leanLibDir`, not unrelated search-path entries.
+        let still_unknown = super::format_unknown_import("Other.Missing", &sp, Some(&ws_roots));
+        assert!(still_unknown.starts_with("unknown module prefix 'Other'\n"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

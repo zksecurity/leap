@@ -213,7 +213,9 @@ PY
       exit 0
       ;;
     cli)
+      bash bench/gate/shard-cli.sh base & local base_build=$!
       build
+      wait "$base_build" || result error "The build of the base $BASE failed"
       inputs
       (set=$scratch/deps/leap/$(lmkey) && cd leap && LEAP_TOOLCHAIN=$set ./native.sh target/release/leap-elab) ||
         result failure "Native library link failed (native.sh)"

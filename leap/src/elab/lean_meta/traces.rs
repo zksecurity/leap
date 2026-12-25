@@ -10,7 +10,9 @@ pub(super) fn begin_profile<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::inter
     // SAFETY: the header's `Options`, owned.
     let opts = options::header(rt)?;
     let out = lean_rt::calls::begin_frontend_profile(rt, opts, lean_rt::typed::Erased)?;
-    io_value(rt, out, "start the frontend profile").map(drop)
+    io_value(rt, out, "start the frontend profile").map(drop)?;
+    rt.io.forget_clock();
+    Ok(())
 }
 
 pub(crate) fn finish_profile<C: Core>(elab: &mut Elab<C>, name: &str) -> Result<(), String> {

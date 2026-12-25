@@ -5,6 +5,7 @@ use super::Elab;
 use super::stx_tmpl::Bind::{Many, One};
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
+use crate::lean_map::LeanMap;
 use crate::meta::{Ex, R, Transparency, err};
 use crate::name::{Name, Part};
 use crate::parse::stx::Stx;
@@ -93,9 +94,10 @@ impl Trie {
     }
 }
 
-/// `defEvalConfigItem`'s state: the types to derive instances for, by class, and the fields still to omit.
+/// `defEvalConfigItem`'s state: the types to derive instances for, by class (`NameMap ExprSet`), and the fields still
+/// to omit.
 struct Collect {
-    to_derive: Vec<(Name, Vec<Expr>)>,
+    to_derive: Vec<(Name, LeanMap<Expr, ()>)>,
     to_omit: Vec<Name>,
 }
 
@@ -532,7 +534,10 @@ impl<C: Core> Elab<C> {
         }
         for cls in ["Lean.Elab.ConfigEval.EvalTerm", "Lean.Elab.ConfigEval.EvalExpr"] {
             let cls = self.m.n(cls);
-            let tys = st.to_derive.iter().find(|(c, _)| *c == cls).map(|(_, t)| t.clone()).unwrap_or_default();
+            let tys: Vec<Expr> = st.to_derive.iter()
+                .find(|(c, _)| *c == cls)
+                .map(|(_, t)| t.iter().map(|(&ty, _)| ty).collect())
+                .unwrap_or_default();
             for ty in tys {
                 self.ensure_eval_instance(cls, &vis, &kind, ty)?;
             }
@@ -596,15 +601,18 @@ impl<C: Core> Elab<C> {
             return Ok(true);
         }
         self.m.restore(saved);
-        if !self.m.st_ref().has_fvar(ty) {
-            match st.to_derive.iter_mut().find(|(c, _)| *c == cls) {
-                Some((_, tys)) => {
-                    if !tys.contains(&ty) {
-                        tys.push(ty);
-                    }
+        // `check_config_struct` rules out parameters, indices and universe parameters, so field types from the
+        // environment contain no metavariables; the guard enforces `closed_expr_lean_hash`'s precondition.
+        if !self.m.st_ref().has_fvar(ty) && !self.m.st_ref().ex.has_any_mvar(ty) {
+            let st_ref = self.m.st_ref();
+            let set = match st.to_derive.iter_mut().find(|(c, _)| *c == cls) {
+                Some((_, tys)) => tys,
+                None => {
+                    st.to_derive.push((cls, LeanMap::default()));
+                    &mut st.to_derive.last_mut().unwrap().1
                 }
-                None => st.to_derive.push((cls, vec![ty])),
-            }
+            };
+            set.insert_if_new_by(ty, (), |&e| st_ref.closed_expr_lean_hash(e), |&a, &b| st_ref.expr_eqv(a, b));
         }
         Ok(false)
     }
@@ -912,7 +920,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn plan_go(&mut self, cls: Name, plan: Vec<Expr>, processing: Vec<Expr>, ty: Expr) -> R<Vec<Expr>> {
-        if plan.contains(&ty) {
+        if plan.iter().any(|&p| self.m.st_ref().expr_eqv(p, ty)) {
             return Ok(plan);
         }
         let goal = self.mk_app_class(cls, ty)?;
@@ -970,8 +978,8 @@ impl<C: Core> Elab<C> {
         if deps.iter().any(|&d| self.m.st_ref().ex.has_any_mvar(d)) {
             return err("dependency has metavariables");
         }
-        let deps: Vec<Expr> = deps.into_iter().filter(|d| !plan.contains(d)).collect();
-        if deps.iter().any(|d| processing.contains(d)) {
+        let deps: Vec<Expr> = deps.into_iter().filter(|&d| !plan.iter().any(|&p| self.m.st_ref().expr_eqv(p, d))).collect();
+        if deps.iter().any(|&d| processing.iter().any(|&p| self.m.st_ref().expr_eqv(p, d))) {
             return err("cyclic dependency");
         }
         for d in deps {
@@ -1093,7 +1101,7 @@ impl<C: Core> Elab<C> {
                 if self.m.st_ref().ex.has_any_mvar(xt) {
                     return err("a field is dependent");
                 }
-                if xt != ty {
+                if !self.m.st_ref().expr_eqv(xt, ty) {
                     deps.push(xt);
                 }
             }
@@ -1130,7 +1138,7 @@ impl<C: Core> Elab<C> {
             for &x in &xs {
                 let xt = self.m.infer(x)?;
                 let xt = self.m.instantiate_mvars(xt);
-                rec.push(xt == t);
+                rec.push(self.m.st_ref().expr_eqv(xt, t));
             }
             let ctor_id = self.ds_cident(ctor);
             let pure = self.qg(k, "pure", "Pure.pure");

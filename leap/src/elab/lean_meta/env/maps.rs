@@ -31,7 +31,7 @@ fn local<'a>(map: Ref<'a, lean::PersistentHashMap<lean::Name, Any>>, key: Ref<'_
 }
 
 #[inline]
-fn lookup<'a>(map: Ref<'a, lean::SMap<lean::Name, Any>>, key: Ref<'_>) -> Option<Ref<'a>> {
+pub(super) fn lookup<'a>(map: Ref<'a, lean::SMap<lean::Name, Any>>, key: Ref<'_>) -> Option<Ref<'a>> {
     let hash = name_hash_any(key);
     if map.field0() {
         imported(map.field1(), key, hash)

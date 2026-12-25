@@ -1985,18 +1985,18 @@ def elabNormCastConfig (s : FrameSpec) (cfg : Syntax) (goals : List MVarId) (rec
     let config ← run.run { elaborator := ``Tactic.NormCast.evalNormCast0, recover } |>.run' { goals }
     return config.toConfig
 
-/-- The term elaborator `elabFn` on `stx` with expected type `expectedType?`: the term, its metavariables
-instantiated; the synthetic metavariables it leaves pending go back to the native caller (`Out.pending`). -/
+/-- The term elaborator `elabFn` on `stx` with expected type `expectedType?`: the term as returned by `elabFn`
+(preserving assigned metavariables, matching `elabUsingElabFnsAux`); the metavariable context and any pending
+synthetic metavariables go back to the native caller (`Out.mctx`, `Out.pending`). -/
 def runTerm (s : FrameSpec) (elabFn : Term.TermElab) (stx : Syntax) (expectedType? : Option Expr) : IO (Out Expr) :=
   runFrame s do
     markTermStateRoot
     -- `elabUsingElabFnsAux`: under `errToSorry`, an error or a term abort is logged and the term is a `sorry`.
-    let e ← try elabFn stx expectedType? catch ex => match ex with
+    try elabFn stx expectedType? catch ex => match ex with
       | .error .. =>
         if (← read).errToSorry then Term.exceptionToSorry ex expectedType? else throw ex
       | .internal id _ =>
         if (← read).errToSorry && id == abortTermExceptionId then Term.exceptionToSorry ex expectedType? else throw ex
-    instantiateMVars e
 
 /-- Compile and run the sequence of a `by_elab` term in the active elaborator. -/
 unsafe def evalTermElabSequence : Term.TermElab := fun stx _ => do

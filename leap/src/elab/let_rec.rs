@@ -105,7 +105,7 @@ impl<C: Core> Elab<C> {
         let views = self.let_rec_decl_views(stx)?;
         let saved = self.m.lctx();
         let r = (|| {
-            // `withAuxLocalDecls`.
+            // `withAuxLocalDecls` + `addLocalVarInfo decl.ref fvar` (`Lean/Elab/LetRec.lean`).
             let mut fvars = Vec::new();
             for v in &views {
                 // An auxiliary declaration, no local instance (`withAuxDecl`).
@@ -113,6 +113,9 @@ impl<C: Core> Elab<C> {
                 let id = self.m.fvar_id(x);
                 self.register_aux_decl(id, v.decl_name);
                 fvars.push(x);
+            }
+            for (v, &x) in views.iter().zip(&fvars) {
+                self.add_local_var_info(&v.decl_id, x);
             }
             // `elabLetRecDeclValues`: under `withDeclName`.
             let mut values = Vec::new();

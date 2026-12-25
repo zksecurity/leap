@@ -161,6 +161,10 @@ pub trait Host {
     fn with_deprecation_context<T>(&mut self, deprecated: bool, f: impl FnOnce(&mut Self) -> T) -> T;
     /// Whether `kind` is a deprecated syntax node kind (`isDeprecatedSyntax`).
     fn is_deprecated_syntax(&mut self, kind: Name) -> bool;
+    /// Record a `TermInfo` referencing `decl` at `stx` when `decl` is in the environment (`addCategoryInfo`,
+    /// `addAliasInfo`, `elabParserName?`, `with_annotate_term`), wrapped in `ParentDeclCtx(parent)` when the
+    /// annotation lives in a generated declaration's body (`with_annotate_term` in `ParserDescr`).
+    fn add_const_term_info(&mut self, _stx: &Stx, _decl: Name, _parent: Option<Name>) {}
 }
 
 /// What a command adds: constants in order, parser entries with how they are in force, and for the
@@ -191,6 +195,10 @@ pub struct Out {
     pub ranges: Vec<(Name, Syntax, Syntax)>,
     /// Syntax node kinds deprecated by `@[deprecated]` on `syntax`/`notation`/`macro`/`elab` (`deprecatedSyntaxExt`).
     pub deprecated_syntaxes: Vec<(Name, Option<Stx>, Option<Stx>)>,
+    /// Binder `TermInfo`s (`addPreDefInfo`) for parser declaration names (explicit `syntax (name := ...)` /
+    /// `syntax foo := ...` identifiers and synthetic keyword/command spans for unnamed `syntax`, `macro`, `notation`,
+    /// `mixfix`, `elab`, and `declare_syntax_cat` commands).
+    pub binder_infos: Vec<(Name, Stx)>,
 }
 
 impl Out {
