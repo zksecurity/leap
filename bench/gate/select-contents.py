@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""select-contents.py: the CI's contents, chosen from the failure history: its Mathlib shards (bench/gate/mathlib-K.txt, the
+"""select-contents.py: the Mathlib shards, chosen from the failure history (bench/gate/mathlib-K.txt, the
 modules each builds with their import closures, and bench/gate/workspace-K.txt, the project workspace it builds in, whose
-representatives it adds), its Lean core slice (core-roots.txt, Init and Std's; lean-roots.txt,
-Lean and Lake's, over them) and its Lean tests (tests.txt), and bench/gate/causes.json: per part, each historical
+representatives it adds), and bench/gate/causes.json: per part, each historical
 failure cause, what represents it, and the coverage the CI records.
 
 A cause is a failure signature: a module's own failure (it failed, or built incompatible with stock on its own
@@ -16,9 +15,6 @@ from pathlib import Path
 
 S = Path(os.environ.get('SCRATCH', Path.home() / 'code/leap-scratch'))
 HERE = Path(__file__).resolve().parent
-# The core and test parts share a gate VM's ~15 minutes: the core slice at Init and Std's ~2.8 G/s, the tests capped at
-# 600 G (~95% of historical failure causes, ~5 minutes across two shards; the slow tail stays with the nightly).
-CORE_BUDGET, TESTS_BUDGET = 1800, 600
 # Each Mathlib shard builds in one project's workspace (they pin the same Mathlib): up to BUDGETS[K] G of Mathlib's
 # causes' representatives, then its projects' (their failure causes in validation's file builds, chosen together) up to
 # PROJECT_BUDGETS[K] G more, and for Clean the Lean package worker's subset (no history yet). CompStark's causes mostly
@@ -106,33 +102,6 @@ def costs():
     return work
 
 
-def core_graph():
-    """Init, Std, Lean and Lake's modules and imports, from the published set of our own build of Lean core (deps/ours):
-    each artifact's header names its direct imports."""
-    import struct
-    ours = S / 'deps/ours'
-    graph = {}
-    for line in (ours / 'modules.txt').read_text().splitlines():
-        module, digest = line.split(' ')
-        # An artifact's file is DIGEST.leap or DIGEST.oleap (the format's extension).
-        b = next(p for p in (ours / 'artifacts' / f'{digest}{ext}' for ext in ('.leap', '.oleap')) if p.exists()).read_bytes()[:1 << 16]
-
-        def text(at):
-            n = struct.unpack_from('<I', b, at)[0]
-            end = at + 4 + n
-            return b[at + 4:end].decode(), end + (-end % 8)
-        name, at = text(64)
-        count = struct.unpack_from('<I', b, at)[0]
-        at += 4
-        direct = []
-        for _ in range(count):
-            at += 4
-            d, at = text(at)
-            direct.append(d)
-        graph[name] = direct
-    return graph
-
-
 def pick(causes, cost, closure, budget):
     """Causes covered within BUDGET G: the better of two greedy choices. The cheapest addition first suits causes with
     cheap modules of their own (most of Mathlib's); the most causes per G first suits causes behind one large shared
@@ -201,77 +170,6 @@ def densest(causes, cost, closure, budget):
             chosen[c] = min(causes[c] & built)
             left.discard(c)
     return roots, chosen, left, built, total
-
-
-def core_part():
-    graph = core_graph()
-    memo = {}
-
-    def closure(m):
-        if m not in memo:
-            seen, stack = set(), [m]
-            while stack:
-                x = stack.pop()
-                if x not in seen and x in graph:
-                    seen.add(x)
-                    stack.extend(graph[x])
-            memo[m] = frozenset(seen)
-        return memo[m]
-    newest = max(glob.glob(f'{S}/validate-deps/*/lean/status.jsonl'), key=lambda p: Path(p).stat().st_mtime)
-    cost = {}
-    for f in (newest, str(Path(newest).parent.parent / 'core/status.jsonl')):
-        for r in rows(f):
-            i = r.get('instructions') or {}
-            cost[r['module']] = i.get('total', 0) / 1e9 if isinstance(i, dict) else 0
-    causes = {}
-    files = [*glob.glob(f'{S}/validate-deps/*/core/status.jsonl'), *glob.glob(f'{S}/validate-deps/*/lean/status.jsonl'),
-             *glob.glob(f'{S}/mathlib-check/*/core/status.jsonl')]
-    for f in files:
-        for r in rows(f):
-            m = r.get('module') or ''
-            if m not in graph:
-                continue
-            if r.get('status') == 'failed' or (r.get('status') == 'built' and r.get('compatible') is False and not r.get('onStandIns')):
-                causes.setdefault(signature(r), set()).add(m)
-            if r.get('irCompatible') is False:
-                causes.setdefault('ir|' + signature({'status': 'built', 'firstDifference': r.get('irDifference')}), set()).add(m)
-    roots, chosen, left, built, total = pick(causes, cost, closure, CORE_BUDGET)
-    core = sorted(m for m in built if m.split('.')[0] in ('Init', 'Std'))
-    lean = sorted(m for m in roots if m.split('.')[0] not in ('Init', 'Std'))
-    (HERE / 'core-roots.txt').write_text(''.join(m + '\n' for m in core))
-    (HERE / 'lean-roots.txt').write_text(''.join(m + '\n' for m in lean))
-    print(f'core: {len(chosen)}/{len(causes)} causes, {len(core)} Init/Std and {len(lean)} Lean/Lake roots, {total:.0f} G', file=sys.stderr)
-    return {'causes': len(causes), 'covered': len(chosen), 'chosen': dict(sorted(chosen.items())), 'missed': sorted(left)}
-
-
-def tests_part():
-    """The Lean tests: each failure cause of a test in any run (lean-tests/runs/RUN/ours-K.jsonl), its cheapest test."""
-    sys.path.insert(0, str(HERE.parent / 'lean-tests'))
-    import run
-    newest = max(glob.glob(f'{S}/lean-tests/runs/*/ours-0.jsonl'), key=lambda p: Path(p).stat().st_mtime)
-    cost = {}
-    for f in glob.glob(str(Path(newest).parent / 'ours-*.jsonl')):
-        for r in rows(f):
-            cost[run.test_rel(r['dir'], r['name'])] = (r.get('instructions') or 0) / 1e9
-    causes = {}
-    for f in glob.glob(f'{S}/lean-tests/runs/*/ours-*.jsonl'):
-        for r in rows(f):
-            test = run.test_rel(r['dir'], r['name'])
-            if not r.get('pass') and test in cost:
-                causes.setdefault(signature(r), set()).add(test)
-    roots, chosen, left, built, total = pick(causes, cost, lambda t: frozenset([t]), TESTS_BUDGET)
-    # The two shards (run.py build K/2 takes every second test of the list) balanced by cost: the costliest first, each
-    # to the lighter shard, then interleaved.
-    shards, loads = [[], []], [0.0, 0.0]
-    for t in sorted(roots, key=lambda t: -cost.get(t, 0)):
-        k = loads.index(min(loads))
-        shards[k].append(t)
-        loads[k] += cost.get(t, 0)
-    order = [t for pair in zip(*shards) for t in pair] + shards[0][len(shards[1]):] + shards[1][len(shards[0]):]
-    (HERE / 'tests.txt').write_text(''.join(t + '\n' for t in order))
-    print(f'tests: shards {loads[0]:.0f} G and {loads[1]:.0f} G', file=sys.stderr)
-    print(f'tests: {len(chosen)}/{len(causes)} causes, {len(roots)} tests, {total:.0f} G', file=sys.stderr)
-    return {'causes': len(causes), 'covered': len(chosen), 'chosen': dict(sorted(chosen.items())), 'missed': sorted(left)}
 
 
 def env_graph(reference):
@@ -376,8 +274,6 @@ def main():
         print(f'shard {k} projects: {len(proots)} roots, {ptotal:.0f} G', file=sys.stderr)
         (HERE / f'mathlib-{k}.txt').write_text(''.join(m + '\n' for m in sorted(roots) + sorted(set(extra))))
         (HERE / f'workspace-{k}.txt').write_text(workspace + '\n')
-    parts['core'] = core_part()
-    parts['tests'] = tests_part()
     (HERE / 'causes.json').write_text(json.dumps({**parts, 'covered': sum(p['covered'] for p in parts.values()),
                                                   'causes': sum(p['causes'] for p in parts.values())}, indent=1) + '\n')
 
