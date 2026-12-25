@@ -23,6 +23,9 @@ builtin_initialize bootstrapRef : IO.Ref (IO.Ref Expr) ← IO.mkRef (← IO.mkRe
 builtin_initialize
   bootstrapRef.set (← IO.mkRef (mkSort .zero))
 
+/-- A reference that importing this module makes, not the toolchain's start. -/
+initialize importedKinds : IO.Ref NameSet ← IO.mkRef (NameSet.empty.insert `kind)
+
 def bootstrapChild : BaseIO (IO.Ref Expr) := bootstrapRef.get
 
 def asyncExtensions (env : Environment) : BaseIO Environment := do
