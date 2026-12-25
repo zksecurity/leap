@@ -1175,7 +1175,7 @@ fn lean_runs_no_job_before_its_imports_are_there() {
 }
 
 /// `lake env lean [--run] FILE` runs no job of a built project, whoever built it, though a library there needs a target and links C
-/// code: leap runs that code as it was linked last, and says what stock's `lean` says where it never linked it.
+/// code: leap runs that code as it was linked last, and where it never linked it, calling it is an error, as with stock's `lean`.
 #[test]
 fn lean_runs_no_job_of_a_built_project() {
     use std::fs;
@@ -1202,7 +1202,7 @@ fn lean_runs_no_job_of_a_built_project() {
             ("p/Root/Option.lean", "import Lean\nelab \"fun_option\" : term => return Lean.toExpr (Lean.pp.unicode.fun.get (← Lean.getOptions))\n\
                 def setting : Bool := fun_option\n".to_owned()),
             ("p/Local.lean", "import Root\n#eval answer\n#eval setting\ndef main : IO Unit := IO.println s!\"main {answer}\"\n".to_owned()),
-            ("p/Native.lean", "import Root\n#eval rootC 6\n#eval farC 1\ndef main : IO Unit := pure ()\n".to_owned()),
+            ("p/Native.lean", "import Root\n#eval rootC 6\n#eval farC 1\n".to_owned()),
             ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
             ("dep/lakefile.lean", lakefile("dep", "Far", "", false)),
             ("dep/c.c", "#include <stdint.h>\nuint32_t far_c(uint32_t n) { return n + 2; }\n".to_owned()),
@@ -1230,22 +1230,28 @@ fn lean_runs_no_job_of_a_built_project() {
         }
         ran
     };
-    // What the two files print, checked and run: with no job, and no file of the project changed.
+    // What the two files print, the one also run: with no job, and no file of the project changed. Of an error in calling C code its
+    // place alone.
     let prints = |dir: &std::path::Path, bin: &std::path::Path| {
         ran(dir);
         let before = project_files(dir);
         let mut got = Vec::new();
-        for file in ["Local.lean", "Native.lean"] {
-            for args in [&["env", "lean", file][..], &["env", "lean", "--run", file], &["env", "lean", file]] { got.push(run(dir, bin, args)); }
+        for args in [&["env", "lean", "Local.lean"][..], &["env", "lean", "--run", "Local.lean"], &["env", "lean", "Local.lean"],
+            &["env", "lean", "Native.lean"], &["env", "lean", "Native.lean"]]
+        {
+            let (code, out, err) = run(dir, bin, args);
+            let out = if code == Some(0) { out } else {
+                out.lines().filter_map(|l| l.split_once(" error: ")).map(|(place, _)| format!("{place}\n")).collect()
+            };
+            got.push((code, out, err));
         }
         assert_eq!(ran(dir), Vec::<String>::new(), "{got:#?}");
         assert!(project_files(dir) == before, "{got:#?}");
         got
     };
     let expect = |local: &str, native: &str| {
-        let of = |text: &str, main: &str| [text.to_owned(), format!("{text}{main}"), text.to_owned()].map(|out| (Some(0), out, String::new()));
-        let main = format!("main {}\n", local.lines().next().unwrap());
-        [of(local, &main), of(native, "")].concat()
+        let main = format!("{local}main {}\n", local.lines().next().unwrap());
+        [local, &main, local, native, native].map(|out| (Some(0), out.to_owned(), String::new())).to_vec()
     };
     let build = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
         let (code, out, err) = run(dir, bin, args);
@@ -1267,6 +1273,7 @@ fn lean_runs_no_job_of_a_built_project() {
     let theirs = make("stock");
     build(&theirs, &stock, &["build"]);
     let expected = prints(&theirs, &stock);
+    assert_eq!(expected[4], (Some(1), "Native.lean:2:0:\nNative.lean:3:0:\n".to_owned(), String::new()));
     assert_eq!(prints(&theirs, &leap), expected);
     // Stock's `lean` reads the `.olean` files that are there, whatever the configuration says since, and so does leap. Its own
     // builds take none of them.
