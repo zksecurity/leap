@@ -8596,15 +8596,72 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
-/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
-fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+/// The persistent extension object for `Lean.namespacesExt`, if loaded.
+fn namespaces_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     if let Some(p) = rt.host.exts.namespaces_ext {
-        return Ok(Some(p.field(0)));
+        return Ok(Some(p));
     }
     let Some(f) = rt.find_str(NAMESPACES_EXT) else { return Ok(None) };
     let p = rt.call_values(f, Vec::new())?.persist();
     rt.host.exts.namespaces_ext = Some(p);
-    Ok(Some(p.field(0)))
+    Ok(Some(p))
+}
+
+/// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
+fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    Ok(namespaces_pext(rt)?.map(|p| p.field(0)))
+}
+
+/// The namespaces that `env1` adds to `Lean.namespacesExt` beyond `env0_root`.
+///
+/// Matches stock `Lean.namespacesExt` (`Lean/Namespace.lean`): `registerNamespace` inserts into
+/// `map₂` whenever the namespace is not already `.public` (including namespaces from private
+/// imports in `module` files and from all imports in non-`module` files, which sit in `map₁` with
+/// `.private` visibility), and `exportEntriesFn` exports every key in `map₂`.
+pub(super) fn added_namespaces<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env0_root: &State,
+    env1: Ref<'_>,
+) -> R<Vec<Obj<lean::Name>>> {
+    let Some(pext) = namespaces_pext(rt)? else {
+        return Err(Trap("missing Lean.namespacesExt".into()));
+    };
+    let s0 = persistent_state_default_in(rt, pext, Env::of(env0_root.ref_handle())?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let s1 = persistent_state_default_in(rt, pext, Env::of(env1)?)?
+        .downcast::<lean::SMap<lean::Name, Any>>().map_err(Trap)?;
+    let (s0, s1) = (s0.borrow(), s1.borrow());
+    if s0.same(s1) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut map1_added = Vec::new();
+    // `namespacesExt` switches out of stage 1 during `addImportedFn`, so `map₁` is normally shared
+    // between `env0_root` and `env1`. When `map₁` is a different object, record the keys absent from `s0`.
+    if !s0.field1().same(s1.field1()) {
+        for bucket in s1.field1().buckets().iter() {
+            let mut cur = bucket;
+            while let lean::AssocListView::Cons(c) = cur.view() {
+                let k = c.key();
+                if maps::lookup(s0, k.erase()).is_none() {
+                    map1_added.push(k);
+                    out.push(k.to_owned());
+                }
+                cur = c.tail();
+            }
+        }
+    }
+    if !s0.field2().same(s1.field2()) {
+        let mut diff = Vec::new();
+        let mut removed = false;
+        super::phm::phm_diff(Some(s0.field2()), s1.field2(), &lean_rt::name::eq, &mut diff, &mut removed);
+        for (k, _, old_val) in diff {
+            if old_val.is_none() && !map1_added.iter().any(|&m1k| lean_rt::name::eq(m1k, k)) {
+                out.push(k.to_owned());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Saved `Lean.namespacesExt` state in `rt.host.exts` (both `base` and `forwarded_exts`), restored
@@ -8676,6 +8733,13 @@ fn restore_namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>, mark: NamespacesExtMa
     Ok(())
 }
 
+/// Module and `Core.State` state of `Lean.namespacesExt` at the entry to a native realization
+/// ([`crate::elab::Elab::realization_namespaces_mark`]).
+pub(crate) struct RealizationNamespacesMark {
+    ns: NamespacesExtMark,
+    core_env: Option<Obj>,
+}
+
 /// Module states of `asyncMode := .local` extensions (`auxLemmasExt`, `namespacesExt`) at the
 /// start of a forked proof body ([`crate::elab::Elab::proof_branch_exts_mark`]).
 pub(crate) struct ProofBranchExtsMark {
@@ -8685,6 +8749,46 @@ pub(crate) struct ProofBranchExtsMark {
 }
 
 impl<C: Core> crate::elab::Elab<C> {
+    /// Save `Lean.namespacesExt` (both module-level and on the active `Core.State.env`, if any)
+    /// when entering a native realization (`as_realization_of`), to be restored on exit
+    /// ([`Self::restore_realization_namespaces`]).
+    pub(in crate::elab) fn realization_namespaces_mark(&mut self) -> Option<RealizationNamespacesMark> {
+        if !super::Meta::<C>::loaded() { return None; }
+        let mut meta = super::Meta::enter(self)?;
+        let rt = &mut meta.rt;
+        let ns = namespaces_ext_mark(rt).unwrap_or_else(|e| panic!("meta layer: namespacesExt: {e:?}"));
+        let core_env = rt.host.core_state().and_then(|cell| cell.borrow().try_with_value(rt, |st| st.env().to_owned()));
+        Some(RealizationNamespacesMark { ns, core_env })
+    }
+
+    /// Restore `Lean.namespacesExt` (and `extraModUses` on `Core.State.env`) to `mark` when a
+    /// native realization exits so branch-local namespace registrations do not leak into the
+    /// enclosing command or Lean tactic state.
+    pub(in crate::elab) fn restore_realization_namespaces(&mut self, mark: RealizationNamespacesMark) {
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let result: R<()> = (|| {
+            restore_namespaces_ext_mark(rt, mark.ns, "realization")?;
+            if let Some(env0) = mark.core_env
+                && let Some(cell) = rt.host.core_state()
+                && let Some(cur) = cell.borrow().try_with_value(rt, |st| st.env().to_owned())
+                && !cur.borrow().same(env0.borrow())
+            {
+                let env1 = restore_realization_local_exts(rt, env0.borrow(), cur.clone())?;
+                if !env1.borrow().same(cur.borrow()) {
+                    let orig_addr = cur.borrow().addr();
+                    update_state_environment(rt, cell.borrow(), |_, cur_now| {
+                        debug_assert_eq!(cur_now.addr(), orig_addr, "Core.State.env changed during restore_realization_local_exts");
+                        env1
+                    })?;
+                }
+            }
+            Ok(())
+        })();
+        drop(meta);
+        result.unwrap_or_else(|e| panic!("meta layer: restoring realization namespaces: {e:?}"))
+    }
+
     /// The module's branch-local extension states as a forked proof body starts, which the body's
     /// end restores ([`Self::restore_proof_branch_exts`]).
     pub(in crate::elab) fn proof_branch_exts_mark(&mut self) -> Option<ProofBranchExtsMark> {
@@ -8903,6 +9007,34 @@ pub(super) fn same_ext_states<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, stamp: &
         }
     }
     Ok(true)
+}
+
+/// The state of extension `ext` (an `EnvExtension`, borrowed) in the current live environment of `module`,
+/// avoiding `environment(rt, module)` in the common unforwarded, non-realization case when no records
+/// or scope operations are pending.
+pub(super) fn live_built_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, module: Name) -> R<Option<State>> {
+    let i = ext_idx(ext);
+    let exts = &rt.host.exts;
+    if exts.forwarded_exts.is_none() && exts.realizations.active() == 0 {
+        debug_assert!(
+            exts.envs.get(&module.0).is_none_or(|e| {
+                Env::of(e.ref_handle()).and_then(|env| exts_version(env.exts())).is_ok_and(|v| v == 0)
+            }),
+            "live module environment has non-zero extension version without forwarded_exts or realization"
+        );
+        let Some(s) = exts.base.get(&i).cloned() else {
+            return Ok(None);
+        };
+        if exts.scope_seen.get(&i).copied().unwrap_or(0) == exts.scope_log.len() && !pending_records(rt, i) {
+            return Ok(Some(s));
+        }
+    }
+    if rt.host.has_elab() {
+        let e = rt.host.elab_held();
+        e.grind_meta_epoch = e.grind_meta_epoch.wrapping_add(1);
+    }
+    let env = environment(rt, module)?;
+    built_state(rt, ext, Env::of(env.ref_handle())?)
 }
 
 /// The state of extension `ext` (an `EnvExtension`, borrowed) in environment `env`, when it has been built.
@@ -16038,17 +16170,14 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
     rt.initializing += 1;
     let loop_res: R<()> = (|| {
         for (image, inits) in program_inits {
-            rt.host.pending_inits.remove(&image);
-            let name = rt.host.im.module_name(image);
-            let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
-            let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
-            super::io_value(rt, out, "the program's initializers")?;
+            let mut ran_image = false;
             let mut completed = Vec::new();
             for f in inits {
                 if already_ran.contains(&f) {
                     continue;
                 }
                 ran_any = true;
+                ran_image = true;
                 match rt.run_pending_init(f)? {
                     Ok(()) => completed.push(f),
                     Err(e) => {
@@ -16058,7 +16187,19 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
                 }
             }
             if !completed.is_empty() {
+                if let Some(pending) = rt.host.pending_inits.get_mut(&image) {
+                    pending.retain(|f| !completed.contains(f));
+                    if pending.is_empty() {
+                        rt.host.pending_inits.remove(&image);
+                    }
+                }
                 std::sync::Arc::make_mut(&mut rt.host.initialized_images).push((image, completed));
+            }
+            if ran_image || !rt.host.pending_inits.contains_key(&image) {
+                let name = rt.host.im.module_name(image);
+                let names = Obj::<lean_rt::view::Array<lean::Name>>::array_of(std::iter::once(name.to_owned()));
+                let out = lean_rt::calls::mark_mod_inits_run(rt, names.borrow(), Erased)?;
+                super::io_value(rt, out, "the program's initializers")?;
             }
         }
         Ok(())
@@ -16093,7 +16234,7 @@ fn run_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, le
 fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
     let value = eval_const_in(rt, env, main)?;
     if value.borrow().tag() == 0 {
-        return trap("(interpreter) unknown declaration 'main'");
+        return trap(value.borrow().field(0).str().to_owned());
     }
     let f = rt.fun_id_of(main);
     let arity = rt.arity(f).expect("main's loaded IR");
@@ -16366,12 +16507,19 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name
         0 => {
             // An unboxed result is boxed, as Lean's interpreter boxes it for `evalConst`'s caller.
             let ret = rt.fns.quick_return_type(f as usize);
-            match ret {
+            let res = match ret {
                 Some(t @ (lean_rt::ir::Ty::U8 | lean_rt::ir::Ty::U16 | lean_rt::ir::Ty::U32 | lean_rt::ir::Ty::U64 | lean_rt::ir::Ty::USize | lean_rt::ir::Ty::Float | lean_rt::ir::Ty::Float32)) => {
-                    let v = rt.call(f, &[])?;
-                    State::adopt(lean_rt::interp::box_scalar(&t, v)).into_obj()
+                    rt.call(f, &[]).map(|v| State::adopt(lean_rt::interp::box_scalar(&t, v)).into_obj())
                 }
-                _ => rt.call_objs(f, Vec::new())?,
+                _ => rt.call_objs(f, Vec::new()),
+            };
+            match res {
+                Ok(v) => v,
+                Err(t) if t.is_missing_extern() => {
+                    let _ = rt.trap_frames();
+                    return Ok(except_error(&t.0));
+                }
+                Err(t) => return Err(t),
             }
         }
         _ => {
@@ -17826,26 +17974,29 @@ fn realize_const_in<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realize:
     r
 }
 
-/// Restore `extraModUses` on `env1` (both `base.private` and `checked`) back to `env0`'s state.
+/// Restore `extraModUses` and `namespacesExt` on `env1` (both `base.private` and `checked`) back
+/// to `env0`'s state.
 ///
 /// In Lean 4.37 (`Lean/ExtraModUses.lean:72`, `Lean/Namespace.lean:47-49`,
 /// `Lean/Environment.lean:3207-3300`), `realizeConst` runs in a separate `realizeEnv` whose
 /// extension writes never update `env.base`, and only replays extensions with `replay?`:
 /// `extraModUses` filters out every entry not already present in the caller's `checked` set, and
 /// `namespacesExt` has `asyncMode := .local` and `replay? := none`. Restore both from `env0` when
-/// leaving `realizeConst` so realization-local writes stay visible inside the realization without
-/// leaking into the caller's environment or exported module records.
+/// leaving `realizeConst` or a native realization (`as_realization_of`) so realization-local
+/// writes stay visible inside the realization without leaking into the caller's environment or
+/// exported module records.
 ///
 /// Non-13-field kernel environments, Lean-array extension states, and frozen/version-0 states do
-/// not occur for a live elaboration `Core.State.env` modified during `realizeConst`, so skipping
+/// not occur for a live elaboration `Core.State.env` modified during a realization, so skipping
 /// them cannot leak entries.
 ///
 /// For `checked` (`field(2)`):
-/// - Every realization that adds a declaration calls `add_decl` -> `with_epoch` -> `with_env_kernel`,
-///   which completes `env1.checked` (`task_result() == Some(k1)`). When `env0.checked` is also
-///   completed (`Some(k0)`), we restore each extension on `k1` from `k0`; when `env0.checked` was
-///   pending (`promiseChecked`), `with_env_kernel` branched `k1` from `base.private`, so we restore
-///   from `env0.base.private` — keeping `k1`'s realized constants and all other extensions intact.
+/// - Every realization that adds a declaration updates `env1` via `add_decl` or `bind_constants`,
+///   both of which go through `with_epoch` -> `with_env_kernel` and complete `env1.checked`
+///   (`task_result() == Some(k1)`). When `env0.checked` is also completed (`Some(k0)`), we
+///   restore each extension on `k1` from `k0`; when `env0.checked` was pending (`promiseChecked`),
+///   `with_env_kernel` branched `k1` from `base.private`, so we restore from `env0.base.private` —
+///   keeping `k1`'s realized constants and all other extensions intact.
 /// - `env1.checked` remains pending (`None`) only when `env0.checked` was pending and no declaration
 ///   was added (`checked0.epoch() == checked1.epoch()`). In that case, restoring `env0.checked` when
 ///   only restored extensions changed locally drops no constants or other writes.

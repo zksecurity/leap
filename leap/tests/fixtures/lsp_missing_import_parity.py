@@ -24,14 +24,10 @@ BUILD_TIME_RE = re.compile(r"^(\u2716 \[K/N\] Building .+?) \(\d+(?:\.\d+)?m?s\)
 
 
 def normalize_setup_msg(msg: str, project_dir: Path) -> list[str]:
-    """Normalize polling-dependent `[k/n]` job counters, wall-clock build durations, the project
-    path, and stock Lake's `trace: .> LEAN_PATH=...` command line (tracked in #844)."""
+    """Normalize polling-dependent `[k/n]` job counters, wall-clock build durations, and the
+    project path."""
     out = []
     for line in msg.splitlines():
-        # Tracked in #844: stock Lake prints its `lean` command line in failing dependency blocks;
-        # Leap's in-process build does not emit a `trace: .> LEAN_PATH=...` line.
-        if line.startswith("trace: .> LEAN_PATH="):
-            continue
         line = JOB_COUNTER_RE.sub(r"\1[K/N]\2", line)
         line = BUILD_TIME_RE.sub(r"\1", line)
         out.append(line.replace(str(project_dir), "<PROJ>"))
@@ -43,6 +39,10 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
     check_file = project_dir / "App" / "Check.lean"
     self_disk_file = project_dir / "App" / "SelfDisk.lean"
     self_missing_file = project_dir / "App" / "SelfMissing.lean"
+    cyc_a_file = project_dir / "App" / "CycA.lean"
+    pre_check_file = project_dir / "PreApp" / "Check.lean"
+    pre_cyc_a_file = project_dir / "PreApp" / "CycA.lean"
+    pre_imp_check_file = project_dir / "PreImpApp" / "Check.lean"
     outside_file = project_dir / "Outside.lean"
     for mode in ("always", "never"):
         client = LspClient(cmd, project_dir, env=extra_env)
@@ -55,9 +55,21 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 ("self_import", check_file, "import App.Check\ndef x := 1\n"),
                 ("on_disk_self_import", self_disk_file, "import App.SelfDisk\ndef s := 1\n"),
                 ("self_buf_disk_missing", self_missing_file, "import App.SelfMissing\ndef sm := 1\n"),
+                ("disk_self_from_other", check_file, "import App.SelfDisk\ndef x := 1\n"),
+                ("mutual_cycle_member", cyc_a_file, "import App.CycB\ndef cycA := 1\n"),
+                ("mutual_cycle_from_other", check_file, "import App.CycA\ndef x := 1\n"),
+                ("mutual_cycle_tail", check_file, "import App.CycTail\ndef x := 1\n"),
+                ("mutual_cycle_3hop", check_file, "import App.Cyc3A\ndef x := 1\n"),
+                ("mutual_cycle_self_buf", cyc_a_file, "import App.CycA\ndef cycA := 1\n"),
+                ("mutual_cycle_outside", outside_file, "import App.CycA\ndef x := 1\n"),
+                ("precompile_cycle_member", pre_cyc_a_file, "import PreApp.CycB\ndef a := 1\n"),
+                ("precompile_cycle_from_other", pre_check_file, "import PreApp.CycA\ndef x := 1\n"),
+                ("precompile_imports_cycle", pre_imp_check_file, "import PreImpApp.CycA\ndef x := 1\n"),
+                ("cross_lib_nonpre_imports_pre_cycle", check_file, "import PreApp.CycA\ndef x := 1\n"),
                 ("transitive_missing", check_file, "import App.Mid\ndef x := 1\n"),
                 ("transitive_missing_2hop", check_file, "import App.Mid2\ndef x := 1\n"),
                 ("missing_plus_bad", check_file, "import App.Missing\nimport App.Bad\ndef x := 1\n"),
+                ("missing_plus_bad_postpone", check_file, "import App.Missing\nimport Post.BadMod\ndef x := 1\n"),
                 ("outside_missing", outside_file, "import App.Missing\ndef x := 1\n"),
                 ("two_missing", check_file, "import App.MissingA\nimport App.MissingB\ndef x := 1\n"),
                 ("nonexistent_plus_buildable", check_file, "import NoSuch.Mod\nimport App.Missing\ndef x := 1\n"),
@@ -72,6 +84,7 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 if mode == "never" and name not in (
                     "in_pkg_missing",
                     "on_disk_self_import",
+                    "mutual_cycle_from_other",
                     "transitive_missing",
                     "missing_plus_bad",
                     "tool_missing",
@@ -148,9 +161,10 @@ def canonicalize_concurrent_jobs(lines: list[str]) -> tuple[list[str], list[list
 
 
 for key in sorted(stock_res):
-    if key == "always:missing_plus_bad":
-        # Stock Lake runs `App.Bad` and `setup-file` concurrently so their completion order varies
-        # between runs; compare range/severity and every line of every block verbatim modulo block order.
+    if key in ("always:missing_plus_bad", "always:missing_plus_bad_postpone"):
+        # Stock Lake runs the failing dependency and `setup-file` concurrently so their completion
+        # order varies between runs; compare range/severity and every line of every block verbatim
+        # modulo block order.
         assert len(leap_res[key]) == len(stock_res[key]) == 1, (stock_res[key], leap_res[key])
         assert leap_res[key][0][:3] == stock_res[key][0][:3], (stock_res[key], leap_res[key])
         assert canonicalize_concurrent_jobs(leap_res[key][0][3]) == canonicalize_concurrent_jobs(
@@ -180,9 +194,52 @@ assert any(
     for line in leap_res["always:self_buf_disk_missing"][0][3]
 ), leap_res["always:self_buf_disk_missing"]
 assert any(
+    line == "error: build cycle detected:"
+    for line in leap_res["always:mutual_cycle_member"][0][3]
+), leap_res["always:mutual_cycle_member"]
+assert any(
+    line == "  app/+App.CycA:metaExportInfo"
+    for line in leap_res["always:mutual_cycle_from_other"][0][3]
+), leap_res["always:mutual_cycle_from_other"]
+assert any(
+    line == "error: App/CycTail.lean: bad import 'App.CycA'"
+    for line in leap_res["always:mutual_cycle_tail"][0][3]
+), leap_res["always:mutual_cycle_tail"]
+assert any(
+    line == "  app/+App.Cyc3C:precompileImports"
+    for line in leap_res["always:mutual_cycle_3hop"][0][3]
+), leap_res["always:mutual_cycle_3hop"]
+assert any(
+    line == "  app/+PreApp.CycB:transImports"
+    for line in leap_res["always:precompile_cycle_from_other"][0][3]
+), leap_res["always:precompile_cycle_from_other"]
+assert any(
+    line == "  app/+PreImpApp.CycB:transImports"
+    for line in leap_res["always:precompile_imports_cycle"][0][3]
+), leap_res["always:precompile_imports_cycle"]
+assert any(
+    line == "  app/+PreApp.CycB:transImports"
+    for line in leap_res["always:cross_lib_nonpre_imports_pre_cycle"][0][3]
+), leap_res["always:cross_lib_nonpre_imports_pre_cycle"]
+assert any(
+    line == "error: build cycle detected:"
+    for line in leap_res["never:mutual_cycle_from_other"][0][3]
+), leap_res["never:mutual_cycle_from_other"]
+assert any(
     line == "\u2716 [K/N] Building App.Bad"
     for line in leap_res["always:missing_plus_bad"][0][3]
 ), leap_res["always:missing_plus_bad"]
+assert any(
+    line.startswith("trace: .> LEAN_PATH=") and " -c <PROJ>/.lake/build/ir/App/Bad.c " in line
+    for line in leap_res["always:missing_plus_bad"][0][3]
+), leap_res["always:missing_plus_bad"]
+assert any(
+    line.startswith("trace: .> LEAN_PATH=")
+    and " -DrelaxedAutoImplicit=false -Dpp.all=true " in line
+    and " -c " not in line
+    and "--setup <PROJ>/.lake/build/ir/Post/BadMod.setup.json --json" in line
+    for line in leap_res["always:missing_plus_bad_postpone"][0][3]
+), leap_res["always:missing_plus_bad_postpone"]
 assert any(
     "error: App/Mid.lean: bad import 'App.Missing'" in line
     for line in leap_res["always:transitive_missing"][0][3]

@@ -232,6 +232,32 @@ pub(super) fn build_lanes(
     }
 }
 
+/// The parser base shared by builds and the language server. Its name delta ends before any workspace names
+/// are interned. Every writer compiles the dependency entries, even when the dependency set was already complete
+/// and no startup-only build ran. An entry which needs an importer's initializers is retried in that importer.
+pub(super) fn base_parsers(
+    mut m: crate::meta::Meta, snap: &Path, export_key: &str, export: &crate::parse::state::Export, publish: bool,
+) -> Result<(crate::meta::Meta, crate::parse::parsers::Parsers, bool), String> {
+    use crate::parse::parsers::{Parsers, PlainStore, Src, TopScope};
+    let key = super::cache::base_parsers(export_key, export);
+    let path = snap.join(format!("parsers-base-{key}.bin"));
+    if let Some(ps) = crate::parse::cache::load(&path, &mut m.st) {
+        return Ok((m, ps, true));
+    }
+    let first_name = m.st.names.len();
+    let mut tables = PlainStore { st: &mut m.st, env: &m.env, ns: &TopScope };
+    let mut ps = Parsers::new(&mut Src::new(&mut tables, None), export);
+    ps.dependencies(export);
+    // A program loads its own roots first. It can reuse a prepared base, but its runtime is private.
+    if !publish { return Ok((m, ps, false)); }
+    let mut e = crate::elab::Elab::new(m);
+    ps.import_aliases(crate::elab::lean_meta::parser::registered_aliases(&mut e)?);
+    ps.compile_modules(&mut Src::new(&mut e, None), export);
+    crate::elab::lean_meta::assert_initializers_pending(&mut e);
+    let ps = crate::parse::cache::save(&path, &e.m.st, first_name, ps);
+    Ok((e.m, ps, false))
+}
+
 /// A build; with `lanes`, the shared dependency load of lanes forked from this process, whose exit code it returns,
 /// and in each lane, its share of the modules.
 #[allow(clippy::type_complexity)]
@@ -247,7 +273,7 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path } = targets;
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path) =
         (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path);
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
@@ -358,6 +384,7 @@ fn build_with(
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
+    let mut search_path = Vec::new();
     let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
@@ -382,6 +409,7 @@ fn build_with(
             let resolved = rows.resolve_natives_for_run_with(plan, run_meta.native_keys);
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
+            search_path = rows.search_path();
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
             (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
@@ -389,7 +417,8 @@ fn build_with(
     let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
-    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none()).then(super::user_cache::UserCache::open);
+    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none())
+        .then(|| super::user_cache::UserCache::open().for_lean_file(*lean_file));
     let preferred_stand_ins = if cache.is_some() {
         load_preferred_stand_ins(leap_only)
     } else {
@@ -831,36 +860,12 @@ fn build_with(
     // The dependency base is shared with the language server. Its name delta must end
     // before any workspace names are interned.
     let shared_base_ps = if matches!(inputs, super::Inputs::Plan { .. }) && bootstrap.is_none() && !toolchain {
-        let first_base_parser_name = m.st.names.len();
-        let base_parser_key = super::cache::base_parsers(&export_key, &pexport);
-        let base_parser_cache = snap.join(format!("parsers-base-{base_parser_key}.bin"));
-        if let Some(ps) = crate::parse::cache::load(&base_parser_cache, &mut m.st) {
-            Some((ps, true))
-        } else {
-            let mut tables = crate::parse::parsers::PlainStore {
-                st: &mut m.st,
-                env: &m.env,
-                ns: &crate::parse::parsers::TopScope,
-            };
-            let mut src = crate::parse::parsers::Src::new(&mut tables, None);
-            let mut ps = crate::parse::parsers::Parsers::new(&mut src, &pexport);
-            ps.dependencies(&pexport);
-            if *startup_only || is_ws_set {
-                // Package the dependency graph in the mapped parser base so later edits over the
-                // same dependency or workspace-prefix set skip recompiling every imported parser
-                // entry in `scope_once`. Use the same runtime as the zygote for Lean-written
-                // parsers and parser aliases.
-                m.modules = Some(modules);
-                let mut e = crate::elab::Elab::new(m);
-                let aliases = crate::elab::lean_meta::parser::registered_aliases(&mut e).expect("read startup parser aliases");
-                ps.import_aliases(aliases);
-                ps.compile_modules(&mut crate::parse::parsers::Src::new(&mut e, None), &pexport);
-                crate::elab::lean_meta::assert_initializers_pending(&mut e);
-                m = e.m;
-                modules = m.modules.take().expect("the dependency modules");
-            }
-            Some((crate::parse::cache::save(&base_parser_cache, &m.st, first_base_parser_name, ps), false))
-        }
+        m.modules = Some(modules);
+        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none())
+            .expect("read startup parser aliases");
+        m = meta;
+        modules = m.modules.take().expect("the dependency modules");
+        Some((ps, restored))
     } else { None };
     for k in layout.deps..layout.names.len() {
         // A module name as `Name.toString` writes it (`elab.«13407»`).
@@ -969,7 +974,7 @@ fn build_with(
         (Some(parser_cache), restored, ps)
     };
     startup_phase("parser tables", &mut phase);
-    let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), stock_auxiliaries: FxHashMap::default(),
+    let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), search_path, stock_auxiliaries: FxHashMap::default(),
         out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
@@ -1614,14 +1619,15 @@ fn build_with(
                         file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
                     )
                 {
-                    cache.record_with_interface(
+                    cache.record_module(
                         module,
                         key,
                         iface_key.as_ref(),
                         cx.artifacts.self_digests(k),
                         &cx.artifacts.hash(k),
                         &messages,
-                        reads,
+                        &reads.files,
+                        reads.untracked,
                         &layout.files[k],
                         &workspace,
                         Some(m),
@@ -3782,6 +3788,8 @@ pub(super) struct Cx {
     /// Stock's builds of imports leap built whose auxiliary definitions were compared ([`stock_olean`]), by import, or
     /// why one is not read.
     pub(super) stock_oleans: FxHashMap<Name, Result<crate::elab::lean_meta::StockOlean, String>>,
+    /// Where `lean` looks for the `.olean` files of the plan's modules.
+    pub(super) search_path: Vec<String>,
     /// Of auxiliary definitions of imports leap built that were compared with stock's ([`same_auxiliaries`]), by import
     /// and name: none when neither build has one; else none when stock's is leap's, or how it differs.
     pub(super) stock_auxiliaries: FxHashMap<(Name, Name), Option<Option<String>>>,
@@ -5985,10 +5993,10 @@ fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer
 fn stock_files(cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
     let module = cx.e.m.st.names.module_text(definer);
     let file = sources[&definer];
-    match crate::build::plan::lake_olean(&module, file) {
+    match super::lsp_env::find_olean(&module, &cx.search_path, &[]) {
         Some(olean) if crate::build::plan::source_traced(&module, file, &olean) => crate::elab::lean_meta::StockFiles::of(&olean),
         Some(_) => Err("its build's trace does not record its source as it is".into()),
-        None => Err(format!("its source is not at the path of {module}")),
+        None => Err(format!("stock has no build of {module}")),
     }
 }
 

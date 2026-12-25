@@ -26,7 +26,7 @@ use crate::lsp::protocol::{
 };
 use crate::name::Name;
 use crate::parse::module::{Frontend, Mark as FileMark, Saved as FrontendSaved};
-use crate::parse::parsers::{AliasInfo, Parsers, Src};
+use crate::parse::parsers::{AliasInfo, Src};
 use crate::parse::state::{Entry as ParserEntry, Export as ParserExport};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -111,14 +111,20 @@ pub(crate) fn request_needs_diagnostics(method: &str, params_json: &str) -> bool
 }
 
 /// Result of elaborating a document version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ElaborateOutcome {
     Done {
         reused_commands: usize,
         elaborated_commands: usize,
         kernel_resubmitted: usize,
     },
-    Cancelled,
+    Cancelled {
+        /// Byte offset of the last surviving elaborated snapshot after rollback.
+        valid_end: usize,
+        /// Cooperative request taken from the worker queue before cancellation interrupted its
+        /// pending-lint drain, returned so the worker's `Cancel`/`DidChange` arms answer it.
+        interrupted_request: Option<(crate::lsp::jsonrpc::RequestId, String, String)>,
+    },
     /// The file's header (`module` / `prelude` / `import`s) changed; watchdog must restart the worker.
     HeaderChanged,
     /// A header or internal failure stopped this document version. Fatal diagnostics were emitted.
@@ -342,6 +348,17 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
+/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`): under the first directory of
+/// `search_path` that has anything of the module's root, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
+    let root = crate::name::module_parts(module).next().unwrap_or(module);
+    let dir = search_path.iter().find(|dir| {
+        Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.contains(dir)
+    })?;
+    // Lean's `/` on paths: an entry that ends in one keeps it.
+    Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+}
+
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
 /// built in leap's dependency set (`modules.txt`). Called only on the missing-import error path.
 fn built_root_dirs(ws_roots: Option<&WorkspaceRootIndex>, root: &str) -> Vec<String> {
@@ -370,18 +387,15 @@ pub(crate) fn format_unknown_import(
     ws_roots: Option<&WorkspaceRootIndex>,
 ) -> String {
     let root = crate::name::module_parts(first).next().unwrap_or(first);
-    let built_dirs = built_root_dirs(ws_roots, root);
-    let root_dir = search_path.iter().find(|p| {
-        let dir_path = format!("{p}/{root}");
-        let file_path = format!("{p}/{root}.olean");
-        Path::new(&dir_path).is_dir()
-            || Path::new(&file_path).exists()
-            || built_dirs.iter().any(|d| d == *p)
-    });
-    if let Some(dir) = root_dir {
-        let m_file = format!("{dir}/{}", crate::name::module_file(first, "olean").display());
-        format!("object file '{m_file}' of module {first} does not exist")
+    format_import_not_found(first, search_path, &built_root_dirs(ws_roots, root))
+}
+
+/// [`format_unknown_import`] with the directories `built` of `search_path` that have leap's builds of the module's root.
+pub(crate) fn format_import_not_found(first: &str, search_path: &[String], built: &[String]) -> String {
+    if let Some(file) = find_olean(first, search_path, built) {
+        format!("object file '{}' of module {first} does not exist", file.display())
     } else {
+        let root = crate::name::module_parts(first).next().unwrap_or(first);
         format!(
             "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries:\n{}",
             search_path.join("\n")
@@ -783,24 +797,8 @@ impl LspBase {
             });
         pexport.omit_empty_dependencies(&base.names().map(String::from).collect::<Vec<_>>());
 
-        // Load/save the base dependency parsers BEFORE `Elab::new` and before interning
-        // per-file module names, keyed identically to `driver.rs` (`plan-base-v1`) with no per-file
-        // runtime fingerprint so `leap build` and every open file over `base_key` share it.
-        let first_base_parser_name = m.st.names.len();
-        let base_parser_key = super::cache::base_parsers(&export_key, &pexport);
-        let base_parser_cache = snap.join(format!("parsers-base-{base_parser_key}.bin"));
-        let ps = crate::parse::cache::load(&base_parser_cache, &mut m.st).unwrap_or_else(|| {
-            let mut tables = crate::parse::parsers::PlainStore {
-                st: &mut m.st,
-                env: &m.env,
-                ns: &crate::parse::parsers::TopScope,
-            };
-            let mut src = Src::new(&mut tables, None);
-            let mut ps = Parsers::new(&mut src, &pexport);
-            ps.dependencies(&pexport);
-            crate::parse::cache::save(&base_parser_cache, &m.st, first_base_parser_name, ps)
-        });
-
+        let (m, ps, restored) = driver::base_parsers(m, &snap, &export_key, &pexport, true)
+            .map_err(|e| (0, format!("startup parser aliases: {e}")))?;
         lsp_phase("open: parser caches");
         let mut e = crate::elab::Elab::new(m);
         e.set_base_recursion(base_recursion);
@@ -819,12 +817,13 @@ impl LspBase {
             stock_ir_heads: FxHashMap::default(),
             stock_helpers: FxHashMap::default(),
             stock_oleans: FxHashMap::default(),
+            search_path: Vec::new(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),
             recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
             artifacts,
         };
-        {
+        if restored {
             let aliases = lean_meta::parser::registered_aliases(&mut cx.e)
                 .map_err(|e| (0, format!("startup parser aliases: {e}")))?;
             cx.ps.import_aliases(aliases);
@@ -1568,6 +1567,7 @@ impl LspSession {
         is_initial: bool,
         is_cancelled: &dyn Fn() -> bool,
         mut emit: impl FnMut(ElaborateEvent),
+        mut on_command_parsed: impl FnMut(usize, usize, usize),
         mut poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
         mut send_response: impl FnMut(crate::lsp::jsonrpc::RequestId, Result<String, String>),
     ) -> ElaborateOutcome {
@@ -1689,13 +1689,13 @@ impl LspSession {
         // or a non-overlap-safe command arrives.
         let mut pending_import_lints: std::collections::VecDeque<PendingKernel> = std::collections::VecDeque::new();
 
-        // The worker discards this session on a host failure. Answer a request already
-        // taken from the queue before abandoning the document and its pending linters.
-        let mut active_request = None;
+        // The worker discards this session on a host failure, or hands the taken request back to
+        // its queue if cancellation interrupts the pending-lint drain before `send_response`.
+        let mut active_request: Option<(crate::lsp::jsonrpc::RequestId, String, String)> = None;
         macro_rules! check_internal_failure {
             () => {
                 if let Some(reason) = self.kernel_failure() {
-                    if let Some(id) = active_request.take() {
+                    if let Some((id, _, _)) = active_request.take() {
                         send_response(id, Err(reason.to_owned()));
                     }
                     let diag = fatal_header_diagnostic(file_map, 0, reason.to_owned());
@@ -1715,7 +1715,10 @@ impl LspSession {
                     let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
                     let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled {
+                        valid_end,
+                        interrupted_request: active_request.take(),
+                    };
                 }
                 let finish_ok: bool = $finish_ok;
                 let mut sync_msgs: Vec<Rc<LogMessage>> = Vec::new();
@@ -1763,7 +1766,10 @@ impl LspSession {
                     let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
                     let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled {
+                        valid_end,
+                        interrupted_request: active_request.take(),
+                    };
                 }
                 check_internal_failure!();
                 if !extra_names.is_empty() {
@@ -1963,15 +1969,32 @@ impl LspSession {
                                 self.drop_code_action_doc(&id);
                             }
                             CooperativeAction::Request { id, method, params_json } => {
-                                active_request = Some(id);
-                                if request_needs_diagnostics(&method, &params_json) {
+                                active_request = Some((id, method, params_json));
+                                if {
+                                    let (_, m, p) = active_request.as_ref().unwrap();
+                                    request_needs_diagnostics(m, p)
+                                } {
                                     flush_import_lints!(true);
                                     drain_pending_kernel!();
                                 }
                                 check_internal_failure!();
-                                let res = self.dispatch_request(active_request.as_ref().unwrap(), &method, &params_json);
+                                if is_cancelled() {
+                                    let last_idx = earliest_unlinted_snap!();
+                                    let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                                    let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
+                                    self.last_text = new_text[..valid_end].to_owned();
+                                    return ElaborateOutcome::Cancelled {
+                                        valid_end,
+                                        interrupted_request: active_request.take(),
+                                    };
+                                }
+                                let res = {
+                                    let (id, m, p) = active_request.as_ref().unwrap();
+                                    self.dispatch_request(id, m, p)
+                                };
                                 check_internal_failure!();
-                                send_response(active_request.take().unwrap(), res);
+                                let (id, _, _) = active_request.take().unwrap();
+                                send_response(id, res);
                             }
                         }
                         if is_cancelled() {
@@ -1995,7 +2018,10 @@ impl LspSession {
                 let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
                 let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                 self.last_text = new_text[..valid_end].to_owned();
-                return ElaborateOutcome::Cancelled;
+                return ElaborateOutcome::Cancelled {
+                    valid_end,
+                    interrupted_request: None,
+                };
             }
             let heap_start = lean_rt::obj::small_object_reserved();
             let cmd_start = self.fe.file.pos as usize;
@@ -2016,6 +2042,22 @@ impl LspSession {
                 .tail_info()
                 .and_then(crate::parse::stx::Info::end)
                 .map_or(cmd_raw_end, |p| p as usize);
+
+            let is_eoi = Frontend::is_eoi(&self.cx.ps, &stx);
+            if !is_eoi {
+                service_coop!(cmd_start);
+                on_command_parsed(cmd_start, cmd_token_end, cmd_raw_end);
+                if is_cancelled() {
+                    let last_idx = earliest_unlinted_snap!();
+                    let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                    let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
+                    self.last_text = new_text[..valid_end].to_owned();
+                    return ElaborateOutcome::Cancelled {
+                        valid_end,
+                        interrupted_request: None,
+                    };
+                }
+            }
 
             let mut cmd_msgs: Vec<Rc<LogMessage>> = Vec::new();
             let mut report_msgs: Vec<Rc<LogMessage>> = Vec::new();
@@ -2042,14 +2084,17 @@ impl LspSession {
             let (parse_msgs, _) = self.cx.e.take_command_messages();
             cmd_msgs.extend(parse_msgs);
 
-            if Frontend::is_eoi(&self.cx.ps, &stx) {
+            if is_eoi {
                 service_coop!(eof);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
                     let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
                     let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled {
+                        valid_end,
+                        interrupted_request: None,
+                    };
                 }
                 flush_import_lints!(true);
                 drain_pending_kernel!();
@@ -2067,7 +2112,10 @@ impl LspSession {
                     let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
                     let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
-                    return ElaborateOutcome::Cancelled;
+                    return ElaborateOutcome::Cancelled {
+                        valid_end,
+                        interrupted_request: None,
+                    };
                 }
                 if let Some(kernel) = self.cx.e.m.kernel.as_mut()
                     && kernel.has_pending_imports()
@@ -2372,7 +2420,10 @@ impl LspSession {
                 let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
                 let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                 self.last_text = new_text[..valid_end].to_owned();
-                return ElaborateOutcome::Cancelled;
+                return ElaborateOutcome::Cancelled {
+                    valid_end,
+                    interrupted_request: None,
+                };
             }
 
             self.cx.e.suppress_elab_errors = false;
@@ -2987,6 +3038,22 @@ mod tests {
     use crate::build::deps::Layers;
 
     #[test]
+    fn a_module_is_looked_for_under_the_first_directory_with_its_root() {
+        let dir = std::env::temp_dir().join(format!("leap-find-olean-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/Lib")).unwrap();
+        std::fs::create_dir_all(dir.join("b/Lib")).unwrap();
+        std::fs::write(dir.join("b/Lib/Sub.olean"), "").unwrap();
+        std::fs::write(dir.join("b/Other.olean"), "").unwrap();
+        let path: Vec<String> = ["a", "b"].iter().map(|d| dir.join(d).display().to_string()).collect();
+        let find = |module| super::find_olean(module, &path, &[]);
+        assert_eq!(find("Lib.Sub"), Some(dir.join("a/Lib/Sub.olean")), "an empty directory hides the next one's file");
+        assert_eq!(find("Other.Sub"), Some(dir.join("b/Other/Sub.olean")));
+        assert_eq!(find("Nope"), None);
+        assert_eq!(super::find_olean("Nope", &path, &path[1..]), Some(dir.join("b/Nope.olean")), "leap's own build of the root");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn header_error_beyond_eof_uses_lean_position() {
         let map = super::FileMap::new("import Init\n/-");
         let (pos, msg) = super::plan::parse_imports(map.text()).err().unwrap();
@@ -3076,11 +3143,13 @@ mod tests {
                         key_name: "app".into(),
                         dir: tmp.join("ws"),
                         lean_lib_dir: ws_lib.display().to_string(),
+                        ir_dir: tmp.join("ws/ir").display().to_string(),
                     },
                     crate::build::plan::WorkspacePkg {
                         key_name: "other".into(),
                         dir: tmp.join("other"),
                         lean_lib_dir: "/other/lib/lean".into(),
+                        ir_dir: "/other/ir".into(),
                     },
                 ],
                 libraries: vec![crate::build::plan::WorkspaceLib {
@@ -3088,11 +3157,13 @@ mod tests {
                     src_dir: tmp.join("other"),
                     roots: vec!["Other".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
+                    should_precompile_imports: false,
                 }],
                 exe_roots: vec![crate::build::plan::WorkspaceExe {
                     pkg_key_name: "app".into(),
                     root: "Tool".into(),
                     src_file: tmp.join("ws/Tool.lean"),
+                    should_precompile_imports: false,
                 }],
             },
         };
@@ -3226,5 +3297,244 @@ mod tests {
 
         drop(bk);
         server.join().unwrap();
+    }
+
+    /// Cancelling while `service_coop!` drains deferred linters (`finish_pending_entry!`) must roll
+    /// back the unlinted snapshot and return the taken request instead of marking an interrupted
+    /// lint snapshot `kernel_checked`; the next document version must then produce the exact same
+    /// diagnostics as a clean run.
+    #[test]
+    fn cancelled_coop_drain_rolls_back_and_matches_clean_diagnostics() {
+        const CHILD: &str = "LEAP_TEST_COOP_DRAIN_CANCEL_CHILD";
+        const DIAGS_MARKER: &str = "COOP_DRAIN_DIAGS=";
+        let find_toolchain_set = || -> Option<std::path::PathBuf> {
+            if let Some(dir) = std::env::var_os("LEAP_TOOLCHAIN").map(std::path::PathBuf::from)
+                && dir.join("modules.txt").is_file()
+            {
+                return Some(dir);
+            }
+            let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent()?.to_path_buf();
+            let out = std::process::Command::new("python3")
+                .args(["-B", "bench/leapmeta-key.py", "dir", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let key = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join("code/leap-scratch/deps/leap").join(key);
+            dir.join("modules.txt").is_file().then_some(dir)
+        };
+
+        if std::env::var_os(CHILD).is_none() {
+            let Some(set_dir) = find_toolchain_set() else {
+                eprintln!(
+                    "cancelled_coop_drain_rolls_back_and_matches_clean_diagnostics: skipped (no toolchain set)"
+                );
+                return;
+            };
+            let exe = std::env::current_exe().expect("test binary");
+            if !exe.ancestors().skip(1).any(|d| d.join("leap-elab").is_file()) {
+                eprintln!(
+                    "cancelled_coop_drain_rolls_back_and_matches_clean_diagnostics: skipped (no sibling leap-elab)"
+                );
+                return;
+            }
+            let run_child = |mode: &str| -> String {
+                let out = std::process::Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "build::lsp_env::tests::cancelled_coop_drain_rolls_back_and_matches_clean_diagnostics",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, mode)
+                    .env("LEAP_TOOLCHAIN", &set_dir)
+                    .env("LEAP_NATIVE", "off")
+                    .env("LEAP_NO_INSTR", "1")
+                    .output()
+                    .expect("run child session test");
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success(),
+                    "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                stdout
+                    .lines()
+                    .find_map(|l| l.strip_prefix(DIAGS_MARKER))
+                    .unwrap_or_else(|| panic!("mode={mode} missing {DIAGS_MARKER} in:\n{stdout}"))
+                    .to_owned()
+            };
+            let clean = run_child("clean");
+            for mode in ["before_lint", "after_lint"] {
+                let got = run_child(mode);
+                assert_eq!(
+                    got, clean,
+                    "mode={mode}: v2 diagnostics after cancelled drain must match a clean run"
+                );
+            }
+            return;
+        }
+
+        let mode = std::env::var(CHILD).unwrap();
+        let set_dir = std::path::PathBuf::from(std::env::var_os("LEAP_TOOLCHAIN").expect("LEAP_TOOLCHAIN"));
+        let tmp = std::env::temp_dir().join(format!("leap-coop-drain-cancel-{mode}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let file_path = tmp.join("Test.lean");
+        let uri = crate::lsp::protocol::path_to_uri(&file_path);
+
+        let v1_text = "import Init\ndef linted (unusedVar : Nat) : Nat := 2\ndef tail : Nat := 3\n";
+        let v2_text = "import Init\ndef linted (unusedVar : Nat) : Nat := 2\ndef tail : Nat := 4\n";
+        let linted_start = v1_text.find("def linted").unwrap();
+        let tail_start = v1_text.find("def tail").unwrap();
+
+        let cfg = super::SessionConfig {
+            set_dir: set_dir.clone(),
+            uri: uri.clone(),
+            file_path: file_path.clone(),
+            module_name: "Test".into(),
+            settings: None,
+            natives: Default::default(),
+            precompiled: Vec::new(),
+            olean_search_path: Vec::new(),
+            workspace_roots: None,
+            silent_diagnostic_support: false,
+            init_params_json: "{}".into(),
+            has_widgets: false,
+        };
+
+        let collect_diags = |ev: super::ElaborateEvent, acc: &mut Vec<(u32, u32, Option<u8>, String)>| {
+            if let super::ElaborateEvent::Diagnostics { diagnostics, is_incremental } = ev {
+                if !is_incremental {
+                    acc.clear();
+                }
+                for d in diagnostics {
+                    acc.push((d.range.start.line, d.range.start.character, d.severity, d.message));
+                }
+            }
+        };
+
+        if mode == "clean" {
+            let fm2 = super::FileMap::new(v2_text);
+            let spec = super::LspSession::base_spec(&cfg, v2_text).expect("clean base_spec");
+            let base = super::LspBase::load(spec, &mut |_| {}).expect("clean LspBase::load");
+            let mut sess = super::LspSession::enter(base, cfg, &fm2).expect("clean enter");
+            let mut clean_diags = Vec::new();
+            let outcome = sess.elaborate(
+                &fm2,
+                2,
+                true,
+                &|| false,
+                |ev| collect_diags(ev, &mut clean_diags),
+                |_, _, _| {},
+                |_| None,
+                |_, _| {},
+            );
+            assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }));
+            assert!(
+                clean_diags.iter().any(|(_, _, _, m)| m.contains("unusedVar")),
+                "clean run missing unusedVar warning: {clean_diags:?}"
+            );
+            println!("{DIAGS_MARKER}{}", serde_json::to_string(&clean_diags).unwrap());
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+
+        let fm1 = super::FileMap::new(v1_text);
+        let fm2 = super::FileMap::new(v2_text);
+        let spec = super::LspSession::base_spec(&cfg, v1_text).expect("base_spec");
+        let base = super::LspBase::load(spec, &mut |_| {}).expect("LspBase::load");
+        let mut sess = super::LspSession::enter(base, cfg, &fm1).expect("LspSession::enter");
+
+        // Trigger a cooperative `textDocument/codeAction` right after `def linted` finishes (while
+        // its deferred `unusedVariables` linter is pending), and flip the cancel flag during the
+        // drain — either before `run_deferred_lint` (`before_lint`) or right after the first check
+        // so `run_deferred_lint` executes under a set cancel flag (`after_lint`).
+        let cancel_armed = std::cell::Cell::new(false);
+        let cancel_active = std::cell::Cell::new(false);
+        let fired = std::cell::Cell::new(false);
+        let ca_params = r#"{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":10}},"context":{"diagnostics":[]}}"#;
+        let mut responded = false;
+        let is_cancelled = || {
+            if cancel_active.get() {
+                return true;
+            }
+            if cancel_armed.get() {
+                // First `is_cancelled()` inside `finish_pending_entry!` returns false while setting
+                // the global cancel flag so `run_deferred_lint` is interrupted mid-flight, then the
+                // post-lint `is_cancelled()` returns true and rolls back the snapshot.
+                cancel_armed.set(false);
+                cancel_active.set(true);
+                crate::lsp::set_cancelled(true);
+                return false;
+            }
+            false
+        };
+        crate::lsp::set_cancelled(false);
+        let outcome = sess.elaborate(
+            &fm1,
+            1,
+            true,
+            &is_cancelled,
+            |_| {},
+            |_, _, _| {},
+            |end| {
+                if !fired.get() && end >= tail_start {
+                    fired.set(true);
+                    if mode == "before_lint" {
+                        cancel_active.set(true);
+                        crate::lsp::set_cancelled(true);
+                    } else {
+                        cancel_armed.set(true);
+                    }
+                    return Some(super::CooperativeAction::Request {
+                        id: crate::lsp::jsonrpc::RequestId::Int(99),
+                        method: "textDocument/codeAction".into(),
+                        params_json: ca_params.into(),
+                    });
+                }
+                None
+            },
+            |_, _| {
+                responded = true;
+            },
+        );
+        assert!(!responded, "cancelled drain must not send a response before returning Cancelled");
+        match outcome {
+            super::ElaborateOutcome::Cancelled { valid_end, interrupted_request } => {
+                assert!(
+                    valid_end <= linted_start,
+                    "mode={mode}: expected rollback before `def linted` ({linted_start}), got valid_end={valid_end}"
+                );
+                let (id, method, _) = interrupted_request.expect("taken request must be returned on Cancelled");
+                assert_eq!(id, crate::lsp::jsonrpc::RequestId::Int(99));
+                assert_eq!(method, "textDocument/codeAction");
+            }
+            other => panic!("mode={mode}: expected Cancelled, got {other:?}"),
+        }
+
+        // Now elaborate v2 cleanly on the same session and report its diagnostics to the parent.
+        crate::lsp::set_cancelled(false);
+        let mut v2_diags = Vec::new();
+        let outcome2 = sess.elaborate(
+            &fm2,
+            2,
+            false,
+            &|| false,
+            |ev| collect_diags(ev, &mut v2_diags),
+            |_, _, _| {},
+            |_| None,
+            |_, _| {},
+        );
+        assert!(matches!(outcome2, super::ElaborateOutcome::Done { .. }), "v2 outcome: {outcome2:?}");
+        assert!(
+            v2_diags.iter().any(|(_, _, _, m)| m.contains("unusedVar")),
+            "mode={mode}: expected unusedVariables warning after rollback, got {v2_diags:?}"
+        );
+        println!("{DIAGS_MARKER}{}", serde_json::to_string(&v2_diags).unwrap());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
