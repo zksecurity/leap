@@ -1049,6 +1049,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     return 0;
                 }
                 WorkerEvent::DidChange(change) => {
+                    let prev_version = version;
                     if let Some(v) = change.text_document.version {
                         version = v;
                     }
@@ -1067,7 +1068,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             ) {
                                 keep_reqs.push((id, method, params_json));
                             } else if !need_elaborate
-                                && processed_version >= version
+                                && processed_version >= prev_version
                                 && session.is_some()
                                 && matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
                             {
@@ -1590,5 +1591,76 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(ref_versions, vec![2], "stale v1 moduleRefs must never be emitted");
+    }
+
+    #[test]
+    fn coalesced_code_action_and_did_change_dispatches_on_pre_edit_snapshot() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let latest_elab = latest.clone();
+        let tx_done = tx.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 1,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(move |v| {
+                if v == 1 {
+                    // Queue codeAction, codeAction/resolve, an ordinary request, and a newer-version
+                    // DidChange together so all four are drained in one event batch.
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(30),
+                        method: "textDocument/codeAction".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(31),
+                        method: "codeAction/resolve".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(32),
+                        method: "textDocument/hover".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    latest_elab.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
+                    })).unwrap();
+                }
+            }),
+            on_dispatch: Box::new(|_| {}),
+            on_ref_step: Box::new(move |step, v| {
+                if v == 2 && step == 2 {
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+            }),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                "elab:v1",
+                "req:textDocument/codeAction",
+                "req:codeAction/resolve",
+                "elab:v2",
+                "refs_step:1:v2",
+                "refs_step:2:v2",
+            ],
+            "coalesced codeAction and codeAction/resolve must dispatch on the pre-edit v1 snapshot before v2 elaborates"
+        );
+        let msgs = read_all_messages(&buf);
+        assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(30), .. })));
+        assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(31), .. })));
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            Message::ResponseError { id: RequestId::Int(32), code, .. } if *code == ErrorCode::ContentModified as i32
+        )));
     }
 }
