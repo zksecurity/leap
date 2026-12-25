@@ -248,7 +248,7 @@ pub(crate) fn handle_inlay_hints_did_change<C: Core>(
         vec![held(doc), held(init_params), held(state), string(params_json)],
     )?;
     let new_state = out.borrow().field(0).to_owned();
-    let is_insertion = out.borrow().field(1).tag() != 0;
+    let is_insertion = out.borrow().field(1).unbox() != 0;
     Ok((new_state, is_insertion))
 }
 
