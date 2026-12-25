@@ -16188,7 +16188,7 @@ fn run_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, le
 fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
     let value = eval_const_in(rt, env, main)?;
     if value.borrow().tag() == 0 {
-        return trap("(interpreter) unknown declaration 'main'");
+        return trap(value.borrow().field(0).str().to_owned());
     }
     let f = rt.fun_id_of(main);
     let arity = rt.arity(f).expect("main's loaded IR");
@@ -16461,12 +16461,19 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name
         0 => {
             // An unboxed result is boxed, as Lean's interpreter boxes it for `evalConst`'s caller.
             let ret = rt.fns.quick_return_type(f as usize);
-            match ret {
+            let res = match ret {
                 Some(t @ (lean_rt::ir::Ty::U8 | lean_rt::ir::Ty::U16 | lean_rt::ir::Ty::U32 | lean_rt::ir::Ty::U64 | lean_rt::ir::Ty::USize | lean_rt::ir::Ty::Float | lean_rt::ir::Ty::Float32)) => {
-                    let v = rt.call(f, &[])?;
-                    State::adopt(lean_rt::interp::box_scalar(&t, v)).into_obj()
+                    rt.call(f, &[]).map(|v| State::adopt(lean_rt::interp::box_scalar(&t, v)).into_obj())
                 }
-                _ => rt.call_objs(f, Vec::new())?,
+                _ => rt.call_objs(f, Vec::new()),
+            };
+            match res {
+                Ok(v) => v,
+                Err(t) if t.is_missing_extern() => {
+                    let _ = rt.trap_frames();
+                    return Ok(except_error(&t.0));
+                }
+                Err(t) => return Err(t),
             }
         }
         _ => {

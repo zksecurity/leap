@@ -276,6 +276,120 @@ pub fn name_components<'a>(mut n: Ref<'a, Name>) -> Vec<Comp<'a>> {
     v
 }
 
+/// Port of `String.Internal.mangle` (`Lean/Compiler/NameMangling.lean`).
+fn mangle_str(s: &str) -> String {
+    use std::fmt::Write;
+    let mut r = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii_alphabetic() || c.is_ascii_digit() {
+            r.push(c);
+        } else if c == '_' {
+            r.push_str("__");
+        } else if (c as u32) < 0x100 {
+            let _ = write!(r, "_x{:02x}", c as u32);
+        } else if (c as u32) < 0x10000 {
+            let _ = write!(r, "_u{:04x}", c as u32);
+        } else {
+            let _ = write!(r, "_U{:08x}", c as u32);
+        }
+    }
+    r
+}
+
+fn check_lower_hex(k: usize, bytes: &[u8]) -> bool {
+    bytes.len() >= k
+        && bytes[..k]
+            .iter()
+            .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Port of `Lean.checkDisambiguation` (`Lean/Compiler/NameMangling.lean`).
+fn check_disambiguation(mut s: &str) -> bool {
+    while let Some(rest) = s.strip_prefix('_') {
+        s = rest;
+    }
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return true;
+    }
+    match b[0] {
+        b'x' => check_lower_hex(2, &b[1..]),
+        b'u' => check_lower_hex(4, &b[1..]),
+        b'U' => check_lower_hex(8, &b[1..]),
+        b'0'..=b'9' => true,
+        _ => false,
+    }
+}
+
+/// Port of `Lean.Name.mangle` (`Lean/Compiler/NameMangling.lean`).
+pub fn mangle(n: Ref<'_, Name>, pre: &str) -> String {
+    use std::fmt::Write;
+    let mut parts: smallvec::SmallVec<[NameView<'_>; 8]> = smallvec::SmallVec::new();
+    let mut cur = n;
+    loop {
+        match cur.view() {
+            NameView::Anonymous => break,
+            v @ NameView::Str(x) => {
+                parts.push(v);
+                cur = x.pre();
+            }
+            v @ NameView::Num(x) => {
+                parts.push(v);
+                cur = x.pre();
+            }
+        }
+    }
+    let mut out = String::from(pre);
+    let mut prev_str_ends_underscore = false;
+    for (idx, part) in parts.into_iter().rev().enumerate() {
+        match part {
+            NameView::Anonymous => unreachable!(),
+            NameView::Str(x) => {
+                let raw = x.str().as_str();
+                let m = mangle_str(raw);
+                if idx == 0 {
+                    if check_disambiguation(&m) {
+                        out.push_str("00");
+                    }
+                    out.push_str(&m);
+                } else {
+                    if prev_str_ends_underscore || check_disambiguation(&m) {
+                        out.push_str("_00");
+                    } else {
+                        out.push('_');
+                    }
+                    out.push_str(&m);
+                }
+                prev_str_ends_underscore = raw.ends_with('_');
+            }
+            NameView::Num(x) => {
+                if idx > 0 {
+                    out.push('_');
+                }
+                match x.i().small() {
+                    Some(k) => {
+                        let _ = write!(out, "{k}_");
+                    }
+                    None => {
+                        let _ = write!(out, "{}_", x.i().big());
+                    }
+                }
+                prev_str_ends_underscore = false;
+            }
+        }
+    }
+    out
+}
+
+/// Port of `Lean.mkMangledBoxedName` (`Lean/Compiler/NameMangling.lean`).
+pub fn mk_mangled_boxed_name(s: &str) -> String {
+    if s.ends_with("__") {
+        format!("{s}_00__boxed")
+    } else {
+        format!("{s}___boxed")
+    }
+}
+
 /// Write the unescaped dot-joined UTF-8 bytes of `n` (identical to [`to_string`]) into `buf`, clearing it first.
 pub fn write_to_buf(n: Ref<'_, Name>, buf: &mut Vec<u8>) {
     buf.clear();
@@ -737,5 +851,36 @@ mod tests {
             let expected = std::str::from_utf8(&buf).unwrap();
             assert_eq!(to_string(n.borrow()), expected);
         }
+    }
+
+    #[test]
+    fn name_mangling_matches_lean_compiler() {
+        let anon = Obj::<Name>::anonymous_impl();
+        let make = |segs: &[&str]| -> Obj<Name> {
+            segs.iter().fold(anon.clone(), |acc, &s| mk_str(acc, s))
+        };
+        let cases: &[(&[&str], &str, &str)] = &[
+            (&["rootC"], "l_rootC", "l_rootC___boxed"),
+            (&["Foo", "Bar_baz", "qux_1"], "l_Foo_Bar__baz_qux__1", "l_Foo_Bar__baz_qux__1___boxed"),
+            (&["foo_"], "l_foo__", "l_foo___00__boxed"),
+            (&["A", "b-c", "0x", "x_0"], "l_A_b_x2dc_000x_x__0", "l_A_b_x2dc_000x_x__0___boxed"),
+            (&["Foo_", "bar"], "l_Foo___00bar", "l_Foo___00bar___boxed"),
+            (&["Foo", "_bar"], "l_Foo___bar", "l_Foo___bar___boxed"),
+            (&["Foo", "x0a"], "l_Foo_00x0a", "l_Foo_00x0a___boxed"),
+            (&["Foo", "u0041"], "l_Foo_00u0041", "l_Foo_00u0041___boxed"),
+            (&["Foo", "1a"], "l_Foo_001a", "l_Foo_001a___boxed"),
+            (&["0a"], "l_000a", "l_000a___boxed"),
+            (&["α", "😀"], "l__u03b1__U0001f600", "l__u03b1__U0001f600___boxed"),
+        ];
+        for &(segs, expected_sym, expected_boxed) in cases {
+            let n = make(segs);
+            let sym = mangle(n.borrow(), "l_");
+            assert_eq!(sym, expected_sym, "mangle({segs:?})");
+            assert_eq!(mk_mangled_boxed_name(&sym), expected_boxed, "boxed({segs:?})");
+        }
+        let with_num = mk_str(mk_num(mk_str(anon.clone(), "Foo"), 42), "bar");
+        assert_eq!(mangle(with_num.borrow(), "l_"), "l_Foo_42__bar");
+        let leading_num = mk_num(anon, 7);
+        assert_eq!(mangle(leading_num.borrow(), "l_"), "l_7_");
     }
 }

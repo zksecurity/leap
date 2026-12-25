@@ -5251,6 +5251,182 @@ root = \"Tool\"
     );
 }
 
+/// Calling an `@[extern]` declaration whose C code is not loaded must report Lean's exact
+/// missing-implementation error (including mangled boxed/unboxed C symbol names and the
+/// `supportInterpreter` hint) rather than an internal interpreter trap (#871).
+#[test]
+fn missing_extern_message_matches_stock() {
+    use std::fs;
+    let fixture = Project::temporary("missing_extern_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let stock_proj = root.join("stock");
+    let leap_proj = root.join("leap");
+
+    let populate = |dir: &std::path::Path| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            dir.join("lakefile.toml"),
+            "\
+name = \"root\"
+defaultTargets = [\"Root\"]
+
+[[lean_lib]]
+name = \"Root\"
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Root.lean"),
+            "\
+@[extern \"root_c\"] opaque rootC (n : UInt32) : UInt32
+",
+        )
+        .unwrap();
+        // 1. Imported extern called via `#eval` under `env lean --run` (#871 repro).
+        fs::write(dir.join("A.lean"), "import Root\n#eval rootC 6\n").unwrap();
+        // 2. Mangling edge cases (trailing `_`, disambiguation, punctuation) in same module.
+        fs::write(
+            dir.join("Mangle.lean"),
+            "\
+@[extern \"u_c\"] opaque foo_ (n : UInt32) : UInt32
+namespace Foo_
+@[extern \"s\"] opaque bar (n : UInt32) : UInt32
+end Foo_
+namespace A.«b-c».«0x»
+@[extern \"s\"] opaque «x_0» (n : UInt32) : UInt32
+end A.«b-c».«0x»
+#eval foo_ 1
+#eval Foo_.bar 1
+#eval A.«b-c».«0x».«x_0» 1
+",
+        )
+        .unwrap();
+        // 3. `evalConst` catches missing extern as `Except.error` with the exact Lean message.
+        fs::write(
+            dir.join("EvalConst.lean"),
+            "\
+import Lean
+import Root
+def pureCall : UInt32 := rootC 6
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  match unsafe env.evalConst UInt32 (← getOptions) `pureCall with
+  | .ok v => IO.println s!\"OK {v}\"
+  | .error e => IO.println s!\"EVAL_ERR: {e}\"
+",
+        )
+        .unwrap();
+        // 4. Missing extern called at runtime from `main` under `env lean --run`.
+        fs::write(
+            dir.join("RunMain.lean"),
+            "import Root\ndef main : IO Unit := IO.println (rootC 6)\n",
+        )
+        .unwrap();
+    };
+    populate(&stock_proj);
+    populate(&leap_proj);
+
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(&stock_proj)
+        .args(["build", "Root"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut stock_build);
+    assert!(
+        out.status.success(),
+        "stock lake build Root:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut leap_build = Command::new(&leap);
+    leap_build
+        .current_dir(&leap_proj)
+        .args(["build", "--no-olean", "Root"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_BUILD_LANES", "1")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut leap_build);
+    assert!(
+        out.status.success(),
+        "leap build Root:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    for (file, args, expected_code) in [
+        ("A.lean", &["env", "lean", "--run", "A.lean"][..], 1),
+        ("Mangle.lean", &["env", "lean", "Mangle.lean"][..], 1),
+        ("EvalConst.lean", &["env", "lean", "EvalConst.lean"][..], 0),
+        ("RunMain.lean", &["env", "lean", "--run", "RunMain.lean"][..], 1),
+    ] {
+        let mut s_cmd = Command::new(&stock_lake);
+        s_cmd
+            .current_dir(&stock_proj)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let s_out = run_fixture_command(&mut s_cmd);
+
+        let mut l_cmd = Command::new(&leap);
+        l_cmd
+            .current_dir(&leap_proj)
+            .args(args)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "1")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let l_out = run_fixture_command(&mut l_cmd);
+
+        assert_eq!(
+            s_out.status.code(),
+            Some(expected_code),
+            "stock {file}: stdout={}\nstderr={}",
+            String::from_utf8_lossy(&s_out.stdout),
+            String::from_utf8_lossy(&s_out.stderr)
+        );
+        assert_eq!(
+            l_out.status.code(),
+            s_out.status.code(),
+            "{file} exit code mismatch: stock={:?} leap={:?}\nstock stdout={}\nleap stdout={}\nstock stderr={}\nleap stderr={}",
+            s_out.status.code(),
+            l_out.status.code(),
+            String::from_utf8_lossy(&s_out.stdout),
+            String::from_utf8_lossy(&l_out.stdout),
+            String::from_utf8_lossy(&s_out.stderr),
+            String::from_utf8_lossy(&l_out.stderr),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&l_out.stdout),
+            String::from_utf8_lossy(&s_out.stdout),
+            "{file} stdout mismatch"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&l_out.stderr),
+            String::from_utf8_lossy(&s_out.stderr),
+            "{file} stderr mismatch"
+        );
+    }
+}
+
 /// Native `syntax`, `syntax_abbrev`, `macro`, `notation`, `mixfix`, `macro_rules`, `elab`, `let rec`,
 /// and `where` commands must produce the same `InfoTree` references (`findModuleRefs`, including
 /// `Lean.Parser.Category.*`, parser aliases, `ParserDescr.*` annotations, binder `TermInfo`s, and

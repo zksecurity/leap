@@ -13,10 +13,34 @@ use crate::views::NameView;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
+/// Prefix of Lean's missing-extern error (`src/library/compiler/ir_interpreter.cpp`).
+pub const MISSING_EXTERN_PREFIX: &str = "Could not find native implementation of external declaration '";
+
 /// A failure of interpretation itself (a missing function or primitive), as opposed to a Lean exception.
 #[derive(Debug)]
 pub struct Trap(pub String);
 pub type R<T> = Result<T, Trap>;
+
+impl Trap {
+    /// Lean's error when the IR interpreter reaches an `@[extern]` declaration with no loaded
+    /// native implementation (`src/library/compiler/ir_interpreter.cpp`).
+    pub fn missing_extern(name: Ref<'_, crate::views::Name>) -> Self {
+        let sym = crate::name::mangle(name, "l_");
+        let boxed = crate::name::mk_mangled_boxed_name(&sym);
+        Self(format!(
+            "{MISSING_EXTERN_PREFIX}{}' (symbols '{}' or '{}').\nFor declarations from `Init`, `Std`, or `Lean`, you need to set `supportInterpreter := true` in the relevant `lean_exe` statement in your `lakefile.lean`.",
+            name.to_string(),
+            boxed,
+            sym,
+        ))
+    }
+
+    /// Whether this trap is a user-visible missing-extern error rather than an internal
+    /// interpreter failure.
+    pub fn is_missing_extern(&self) -> bool {
+        self.0.starts_with(MISSING_EXTERN_PREFIX)
+    }
+}
 
 /// Whether block `b` calls `g`.
 fn calls(b: &Block, g: u32) -> bool {
@@ -3858,8 +3882,10 @@ impl<H: Host> Rt<H> {
                     return self.call_checked(f, args);
                 }
                 let fun = &self.fns[f as usize];
-                let what = if fun.head.as_ref().is_some_and(|h| h.is_extern()) { "primitive" } else { "function" };
-                trap(format!("missing {what} {}", fun.name().to_string()))
+                if fun.head.as_ref().is_some_and(|h| h.is_extern()) {
+                    return Err(Trap::missing_extern(fun.name()));
+                }
+                trap(format!("missing function {}", fun.name().to_string()))
             }
             Kind::Ir => {
                 if args.is_empty() && fun.head.as_ref().is_some_and(|h| h.params_is_empty()) {
@@ -8761,6 +8787,46 @@ mod tests {
         assert!(!rt.pure_constants.contains(&f));
         assert!(matches!(rt.fns[f as usize].kind, Kind::Missing));
         assert!(matches!(rt.entry[f as usize], Entry::Slow));
+    }
+
+    #[test]
+    fn missing_extern_call_reports_lean_message() {
+        let mut rt = Rt::new(TestHost);
+        let anon = Obj::<crate::views::Name>::anonymous_impl();
+        let ext_name = crate::name::mk_str(anon.clone(), "rootC");
+        let entry = Obj::ctor(
+            2,
+            [
+                crate::name::mk_str(anon.clone(), "all").erase(),
+                Obj::<crate::view::Str>::string_of("no_such_symbol_871").erase(),
+            ],
+            0,
+        );
+        let ext_data = Obj::ctor(
+            0,
+            [Obj::scalar(0), Obj::list_of([entry])],
+            0,
+        );
+        let param = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(5)], 1);
+        let decl = Obj::ctor(
+            1,
+            [
+                ext_name.clone().erase(),
+                Obj::array_of([param]),
+                Obj::scalar(5),
+                ext_data,
+            ],
+            0,
+        );
+        let decl = decl.downcast::<crate::views::IrDecl>().unwrap().persist();
+        rt.add_ir_decl(decl);
+        let f = rt.find_name(ext_name.borrow()).expect("installed extern");
+        let err = rt.call(f, &[6]).expect_err("unresolved extern must fail");
+        assert!(err.is_missing_extern(), "{err:?}");
+        assert_eq!(
+            err.0,
+            "Could not find native implementation of external declaration 'rootC' (symbols 'l_rootC___boxed' or 'l_rootC').\nFor declarations from `Init`, `Std`, or `Lean`, you need to set `supportInterpreter := true` in the relevant `lean_exe` statement in your `lakefile.lean`."
+        );
     }
 
     #[test]
