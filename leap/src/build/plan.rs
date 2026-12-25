@@ -306,8 +306,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0006";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0006";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0007";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0007";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
