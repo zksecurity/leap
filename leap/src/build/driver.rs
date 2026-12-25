@@ -232,6 +232,32 @@ pub(super) fn build_lanes(
     }
 }
 
+/// The parser base shared by builds and the language server. Its name delta ends before any workspace names
+/// are interned. Every writer compiles the dependency entries, even when the dependency set was already complete
+/// and no startup-only build ran. An entry which needs an importer's initializers is retried in that importer.
+pub(super) fn base_parsers(
+    mut m: crate::meta::Meta, snap: &Path, export_key: &str, export: &crate::parse::state::Export, publish: bool,
+) -> Result<(crate::meta::Meta, crate::parse::parsers::Parsers, bool), String> {
+    use crate::parse::parsers::{Parsers, PlainStore, Src, TopScope};
+    let key = super::cache::base_parsers(export_key, export);
+    let path = snap.join(format!("parsers-base-{key}.bin"));
+    if let Some(ps) = crate::parse::cache::load(&path, &mut m.st) {
+        return Ok((m, ps, true));
+    }
+    let first_name = m.st.names.len();
+    let mut tables = PlainStore { st: &mut m.st, env: &m.env, ns: &TopScope };
+    let mut ps = Parsers::new(&mut Src::new(&mut tables, None), export);
+    ps.dependencies(export);
+    // A program loads its own roots first. It can reuse a prepared base, but its runtime is private.
+    if !publish { return Ok((m, ps, false)); }
+    let mut e = crate::elab::Elab::new(m);
+    ps.import_aliases(crate::elab::lean_meta::parser::registered_aliases(&mut e)?);
+    ps.compile_modules(&mut Src::new(&mut e, None), export);
+    crate::elab::lean_meta::assert_initializers_pending(&mut e);
+    let ps = crate::parse::cache::save(&path, &e.m.st, first_name, ps);
+    Ok((e.m, ps, false))
+}
+
 /// A build; with `lanes`, the shared dependency load of lanes forked from this process, whose exit code it returns,
 /// and in each lane, its share of the modules.
 #[allow(clippy::type_complexity)]
@@ -831,36 +857,12 @@ fn build_with(
     // The dependency base is shared with the language server. Its name delta must end
     // before any workspace names are interned.
     let shared_base_ps = if matches!(inputs, super::Inputs::Plan { .. }) && bootstrap.is_none() && !toolchain {
-        let first_base_parser_name = m.st.names.len();
-        let base_parser_key = super::cache::base_parsers(&export_key, &pexport);
-        let base_parser_cache = snap.join(format!("parsers-base-{base_parser_key}.bin"));
-        if let Some(ps) = crate::parse::cache::load(&base_parser_cache, &mut m.st) {
-            Some((ps, true))
-        } else {
-            let mut tables = crate::parse::parsers::PlainStore {
-                st: &mut m.st,
-                env: &m.env,
-                ns: &crate::parse::parsers::TopScope,
-            };
-            let mut src = crate::parse::parsers::Src::new(&mut tables, None);
-            let mut ps = crate::parse::parsers::Parsers::new(&mut src, &pexport);
-            ps.dependencies(&pexport);
-            if *startup_only || is_ws_set {
-                // Package the dependency graph in the mapped parser base so later edits over the
-                // same dependency or workspace-prefix set skip recompiling every imported parser
-                // entry in `scope_once`. Use the same runtime as the zygote for Lean-written
-                // parsers and parser aliases.
-                m.modules = Some(modules);
-                let mut e = crate::elab::Elab::new(m);
-                let aliases = crate::elab::lean_meta::parser::registered_aliases(&mut e).expect("read startup parser aliases");
-                ps.import_aliases(aliases);
-                ps.compile_modules(&mut crate::parse::parsers::Src::new(&mut e, None), &pexport);
-                crate::elab::lean_meta::assert_initializers_pending(&mut e);
-                m = e.m;
-                modules = m.modules.take().expect("the dependency modules");
-            }
-            Some((crate::parse::cache::save(&base_parser_cache, &m.st, first_base_parser_name, ps), false))
-        }
+        m.modules = Some(modules);
+        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none())
+            .expect("read startup parser aliases");
+        m = meta;
+        modules = m.modules.take().expect("the dependency modules");
+        Some((ps, restored))
     } else { None };
     for k in layout.deps..layout.names.len() {
         // A module name as `Name.toString` writes it (`elab.«13407»`).
