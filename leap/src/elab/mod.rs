@@ -1729,12 +1729,12 @@ impl<C: Core> Elab<C> {
                 match r {
                     Ok(b) => Ok(b),
                     Err(ex) if ex.is_postpone() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     Err(e) if e.is_internal() || e.is_auto_bound() || e.is_abort() || e.is_abort_term() || e.is_abort_tactic() => Err(e),
                     Err(e) if postpone_on_error && !e.is_runtime() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     // An error resuming for good is logged; the term counts as done.
@@ -2694,7 +2694,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `mkCoe`: the coercion, else postponed while it cannot be decided; when there is none or it fails (any
     /// exception but a runtime one), `throwTypeMismatchError`.
-    fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
+    pub(super) fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
         match self.coerce_with_info(e, expected) {
             Ok(Some(c)) => Ok(c),
             Err(ex) if ex.is_stuck() => {

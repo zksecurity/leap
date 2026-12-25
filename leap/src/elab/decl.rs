@@ -2747,7 +2747,7 @@ impl<C: Core> Elab<C> {
             let lctx = self.m.lctx();
             let r = k(self);
             let Some(n) = r.as_ref().err().and_then(Ex::auto_bound_name) else { break r };
-            self.restore_elab(&s);
+            self.restore_elab_info(&s);
             self.m.set_lctx(lctx);
             let t = self.m.new_type_mvar();
             let x = self.m.push_local(n, t, None, BI::Implicit, false);

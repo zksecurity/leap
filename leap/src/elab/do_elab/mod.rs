@@ -1010,17 +1010,126 @@ impl<C: Core> Elab<C> {
         self.elab_do_elems_from(ctx, elems, 0, dec, (r, unit), catch_postpone)
     }
 
-    fn elab_do_elems_from(&mut self, ctx: &DoCtx<C>, elems: Rc<Vec<Syntax>>, i: usize, dec: DoCont<C>, unit: (Name, Expr), catch_postpone: bool) -> R<Expr> {
-        let el = elems[i].clone();
-        if i + 1 == elems.len() {
-            return self.elab_do_elem(ctx, &el, dec, catch_postpone);
+    fn elab_do_elems_from(&mut self, ctx: &DoCtx<C>, elems: Rc<Vec<Syntax>>, mut i: usize, dec: DoCont<C>, unit: (Name, Expr), catch_postpone: bool) -> R<Expr> {
+        enum BatchStep<C: Core> {
+            Batched(DoCtx<C>),
+            Done(Expr),
         }
-        let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| me.elab_do_elems_from(ctx, elems.clone(), i + 1, dec.clone(), unit, catch_postpone));
-        self.elab_do_elem(ctx, &el, DoCont { name: unit.0, ty: unit.1, k, dup: false }, catch_postpone)
+        let make_next_dec = |elems: &Rc<Vec<Syntax>>, next_i: usize, dec: &DoCont<C>| {
+            let elems = elems.clone();
+            let dec = dec.clone();
+            let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| {
+                me.elab_do_elems_from(ctx, elems.clone(), next_i, dec.clone(), unit, catch_postpone)
+            });
+            DoCont { name: unit.0, ty: unit.1, k, dup: false }
+        };
+        let mut cur_ctx = ctx.clone();
+        let mut batch_ids = Vec::new();
+        let outer_lctx = self.m.lctx();
+        let mut outer_ref: Option<Syntax> = None;
+        let mut batched_depth: usize = 0;
+        let mut res = (|| -> R<Expr> {
+            let mut body = None;
+            if cur_ctx.liveness == CodeLiveness::Alive {
+                while i + 1 < elems.len() {
+                    let el = elems[i].clone();
+                    let Some(candidate) = self.batch_do_let_candidate(&cur_ctx, &el)? else {
+                        break;
+                    };
+                    let step = self.with_do_elem_frame(&el, |me| {
+                        if let Some(r) = me.expand_macro_reporting_deprecated(&el) {
+                            let s = r?;
+                            let next_dec = make_next_dec(&elems, i + 1, &dec);
+                            let b = me.with_macro_expansion_info(&el, &s, |me| {
+                                me.with_deprecation_context_for_do_elem(&el, next_dec, |me, dec| me.elab_do_elem(&cur_ctx, &s, dec, true))
+                            })?;
+                            return Ok(BatchStep::Done(b));
+                        }
+                        me.check_deprecated_syntax(&el)?;
+                        let saved = me.save_elab();
+                        let saved_lctx = me.m.lctx();
+                        match me.elab_batch_do_let(&cur_ctx, &el, &candidate, &mut batch_ids) {
+                            Ok(next_ctx) => Ok(BatchStep::Batched(next_ctx)),
+                            Err(ex) if ex.is_postpone() && catch_postpone => {
+                                me.restore_elab(&saved);
+                                me.m.set_lctx(saved_lctx);
+                                let scope = me.command_scope;
+                                let stx = el.clone();
+                                let next_dec = make_next_dec(&elems, i + 1, &dec);
+                                let b = me.postpone_do(&cur_ctx, move |me, ctx| {
+                                    me.with_macro_scope(scope, |me| {
+                                        me.with_deprecation_context_for_do_elem(&stx, next_dec.clone(), |me, dec| me.elab_do_elem_core(ctx, &stx, dec, false))
+                                    })
+                                })?;
+                                Ok(BatchStep::Done(b))
+                            }
+                            Err(ex) => {
+                                me.m.set_lctx(saved_lctx);
+                                Err(ex)
+                            }
+                        }
+                    })?;
+                    match step {
+                        BatchStep::Batched(next_ctx) => {
+                            // Keep each batched element's `withRef` and `withIncRecDepth` active across its
+                            // continuation, matching stock `elabDoElem`.
+                            if el.head_pos().is_some() {
+                                let prev = self.replace_ref(el);
+                                if outer_ref.is_none() {
+                                    outer_ref = Some(prev);
+                                }
+                            }
+                            self.m.inc_rec_depth()?;
+                            batched_depth += 1;
+                            cur_ctx = next_ctx;
+                            i += 1;
+                        }
+                        BatchStep::Done(b) => {
+                            body = Some(b);
+                            break;
+                        }
+                    }
+                }
+            }
+            let body = match body {
+                Some(b) => b,
+                None => {
+                    let el = elems[i].clone();
+                    if i + 1 == elems.len() {
+                        self.elab_do_elem(&cur_ctx, &el, dec, catch_postpone)?
+                    } else {
+                        let next_dec = make_next_dec(&elems, i + 1, &dec);
+                        self.elab_do_elem(&cur_ctx, &el, next_dec, catch_postpone)?
+                    }
+                }
+            };
+            if batch_ids.is_empty() {
+                Ok(body)
+            } else {
+                self.m.mk_let_fvars(&batch_ids, body, false)
+            }
+        })();
+        for _ in 0..batched_depth {
+            self.m.dec_rec_depth();
+        }
+        if let Some(prev) = outer_ref {
+            if let Err(error) = self.retain_meta_traces().and_then(|()| self.log_refused_exponents()) {
+                res = Err(error);
+            }
+            if let Err(ex) = &mut res && let Some(msg) = ex.message_mut() {
+                msg.set_ref(&self.reference);
+                if let Err(error) = self.bind_meta_message(msg) {
+                    res = Err(error);
+                }
+            }
+            self.replace_ref(prev);
+        }
+        self.m.set_lctx(outer_lctx);
+        res
     }
 
-    /// `elabDoElem`: the element's macro expanded, its nested actions lifted, then its elaborator.
-    fn elab_do_elem(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {
+    /// Run `f` inside one `do` element's frame: trace, heartbeat tick, syntax ref, recursion depth, and macro scope.
+    pub(super) fn with_do_elem_frame<T>(&mut self, stx: &Syntax, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if self.m.opts().trace_elab_do_step {
             self.capture_trace("Elab.do.step", &[
                 crate::elab::lean_meta::traces::Part::Text("do element: "),
@@ -1032,24 +1141,29 @@ impl<C: Core> Elab<C> {
         }
         self.with_ref(stx, |me| me.with_inc_rec_depth(|me| {
             let scope = me.fresh_macro_scope();
-            me.with_macro_scope(scope, |me| match ctx.liveness {
-                CodeLiveness::DeadSyntactically => {
-                    me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider removing it.".into())?;
-                    let ty = me.monad_app(ctx, ctx.block_ty)?;
-                    let goal = me.m.new_mvar(ty, MKind::Natural);
-                    let name = me.m.n("deadCode");
-                    let id = me.mvar_id(goal);
-                    me.m.set_mvar_user_name(id, name);
-                    Ok(goal)
-                }
-                CodeLiveness::DeadSemantically => {
-                    me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider refactoring your code to remove it.".into())?;
-                    let live = DoCtx { liveness: CodeLiveness::Alive, ..ctx.clone() };
-                    me.elab_live_do_elem(&live, stx, dec, catch_postpone)
-                }
-                CodeLiveness::Alive => me.elab_live_do_elem(ctx, stx, dec, catch_postpone),
-            })
+            me.with_macro_scope(scope, f)
         }))
+    }
+
+    /// `elabDoElem`: the element's macro expanded, its nested actions lifted, then its elaborator.
+    fn elab_do_elem(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {
+        self.with_do_elem_frame(stx, |me| match ctx.liveness {
+            CodeLiveness::DeadSyntactically => {
+                me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider removing it.".into())?;
+                let ty = me.monad_app(ctx, ctx.block_ty)?;
+                let goal = me.m.new_mvar(ty, MKind::Natural);
+                let name = me.m.n("deadCode");
+                let id = me.mvar_id(goal);
+                me.m.set_mvar_user_name(id, name);
+                Ok(goal)
+            }
+            CodeLiveness::DeadSemantically => {
+                me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider refactoring your code to remove it.".into())?;
+                let live = DoCtx { liveness: CodeLiveness::Alive, ..ctx.clone() };
+                me.elab_live_do_elem(&live, stx, dec, catch_postpone)
+            }
+            CodeLiveness::Alive => me.elab_live_do_elem(ctx, stx, dec, catch_postpone),
+        })
     }
 
     fn elab_live_do_elem(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {

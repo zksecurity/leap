@@ -277,8 +277,6 @@ impl<C: Core> Elab<C> {
             self.try_postpone_if_mvar(t)?;
         }
         let saved = self.save_elab();
-        let trees = self.info.trees.len();
-        let holes = self.info.assignment.clone();
         let r = (|| {
             let discrs = self.with_synthesize(|me| me.do_match_discrs(discr_stxs))?;
             let mut alts = alts.to_vec();
@@ -297,9 +295,7 @@ impl<C: Core> Elab<C> {
             Ok((discrs, mt, lhss, rhss))
         })();
         if r.as_ref().is_err_and(Ex::is_postpone) {
-            self.restore_elab(&saved);
-            self.info.trees.truncate(trees);
-            self.info.assignment = holes;
+            self.restore_elab_info(&saved);
         }
         let (discrs, mt, lhss, rhss) = r?;
         let mt = self.m.instantiate_mvars(mt);

@@ -1286,8 +1286,7 @@ pub(super) struct BuildImports {
     pending_module_ir_unknown: Shared<FxHashSet<ModuleId>>,
     /// Legacy unknown modules already mapped in this lane (avoids mutating `pending_module_ir_unknown` after fork).
     resolved_ir_unknown: Shared<FxHashSet<ModuleId>>,
-    /// The content hash of each build module's entries (its artifact's section), which its precompiled library is kept
-    /// by.
+    /// The IR identity used by each build module's precompiled library.
     module_entries_content: crate::shared::LaneMap<ModuleId, [u8; 32]>,
     /// Whether an installed build module may carry `Lean.regularInitAttr` entries in its entries or IR sections.
     build_has_regular_init: crate::shared::LaneMap<ModuleId, bool>,
@@ -16924,6 +16923,7 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                 let aux = decode_decls(rt, d)?;
                 let mutual = d.obj_tag() == 5;
                 if mutual && let Some(report) = mutual_header_error(rt.elab(), &aux) {
+                    let report = crate::core::KernelReport::without_source(report);
                     let ex = super::kernel_exception::exception_object(rt, Some(&report), "")?;
                     return Ok(Obj::ctor(0, [ex], 0));
                 }
@@ -17275,7 +17275,7 @@ fn mutual_header_error<C: Core>(elab: &crate::elab::Elab<C>, defs: &[crate::elab
 
 enum StagedRefusal {
     DeclarationTerm(Name, usize, crate::expr::Expr),
-    Kernel(Option<crate::kernel::report::Report>, String),
+    Kernel(Option<crate::core::KernelReport>, String),
 }
 
 /// A term or tactic can call `addDecl` with checking forced synchronous. Its declarations are still
@@ -17292,13 +17292,15 @@ fn check_staged_add_decl<C: Core>(
         && (elab.m.sees_name_in_view(*name)
             || !elab.m.branch_hides(*name) && elab.aux_decls.iter().any(|d| d.name == *name))
     {
-        let report = crate::kernel::report::Report::already_declared(&elab.m.st_ref().names, *name);
+        let report = crate::core::KernelReport::without_source(
+            crate::kernel::report::Report::already_declared(&elab.m.st_ref().names, *name),
+        );
         let error = super::kernel_exception::kernel_error(rt, Some(&report), "", opts)?;
         return Ok(Some(error));
     }
 
     let refusal = if mutual && let Some(report) = mutual_header_error(elab, aux) {
-        StagedRefusal::Kernel(Some(report), String::new())
+        StagedRefusal::Kernel(Some(crate::core::KernelReport::without_source(report)), String::new())
     } else if let Some((name, kind, expr)) = aux.iter().find_map(|x| {
         elab.lean_const_term_fault(x).map(|(kind, expr)| (x.name, kind, expr))
     }) {
@@ -17452,7 +17454,9 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
         let names: Vec<Name> = aux.iter().map(|x| x.name).collect();
         // addDecl rejects an existing name before it starts a singleton's check.
         if mutual && let [name] = names.as_slice() && rt.elab().m.sees_name_in_view(*name) {
-            let report = crate::kernel::report::Report::already_declared(&rt.elab().m.st_ref().names, *name);
+            let report = crate::core::KernelReport::without_source(
+                crate::kernel::report::Report::already_declared(&rt.elab().m.st_ref().names, *name),
+            );
             return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
         }
         // addAsAxiom checks both fallback types under the original addDecl options.
@@ -17468,7 +17472,8 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             if let Some(name) = recovered {
                 added_constants(rt, &[name], state)?;
             }
-            return super::kernel_exception::kernel_error(rt, Some(report), "", opts);
+            let report = crate::core::KernelReport::without_source(report.clone());
+            return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
         }
         // The kernel refuses a declaration whose terms have metavariables or free variables: now when checking now,
         // else after the command, as `addDeclCore`'s checking task does, the elaborator going on with its preliminary
@@ -17477,7 +17482,10 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
         if let Some(text) = match (header_error, term_fault) {
             (Some(report), _) => match report.exception {
                 crate::kernel::report::Exception::Other(text) => Some(text),
-                _ => return super::kernel_exception::kernel_error(rt, Some(&report), "", opts),
+                _ => {
+                    let report = crate::core::KernelReport::without_source(report);
+                    return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
+                }
             },
             (None, Some((name, kind, e))) => {
                 if !async_check {
@@ -17547,7 +17555,7 @@ Ok((lean_rt::calls::push_core_kernel_check_marker(rt, id_obj.borrow(), st)?, log
                 if let Err(e) = elab.m.check_declaration_batch(&batch, mutual, &limits) {
                     if elab.m.kernel_internal_failure().is_some() { return Err(e); }
                     let report = elab.m.take_kernel_report();
-                    let exhausted = report.as_ref().is_some_and(crate::kernel::report::Report::exhausted);
+                    let exhausted = report.as_ref().is_some_and(crate::core::KernelReport::exhausted);
                     let recovered = elab.publish_refused(decls, mutual, &limits, exhausted)?;
                     refused = Some((report, recovered));
                     return Err(e);
@@ -17585,6 +17593,7 @@ Ok((lean_rt::calls::push_core_kernel_check_marker(rt, id_obj.borrow(), st)?, log
             return Ok(error);
         }
     } else if mutual && let Some(report) = mutual_header_error(rt.elab(), &aux) {
+        let report = crate::core::KernelReport::without_source(report);
         return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
     }
     // Earlier declarations' realizations are module constants in a file build, retaining their original proofs.
