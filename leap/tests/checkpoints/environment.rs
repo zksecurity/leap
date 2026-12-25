@@ -4758,6 +4758,8 @@ fn postpone_compile_imported_defs_match_stock() {
         "[[lean_lib]]\n",
         "name = \"SpecDep\"\n",
         "[[lean_lib]]\n",
+        "name = \"SpecUser\"\n",
+        "[[lean_lib]]\n",
         "name = \"Deferred\"\n",
         "leanOptions = { compiler.postponeCompile = true }\n",
         "[[lean_lib]]\n",
@@ -4771,10 +4773,16 @@ fn postpone_compile_imported_defs_match_stock() {
         "module\n",
         "@[specialize] public def applyTwice (f : Nat → Nat) (x : Nat) : Nat := f (f x)\n",
     );
+    let spec_user_src = concat!(
+        "module\n",
+        "import SpecDep\n",
+        "public def specUserMod (x : Nat) : Nat := applyTwice (· + 4) x\n",
+    );
     let deferred_src = concat!(
         "module\n",
         "import PrivDep\n",
         "import SpecDep\n",
+        "import all SpecUser\n",
         "public meta import SpecDep\n",
         "private def helper : Nat := 37\n",
         "public meta def metaVal : Nat := 5\n",
@@ -4791,6 +4799,19 @@ fn postpone_compile_imported_defs_match_stock() {
         "public def useCsimp (n : Nat) : Nat := csimpSlow n\n",
         "public def csimpFast (n : Nat) : Nat := 1 + n\n",
         "@[csimp] public theorem csimpSlow_eq : @csimpSlow = @csimpFast := funext fun n => Nat.add_comm n 1\n",
+        "public def localCsimpSlow (n : Nat) : Nat := n + 2\n",
+        "public def localCsimpFast (n : Nat) : Nat := 2 + n\n",
+        "theorem localCsimp_eq : @localCsimpSlow = @localCsimpFast := funext fun n => Nat.add_comm n 2\n",
+        "attribute [local csimp] localCsimp_eq\n",
+        "public def useLocalCsimp (n : Nat) : Nat := localCsimpSlow n\n",
+        "public def scopedCsimpSlow (n : Nat) : Nat := n + 3\n",
+        "public def scopedCsimpFast (n : Nat) : Nat := 3 + n\n",
+        "namespace ScopedCsimp\n",
+        "@[scoped csimp] public theorem scopedCsimp_eq : @scopedCsimpSlow = @scopedCsimpFast := funext fun n => Nat.add_comm n 3\n",
+        "end ScopedCsimp\n",
+        "open scoped ScopedCsimp\n",
+        "public def useScopedCsimp (n : Nat) : Nat := scopedCsimpSlow n\n",
+        "public def deferredOwnSpec (x : Nat) : Nat := applyTwice (· + 4) x\n",
         "public def evaledEarly (n : Nat) : Nat := n + 20\n",
         "#eval evaledEarly 1\n",
         "public def postponedForMeta (n : Nat) : Nat := n * 2\n",
@@ -4840,6 +4861,7 @@ fn postpone_compile_imported_defs_match_stock() {
         ("lakefile.toml", lakefile),
         ("PrivDep.lean", priv_dep_src),
         ("SpecDep.lean", spec_dep_src),
+        ("SpecUser.lean", spec_user_src),
         ("Deferred.lean", deferred_src),
         ("Main.lean", main_src),
     ] {
@@ -4847,10 +4869,11 @@ fn postpone_compile_imported_defs_match_stock() {
     }
 
     let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7:9:9:11:11";
-    // Stock `leanir` imports the module's own `.olean.private`, so a `meta` def compiled during
-    // elaboration leaves its old `_lam_0` in `monoExt`'s imported entries and `leanir` bumps its
-    // lifted lambda index to `_lam_1`. Normalize only `_lam_<n>` auxiliary lambda indices while
-    // keeping all user declaration names, specialization owners (`.spec_0`), and IR bodies exact.
+    // Tracked in #813: stock `leanir` imports the module's own `.olean.private`, so a `meta` def
+    // compiled during elaboration leaves its old `_lam_0` in `monoExt`'s imported entries and
+    // `leanir` bumps its lifted lambda index to `_lam_1`, while Leap's in-process reset produces
+    // `_lam_0`. Normalize only `_lam_<n>` auxiliary lambda indices while keeping all user
+    // declaration names, specialization owners (`.spec_0`), and IR bodies exact.
     let norm_lam_idx = |s: &str| -> String {
         let mut out = String::with_capacity(s.len());
         let mut rest = s;
@@ -4902,6 +4925,9 @@ fn postpone_compile_imported_defs_match_stock() {
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeSpecFirst.spec_0")
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeEvalSecond.spec_0")
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.metaSpecUser.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.deferredOwnSpec.spec_0")
+            && stock_ir.iter().any(|l| l.starts_with("DEFERRED_IR_BODY:useLocalCsimp=") && l.contains("localCsimpSlow"))
+            && stock_ir.iter().any(|l| l.starts_with("DEFERRED_IR_BODY:useScopedCsimp=") && l.contains("scopedCsimpSlow"))
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:extAdd")
             && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:callExtAdd"),
         "expected Deferred IR entries in stock output:\n{stock_combined}"
