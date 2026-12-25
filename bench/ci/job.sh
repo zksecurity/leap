@@ -21,7 +21,8 @@
 #                 CompStark's and Aeneas's guard modules (bench/gate/shard-projects.sh) with the same release build,
 #                 over the projects' published baseline when it fits (bench/ci/baseline.sh), judged together by verdict.py
 #   unit          the checks job's work, and beside it, once LeapMeta is built, a release build and the elaborator's,
-#                 lean-rt's, lean-native's and the kernel's unit tests (bench/gate/unit-tests.sh), judged by verdict.py
+#                 lean-rt's, lean-native's and the kernel's unit tests (bench/gate/unit-tests.sh); then the
+#                 elaborator's ignored tests (bench/ignored-tests.sh); judged by verdict.py
 #   fixtures      the elaborator's checkpoint and fixture tests (bench/gate/shard-fixtures.sh) with a release build;
 #                 a test that stops only for want of stock's export of a new fixture is unchecked until validation
 #                 makes that export
@@ -67,7 +68,7 @@ needs() {
     # stand-ins use.
     fixtures) mapfile -t paths < <(bash bench/gate/inputs.sh checks lmkey="$(lmkey)"; by_core comppoly aeneas) ;;
     # The unit tests read the Lean core sets and sources core-tests reads.
-    unit) native=false; mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)") ;;
+    unit) native=false; mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)"; bash bench/gate/inputs.sh ignored) ;;
     core-tests)
       mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)"; bash bench/gate/inputs.sh projects lmkey="$(lmkey)")
       # The projects' checkouts without their builds and histories (30 GB -> 22 MB): the dependency sets, or the
@@ -213,7 +214,7 @@ run() {
       verdict core-tests "$status" projects "$projects"
       ;;
     unit)
-      local tests
+      local tests ignored=0
       meta_build
       beside tests_beside
       tests=$!
@@ -223,7 +224,8 @@ run() {
         10) result failure "Release build failed (cargo build --release)" ;;
         11) result error "$NO_INPUTS" ;;
       esac
-      verdict unit "$status"
+      bash bench/ignored-tests.sh . "$out/ignored" || ignored=$?
+      verdict unit "$status" ignored "$ignored"
       ;;
     fixtures)
       build
