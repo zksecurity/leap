@@ -5784,7 +5784,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3571:0-3573:1 -/
+    Source: 'src/parse.rs', lines 3638:0-3640:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -5932,7 +5932,7 @@ axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken
 
 /-- [leap_kernel::main]:
-    Source: 'src/main.rs', lines 6:0-66:1 -/
+    Source: 'src/main.rs', lines 6:0-105:1 -/
 axiom main : Result Unit
 
 /-- [leap_kernel::snapshot::thaw::refused]:

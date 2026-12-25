@@ -1806,6 +1806,55 @@ mod tests {
     }
 
     #[test]
+    fn one_shot_nested_anonymous_container_checks_the_constructor_prefix() {
+        let named = crate::fixtures::text!("tests/nested/anonymous-string");
+        let numeric = crate::fixtures::text!("tests/nested/anonymous-number");
+        let (result, _) = input_with(1).read_and_check(named.as_bytes(), None);
+        let err = result.unwrap_err();
+        assert_eq!(err.exit_code(), 2, "{err}");
+        assert!(err.to_string().contains("not supported"), "{err}");
+        let (result, _) = input_with(1).read_and_check(numeric.as_bytes(), None);
+        result.unwrap();
+    }
+
+    #[test]
+    fn one_shot_anonymous_and_numeric_root_names_are_distinct() {
+        let header = r#"{"meta":{"format":{"version":"3.2.0"}}}
+{"in":1,"num":{"i":0,"pre":0}}
+{"in":2,"num":{"i":1,"pre":0}}
+{"in":3,"str":{"pre":0,"str":"0"}}
+{"in":4,"str":{"pre":0,"str":"rec_x"}}
+{"in":5,"num":{"i":18446744073709551615,"pre":0}}
+{"in":6,"num":{"i":18446744073709551616,"pre":0}}
+{"in":7,"str":{"pre":1,"str":"rec"}}
+{"in":8,"str":{"pre":0,"str":"rec"}}
+{"in":9,"str":{"pre":0,"str":"ref"}}
+{"ie":0,"sort":0}
+{"il":1,"succ":0}
+{"ie":1,"sort":1}
+"#;
+        let definition = |n| format!(
+            "{{\"def\":{{\"all\":[{n}],\"hints\":{{\"regular\":1}},\"levelParams\":[],\"name\":{n},\"safety\":\"safe\",\"type\":1,\"value\":0}}}}\n"
+        );
+        for slow in [false, true] {
+            let mut export = header.to_string();
+            for n in 0..=8 {
+                export.push_str(&definition(n));
+            }
+            export.push_str("{\"const\":{\"name\":0,\"us\":[]},\"ie\":2}\n");
+            export.push_str("{\"def\":{\"all\":[9],\"hints\":{\"regular\":1},\"levelParams\":[],\"name\":9,\"safety\":\"safe\",\"type\":1,\"value\":2}}\n");
+            if slow { export = export.replace(":{", ": {"); }
+            let (result, count) = input_with(1).read_and_check(export.as_bytes(), None);
+            result.unwrap();
+            assert_eq!(count, 10);
+            export.push_str(&definition(0));
+            let (result, _) = input_with(1).read_and_check(export.as_bytes(), None);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("duplicate declaration"), "{error}");
+        }
+    }
+
+    #[test]
     fn one_shot_tracked_displays_match_full_read_and_resolve_untracked_via_intern() {
         let protected: Vec<&str> = crate::synthetic::SPELLINGS
             .iter()
@@ -1857,6 +1906,8 @@ mod tests {
         }
 
         let mut full = input_with(1);
+        // Match the standalone reader’s reserved slot before comparing raw handles.
+        full.env.num_name(0, BigUint::from(u64::MAX));
         full.read(ndjson.as_bytes(), None).unwrap();
         let mut one_shot = input_with(1);
         one_shot.read_inner(ndjson.as_bytes(), None, true).unwrap();
