@@ -1728,7 +1728,7 @@ if mode == "ok":
 elif mode == "missing-prim":
     forbidden = sys.argv[3:]
     err = d.get("firstError") or ""
-    assert d["errors"] >= 1 and "missing primitive" in err, f"expected missing primitive error: {d}"
+    assert d["errors"] >= 1 and "Could not find native implementation of external declaration" in err, f"expected missing extern error: {d}"
     for bad in forbidden:
         assert bad not in d["infos"], f"stale info {bad!r} in {d}"
 elif mode == "reopen-ok":
@@ -1738,14 +1738,14 @@ elif mode == "reopen-ok":
 elif mode == "stale-error":
     forbidden = sys.argv[3:]
     err = d.get("firstError") or ""
-    assert d["errors"] >= 1 and ("out of date" in err or "missing primitive" in err), f"expected stale/missing error: {d}"
+    assert d["errors"] >= 1 and ("out of date" in err or "Could not find native implementation of external declaration" in err), f"expected stale/missing error: {d}"
     for bad in forbidden:
         assert bad not in d["infos"], f"stale info {bad!r} in {d}"
 elif mode == "reopen-missing-prim":
     forbidden = sys.argv[3:]
     err = d.get("firstError") or ""
     assert not d["sawDepBuild"], f"unexpected dep build on reopen: {d}"
-    assert d["errors"] >= 1 and "missing primitive" in err, f"expected missing primitive error: {d}"
+    assert d["errors"] >= 1 and "Could not find native implementation of external declaration" in err, f"expected missing extern error: {d}"
     for bad in forbidden:
         assert bad not in d["infos"], f"stale info {bad!r} in {d}"
 else:
@@ -6104,7 +6104,7 @@ LEAN
     cat "$cdsr_dir/leap-lone.log"
     exit 1
   fi
-  if ! grep -q 'missing primitive WsLone\.missingSym' "$cdsr_dir/leap-lone.log"; then
+  if ! grep -q "Could not find native implementation of external declaration 'WsLone\.missingSym'" "$cdsr_dir/leap-lone.log"; then
     echo "App.WsLoneUse failed for unexpected reason:"
     cat "$cdsr_dir/leap-lone.log"
     exit 1

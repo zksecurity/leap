@@ -2554,6 +2554,7 @@ fn build_standalone_file(
         display_root,
         &files,
         &stream_warnings,
+        None,
         0,
         1,
         cfg,
@@ -2802,7 +2803,10 @@ fn run_leap_lean(
         check_lean_toolchain(&ws_abs);
         let ws = Workspace::new(ws_abs.clone());
         ws.allow(ProjectWork::None);
-        if mode == LeanInvocationMode::RawLean && !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
+        if mode == LeanInvocationMode::RawLean {
+            ws.headers.set(crate::build::plan::Headers::SourcesElseBuilds);
+            if !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
+        }
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
         if file_in_ws.starts_with(&ws_abs) || file_canon.starts_with(&ws_abs) {
@@ -3377,6 +3381,8 @@ struct Workspace {
     pack_prewarm: std::cell::RefCell<JoinOnDrop>,
     /// What the command may do of the project's own work ([`Workspace::allow`]).
     work: std::cell::Cell<ProjectWork>,
+    /// Where the command's plans have the modules' imports from.
+    headers: std::cell::Cell<crate::build::plan::Headers>,
     /// The set that the command's script runs over when one of the modules it takes has an `.olean` of stock's build
     /// ([`Workspace::take_oleans_as_is`]): these modules, and those of the workspace's set. It is this command's alone. The
     /// workspace's set holds the builds made for the workspace, which a script finds without a plan, while each run over stock's build
@@ -3444,7 +3450,7 @@ impl Workspace {
             inline_stock: Default::default(),
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
-            work: Default::default(), over_stock: Default::default(),
+            work: Default::default(), headers: Default::default(), over_stock: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         }
     }
@@ -3657,7 +3663,7 @@ impl Workspace {
             leap,
             &self.dir,
             &self.prefix,
-            &[String::from("__workspace_catalog_v3")],
+            &[String::from("__workspace_catalog_v4")],
         ))
     }
 
@@ -3762,7 +3768,8 @@ impl Workspace {
         let catalog_entry = self.workspace_catalog_entry(resolver, leap);
         let (bytes, catalog_obs_orig, catalog_snap) = plan_cache::lookup_value_with_snapshot(&catalog_entry, given)?;
         let mut plan_obs = catalog_obs_orig.clone();
-        let catalog: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
+        let mut catalog: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
+        catalog.headers = self.headers.get();
         let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
         if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
             if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
@@ -3813,7 +3820,8 @@ impl Workspace {
                     .map(|m| m.file.as_path())
                     .chain(scanned.files.iter().map(PathBuf::as_path))
                     .collect();
-                if plan_cache::can_cache(&plan_obs)
+                if self.keeps_plans()
+                    && plan_cache::can_cache(&plan_obs)
                     && let Some(plan_snap) = plan_cache::snapshot_captured(
                         &plan_obs,
                         &source_set,
@@ -3903,8 +3911,9 @@ impl Workspace {
             if let Err(e) = fetched { return Some(Err(e.into_plan_error())); }
         }
         let NativeTomlResult::Resolved {
-            catalog, observed: catalog_obs, snapshot: catalog_snap_opt, mutated,
+            mut catalog, observed: catalog_obs, snapshot: catalog_snap_opt, mutated,
         } = result else { return None };
+        catalog.headers = self.headers.get();
         let catalog_snap = if !mutated && plan_cache::can_cache(&catalog_obs) {
             catalog_snap_opt
         } else {
@@ -3985,14 +3994,17 @@ impl Workspace {
                     let ctx_bg = plan_cache::context_key(resolver, leap, &self.dir, &self.prefix);
                     let catalog_entry_bg = self.workspace_catalog_entry(resolver, leap);
                     let catalog_payload = serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap));
+                    let keeps = self.keeps_plans();
                     self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                        let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_obs, &plan_snap);
+                        if keeps { let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_obs, &plan_snap); }
                         if let Some((cat_bytes, cat_snap)) = catalog_payload {
                             let _ = plan_cache::store_value_snapshot(&catalog_entry_bg, &cat_bytes, &catalog_obs, &cat_snap);
                         }
                     }));
-                    *self.plan_entry.borrow_mut() = Some((entry.to_path_buf(), plan_hash));
-                    plan.source_hash = Some(plan_hash);
+                    if keeps {
+                        *self.plan_entry.borrow_mut() = Some((entry.to_path_buf(), plan_hash));
+                        plan.source_hash = Some(plan_hash);
+                    }
                 }
                 Some(Ok(plan))
             }
@@ -4015,9 +4027,22 @@ impl Workspace {
         true
     }
 
+    /// Whether the command's plans are kept, and taken from those kept: not when they look at stock's builds
+    /// ([`crate::build::plan::Headers`]).
+    fn keeps_plans(&self) -> bool {
+        self.headers.get() == crate::build::plan::Headers::Sources
+    }
+
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
     /// `announced_resolving` ensures `"Resolving workspace..."` is logged at most once across fallback attempts.
     fn try_plan_inner(&self, targets: &[String], cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, PlanError> {
+        // The sources have the plan, unless one is gone.
+        if self.headers.get() == crate::build::plan::Headers::SourcesElseBuilds {
+            self.headers.set(crate::build::plan::Headers::Sources);
+            let planned = self.try_plan_inner(targets, cfg, announced_resolving);
+            self.headers.set(crate::build::plan::Headers::SourcesElseBuilds);
+            if !matches!(planned, Err(PlanError::Failed(_))) { return planned; }
+        }
         // A plan with no job in it; what is needed of them runs with the build ([`Workspace::natives`]).
         let cfg = BuildCfg { olean_only: cfg.olean_only || !self.runs_jobs(), ..cfg };
         let diag_plan_path = self.state.join("plan.json");
@@ -4026,7 +4051,7 @@ impl Workspace {
         let resolver = self.resolver_path();
         let given = resolver_given(&resolver, &self.base);
         let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
-        let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) }
+        let cached = if cfg.reconfigure || !self.keeps_plans() { None } else { plan_cache::lookup_with_hash(&entry, &given) }
             .filter(|(plan, _)| *announced_resolving || Self::check_git_checkouts(&plan.git_checkouts, cfg));
         self.cached_plan.set(cached.is_some());
         *self.inline_natives.borrow_mut() = None;
@@ -4258,6 +4283,7 @@ impl Workspace {
                         .and_then(|mut meta| {
                             let catalog = meta.to_catalog();
                             let pkg_configs = std::mem::take(&mut meta.pkg_configs);
+                            meta.headers = self.headers.get();
                             crate::build::plan::resolve_from_meta(meta, &self.kept(), &self.dir)
                                 .map(|(plan, scanned)| {
                                     let json = serde_json::to_vec(&plan).expect("serialize build plan");
@@ -4598,8 +4624,9 @@ impl Workspace {
                 let catalog_entry_bg = self.workspace_catalog_entry(&resolver, &leap);
                 let catalog_payload = catalog_snap
                     .and_then(|cat_snap| serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap)));
+                let keeps = self.keeps_plans();
                 self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
-                    let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_observed, &plan_snap);
+                    if keeps { let _ = plan_cache::store_snapshot_in_context(&entry_bg, Some(&ctx_bg), &plan_bytes, &plan_observed, &plan_snap); }
                     if let Some((cat_bytes, cat_snap)) = catalog_payload {
                         let _ = plan_cache::store_value_snapshot(&catalog_entry_bg, &cat_bytes, &catalog_obs, &cat_snap);
                     }
@@ -4607,8 +4634,10 @@ impl Workspace {
                         Self::store_native_check_snapshots(&nc_entry, &base_obs, &base_snap, &ok_pairs);
                     }
                 }));
-                *self.plan_entry.borrow_mut() = Some((entry, plan_hash));
-                plan.source_hash = Some(plan_hash);
+                if keeps {
+                    *self.plan_entry.borrow_mut() = Some((entry, plan_hash));
+                    plan.source_hash = Some(plan_hash);
+                }
                 return Ok(plan);
             }
             if again { return Ok(plan); }
@@ -5128,6 +5157,11 @@ impl Workspace {
                     .filter(|m| !m.warnings.is_empty())
                     .map(|m| (m.name.as_str(), m.warnings.as_slice()))
                     .collect();
+                let compile_trace = CompileTraceContext::from_modules(
+                    &plan.workspace,
+                    &self.prefix,
+                    to_replay.iter().map(|(m, _)| *m),
+                );
                 let mut stdout = std::io::stdout().lock();
                 let mut stderr = std::io::stderr().lock();
                 for (i, (m, raw)) in to_replay.into_iter().enumerate() {
@@ -5146,7 +5180,9 @@ impl Workspace {
                                 .map(|f| f.strip_prefix(&self.dir).unwrap_or(f).display().to_string())
                                 .unwrap_or_default()
                         },
+                        Some(m.file.as_path()),
                         &plan_warnings,
+                        compile_trace.as_ref(),
                         row,
                         raw,
                         i + 1,
@@ -5191,7 +5227,21 @@ impl Workspace {
                 log_progress(cfg, &format!("Workspace modules up to date ({n} {noun} cached)."));
             }
             let total = replayed_count + unbuilt.len();
-            let own_failed = report_cached_build_rows(&self.dir, plan, &hits, replayed_count, total, cfg, is_deps, &scope);
+            let compile_trace = (hits.iter().any(|(_, e, _)| !e.messages.is_empty())
+                || plan.modules.iter().any(|m| !m.warnings.is_empty()))
+                .then(|| CompileTraceContext::from_plan(plan, &self.prefix))
+                .flatten();
+            let own_failed = report_cached_build_rows(
+                &self.dir,
+                plan,
+                &hits,
+                compile_trace.as_ref(),
+                replayed_count,
+                total,
+                cfg,
+                is_deps,
+                &scope,
+            );
             for m in own_failed {
                 if !dep_failed.contains(&m) {
                     dep_failed.push(m);
@@ -5278,6 +5328,20 @@ impl Workspace {
                     let base_stand_ins = base_on_stand_ins(&base_set, plan);
                     let mut ws_on_stand_ins: rustc_hash::FxHashSet<&str> =
                         base_stand_ins.iter().map(String::as_str).collect();
+                    let ws_trace = exact_hits
+                        .iter()
+                        .any(|&(m, entry)| {
+                            ws.covered.contains(m)
+                                && (!entry.messages.is_empty() || plan_warnings.contains_key(m))
+                        })
+                        .then(|| {
+                            CompileTraceContext::from_modules(
+                                &plan.workspace,
+                                &self.prefix,
+                                plan.modules.iter().filter(|pm| ws.covered.contains(pm.name.as_str())),
+                            )
+                        })
+                        .flatten();
                     for &(m, entry) in &exact_hits {
                         if !ws.covered.contains(m) {
                             continue;
@@ -5315,6 +5379,7 @@ impl Workspace {
                                 &self.dir,
                                 &files,
                                 &plan_warnings,
+                                ws_trace.as_ref(),
                                 &row,
                                 &entry.messages,
                                 replayed_count + ws_covered_count,
@@ -5406,6 +5471,11 @@ impl Workspace {
                     stream_warnings.insert(m.name.clone(), m.warnings.clone());
                 }
             }
+            let stream_trace = CompileTraceContext::from_modules(
+                &plan.workspace,
+                &self.prefix,
+                unbuilt.iter().copied().filter(|m| !ws_covered_names.contains(m.name.as_str())),
+            );
             let files = stream_files.iter().map(|(name, file)| (name.as_ref(), file.as_ref())).collect();
             let scope = scope.for_stream(&files);
             let ws_status_spill = if ws_covered_count > 0 {
@@ -5463,6 +5533,7 @@ impl Workspace {
                 &self.dir,
                 &files,
                 &stream_warnings,
+                stream_trace.as_ref(),
                 replayed_count + ws_covered_count,
                 total,
                 cfg,
@@ -5536,16 +5607,22 @@ impl Workspace {
     /// user's cache (`cached`) lacks. Whether there are any.
     ///
     /// Checking a file builds an import again whose source has changed, so there each source, and its imports' among `modules`, is
-    /// the one that the trace beside the file records. A script runs the builds that are there: it takes the file also when they are
+    /// the one that the trace beside the file records, or is gone. A script runs the builds that are there: it takes the file also when they are
     /// not, and then instead of a cached build of the source as it is.
     fn take_oleans_as_is(&self, plan: &mut Plan, modules: &[String], cached: &rustc_hash::FxHashSet<String>) -> bool {
         let script = self.work.get() == ProjectWork::MissingModules;
         let search_path = plan_olean_search_path(Some(plan), None);
         let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).filter(|m| script || !cached.contains(*m)).collect();
         let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
+        let pinned = crate::build::plan::pinned_dirs(&plan.git_checkouts, &self.dir);
         let found = crate::build::par::map(&modules, |m| {
             let olean = stock_built_olean(m, &search_path)?;
-            let current = crate::build::plan::source_traced(&m.name, &m.file, &olean);
+            // The plan has the build itself for a module whose source is gone ([`crate::build::plan::Headers`]).
+            let current = m.file == olean || if script {
+                crate::build::plan::built_from(&m.name, &m.file, &olean, &pinned)
+            } else {
+                crate::build::plan::source_traced(&m.name, &m.file, &olean)
+            };
             Some((olean, current))
         });
         let mut oleans: rustc_hash::FxHashMap<String, (PathBuf, bool)> = modules.iter().zip(found).filter_map(|(m, found)| Some((m.name.clone(), found?))).collect();
@@ -5569,7 +5646,10 @@ impl Workspace {
             }
             oleans.keys().filter(|m| old.contains(m.as_str()) || !cached.contains(*m)).cloned().collect()
         } else {
-            lake_fresh_for(&modules, &modules, |m| oleans.get(&m.name).is_some_and(|(_, current)| *current))
+            let mut fresh = lake_fresh_for(&modules, &modules, |m| oleans.get(&m.name).is_some_and(|(_, current)| *current));
+            // The build is all there is of a module whose source is gone, also over an import that is built again.
+            fresh.extend(modules.iter().filter(|m| oleans.get(&m.name).is_some_and(|(olean, _)| *olean == m.file)).map(|m| m.name.clone()));
+            fresh
         };
         if taken.is_empty() { return false; }
         for m in &mut plan.modules {
@@ -7739,7 +7819,7 @@ impl Workspace {
             plan_store: Default::default(),
             pack_prewarm: Default::default(),
             work: std::cell::Cell::new(ProjectWork::None),
-            over_stock: Default::default(),
+            headers: Default::default(), over_stock: Default::default(),
             _query_scope: plan_cache::QueryScope::enter(),
         };
         apart.try_plan_inner(&[], quiet, &mut false)
@@ -8553,6 +8633,119 @@ fn transitive_module_closure<'a>(plan: &'a Plan, roots: &[String]) -> rustc_hash
     visited
 }
 
+/// Whether `settings` (Lake's `Module.leanOptions`, serialized by `leanOptionsJ`) enables
+/// `compiler.postponeCompile`.
+fn settings_postpone_compile(settings: &serde_json::value::RawValue) -> bool {
+    let raw = settings.get();
+    if !raw.contains("compiler.postponeCompile") {
+        return false;
+    }
+    let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+        return false;
+    };
+    arr.iter()
+        .rfind(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some("compiler.postponeCompile"))
+        .and_then(|entry| entry.get("value").and_then(serde_json::Value::as_bool))
+        == Some(true)
+}
+
+/// Compact, lazy formatter for Lake's `compileLeanModule` command trace
+/// (`Lake/Build/Module.lean:1177-1186`, `Lake/Build/Actions.lean:42-77`,
+/// `Lake/Util/Proc.lean:14-19`). Built once before `plan.modules` is dropped and formatted on demand
+/// only when a module row fails (verbose `-v` / `--log-level=trace` / `--fail-level=trace` build
+/// traces are tracked in #897).
+struct CompileTraceContext {
+    lean_bin: PathBuf,
+    /// `Workspace.leanPath`: workspace packages' `leanLibDir`s in reverse package order, `:`-joined.
+    lean_path: String,
+    workspace: crate::build::plan::WorkspaceLayout,
+    /// Deduplicated `mod.weakLeanArgs ++ mod.leanArgs` lists (`arg_sets[0]` is always empty).
+    arg_sets: Vec<Vec<String>>,
+    /// Per-module `(arg_set_idx, postpone_compile)` for modules with non-empty args or `postponeCompile`.
+    overrides: rustc_hash::FxHashMap<String, (usize, bool)>,
+}
+
+impl CompileTraceContext {
+    fn from_plan(plan: &Plan, prefix: &Path) -> Option<Self> {
+        Self::from_modules(&plan.workspace, prefix, plan.modules.iter())
+    }
+
+    fn from_modules<'a>(
+        workspace: &crate::build::plan::WorkspaceLayout,
+        prefix: &Path,
+        modules: impl IntoIterator<Item = &'a crate::build::plan::Module>,
+    ) -> Option<Self> {
+        if workspace.packages.is_empty() {
+            return None;
+        }
+        let lean_path = workspace
+            .packages
+            .iter()
+            .rev()
+            .map(|p| p.lean_lib_dir.as_str())
+            .collect::<Vec<_>>()
+            .join(":");
+        let mut arg_sets: Vec<Vec<String>> = vec![Vec::new()];
+        let mut arg_index: rustc_hash::FxHashMap<(&'a [String], &'a [String]), usize> = Default::default();
+        let mut overrides: rustc_hash::FxHashMap<String, (usize, bool)> = Default::default();
+        for m in modules {
+            let postpone = m.module && settings_postpone_compile(&m.settings);
+            if m.weak_lean_args.is_empty() && m.lean_args.is_empty() && !postpone {
+                continue;
+            }
+            let idx = if m.weak_lean_args.is_empty() && m.lean_args.is_empty() {
+                0
+            } else {
+                *arg_index
+                    .entry((m.weak_lean_args.as_slice(), m.lean_args.as_slice()))
+                    .or_insert_with(|| {
+                        let mut combined = Vec::with_capacity(m.weak_lean_args.len() + m.lean_args.len());
+                        combined.extend(m.weak_lean_args.iter().cloned());
+                        combined.extend(m.lean_args.iter().cloned());
+                        let i = arg_sets.len();
+                        arg_sets.push(combined);
+                        i
+                    })
+            };
+            overrides.insert(m.name.clone(), (idx, postpone));
+        }
+        Some(Self {
+            lean_bin: prefix.join("bin/lean"),
+            lean_path,
+            workspace: workspace.clone(),
+            arg_sets,
+            overrides,
+        })
+    }
+
+    /// Format `compileLeanModule`'s `trace: .> LEAN_PATH=...` line for `module`.
+    /// `-b <bcFile>` is omitted because stock Lean 4.37.0 has no LLVM backend (`bc?` is `none`).
+    fn format_for(&self, module: &str, abs_file: &Path) -> Option<String> {
+        let pkg = self.workspace.module_pkg(module)?;
+        let (args_idx, postpone) = self.overrides.get(module).copied().unwrap_or((0, false));
+        let olean = crate::build::plan::mod_to_file_path(Path::new(&pkg.lean_lib_dir), module, "olean");
+        let ilean = crate::build::plan::mod_to_file_path(Path::new(&pkg.lean_lib_dir), module, "ilean");
+        let setup_file = crate::build::plan::mod_to_file_path(Path::new(&pkg.ir_dir), module, "setup.json");
+        let mut cmd = format!("trace: .> LEAN_PATH={} {}", self.lean_path, self.lean_bin.display());
+        for arg in &self.arg_sets[args_idx] {
+            cmd.push(' ');
+            cmd.push_str(arg);
+        }
+        cmd.push_str(&format!(
+            " {} -o {} -i {}",
+            abs_file.display(),
+            olean.display(),
+            ilean.display()
+        ));
+        if !postpone {
+            let c_file = crate::build::plan::mod_to_file_path(Path::new(&pkg.ir_dir), module, "c");
+            cmd.push_str(&format!(" -c {}", c_file.display()));
+        }
+        cmd.push_str(&format!(" --setup {} --json", setup_file.display()));
+        Some(cmd)
+    }
+}
+
 /// Format and write one module's status row (and its messages, if any) in Lake's format, reading
 /// its messages from `out/{module}.messages`.
 /// Returns `Some(module)` if the module failed (including under `--wfail` / `--iofail` / `--fail-level`).
@@ -8561,6 +8754,7 @@ fn emit_status_row(
     display_root: &Path,
     files: &rustc_hash::FxHashMap<&str, &Path>,
     plan_warnings: &rustc_hash::FxHashMap<&str, &[String]>,
+    compile_trace: Option<&CompileTraceContext>,
     out: &Path,
     row: &serde_json::Value,
     index: usize,
@@ -8571,7 +8765,19 @@ fn emit_status_row(
 ) -> Vec<String> {
     let Some(m) = row["module"].as_str() else { return Vec::new() };
     let messages = std::fs::read_to_string(out.join(format!("{m}.messages"))).unwrap_or_default();
-    emit_status_row_with_messages(display_root, files, plan_warnings, row, &messages, index, total, cfg, is_deps, scope)
+    emit_status_row_with_messages(
+        display_root,
+        files,
+        plan_warnings,
+        compile_trace,
+        row,
+        &messages,
+        index,
+        total,
+        cfg,
+        is_deps,
+        scope,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8579,6 +8785,7 @@ fn emit_status_row_with_messages(
     display_root: &Path,
     files: &rustc_hash::FxHashMap<&str, &Path>,
     plan_warnings: &rustc_hash::FxHashMap<&str, &[String]>,
+    compile_trace: Option<&CompileTraceContext>,
     row: &serde_json::Value,
     messages: &str,
     index: usize,
@@ -8593,6 +8800,7 @@ fn emit_status_row_with_messages(
         display_root,
         files,
         plan_warnings,
+        compile_trace,
         row,
         messages,
         index,
@@ -8620,6 +8828,7 @@ fn emit_status_row_to_writers(
     display_root: &Path,
     files: &rustc_hash::FxHashMap<&str, &Path>,
     plan_warnings: &rustc_hash::FxHashMap<&str, &[String]>,
+    compile_trace: Option<&CompileTraceContext>,
     row: &serde_json::Value,
     messages: &str,
     index: usize,
@@ -8643,6 +8852,7 @@ fn emit_status_row_to_writers(
         elapsed_ms: row["elapsedMs"].as_u64(),
         reason: row["reason"].as_str(),
     };
+    let abs_file = files.get(m).copied();
     emit_status_row_ref_to_writers(
         &mut |module| {
             files
@@ -8650,7 +8860,9 @@ fn emit_status_row_to_writers(
                 .map(|f| f.strip_prefix(display_root).unwrap_or(f).display().to_string())
                 .unwrap_or_default()
         },
+        abs_file,
         plan_warnings,
+        compile_trace,
         row_ref,
         messages,
         index,
@@ -8666,7 +8878,9 @@ fn emit_status_row_to_writers(
 #[allow(clippy::too_many_arguments)]
 fn emit_status_row_ref_to_writers(
     file_of: &mut dyn FnMut(&str) -> String,
+    abs_file: Option<&Path>,
     plan_warnings: &rustc_hash::FxHashMap<&str, &[String]>,
+    compile_trace: Option<&CompileTraceContext>,
     row: StatusRowRef<'_>,
     messages: &str,
     index: usize,
@@ -8758,11 +8972,15 @@ fn emit_status_row_ref_to_writers(
         .get(m)
         .map(|ws| ws.iter().map(|w| ("warning", w.clone())).collect())
         .unwrap_or_default();
+    let plan_warning_count = lines.len();
     if !messages.is_empty() {
         let file = file_of(m);
         lines.extend(lake_messages(messages, &file));
     }
-    let max_lv = lines.iter().map(|(severity, _)| LogLevel::of_severity(severity)).max();
+    let max_lv = lines
+        .iter()
+        .map(|(severity, _)| LogLevel::of_severity(severity))
+        .max();
     let has_error = max_lv == Some(LogLevel::Error);
     let cached = row.cached;
     if !cfg.replay_deps && cached && status == Some("built") && !has_error && !is_target {
@@ -8815,7 +9033,18 @@ fn emit_status_row_ref_to_writers(
     writeln!(w, "{styled_header}").expect("write the build's log");
     if has_output {
         let min_msg_lv = if row_failed { LogLevel::Trace } else { cfg.out_level };
-        for (severity, line) in &lines {
+        let trace_line = row_failed
+            .then(|| compile_trace.and_then(|c| abs_file.and_then(|f| c.format_for(m, f))))
+            .flatten();
+        for (severity, line) in &lines[..plan_warning_count] {
+            if LogLevel::of_severity(severity) >= min_msg_lv {
+                writeln!(w, "{line}").expect("write the build's log");
+            }
+        }
+        if let Some(trace) = trace_line {
+            writeln!(w, "{trace}").expect("write the build's log");
+        }
+        for (severity, line) in &lines[plan_warning_count..] {
             if LogLevel::of_severity(severity) >= min_msg_lv {
                 writeln!(w, "{line}").expect("write the build's log");
             }
@@ -8890,6 +9119,7 @@ fn report_cached_build_rows(
     display_root: &Path,
     plan: &Plan,
     hits: &[(String, crate::build::user_cache::Entry, bool)],
+    compile_trace: Option<&CompileTraceContext>,
     index_offset: usize,
     total: usize,
     cfg: BuildCfg,
@@ -8902,6 +9132,7 @@ fn report_cached_build_rows(
         display_root,
         plan,
         hits,
+        compile_trace,
         index_offset,
         total,
         cfg,
@@ -8917,6 +9148,7 @@ fn report_cached_build_rows_to_writers(
     display_root: &Path,
     plan: &Plan,
     hits: &[(String, crate::build::user_cache::Entry, bool)],
+    compile_trace: Option<&CompileTraceContext>,
     index_offset: usize,
     total: usize,
     cfg: BuildCfg,
@@ -8943,6 +9175,12 @@ fn report_cached_build_rows_to_writers(
             elapsed_ms: None,
             reason: None,
         };
+        let abs_file = compile_trace.and_then(|_| {
+            let map = files.get_or_insert_with(|| {
+                plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())).collect()
+            });
+            map.get(m.as_str()).copied()
+        });
         failed.extend(emit_status_row_ref_to_writers(
             &mut |module| {
                 let map = files.get_or_insert_with(|| {
@@ -8952,7 +9190,9 @@ fn report_cached_build_rows_to_writers(
                     .map(|f| f.strip_prefix(display_root).unwrap_or(f).display().to_string())
                     .unwrap_or_default()
             },
+            abs_file,
             &plan_warnings,
+            compile_trace,
             row,
             &entry.messages,
             index_offset + i + 1,
@@ -8974,6 +9214,7 @@ fn report_build_rows_to_writers(
     display_root: &Path,
     plan: &Plan,
     out: &Path,
+    compile_trace: Option<&CompileTraceContext>,
     index_offset: usize,
     total: usize,
     cfg: BuildCfg,
@@ -9002,6 +9243,7 @@ fn report_build_rows_to_writers(
             display_root,
             &files,
             &plan_warnings,
+            compile_trace,
             row,
             &messages,
             index_offset + i + 1,
@@ -9067,6 +9309,7 @@ fn run_build_streaming(
     display_root: &Path,
     files: &rustc_hash::FxHashMap<&str, &Path>,
     stream_warnings: &rustc_hash::FxHashMap<String, Vec<String>>,
+    compile_trace: Option<&CompileTraceContext>,
     index_offset: usize,
     total: usize,
     cfg: BuildCfg,
@@ -9137,8 +9380,32 @@ fn run_build_streaming(
                     failed.extend(match now {
                         SeenRow::Held(_) => continue,
                         // Without a look at its messages: a lane may write some now, which the final row tells.
-                        SeenRow::Cached(_) => emit_status_row_with_messages(display_root, files, &plan_warnings, &row, "", index, total, cfg, is_deps, scope),
-                        SeenRow::Final => emit_status_row(display_root, files, &plan_warnings, out, &row, index, total, cfg, is_deps, scope),
+                        SeenRow::Cached(_) => emit_status_row_with_messages(
+                            display_root,
+                            files,
+                            &plan_warnings,
+                            compile_trace,
+                            &row,
+                            "",
+                            index,
+                            total,
+                            cfg,
+                            is_deps,
+                            scope,
+                        ),
+                        SeenRow::Final => emit_status_row(
+                            display_root,
+                            files,
+                            &plan_warnings,
+                            compile_trace,
+                            out,
+                            &row,
+                            index,
+                            total,
+                            cfg,
+                            is_deps,
+                            scope,
+                        ),
                     });
                 } else if let Some(msg) = format_phase_progress(&row) {
                     *startup_noted = true;
@@ -10510,7 +10777,7 @@ pub(crate) fn lsp_workspace_modules(
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
-    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
+    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
     try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
         |_| (Vec::new(), Vec::new(), Vec::new()),
         |plan| {
@@ -11992,6 +12259,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let open = |dir: &Path| {
         let ws = Workspace::new(dir.to_path_buf());
         ws.allow(ProjectWork::None);
+        ws.headers.set(crate::build::plan::Headers::Builds);
         ws
     };
     if let Some(dir) = workspace && !has_manifest(dir) { opened.insert(open(dir)).make_manifest(cfg); }
@@ -12138,8 +12406,11 @@ fn program_exit(out: &Path, root: &str, log: &Path) -> (i32, Vec<u8>) {
             .map(|s| extract_log_tail(&s, 20))
             .unwrap_or_default();
         let reason = if code.is_empty() { "the program did not run" } else { code.trim() };
-        // Lean's interpreter refused the program, which has no `main`: `lean --run` prints that alone.
-        if let Some(refusal) = reason.strip_prefix("trap: ").filter(|r| r.starts_with("(interpreter) ")) {
+        // Lean's interpreter refused the program (missing `main` or unresolved `@[extern]`):
+        // `lean --run` prints that message alone.
+        if let Some(refusal) = reason.strip_prefix("trap: ").filter(|r| {
+            r.starts_with("(interpreter) ") || r.starts_with(lean_rt::interp::MISSING_EXTERN)
+        }) {
             eprintln!("{refusal}");
             return 1;
         }
@@ -13002,7 +13273,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
     }
     let ws = Workspace {
-        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     };
 
     let file_lex = clean_lexical_path(&file_path);
@@ -14898,7 +15169,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
-            work: Default::default(), over_stock: Default::default(),
+            work: Default::default(), headers: Default::default(), over_stock: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
 
@@ -15861,7 +16132,7 @@ package dep
             let mut out_buf = Vec::new();
             let mut err_buf = Vec::new();
             let res = super::emit_status_row_to_writers(
-                std::path::Path::new("."), &files, &plan_warnings, row, msg, idx, total, cfg, is_deps, scope, &mut out_buf, &mut err_buf,
+                std::path::Path::new("."), &files, &plan_warnings, None, row, msg, idx, total, cfg, is_deps, scope, &mut out_buf, &mut err_buf,
             );
             (
                 res,
@@ -15896,7 +16167,7 @@ package dep
         for row in [&row_warn_fresh, &row_warn_cached] {
             let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
             super::emit_status_row_to_writers(
-                std::path::Path::new("."), &files, &warned, row, "", 1, 2, cfg_default, false, &scope_a, &mut out_buf, &mut err_buf,
+                std::path::Path::new("."), &files, &warned, None, row, "", 1, 2, cfg_default, false, &scope_a, &mut out_buf, &mut err_buf,
             );
             let err = String::from_utf8(err_buf).expect("utf-8 stderr");
             assert_eq!(err.matches("designed for use with the module system").count(), 2, "got: {err}");
@@ -15909,7 +16180,7 @@ package dep
         cfg_wfail_plain.use_ansi = false;
         let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
         let failed = super::emit_status_row_to_writers(
-            std::path::Path::new("."), &files, &warned, &row_warn_fresh, "", 1, 2, cfg_wfail_plain, false, &scope_a, &mut out_buf, &mut err_buf,
+            std::path::Path::new("."), &files, &warned, None, &row_warn_fresh, "", 1, 2, cfg_wfail_plain, false, &scope_a, &mut out_buf, &mut err_buf,
         );
         assert_eq!(failed, ["Ext.WarnA", "Ext.WarnA:irArts"]);
         let err = String::from_utf8(err_buf).expect("utf-8 stderr");
@@ -15920,7 +16191,7 @@ package dep
             let scope = super::ReportScope::new(&elab_only_plan, &requested, None);
             let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
             super::emit_status_row_to_writers(
-                std::path::Path::new("."), &files, &warned, &row_warn_fresh, "", 1, 2, cfg_default, false, &scope, &mut out_buf, &mut err_buf,
+                std::path::Path::new("."), &files, &warned, None, &row_warn_fresh, "", 1, 2, cfg_default, false, &scope, &mut out_buf, &mut err_buf,
             );
             let err = String::from_utf8(err_buf).expect("utf-8 stderr");
             assert_eq!(err.contains("Ext.WarnA:irArts"), has_ir_arts, "got: {err}");
@@ -15938,7 +16209,7 @@ package dep
         let row_failed = serde_json::json!({"module": "Ext.WarnA", "status": "failed", "cached": false});
         let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
         let failed = super::emit_status_row_to_writers(
-            std::path::Path::new("."), &files, &warned, &row_failed, err_msg, 1, 2, cfg_verbose, false, &scope_a, &mut out_buf, &mut err_buf,
+            std::path::Path::new("."), &files, &warned, None, &row_failed, err_msg, 1, 2, cfg_verbose, false, &scope_a, &mut out_buf, &mut err_buf,
         );
         assert_eq!(failed, ["Ext.WarnA"]);
         let err = String::from_utf8(err_buf).expect("utf-8 stderr");
@@ -15955,7 +16226,7 @@ package dep
         let row_blocked_warned = serde_json::json!({"module": "Ext.WarnA", "status": "blocked", "cached": false});
         let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
         let failed = super::emit_status_row_to_writers(
-            std::path::Path::new("."), &files, &warned, &row_blocked_warned, "", 1, 2, cfg_wfail_plain, false, &scope_a, &mut out_buf, &mut err_buf,
+            std::path::Path::new("."), &files, &warned, None, &row_blocked_warned, "", 1, 2, cfg_wfail_plain, false, &scope_a, &mut out_buf, &mut err_buf,
         );
         assert_eq!(failed, ["Ext.WarnA"]);
         let err = String::from_utf8(err_buf).expect("utf-8 stderr");
@@ -17462,11 +17733,11 @@ package dep
         for cfg in [lake_cfg, raw_cfg] {
             let (mut out_mem, mut err_mem) = (Vec::new(), Vec::new());
             let failed_mem = super::report_cached_build_rows_to_writers(
-                &dir, &plan, &hits, 0, hits.len(), cfg, false, &scope, &mut out_mem, &mut err_mem,
+                &dir, &plan, &hits, None, 0, hits.len(), cfg, false, &scope, &mut out_mem, &mut err_mem,
             );
             let (mut out_disk, mut err_disk) = (Vec::new(), Vec::new());
             let failed_disk = super::report_build_rows_to_writers(
-                &dir, &plan, &out_dir, 0, hits.len(), cfg, false, &scope, &mut out_disk, &mut err_disk,
+                &dir, &plan, &out_dir, None, 0, hits.len(), cfg, false, &scope, &mut out_disk, &mut err_disk,
             );
             assert_eq!(failed_mem, failed_disk);
             assert_eq!(out_mem, out_disk);
@@ -17505,7 +17776,7 @@ package dep
             plan_entry: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
-            work: Default::default(), over_stock: Default::default(),
+            work: Default::default(), headers: Default::default(), over_stock: Default::default(),
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
         let mut plan = super::Plan {
@@ -17616,6 +17887,7 @@ package dep
                 key_name: "app.0".into(),
                 dir: dir.to_path_buf(),
                 lean_lib_dir: dir.join(".lake/build/lib/lean").display().to_string(),
+                ir_dir: dir.join(".lake/build/ir").display().to_string(),
             }],
             libraries: vec![
                 crate::build::plan::WorkspaceLib {
@@ -17839,5 +18111,174 @@ package dep
             pre_cyc.job_failures[1]
         );
         assert_eq!(pre_cyc.setup_bad_imports, vec!["PreApp.CycA".to_owned()]);
+    }
+
+    #[test]
+    fn compile_trace_matches_lake_on_failure_and_postpone_compile() {
+        let dir = std::path::Path::new("/ws");
+        let layout = crate::build::plan::WorkspaceLayout {
+            packages: vec![
+                crate::build::plan::WorkspacePkg {
+                    key_name: "app".into(),
+                    dir: dir.to_path_buf(),
+                    lean_lib_dir: "/ws/.lake/build/lib/lean".into(),
+                    ir_dir: "/ws/.lake/build/custom_ir".into(),
+                },
+                crate::build::plan::WorkspacePkg {
+                    key_name: "dep".into(),
+                    dir: dir.join("dep"),
+                    lean_lib_dir: "/ws/dep/.lake/build/lib/lean".into(),
+                    ir_dir: "/ws/dep/.lake/build/ir".into(),
+                },
+            ],
+            libraries: vec![
+                crate::build::plan::WorkspaceLib {
+                    pkg_key_name: "app".into(),
+                    src_dir: dir.to_path_buf(),
+                    roots: vec!["App".into()],
+                    globs: vec![crate::build::plan::GlobMeta { kind: "andSubmodules".into(), name: "App".into() }],
+                    should_precompile_imports: false,
+                },
+                crate::build::plan::WorkspaceLib {
+                    pkg_key_name: "app".into(),
+                    src_dir: dir.to_path_buf(),
+                    roots: vec!["Post".into()],
+                    globs: vec![crate::build::plan::GlobMeta { kind: "andSubmodules".into(), name: "Post".into() }],
+                    should_precompile_imports: false,
+                },
+            ],
+            exe_roots: Vec::new(),
+        };
+        let mk_mod = |name: &str, file: &str, is_module: bool, settings: &str, weak: &[&str], lean: &[&str]| {
+            crate::build::plan::Module {
+                name: name.into(),
+                file: std::path::PathBuf::from(file),
+                package: Some("app".into()),
+                module: is_module,
+                imports: Vec::new(),
+                settings: serde_json::value::RawValue::from_string(settings.into()).unwrap(),
+                warnings: Vec::new(),
+                olean: None,
+                lean_args: lean.iter().map(|s| (*s).into()).collect(),
+                weak_lean_args: weak.iter().map(|s| (*s).into()).collect(),
+                server_options: None,
+                skip_stock_olean: false,
+                olean_as_is: None,
+                cli_defines: Vec::new(),
+                raw_lean: false,
+                precompile: false,
+                by_src_owner: true,
+            }
+        };
+        let postpone_json = r#"[{"name":"compiler.postponeCompile","value":true,"frontend":false}]"#;
+        let mods = vec![
+            mk_mod("App.Bad", "/ws/App/Bad.lean", false, "[]", &["-Dw"], &["-Dl"]),
+            mk_mod("Post.BadMod", "/ws/Post/BadMod.lean", true, postpone_json, &[], &[]),
+            mk_mod("Post.BadLegacy", "/ws/Post/BadLegacy.lean", false, postpone_json, &[], &[]),
+        ];
+        let ctx = super::CompileTraceContext::from_modules(&layout, std::path::Path::new("/tc"), mods.iter())
+            .expect("workspace trace context");
+
+        assert_eq!(
+            ctx.format_for("App.Bad", std::path::Path::new("/ws/App/Bad.lean")).as_deref(),
+            Some(
+                "trace: .> LEAN_PATH=/ws/dep/.lake/build/lib/lean:/ws/.lake/build/lib/lean /tc/bin/lean -Dw -Dl /ws/App/Bad.lean -o /ws/.lake/build/lib/lean/App/Bad.olean -i /ws/.lake/build/lib/lean/App/Bad.ilean -c /ws/.lake/build/custom_ir/App/Bad.c --setup /ws/.lake/build/custom_ir/App/Bad.setup.json --json"
+            )
+        );
+        assert_eq!(
+            ctx.format_for("Post.BadMod", std::path::Path::new("/ws/Post/BadMod.lean")).as_deref(),
+            Some(
+                "trace: .> LEAN_PATH=/ws/dep/.lake/build/lib/lean:/ws/.lake/build/lib/lean /tc/bin/lean /ws/Post/BadMod.lean -o /ws/.lake/build/lib/lean/Post/BadMod.olean -i /ws/.lake/build/lib/lean/Post/BadMod.ilean --setup /ws/.lake/build/custom_ir/Post/BadMod.setup.json --json"
+            )
+        );
+        assert_eq!(
+            ctx.format_for("Post.BadLegacy", std::path::Path::new("/ws/Post/BadLegacy.lean")).as_deref(),
+            Some(
+                "trace: .> LEAN_PATH=/ws/dep/.lake/build/lib/lean:/ws/.lake/build/lib/lean /tc/bin/lean /ws/Post/BadLegacy.lean -o /ws/.lake/build/lib/lean/Post/BadLegacy.olean -i /ws/.lake/build/lib/lean/Post/BadLegacy.ilean -c /ws/.lake/build/custom_ir/Post/BadLegacy.c --setup /ws/.lake/build/custom_ir/Post/BadLegacy.setup.json --json"
+            )
+        );
+
+        let plan = crate::build::plan::Plan {
+            root: Some("app".into()),
+            targets: Vec::new(),
+            modules: mods,
+            env: Vec::new(),
+            natives: Vec::new(),
+            leap_only: false,
+            olean_only: false,
+            custom_targets: Vec::new(),
+            elab_only_targets: Vec::new(),
+            native_files: None,
+            root_lean_options: None,
+            root_lean_args: Vec::new(),
+            more_global_server_args: Vec::new(),
+            root_server_options: None,
+            git_checkouts: Vec::new(),
+            workspace: layout,
+            source_hash: None,
+        };
+        let files: rustc_hash::FxHashMap<&str, &std::path::Path> =
+            plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())).collect();
+        let req = vec!["App.Bad".to_owned()];
+        let scope = super::ReportScope::new(&plan, &req, None);
+        let plan_warn = vec!["warning: App/Bad.lean: import warning".to_owned()];
+        let plan_warnings: rustc_hash::FxHashMap<&str, &[String]> = [("App.Bad", plan_warn.as_slice())].into_iter().collect();
+
+        // 1. Default build: success with warning prints warning only (no trace line).
+        let mut opts_info = super::CliOptions::default();
+        opts_info.verbosity = super::Verbosity::Normal;
+        let mut cfg_info = super::BuildCfg::new(super::LogStream::Build, &opts_info);
+        cfg_info.use_ansi = false;
+        let row_ok = serde_json::json!({"module": "App.Bad", "status": "built", "cached": false});
+        let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+        let failed = super::emit_status_row_to_writers(
+            dir, &files, &plan_warnings, Some(&ctx), &row_ok, "", 1, 1, cfg_info, false, &scope, &mut out_buf, &mut err_buf,
+        );
+        assert!(failed.is_empty());
+        let out_s = String::from_utf8(out_buf).unwrap();
+        assert!(out_s.contains("warning: App/Bad.lean: import warning"), "{out_s}");
+        assert!(!out_s.contains("trace: .> LEAN_PATH="), "{out_s}");
+
+        // 2. Failing build: emits plan warning, then `trace: .> LEAN_PATH=...`, then compiler error.
+        let row_fail = serde_json::json!({"module": "App.Bad", "status": "failed", "cached": false});
+        let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+        let failed = super::emit_status_row_to_writers(
+            dir, &files, &plan_warnings, Some(&ctx), &row_fail, "1:0-1:3: error: boom\n", 1, 1, cfg_info, false, &scope, &mut out_buf, &mut err_buf,
+        );
+        assert_eq!(failed, ["App.Bad"]);
+        let out_s = String::from_utf8(out_buf).unwrap();
+        let w_pos = out_s.find("warning: App/Bad.lean: import warning").expect(&out_s);
+        let t_pos = out_s.find("trace: .> LEAN_PATH=").expect(&out_s);
+        let e_pos = out_s.find("error: App/Bad.lean:1:0: boom").expect(&out_s);
+        assert!(w_pos < t_pos && t_pos < e_pos, "expected warning < trace < error, got:\n{out_s}");
+
+        // 3. `--wfail` failure on a warning-only build emits warning then trace.
+        let mut opts_wfail = super::CliOptions::default();
+        opts_wfail.fail_level = super::LogLevel::Warning;
+        let mut cfg_wfail = super::BuildCfg::new(super::LogStream::Build, &opts_wfail);
+        cfg_wfail.use_ansi = false;
+        let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+        let failed = super::emit_status_row_to_writers(
+            dir, &files, &plan_warnings, Some(&ctx), &row_ok, "", 1, 1, cfg_wfail, false, &scope, &mut out_buf, &mut err_buf,
+        );
+        assert_eq!(failed, ["App.Bad", "App.Bad:irArts"]);
+        let out_s = String::from_utf8(out_buf).unwrap();
+        let w_pos = out_s.find("warning: App/Bad.lean: import warning").expect(&out_s);
+        let t_pos = out_s.find("trace: .> LEAN_PATH=").expect(&out_s);
+        assert!(w_pos < t_pos, "expected warning < trace on --wfail, got:\n{out_s}");
+
+        // 4. Verbose build (`-v`) on clean success does not emit partial trace lines (tracked in #897).
+        let mut opts_v = super::CliOptions::default();
+        opts_v.verbosity = super::Verbosity::Verbose;
+        let mut cfg_v = super::BuildCfg::new(super::LogStream::Build, &opts_v);
+        cfg_v.use_ansi = false;
+        let empty_warnings: rustc_hash::FxHashMap<&str, &[String]> = Default::default();
+        let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+        let failed = super::emit_status_row_to_writers(
+            dir, &files, &empty_warnings, Some(&ctx), &row_ok, "", 1, 1, cfg_v, false, &scope, &mut out_buf, &mut err_buf,
+        );
+        assert!(failed.is_empty());
+        let out_s = String::from_utf8(out_buf).unwrap();
+        assert!(!out_s.contains("trace: .> LEAN_PATH="), "{out_s}");
     }
 }

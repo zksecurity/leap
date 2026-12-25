@@ -26,7 +26,7 @@ use crate::lsp::protocol::{
 };
 use crate::name::Name;
 use crate::parse::module::{Frontend, Mark as FileMark, Saved as FrontendSaved};
-use crate::parse::parsers::{AliasInfo, Parsers, Src};
+use crate::parse::parsers::{AliasInfo, Src};
 use crate::parse::state::{Entry as ParserEntry, Export as ParserExport};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -803,24 +803,8 @@ impl LspBase {
             });
         pexport.omit_empty_dependencies(&base.names().map(String::from).collect::<Vec<_>>());
 
-        // Load/save the base dependency parsers BEFORE `Elab::new` and before interning
-        // per-file module names, keyed identically to `driver.rs` (`plan-base-v1`) with no per-file
-        // runtime fingerprint so `leap build` and every open file over `base_key` share it.
-        let first_base_parser_name = m.st.names.len();
-        let base_parser_key = super::cache::base_parsers(&export_key, &pexport);
-        let base_parser_cache = snap.join(format!("parsers-base-{base_parser_key}.bin"));
-        let ps = crate::parse::cache::load(&base_parser_cache, &mut m.st).unwrap_or_else(|| {
-            let mut tables = crate::parse::parsers::PlainStore {
-                st: &mut m.st,
-                env: &m.env,
-                ns: &crate::parse::parsers::TopScope,
-            };
-            let mut src = Src::new(&mut tables, None);
-            let mut ps = Parsers::new(&mut src, &pexport);
-            ps.dependencies(&pexport);
-            crate::parse::cache::save(&base_parser_cache, &m.st, first_base_parser_name, ps)
-        });
-
+        let (m, ps, restored) = driver::base_parsers(m, &snap, &export_key, &pexport, true)
+            .map_err(|e| (0, format!("startup parser aliases: {e}")))?;
         lsp_phase("open: parser caches");
         let mut e = crate::elab::Elab::new(m);
         e.set_base_recursion(base_recursion);
@@ -845,7 +829,7 @@ impl LspBase {
             recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
             artifacts,
         };
-        {
+        if restored {
             let aliases = lean_meta::parser::registered_aliases(&mut cx.e)
                 .map_err(|e| (0, format!("startup parser aliases: {e}")))?;
             cx.ps.import_aliases(aliases);
@@ -3256,11 +3240,13 @@ mod tests {
                         key_name: "app".into(),
                         dir: tmp.join("ws"),
                         lean_lib_dir: ws_lib.display().to_string(),
+                        ir_dir: tmp.join("ws/ir").display().to_string(),
                     },
                     crate::build::plan::WorkspacePkg {
                         key_name: "other".into(),
                         dir: tmp.join("other"),
                         lean_lib_dir: "/other/lib/lean".into(),
+                        ir_dir: "/other/ir".into(),
                     },
                 ],
                 libraries: vec![crate::build::plan::WorkspaceLib {
