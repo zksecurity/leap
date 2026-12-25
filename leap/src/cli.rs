@@ -3405,15 +3405,28 @@ impl Workspace {
         }
     }
 
-    /// Hold back every job of the project, whatever asks for it: its targets of its own, what its libraries need, their native
-    /// parts and its modules, in planning too, until [`Workspace::release_jobs`]. A command that checks a file has it so until it
-    /// knows that every import is there: Lean's error on one leaves the project as it was.
+    /// Hold back every job of the project until [`Workspace::release_jobs`]: the bodies of its targets, of what its libraries
+    /// need and of their native parts, and the builds of its modules. A command that checks a file has it so until it knows that
+    /// every import is there: Lean's error on one leaves the project as it was. Lake runs such a body also to say whether its
+    /// output is up to date, so nothing but the configuration is asked of Lake meanwhile ([`Workspace::run_jobs`]).
     fn hold_jobs(&self) {
         self.jobs_held.set(true);
     }
 
     fn release_jobs(&self) {
         self.jobs_held.set(false);
+    }
+
+    /// Run `LakeOptions ARGS`, the resolver `set`, for what may run a job of the project.
+    fn run_jobs(&self, set: &Path, args: &[String], app: &Path, env: &[(&str, String)]) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
+        assert!(!self.jobs_held.get(), "{:?} before the command may run the project's jobs", args.first());
+        run_resolver(set, args, app, &self.dir, env)
+    }
+
+    /// [`Workspace::run_jobs`], its output shown as it comes.
+    fn run_jobs_live(&self, set: &Path, args: &[String], app: &Path, env: &[(&str, String)]) -> i32 {
+        assert!(!self.jobs_held.get(), "{:?} before the command may run the project's jobs", args.first());
+        run_resolver_live(set, args, app, &self.dir, env)
     }
 
     fn flush_plan_store(&self) {
@@ -4025,7 +4038,7 @@ impl Workspace {
             let out = self.state.join(format!("natives-built-{run_tag}.json"));
             (sysroot.display().to_string(), Some(search), Some(out))
         };
-        let inline_stock_eligible = !is_no_targets && !cfg.no_olean && self.has_lake_build();
+        let inline_stock_eligible = !is_no_targets && !cfg.no_olean && !self.jobs_held.get() && self.has_lake_build();
         let stock_list_opt = inline_stock_eligible.then(|| self.state.join(format!("stock-modules-{run_tag}.txt")));
         let stock_out_opt = inline_stock_eligible.then(|| self.state.join(format!("stock-oleans-{run_tag}.json")));
         let _stock_list_guard = stock_list_opt.as_ref().map(|p| TempPath::new(p.clone()));
@@ -5528,7 +5541,7 @@ impl Workspace {
             String::from(STOCK_GITHASH)];
         let mut env = resolver_given(&res, &self.base).to_vec();
         env.push(("LAKE_NO_CACHE", "1".into()));
-        let (code, _, output) = run_resolver(&res, &args, &leap, &self.dir, &env);
+        let (code, _, output) = self.run_jobs(&res, &args, &leap, &env);
         if code != 0 {
             // Stock's builds are taken when Lake can tell they are up to date; otherwise the modules build from source.
             log_warn(cfg, &format!("warning: the check of stock's .olean files failed: {}", String::from_utf8_lossy(&output).trim()));
@@ -5583,7 +5596,7 @@ impl Workspace {
             self.prefix.display().to_string(),
             String::from(STOCK_GITHASH),
         ];
-        let (code, observed, _) = run_resolver(&res, &args, &leap, &self.dir, &given);
+        let (code, observed, _) = self.run_jobs(&res, &args, &leap, &given);
         if code != 0 {
             return None;
         }
@@ -5755,7 +5768,7 @@ impl Workspace {
                     self.state.display().to_string(),
                 ]
             };
-            let (code, observed, _) = run_resolver(&res, &args, &leap, &self.dir, &run_env);
+            let (code, observed, _) = self.run_jobs(&res, &args, &leap, &run_env);
             if code != 0 && standalone.is_some() {
                 standalone = None;
                 continue;
@@ -5813,6 +5826,13 @@ impl Workspace {
         Some(found)
     }
 
+    /// The native libraries built last, as their builds recorded them (`.lake/leap/natives.json`).
+    fn native_rows(&self) -> Vec<crate::build::plan::NativeFile> {
+        let Ok(_lock) = lock_file(&self.state.join(".natives.lock"), false) else { return Vec::new() };
+        let text = std::fs::read_to_string(self.state.join("natives.json")).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
     /// Already-built, verified native mappings in `.lake/leap/natives.json` matching `plan.natives` whose linked
     /// `.so` files, recorded input stamps, Lake `noBuild` freshness (`c/add.c`, `lakefile.lean`, dependency C sources),
     /// and exact resolved link input path lists all hold. Never builds natives and never panics when absent or stale.
@@ -5828,20 +5848,9 @@ impl Workspace {
         if plan.natives.is_empty() {
             return (Vec::new(), Default::default());
         }
-        let path = self.state.join("natives.json");
-        let rows: Vec<crate::build::plan::NativeFile> = {
-            let Ok(_lock) = lock_file(&self.state.join(".natives.lock"), false) else {
-                return (Vec::new(), Default::default());
-            };
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                return (Vec::new(), Default::default());
-            };
-            let Ok(rows) = serde_json::from_str::<Vec<crate::build::plan::NativeFile>>(&text) else {
-                return (Vec::new(), Default::default());
-            };
-            rows
-        };
-        let (candidates, _) = plan.match_native_rows(&rows);
+        let (candidates, recorded) = plan.match_native_rows(&self.native_rows());
+        // Whether Lake would build them again is asked when they are used: it runs their jobs to say so.
+        if self.jobs_held.get() { return (candidates, recorded); }
         let fresh_candidates: Vec<crate::build::plan::NativeFile> =
             candidates.into_iter().filter(|r| r.is_fresh()).collect();
         if fresh_candidates.is_empty() {
@@ -5882,7 +5891,6 @@ impl Workspace {
         if plan.natives.is_empty() {
             return Vec::new();
         }
-        if self.jobs_held.get() { return self.available_natives(plan).0; }
         let inline = self.inline_natives.borrow_mut().take();
         let has_inline_for = |n: &crate::build::plan::Natives| {
             inline.as_ref().is_some_and(|rows| {
@@ -5978,7 +5986,7 @@ impl Workspace {
         let mut env = resolver_given(&res, &self.base).to_vec();
         env.push(("LAKE_NO_CACHE", "1".into()));
         env.push(("PATH", search));
-        let (code, _, output) = run_resolver(&res, &args, &leap, &self.dir, &env);
+        let (code, _, output) = self.run_jobs(&res, &args, &leap, &env);
         if code != 0 {
             std::io::Write::write_all(&mut std::io::stderr(), format_resolver_output(&output).as_bytes()).expect("print the resolver's output");
             exit_clean(1);
@@ -5998,13 +6006,12 @@ impl Workspace {
         let mut env = resolver_given(&res, &self.base).to_vec();
         env.push(("LAKE_NO_CACHE", "1".into()));
         env.push(("PATH", search));
-        run_resolver_live(&res, &args, &leap, &self.dir, &env)
+        self.run_jobs_live(&res, &args, &leap, &env)
     }
 
     /// Run any custom Lake `target` declarations requested directly (e.g. `leap build auditModules`).
     fn custom_targets(&self, plan: &Plan, cfg: BuildCfg) {
         if plan.custom_targets.is_empty() { return; }
-        assert!(!self.jobs_held.get(), "a target of the project before the command may run its jobs");
         let list = self.state.join(format!("custom-targets-{}.txt", unique_suffix()));
         let _list_guard = TempPath::new(list.clone());
         let lines: String = plan.custom_targets.iter().map(|t| format!("{} {}\n", t.package, t.target)).collect();
@@ -6016,7 +6023,7 @@ impl Workspace {
         let mut env = resolver_given(&res, &self.base).to_vec();
         env.push(("LAKE_NO_CACHE", "1".into()));
         env.push(("PATH", search));
-        let (code, _, output) = run_resolver(&res, &args, &leap, &self.dir, &env);
+        let (code, _, output) = self.run_jobs(&res, &args, &leap, &env);
         if !output.is_empty() && (code != 0 || cfg.show_info()) {
             let formatted = format_resolver_output(&output);
             match cfg.stream {
@@ -6133,7 +6140,7 @@ impl Workspace {
                     sysroot.display().to_string(),
                 ]
             };
-            let (code, observed, output) = run_resolver(&res, &args, &leap, &self.dir, &run_env);
+            let (code, observed, output) = self.run_jobs(&res, &args, &leap, &run_env);
             if code != 0 && standalone.is_some() {
                 standalone = None;
                 continue;
@@ -7208,7 +7215,7 @@ impl Workspace {
         env.push(("LAKE_NO_CACHE", "1".into()));
         env.push(("PATH", search));
         clear_any_transient();
-        run_resolver_live(&resolver, &args, &leap, &self.dir, &env)
+        self.run_jobs_live(&resolver, &args, &leap, &env)
     }
 
     /// `leap cache get`: the workspace's dependency packages from the release server's cache, unless the user's cache
@@ -7821,10 +7828,23 @@ impl Workspace {
         })
     }
 
-    /// Whether the user's cache has all dependency modules of `plan`, found out without a build of their native libraries: one
-    /// that none was built for yet counts as one that links nothing, whose modules have the same keys.
+    /// Whether the dependency modules of `plan` are built for this workspace: the user's cache has each one, of its source as it is,
+    /// over the native parts that the workspace built last (`natives.json`), be those up to date or not.
+    ///
+    /// Without a record of a library's native part, builds over none count alone. Those are what `leap cache get` brings, and what a
+    /// library that links nothing has. For one that links something it means:
+    /// - its builds over linked code are not found without the record: like a project without its `.lake/build` in Lake, this one
+    ///   has no build of it, and Lean's error says so;
+    /// - a build from before it linked anything counts, as one out of date.
+    ///
+    /// This decides on the error alone. The build that follows takes nothing but what matches the native parts as they are.
     fn is_dependency_built(&self, plan: &Plan, cfg: BuildCfg) -> bool {
-        let (natives, verified) = self.available_natives(plan);
+        let rows = self.native_rows();
+        let natives: Vec<crate::build::plan::NativeFile> = plan.natives.iter().filter_map(|n| {
+            let row = rows.iter().find(|r| r.package == n.package && r.library == n.library)?;
+            Some(crate::build::plan::NativeFile { modules: n.modules.clone(), ..row.clone() })
+        }).collect();
+        let verified = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
         let keys = optimistic_native_fingerprints(plan, &natives, &verified, true);
         self.dependency_set(plan, &keys, cfg.no_olean, true).is_some()
     }

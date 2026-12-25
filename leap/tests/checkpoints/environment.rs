@@ -1094,7 +1094,7 @@ fn lean_runs_no_job_before_its_imports_are_there() {
             @[default_target]\ntarget {library}Other pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-default\") \"\"\n  return pure ()\n\
             target {library}Extra pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-extra\") \"\"\n  return pure ()\n\
             target {library}Gen pkg : Unit := do\n  IO.FS.writeFile (pkg.dir / \"ran-needs\") \"\"\n  return pure ()\n\
-            target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") \"\"\n  \
+            target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") ((← IO.getEnv \"SAMPLE\").getD \"\")\n  \
               buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
             @[default_target]\nlean_lib {library} where\n  needs := #[{library}Gen]\n  precompileModules := true\n  moreLinkObjs := #[{library}Obj]\n");
         let dir = root.join(name);
@@ -1119,9 +1119,12 @@ fn lean_runs_no_job_before_its_imports_are_there() {
         }
         dir
     };
+    // Each command has an environment of its own, which the native parts' jobs read: no answer from before holds for it.
+    let count = std::cell::Cell::new(0);
     let run = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
+        count.set(count.get() + 1);
         let mut command = Command::new(bin);
-        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(dir.join("p")).args(args)
+        command.env("SAMPLE", count.get().to_string()).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(dir.join("p")).args(args)
             .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
         let output = run_fixture_command(&mut command);
         let place = dir.display().to_string();
@@ -1132,27 +1135,43 @@ fn lean_runs_no_job_before_its_imports_are_there() {
     let raw = ["Missing.lean", "Local.lean", "Dependency.lean", "Both.lean", "Root.lean"];
     let commands = raw.iter().flat_map(|file| [vec!["env", "lean", file], vec!["env", "lean", "--run", file]])
         .chain([vec!["lean", "Missing.lean"], vec!["lean", "Both.lean"]]);
+    let unchanged = |dir: &std::path::Path, args: &[&str]| {
+        let before = project_files(dir);
+        let got = run(dir, &leap, args);
+        let after = project_files(dir);
+        let changed: Vec<_> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(*bytes)).map(|(path, _)| path).collect();
+        assert!(changed.is_empty() && after.len() == before.len(), "{args:?} wrote {changed:?}: {got:?}");
+        assert_eq!(got.0, Some(1), "{args:?}: {got:?}");
+        got
+    };
     for (i, args) in commands.enumerate() {
         let (ours, theirs) = (make(&format!("leap{i}")), make(&format!("stock{i}")));
         for dir in [&ours, &theirs] {
             let (code, out, err) = run(dir, &stock, &["update"]);
             assert_eq!(code, Some(0), "{out:?} {err:?}");
         }
-        let before = project_files(&ours);
-        let got = run(&ours, &leap, &args);
-        let after = project_files(&ours);
-        let changed: Vec<_> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(*bytes)).map(|(path, _)| path).collect();
-        assert!(changed.is_empty() && after.len() == before.len(), "{args:?} wrote {changed:?}: {got:?}");
-        assert_eq!(got.0, Some(1), "{args:?}: {got:?}");
+        let got = unchanged(&ours, &args);
         // Lake builds the other imports of a file that `lake lean` then refuses.
         if args != ["lean", "Both.lean"] { assert_eq!(got, run(&theirs, &stock, &args), "{args:?}"); }
     }
-    // With its imports there, what they need runs.
-    let dir = make("built");
-    let (code, out, err) = run(&dir, &leap, &["lean", "Local.lean"]);
-    assert!(code == Some(0) && dir.join("p/ran-needs").exists(), "{out:?} {err:?}");
-    let (code, out, err) = run(&dir, &leap, &["env", "lean", "--run", "Local.lean"]);
-    assert!(code == Some(0) && out == ["42"], "{out:?} {err:?}");
+    // Nor in a project where leap or stock has built one library and not the other.
+    for (name, bin, args) in [("built", &leap, ["lean", "Local.lean"]), ("built-by-stock", &stock, ["build", "Root"])] {
+        let dir = make(name);
+        // With its imports there, what they need runs.
+        let (code, out, err) = run(&dir, bin, &args);
+        assert!(code == Some(0) && dir.join("p/ran-needs").exists(), "{out:?} {err:?}");
+        // leap links the native part to run the library's code; Lake leaves it to who imports the library.
+        assert!(name == "built-by-stock" || dir.join("p/ran-native").exists(), "{out:?} {err:?}");
+        for args in [&["env", "lean", "Both.lean"][..], &["env", "lean", "--run", "Both.lean"], &["env", "lean", "Dependency.lean"],
+            &["env", "lean", "--run", "Dependency.lean"], &["lean", "Missing.lean"], &["lean", "Both.lean"]]
+        {
+            // The command plans anew.
+            let _ = fs::remove_dir_all(dir.join("p/.lake/leap/plans"));
+            unchanged(&dir, args);
+        }
+        let (code, out, err) = run(&dir, &leap, &["env", "lean", "--run", "Local.lean"]);
+        assert!(code == Some(0) && out == ["42"], "{name}: {out:?} {err:?}");
+    }
 }
 
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
