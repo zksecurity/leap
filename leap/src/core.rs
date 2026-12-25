@@ -582,11 +582,10 @@ pub trait Core: 'static {
     fn is_reassigned_mvar(&self, m: u32) -> bool;
     /// Whether universe metavariable `m` has an active `Undo::LReassign` entry on the trail.
     fn is_reassigned_lmvar(&self, m: u32) -> bool;
+    /// Assign `m := v` (Lean's `MVarId.assign`), replacing any existing assignment and restoring it on rollback.
     fn assign(&mut self, m: u32, v: Expr);
     /// Assign after checking the candidate against the metavariable's local context and occurs check.
     fn checked_assign(&mut self, m: u32, value: Expr) -> R<bool>;
-    /// Lean's low-level assignment update, including replacement, restored by saved states and snapshots.
-    fn set_assignment(&mut self, m: u32, v: Expr);
     /// Set or clear a direct expression assignment from Lean's metavariable context.
     fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>);
     fn lassignment(&self, m: u32) -> Option<Level>;
@@ -2053,9 +2052,6 @@ impl Core for Meta {
     }
     fn assign(&mut self, m: u32, v: Expr) {
         Meta::assign(self, m, v)
-    }
-    fn set_assignment(&mut self, m: u32, v: Expr) {
-        Meta::set_assignment(self, m, v)
     }
     fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>) {
         Meta::set_assignment_opt(self, m, v)

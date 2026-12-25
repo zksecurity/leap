@@ -315,6 +315,12 @@ pub struct CapturedValues {
     pub listed: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
     pub stat: std::collections::BTreeMap<std::path::PathBuf, u8>,
     pub lstat: std::collections::BTreeMap<std::path::PathBuf, u8>,
+    /// The size and modification time (nanoseconds since the epoch) that a `stat` or `lstat` of a file or link gave, or
+    /// `None` when repeated ones in the same run differed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stat_meta: std::collections::BTreeMap<std::path::PathBuf, Option<(u64, i64)>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lstat_meta: std::collections::BTreeMap<std::path::PathBuf, Option<(u64, i64)>>,
     pub real: std::collections::BTreeMap<std::path::PathBuf, Option<std::path::PathBuf>>,
     pub env: std::collections::BTreeMap<String, Option<String>>,
     /// Captured `(exit_code, blake3_hex(stdout))` for each entry in `Observed::spawned`, in order (`None` if incomplete).
@@ -333,6 +339,8 @@ impl CapturedValues {
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
+            && self.stat_meta.is_empty()
+            && self.lstat_meta.is_empty()
             && self.real.is_empty()
             && self.env.is_empty()
             && self.spawned.is_empty()
@@ -384,6 +392,8 @@ impl CapturedValues {
                 self.lstat.insert(p, v);
             }
         }
+        for (p, v) in other.stat_meta { Self::record_meta(&mut self.stat_meta, p, v); }
+        for (p, v) in other.lstat_meta { Self::record_meta(&mut self.lstat_meta, p, v); }
         for (p, v) in other.real {
             if let Some(prev) = self.real.get(&p) {
                 if prev != &v {
@@ -445,6 +455,14 @@ impl CapturedValues {
         } else {
             self.lstat.insert(abs, kind);
         }
+    }
+
+    fn record_meta(
+        metas: &mut std::collections::BTreeMap<std::path::PathBuf, Option<(u64, i64)>>,
+        abs: std::path::PathBuf,
+        meta: Option<(u64, i64)>,
+    ) {
+        metas.entry(abs).and_modify(|prev| if *prev != meta { *prev = None; }).or_insert(meta);
     }
 
     fn record_real(&mut self, abs: std::path::PathBuf, real: Option<std::path::PathBuf>) {
@@ -1795,6 +1813,13 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                 o.captured.record_lstat(abs_cap, k);
             }
         });
+        if let Ok(st) = &st_res && !st.is_dir() {
+            let (abs_cap, meta) = (abs.clone(), Some((st.len(), st.mtime() * 1_000_000_000 + st.mtime_nsec())));
+            observe(rt, |o| {
+                let metas = if follow { &mut o.captured.stat_meta } else { &mut o.captured.lstat_meta };
+                CapturedValues::record_meta(metas, abs_cap, meta);
+            });
+        }
     }
     let st = match st_res {
         Ok(st) => {
