@@ -10,7 +10,7 @@ def checkScope (expected : Syntax.TSepArray `num ",") : CoreM Unit := do
   unless expected.getElems.any (·.getNat == next) do logError m!"macro scope {next}"
 
 elab "scope%[" ns:num,* "]" : term => do checkScope ns; return mkNatLit 0
-elab "scope[" ns:num,* "]" : tactic => checkScope ns
+elab "next_scope" "[" ns:num,* "]" : tactic => checkScope ns
 
 structure P where (x y : Nat)
 inductive V : Nat → Type | nil : V 0 | cons : Nat → V n → V (n+1)
@@ -186,6 +186,231 @@ def io6 (a b : Nat) (o : Option Nat) (p : P) : IO Nat := do let x ← (pure a : 
 def io10 (a b : Nat) (o : Option Nat) (p : P) : IO Nat := do let x ← IO.mkRef a; x.set 1; x.modify (· + 1); return (← x.get) + scope%[47]
 
 /-! Tactics -/
+
+theorem s0 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  have h2 : n = n := rfl
+  all_goals next_scope[44]
+  all_goals sorry
+theorem s1 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  have h2 : n = n := by rfl
+  all_goals next_scope[54]
+  all_goals sorry
+theorem s2 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  have := q
+  all_goals next_scope[40]
+  all_goals sorry
+theorem s3 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  have ⟨x, y⟩ := p
+  all_goals next_scope[51]
+  all_goals sorry
+theorem s4 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  let z := n
+  all_goals next_scope[40]
+  all_goals sorry
+theorem s5 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  let ⟨z, w⟩ := p
+  all_goals next_scope[51]
+  all_goals sorry
+theorem s6 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  replace q := q.symm
+  all_goals next_scope[41]
+  all_goals sorry
+theorem s7 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  rw [q]
+  all_goals next_scope[55]
+  all_goals sorry
+theorem s8 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  rw [q] at q
+  all_goals next_scope[55]
+  all_goals sorry
+theorem s9 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  erw [q]
+  all_goals next_scope[56]
+  all_goals sorry
+theorem s10 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  simp only [q]
+  all_goals next_scope[26]
+  all_goals sorry
+theorem s11 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  simp [q]
+  all_goals next_scope[26]
+  all_goals sorry
+theorem s12 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  norm_cast
+  all_goals next_scope[60]
+  all_goals sorry
+theorem s13 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  norm_cast at q
+  all_goals next_scope[60]
+  all_goals sorry
+theorem s14 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  push_cast
+  all_goals next_scope[26]
+  all_goals sorry
+theorem s15 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  exfalso
+  all_goals next_scope[29]
+  all_goals sorry
+theorem s16 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  by_cases hn : n = 0
+  all_goals next_scope[53, 57]
+  all_goals sorry
+theorem s17 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  by_cases n = 0
+  all_goals next_scope[54, 58]
+  all_goals sorry
+theorem s18 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  match p with | (a, b) => ?_
+  all_goals next_scope[45]
+  all_goals sorry
+theorem s19 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  match p with | (a, b) => _
+  all_goals next_scope[45]
+  all_goals sorry
+theorem s21 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  induction n <;> skip
+  all_goals next_scope[42, 46]
+  all_goals sorry
+theorem s22 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  skip <;> try trivial
+  all_goals next_scope[59]
+  all_goals sorry
+theorem s23 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  try rfl
+  all_goals next_scope[39]
+  all_goals sorry
+theorem s24 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  first | rfl | skip
+  all_goals next_scope[38]
+  all_goals sorry
+theorem s25 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  rcases p with ⟨a, b⟩
+  all_goals next_scope[27]
+  all_goals sorry
+theorem s26 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  obtain ⟨a, b⟩ := p
+  all_goals next_scope[27]
+  all_goals sorry
+theorem s27 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  obtain ⟨a, _⟩ : Nat × Nat := p
+  all_goals next_scope[36]
+  all_goals sorry
+theorem s28 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  obtain ⟨a, b⟩ : Nat × Nat
+  all_goals next_scope[33, 37]
+  all_goals sorry
+theorem s29 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  conv => lhs
+  all_goals next_scope[46]
+  all_goals sorry
+theorem s30 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  conv => lhs; rw [q]
+  all_goals next_scope[49]
+  all_goals sorry
+theorem s31 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  conv in n => rw [q]
+  all_goals next_scope[54]
+  all_goals sorry
+theorem s33 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  suffices h2 : 5 = n by exact h2.symm
+  all_goals next_scope[50]
+  all_goals sorry
+theorem s34 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  if h : n = 0 then ?_ else ?_
+  all_goals next_scope[59, 63]
+  all_goals sorry
+theorem s36 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  · skip; next_scope[26]; sorry
+  all_goals next_scope[]
+  all_goals sorry
+theorem s37 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  generalize n = m at q ⊢
+  all_goals next_scope[27]
+  all_goals sorry
+theorem s39 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  iterate 2 skip
+  all_goals next_scope[39]
+  all_goals sorry
+theorem s40 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  revert q; intro q
+  all_goals next_scope[27]
+  all_goals sorry
+theorem s41 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  refine Eq.trans (b := 3) ?_ ?_
+  all_goals next_scope[30, 34]
+  all_goals sorry
+theorem s42 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  if h : n = 0 then next_scope[66]; sorry else next_scope[80]; sorry
+  all_goals next_scope[]
+  all_goals sorry
+theorem s43 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  if n = 0 then next_scope[66]; sorry else next_scope[80]; sorry
+  all_goals next_scope[]
+  all_goals sorry
+theorem s44 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  match p with | (a, b) => next_scope[50]; sorry
+  all_goals next_scope[]
+  all_goals sorry
+theorem s45 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  match n with | 0 | 1 => next_scope[62, 75]; sorry | _ => next_scope[88]; sorry
+  all_goals next_scope[]
+  all_goals sorry
+theorem s46 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 := by
+  match h : n with | 0 => next_scope[59]; sorry | k+1 => next_scope[72]; sorry
+  all_goals next_scope[]
+  all_goals sorry
+theorem s47 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∀ z : Nat × Nat, z.1 = z.1 := by
+  intro x
+  all_goals next_scope[35]
+  all_goals sorry
+theorem s48 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∀ z : Nat × Nat, z.1 = z.1 := by
+  intro (x, y)
+  all_goals next_scope[65]
+  all_goals sorry
+theorem s49 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∀ z : Nat × Nat, z.1 = z.1 := by
+  intro ⟨x, y⟩
+  all_goals next_scope[63]
+  all_goals sorry
+theorem s50 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∀ z : Nat × Nat, z.1 = z.1 := by
+  intro | (x, y) => ?_
+  all_goals next_scope[60]
+  all_goals sorry
+theorem s51 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∀ z : Nat × Nat, z.1 = z.1 := by
+  rintro ⟨x, y⟩
+  all_goals next_scope[36]
+  all_goals sorry
+theorem s52 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∀ z : Nat × Nat, z.1 = z.1 := by
+  intros
+  all_goals next_scope[36]
+  all_goals sorry
+theorem s53 (n : Nat) (p : Nat × Nat) (q : n = 3) : ∃ x : Nat, (x = 1 ∧ n + 0 = n) ∧ x = 7 := by
+  exists 1
+  all_goals next_scope[146]
+  all_goals sorry
+theorem s54 (n : Nat) (p : Nat × Nat) (q : n = 3) : (fun a b : Nat => a) = (fun a b => a + n) := by
+  funext x y
+  all_goals next_scope[48]
+  all_goals sorry
+theorem s55 (n : Nat) (p : Nat × Nat) (q : n = 3) : (fun a b : Nat => a) = (fun a b => a + n) := by
+  funext
+  all_goals next_scope[64]
+  all_goals sorry
+theorem s56 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 ∧ n = 6 := by
+  constructor <;> skip
+  all_goals next_scope[47, 51]
+  all_goals sorry
+theorem s57 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 ∧ n = 6 := by
+  apply And.intro <;> try trivial
+  all_goals next_scope[93, 97]
+  all_goals sorry
+theorem s58 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 ∧ n = 6 := by
+  constructor <;> norm_cast
+  all_goals next_scope[115, 119]
+  all_goals sorry
+theorem s59 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 ∨ n = 6 := by
+  left
+  all_goals next_scope[34]
+  all_goals sorry
 
 /-! Macros of the file's own that do not apply -/
 
