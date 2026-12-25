@@ -15,12 +15,13 @@
 #   checks        the landing guards (bench/gate/landing-guards.sh BASE HEAD) and the lowered unsafe budgets the merge
 #                 carries (unsafe-budget.py lowered), then the compile check: cargo check of every target, the tests
 #                 included, of leap/ and of the kernel crate kernel/ (with leap's Rust toolchain), and lean-meta's lake
-#                 build; on the head alone: in the merge queue the unit job does it first
+#                 build, and beside it the scripts' own tests (bench/gate/script-tests.py); on the head alone: in the
+#                 merge queue the unit job does it
 #   core-tests    Lean core and the Lean tests (bench/gate/shard-core-tests.sh), then CompPoly's,
 #                 CompStark's and Aeneas's guard modules (bench/gate/shard-projects.sh) with the same release build,
 #                 over the projects' published baseline when it fits (bench/ci/baseline.sh), judged together by verdict.py
-#   unit          the checks job's work, then the elaborator's, lean-rt's, lean-native's and the kernel's unit tests
-#                 (bench/gate/unit-tests.sh), judged by verdict.py
+#   unit          the checks job's work, and beside it the elaborator's, lean-rt's, lean-native's and the kernel's unit
+#                 tests (bench/gate/unit-tests.sh), judged by verdict.py
 #   fixtures      the elaborator's checkpoint and fixture tests (bench/gate/shard-fixtures.sh) with a release build;
 #                 a test that stops only for want of stock's export of a new fixture is unchecked until validation
 #                 makes that export
@@ -133,9 +134,10 @@ verdict() {
   result failure "Failed $(python3 -c 'import json, sys; print(", ".join(f"{f["part"]} {f["item"]}".strip() for f in json.load(open(sys.argv[1]))["failures"]))' "$out/verdict.json")"
 }
 
-# checks: the checks job's work, which in the merge queue the unit job does first (pr.json keeps the checks job to the
-# head); it ends the job with a failure, or returns.
+# checks: the checks job's work, which in the merge queue the unit job does (pr.json keeps the checks job to the head); it
+# ends the job with a failure, or returns.
 checks() {
+  local scripts
   bash bench/gate/landing-guards.sh "$BASE" HEAD ||
     result failure "Landing guards failed (reversions, generated calls, heartbeat accounting, shell syntax or unsafe budget)"
   # A merge whose code lowers a file's unsafe count carries the lowered budget in its own table (the lines in the log).
@@ -143,10 +145,12 @@ checks() {
     result failure "Lower bench/gate/unsafe-budget.tsv as this job's log lists (unsafe-budget.py lowered origin/main HEAD), commit and push"
   (cd leap && source pgo/profile.sh && pgo_profile target >/dev/null) ||
     result failure "Release profile failed validation against the pinned Rust toolchain. Retrain with bench/pgo.sh."
+  python3 -B bench/gate/script-tests.py > "$out/script-tests.log" 2>&1 & scripts=$!
   (cd leap && cargo check -q --all-targets && cd lean-meta && lake build -q) ||
     result failure "Compilation failed (cargo check --all-targets or LeapMeta build)"
   (cd kernel && RUSTUP_TOOLCHAIN=$(cd ../leap && rustup show active-toolchain | cut -d' ' -f1) cargo check -q --all-targets) ||
     result failure "Kernel compilation failed (cargo check --all-targets in kernel/)"
+  wait "$scripts" || { cat "$out/script-tests.log"; result failure "The scripts' own tests failed (python3 bench/gate/script-tests.py)"; }
 }
 
 run() {
@@ -156,7 +160,7 @@ run() {
   case $job in
     checks)
       checks
-      result success "Landing guards and compilation passed"
+      result success "Landing guards, compilation and the scripts' tests passed"
       ;;
     core-tests)
       local projects=0 taking
@@ -183,10 +187,12 @@ run() {
       verdict core-tests "$status" projects "$projects"
       ;;
     unit)
+      local tests
+      # Beside the checks, whose failure ends the job at once. An error of the data's is the job's result, too.
+      (inputs && bash bench/gate/unit-tests.sh "$out/unit") & tests=$!
       checks
-      build
-      inputs
-      bash bench/gate/unit-tests.sh "$out/unit" || status=$?
+      wait "$tests" || status=$?
+      [ ! -e "$out/status.json" ] || exit 0
       verdict unit "$status"
       ;;
     fixtures)

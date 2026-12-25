@@ -59,3 +59,7 @@ milestone deps/leap/{lmkey}
 snap-rebuild verif-elab/comppoly-env/modules
 snap-rebuild verif-elab/comppoly-env/meta
 cli deps/leap/{lmkey}
+# The elaborator's ignored tests (bench/ignored-tests.sh).
+ignored snap/comppoly
+ignored verif-elab/comppoly-env/lean-path.txt
+ignored projects/CompPoly/.lake/packages/batteries/.lake/build/lib/lean
