@@ -847,6 +847,8 @@ fn install_prefetched_artifact_timed(
         }
         let new_hash = crate::kernel::recorded::store_module(&cx.artifacts.dir, &header, &new_manifest, &checked, None, &sections)
             .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {module} in {}", cx.artifacts.dir.display()), e));
+        let compared = checked.compared;
+        cx.artifacts.set_compared(k, compared);
         let new_artifact = Artifact::open(&cx.artifacts.dir, &new_hash)
             .unwrap_or_else(|e| panic!("{module}: opening repacked artifact: {e}"));
         let (new_const_off, new_const_len, _) = new_artifact.place(Section::Constants).unwrap_or_else(|e| panic!("{module}: {e}"));
@@ -2761,7 +2763,7 @@ impl<'a> Zygote<'a> {
         self.published[k] = Some(Some(new_hash));
         self.iface_hit[k] = on_override;
         self.cached_from_user[k] = false;
-        let updated = repacked_status_row(row, &new_hash, on_override);
+        let updated = repacked_status_row(row, &new_hash, on_override, self.cx.artifacts.compared(k));
         self.stripe.replace_published(k, &updated);
         if !on_override
             && let (Some(c), Some(module), Some(iface_key)) = (&self.cache, self.module_keys[k], self.iface_keys[k])
@@ -3275,7 +3277,9 @@ impl<'a> Zygote<'a> {
     /// kernel took those named in `redeclared` as identical to an import's when it made the section now.
     fn check_recorded<'s>(&mut self, k: usize, route: crate::kernel::recorded::Route, old: &'s Artifact, kernel: &'s [u8], redeclared: &[crate::kernel::worker::WireName]) -> Result<crate::kernel::recorded::Checked<'s>, String> {
         let m = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules")).index;
-        crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.imports(k), &mut self.cx.e.m, m, self.cx.reference.is_some())
+let checked = crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.imports(k), &mut self.cx.e.m, m, self.cx.reference.is_some())?;
+        self.cx.artifacts.set_compared(k, checked.compared);
+        Ok(checked)
     }
 
     /// The artifact `old` of module `k` written again over the present artifacts of its imports, with its Constants section
@@ -6782,9 +6786,15 @@ fn exact_required_mask_from(
     (false, mask)
 }
 
-fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baseline_override: bool) -> Value {
+/// The row `row` of a module whose artifact is `new_hash` now, with what this process compared when it stored that; nothing when
+/// another did.
+fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baseline_override: bool, compared: Option<crate::kernel::recorded::Compared>) -> Value {
     let mut updated = row.clone();
     updated["artifact"] = serde_json::json!(crate::artifact::hex(new_hash));
+    match (compared, updated.as_object_mut()) {
+        (Some(compared), _) => updated["compared"] = compared.json(),
+        (None, row) => { row.map(|row| row.remove("compared")); }
+    }
     if on_baseline_override {
         updated["ifaceHit"] = serde_json::json!(true);
     } else if let Some(obj) = updated.as_object_mut() {
@@ -8344,11 +8354,17 @@ mod tests {
         assert!(artifacts.on_baseline_override(3));
 
         let orig_row = serde_json::json!({"module": "D", "status": "built", "artifact": crate::artifact::hex(&d_art), "ifaceHit": true});
-        let kept = repacked_status_row(&orig_row, &d_repacked, artifacts.on_baseline_override(3));
+        let kept = repacked_status_row(&orig_row, &d_repacked, artifacts.on_baseline_override(3), None);
         assert_eq!(kept["ifaceHit"], true);
         assert_eq!(kept["artifact"], crate::artifact::hex(&d_repacked));
 
-        let exact_row = repacked_status_row(&orig_row, &d_repacked, false);
+        let mut counted = orig_row.clone();
+        counted["compared"] = serde_json::json!({"recorded": 1, "imported": 7});
+        assert!(repacked_status_row(&counted, &d_repacked, false, None).get("compared").is_none());
+        let fresh = crate::kernel::recorded::Compared { recorded: 3, imported: 0, proofs: 2, chosen: 1, ambiguous: 1 };
+        assert_eq!(repacked_status_row(&counted, &d_repacked, false, Some(fresh))["compared"],
+            serde_json::json!({"recorded": 3, "imported": 0, "proofs": 2, "proofsByChoice": 1, "ambiguousProofs": 1}));
+        let exact_row = repacked_status_row(&orig_row, &d_repacked, false, None);
         assert!(exact_row.get("ifaceHit").is_none());
 
         let _ = fs::remove_dir_all(&dir);

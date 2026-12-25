@@ -1802,9 +1802,8 @@ fn build_with(
         if let Some(d) = cx.artifacts.self_digests(k) {
             line["selfDigests"] = serde_json::to_value(d).expect("selfDigests json");
         }
-        // The constants it lists that were compared with its kernel section's, and with an import's.
         if let Some(c) = cx.artifacts.compared(k) {
-            line["compared"] = json!({"recorded": c.recorded, "imported": c.imported, "proofs": c.proofs, "ambiguousProofs": c.ambiguous});
+            line["compared"] = c.json();
         }
         held.on_stand_ins[k] = upstream || matches!(stood_in, Some(None)) || from_olean_module;
         held.stand_in[k] = matches!(stood_in, Some(None)) || from_olean_module;

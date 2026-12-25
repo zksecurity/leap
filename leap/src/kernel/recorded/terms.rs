@@ -23,8 +23,8 @@ pub(crate) trait Imports {
     fn rows(&mut self, module: &str) -> Result<Rc<ImportRows>, String>;
     /// The same of the module that is `module` in the build's order.
     fn rows_at(&mut self, module: u32) -> Result<Rc<ImportRows>, String>;
-    /// Where that module is in the canonical order of the module's import closure.
-    fn rank_of(&mut self, module: u32) -> usize;
+    /// The module's import closure in canonical order, as `rows_at` takes them.
+    fn closure(&mut self) -> Vec<u32>;
 }
 
 const NONE: u32 = u32::MAX;

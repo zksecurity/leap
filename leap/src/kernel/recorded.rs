@@ -4,9 +4,9 @@
 //! must have the same constants, each with the same kind, safety, universe parameters, structure, type, value and rules
 //! ([`terms`]). A constant the kernel section has no row of must be the same as an import's, but for a theorem's proof
 //! ([`check`]). Of a theorem's proof the kernel section has a fingerprint only, which must be that of the listed one
-//! ([`proofs`]). Where more than one import has a constant a proof names, and the proof is not the kernel's with those the
-//! kernel should have taken, it can be another or the kernel took others: such a proof is counted, not refused. The kernel records an unsafe or partial
-//! definition's value without having checked it.
+//! ([`proofs`]). Where more than one import has a constant a proof names, and the proof is not the kernel's with the one the
+//! kernel takes of equal ones, it can be another or the kernel took another constant: such a proof is counted, not refused.
+//! The kernel records an unsafe or partial definition's value without having checked it.
 mod proofs;
 mod rows;
 mod terms;
@@ -17,7 +17,7 @@ use crate::build::const_section::ConstSection;
 use crate::env::{Const, Hints};
 use crate::meta::Meta;
 use rustc_hash::FxHashMap;
-use proofs::Place;
+use proofs::{Doubt, Place};
 use rows::Rows;
 use terms::Walk;
 use std::path::Path;
@@ -448,14 +448,23 @@ pub(crate) struct Checked<'a> {
     pub(crate) compared: Compared,
 }
 
-/// How many constants a module lists that its kernel section records, and that an import has; and how many proofs are the
-/// kernel's, and how many may be others, as they name a constant more than one import has.
+/// How many constants a module lists that its kernel section records, and that an import has. How many proofs are the
+/// kernel's; how many of those name a constant more than one import has, by the one taken; and how many of such are not
+/// the kernel's by it, so that it is not known whether they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Compared {
     pub(crate) recorded: usize,
     pub(crate) imported: usize,
     pub(crate) proofs: usize,
+    pub(crate) chosen: usize,
     pub(crate) ambiguous: usize,
+}
+
+impl Compared {
+    /// As a module's row in `status.jsonl` has it.
+    pub(crate) fn json(&self) -> serde_json::Value {
+        serde_json::json!({"recorded": self.recorded, "imported": self.imported, "proofs": self.proofs, "proofsByChoice": self.chosen, "ambiguousProofs": self.ambiguous})
+    }
 }
 
 /// Store a module's artifact of `header` and `manifest` in `dir`, as [`artifact::store_raw`] does: its Constants and Kernel
@@ -514,73 +523,62 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
             return Err(format!("the module lists {} with another {what} than an import has", display()));
         }
     }
-    if !theorems.is_empty() {
-        let (mut places, several) = place(&listing, places, unplaced, imports, meta, m)?;
-        let prints = fingerprints(&listing, &places);
-        let mut ambiguous = Vec::new();
-        for (position, recorded) in theorems {
-            let node = listing.proof(position).expect("a theorem") as usize;
-            match proofs::same(prints[node], recorded) {
-                Some(true) => compared.proofs += 1,
-                Some(false) => return Err(format!("the module lists {} with another proof than the kernel has", display(&listing, position))),
-                None => ambiguous.push((node, recorded)),
-            }
-        }
-        if !ambiguous.is_empty() {
-            for (id, owner) in several {
-                if let [Some(row)] = imports.rows_at(owner)?.of_names(&listing, &[id])[..] { places[id as usize] = Placed::Import(imports.rows_at(owner)?, row); }
-            }
-            let prints = fingerprints(&listing, &places);
-            let same = ambiguous.iter().filter(|&&(node, recorded)| proofs::same(prints[node], recorded) == Some(true)).count();
-            compared.proofs += same;
-            compared.ambiguous = ambiguous.len() - same;
-        }
-    }
+    if !theorems.is_empty() { compare_proofs(&listing, theorems, places, &unplaced, imports, meta, m, &mut compared)?; }
     Ok(Checked { constants, kernel, rows: rows.encode(), compared })
 }
 
-enum Placed<'a> {
-    Known(Place<'a>),
-    /// A row of an import's.
-    Import(std::rc::Rc<ImportRows>, u32),
-}
-
-fn fingerprints(listing: &ConstSection<'_>, places: &[Placed<'_>]) -> Vec<u128> {
-    let places: Vec<Place<'_>> = places.iter().map(|place| match place {
-        Placed::Known(place) => *place,
-        Placed::Import(rows, row) => Place::At(&rows.module, *row),
-    }).collect();
-    proofs::fingerprints(listing, &places)
-}
-
-/// What the listing's names stand for: as `places` has it, and the constants named `unplaced`, which only proofs have, by the
-/// one module of module `m`'s imports that has it. Where more than one has, the name's place is [`Place::Several`], and it is
-/// given with the last of them in the canonical order, the one the kernel takes of equal ones (`ModuleViews::select`).
-#[allow(clippy::type_complexity)]
-fn place<'a>(listing: &ConstSection<'a>, places: Vec<Place<'a>>, unplaced: Vec<u32>, imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<(Vec<Placed<'a>>, Vec<(u32, u32)>), String> {
-    let mut places: Vec<Placed<'a>> = places.into_iter().map(Placed::Known).collect();
+/// Compare the proofs of the listing's `theorems`, given by position with the fingerprints the kernel section has, and count
+/// them in `compared`. `places` has the constants of all names in terms but those of `unplaced`, which only proofs have.
+///
+/// Those are first looked for where the environment has them, which can be fewer modules than the kernel has them of. So a
+/// proof that isn't the kernel's by them is compared again by all of the module's imports, before it is refused.
+#[allow(clippy::too_many_arguments)]
+fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, places: Vec<Option<(&str, u32)>>, unplaced: &[u32], imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
+    let closure = if unplaced.is_empty() { vec![] } else { imports.closure() };
     let modules = meta.modules.as_ref().expect("the build's modules");
-    let mut owners: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
-    let mut several = Vec::new();
-    for id in unplaced {
-        let copies = listing.find_name(id, &meta.st.names).map_or(vec![], |name| meta.imported_positions(m, name));
-        match copies[..] {
-            [] => {}
-            [i] => owners.entry(modules.kernel_index(modules.of_const(i))).or_default().push(id),
-            _ => {
-                places[id as usize] = Placed::Known(Place::Several);
-                several.push((id, copies.iter().map(|&i| modules.kernel_index(modules.of_const(i))).max_by_key(|&owner| imports.rank_of(owner)).expect("copies")));
+    let mut held: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for &id in unplaced {
+        let Some(name) = listing.find_name(id, &meta.st.names) else { continue };
+        for i in meta.imported_positions(m, name) { held.entry(modules.kernel_index(modules.of_const(i))).or_default().push(id); }
+    }
+    let mut left = theorems;
+    for all in [false, true] {
+        let mut found: FxHashMap<u32, (std::rc::Rc<ImportRows>, u32, Doubt)> = FxHashMap::default();
+        for &module in &closure {
+            let ids = if all { unplaced } else { held.get(&module).map_or(&[][..], |ids| ids) };
+            if ids.is_empty() { continue; }
+            let import = imports.rows_at(module)?;
+            for (row, &id) in import.of_names(listing, ids).into_iter().zip(ids) {
+                // Of equal ones the kernel takes the last in this order (`ModuleViews::select`). One without a row is another
+                // module's.
+                let Some(row) = row else { continue };
+                let doubt = if found.contains_key(&id) { Doubt::Chosen } else { Doubt::Only };
+                found.insert(id, (import.clone(), row, doubt));
             }
         }
-    }
-    for (module, ids) in owners {
-        let import = imports.rows_at(module)?;
-        for (row, id) in import.of_names(listing, &ids).into_iter().zip(ids) {
-            // An import that has the constant without a row has it of another module, which the kernel took it from.
-            places[id as usize] = row.map_or(Placed::Known(Place::Several), |row| Placed::Import(import.clone(), row));
+        let places: Vec<Place<'_>> = places.iter().enumerate().map(|(id, place)| match (*place, found.get(&(id as u32))) {
+            (Some((module, row)), _) => Place { doubt: Doubt::Sure, module, row },
+            (None, Some((import, row, doubt))) => Place { doubt: *doubt, module: &import.module, row: *row },
+            (None, None) => Place { doubt: Doubt::Missing, module: "", row: 0 },
+        }).collect();
+        let prints = proofs::fingerprints(listing, &places);
+        let mut unlike = Vec::new();
+        for (position, recorded) in left {
+            let node = listing.proof(position).expect("a theorem");
+            match prints.is(node, recorded) {
+                Some((true, doubt)) => {
+                    compared.proofs += 1;
+                    if doubt == Doubt::Chosen { compared.chosen += 1; }
+                }
+                Some((false, Doubt::Chosen)) if all => compared.ambiguous += 1,
+                Some((false, doubt)) if !all && doubt != Doubt::Sure => unlike.push((position, recorded)),
+                _ => return Err(format!("the module lists {} with another proof than the kernel has", display(listing, position))),
+            }
         }
+        if unlike.is_empty() { break; }
+        left = unlike;
     }
-    Ok((places, several))
+    Ok(())
 }
 
 /// The name of the listing's constant at `position`.
@@ -631,9 +629,9 @@ struct Comparison<'a> {
     rows: Rows,
     /// The theorems with a row, by their positions in the listing, and the fingerprints of their proofs.
     theorems: Vec<(usize, u128)>,
-    /// What each name of the listing stands for in a term, but for those left in `unplaced`: constants of imports that only
-    /// proofs have. Both are empty without theorems.
-    places: Vec<Place<'a>>,
+    /// The module and the row of the constant each name of the listing stands for in a term, but for those in `unplaced`:
+    /// constants of imports that only proofs have. Both are empty without theorems.
+    places: Vec<Option<(&'a str, u32)>>,
     unplaced: Vec<u32>,
 }
 
@@ -686,19 +684,13 @@ fn compare<'a>(constants: &'a [u8], kernel: &'a [u8], imports: &mut dyn Imports)
     let theorems: Vec<(usize, u128)> = positions.iter().enumerate().filter_map(|(i, row)| Some((i, kernel.declared[(*row)? as usize].proof?))).collect();
     let (mut places, mut unplaced) = (Vec::new(), Vec::new());
     if !theorems.is_empty() {
-        places.resize(listing.name_count(), Place::Nowhere);
+        places.resize(listing.name_count(), None);
         let imported = walk.imported();
         for id in proofs::named(&listing) {
             let name = walk.table.number(&mut walk.names, id);
-            places[id as usize] = match (row(name), imported.get(&name)) {
-                (Some(row), _) => Place::At(kernel.module, row),
-                (None, Some(&Some((module, row)))) => Place::At(module, row),
-                (None, Some(None)) => Place::Several,
-                (None, None) => {
-                    unplaced.push(id);
-                    Place::Nowhere
-                }
-            };
+            let place = row(name).map(|row| (kernel.module, row)).or_else(|| imported.get(&name).copied().flatten());
+            if place.is_none() { unplaced.push(id); }
+            places[id as usize] = place;
         }
     }
     drop(walk);
@@ -740,7 +732,7 @@ mod tests {
         fn rows_at(&mut self, module: u32) -> Result<std::rc::Rc<ImportRows>, String> {
             Err(format!("no module {module}"))
         }
-        fn rank_of(&mut self, _: u32) -> usize { 0 }
+        fn closure(&mut self) -> Vec<u32> { vec![] }
     }
 
     /// [`super::compare`] of a module without imports.
@@ -1075,8 +1067,8 @@ mod tests {
         fn rows_at(&mut self, module: u32) -> Result<std::rc::Rc<ImportRows>, String> {
             self.rows(["M", "Other"][module as usize])
         }
-        fn rank_of(&mut self, module: u32) -> usize {
-            self.1.iter().position(|(name, _)| *name == ["M", "Other"][module as usize]).unwrap()
+        fn closure(&mut self) -> Vec<u32> {
+            self.1.iter().map(|(name, _)| ["M", "Other"].iter().position(|n| n == name).unwrap() as u32).collect()
         }
     }
 
@@ -1174,9 +1166,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let imported = listing(&st, &constants);
         let rows = compare(&imported, &kernel).unwrap().2.encode();
-        let hashes = ["M", "Other"].map(|module| {
+        // In `Alias` `M.ax` has no row: it lists `M`'s.
+        let without = {
+            let ax = constants.iter().position(|c| c.name == ax).unwrap() as u32;
+            let rows = compare(&imported, &kernel).unwrap().2;
+            Rows::of((0..constants.len() as u32).map(|position| if position == ax { None } else { rows.row(position).map(|row| row - u32::from(row > rows.row(ax).unwrap())) })).encode()
+        };
+        let hashes = [("M", &rows), ("Other", &rows), ("Other", &without)].map(|(module, rows)| {
             let header = Header { module: module.into(), origin: artifact::Origin::Built, base: [0; 32], direct: vec![] };
-            (module, store_for_test(&dir, &header, &[], &[(Section::Constants, &imported), (Section::Kernel, &kernel), (Section::Rows, &rows)]).unwrap())
+            (module, store_for_test(&dir, &header, &[], &[(Section::Constants, &imported), (Section::Kernel, &kernel), (Section::Rows, rows)]).unwrap())
         });
 
         let mut input = Input::new(std::num::NonZeroUsize::MIN);
@@ -1213,21 +1211,31 @@ mod tests {
         let kv = meta.st.kv(&[(x, crate::expr::KVal::Bool(true))]);
         let dressed = { let (f, a) = (meta.st.lam(x, BI::Implicit, is_true, bound), meta.st.mdata(kv, by_ax)); meta.st.app(f, a) };
         let nobody = meta.st.cnst(nobody, &[]);
-        let mut check = |module: u32, order: [usize; 2], value: Expr| {
+        let check = |meta: &mut Meta, module: u32, order: &[usize], value: Expr| {
             let bytes = listing(&meta.st, &[theorem(lemma, by_ax), theorem(thm, value)]);
-            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut Stored(&dir, order.map(|i| hashes[i]).to_vec()), &mut meta, module, false).map(|checked| checked.compared)
+            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut Stored(&dir, order.iter().map(|&i| hashes[i]).collect()), meta, module, false).map(|checked| checked.compared)
         };
-        let found = |proofs, ambiguous| Ok(Compared { recorded: 2, imported: 0, proofs, ambiguous });
-        for value in [through, dressed] { assert_eq!(check(one, [0, 1], value), found(2, 0)); }
-        for value in [by_ax, by_lemma, same, nobody] {
-            assert_eq!(check(one, [0, 1], value), Err("the module lists N.thm with another proof than the kernel has".into()));
-        }
+        let found = |proofs, chosen, ambiguous| Ok(Compared { recorded: 2, imported: 0, proofs, chosen, ambiguous });
+        let another = Err("the module lists N.thm with another proof than the kernel has".into());
+        for value in [through, dressed] { assert_eq!(check(&mut meta, one, &[0], value), found(2, 0, 0)); }
+        for value in [by_ax, by_lemma, same, nobody] { assert_eq!(check(&mut meta, one, &[0], value), another); }
         // Where another import has an `M.ax` too, a proof with one is the kernel's when it is with the last import's; when it isn't,
         // the kernel can have taken the other one.
-        assert_eq!(check(two, [1, 0], through), found(2, 0));
-        assert_eq!(check(two, [1, 0], by_ax), found(1, 1));
-        assert_eq!(check(two, [0, 1], through), found(0, 2));
-        assert_eq!(check(two, [1, 0], by_lemma), Err("the module lists N.thm with another proof than the kernel has".into()));
+        assert_eq!(check(&mut meta, two, &[1, 0], through), found(2, 2, 0));
+        assert_eq!(check(&mut meta, two, &[1, 0], by_ax), found(1, 1, 1));
+        assert_eq!(check(&mut meta, two, &[0, 1], through), found(0, 0, 2));
+        assert_eq!(check(&mut meta, two, &[1, 0], by_lemma), another);
+        // It isn't one of several where the other import has no row of it, whichever is last.
+        for order in [[0, 2], [2, 0]] {
+            assert_eq!(check(&mut meta, two, &order, through), found(2, 0, 0));
+            assert_eq!(check(&mut meta, two, &order, by_ax), another);
+        }
+        // Nor does the environment decide it: it can be without a constant the kernel has.
+        meta.env.unlist(ax, |_| false);
+        assert!(meta.imported_positions(one, ax).is_empty());
+        assert_eq!(check(&mut meta, one, &[0], through), found(2, 0, 0));
+        assert_eq!(check(&mut meta, one, &[0], by_ax), another);
+        assert_eq!(check(&mut meta, two, &[1, 0], through), found(2, 2, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1256,7 +1264,7 @@ mod tests {
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
             super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, false).map(|checked| checked.compared)
         };
-        let taken = Ok(Compared { recorded: 17, imported: 1, proofs: 1, ambiguous: 0 });
+        let taken = Ok(Compared { recorded: 17, imported: 1, proofs: 1, ..Compared::default() });
         assert_eq!(check(&one, &[]), taken);
         // Another type or value, whatever the kernel said.
         for (changed, what) in [(Const { ty: value, ..one.clone() }, "type"), (Const { kind: K::Opaque { value: one.ty, all: Block::Alone }, ..one.clone() }, "value")] {
@@ -1347,7 +1355,7 @@ mod tests {
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
             super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, false).map(|checked| checked.compared)
         };
-        assert_eq!(check(kept, &[]), Ok(Compared { recorded: 17, imported: 1, proofs: 1, ambiguous: 0 }));
+        assert_eq!(check(kept, &[]), Ok(Compared { recorded: 17, imported: 1, proofs: 1, ..Compared::default() }));
         for name in [dropped, before, own] {
             for redeclared in [&[][..], &[name]] {
                 assert!(check(name, redeclared).unwrap_err().ends_with("which neither the kernel nor an import has"));

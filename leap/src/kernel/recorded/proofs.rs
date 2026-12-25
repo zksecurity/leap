@@ -1,22 +1,32 @@
 //! A listing's theorem proofs against its kernel section, which has a fingerprint of each and not the proof.
 //!
 //! The kernel makes the fingerprint (`kernel/src/declaration/identical.rs`) of a proof's structure, with each constant by the
-//! module that declares it and its row there. It finds a proof that is another one. It is no commitment to the proof: it is
+//! module that declares it and its row there: every module is one the build named to the kernel. It finds a proof that is another one. It is no commitment to the proof: it is
 //! 128 bits of a hash that isn't cryptographic.
 use super::Part;
 use crate::build::const_section::ConstSection;
 use crate::expr::{E, ProjIndex};
 use crate::level::LNode;
 
-/// What a name of the listing stands for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Place<'a> {
-    /// The constant of a module's row.
-    At(&'a str, u32),
-    /// One of several constants, of which the listing doesn't say which the kernel took.
-    Several,
-    /// No constant.
-    Nowhere,
+/// How sure it is which constant of the kernel's a name stands for, or the names of a proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Doubt {
+    /// The module's own, or that of a row the kernel section refers to.
+    Sure,
+    /// The only one found.
+    Only,
+    /// Chosen among several.
+    Chosen,
+    /// None was found.
+    Missing,
+}
+
+/// What a name of the listing stands for: a module and a row there.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place<'a> {
+    pub(super) doubt: Doubt,
+    pub(super) module: &'a str,
+    pub(super) row: u32,
 }
 
 const SEED: u128 = 0x243f_6a88_85a3_08d3_1319_8a2e_0370_7344;
@@ -54,18 +64,25 @@ fn absorb_number(h: u128, bytes: &[u8]) -> u128 {
     words(digits).fold(absorb(h, digits.len().div_ceil(8) as u64), absorb)
 }
 
-/// The fingerprint of a term, if it is known: `SEVERAL` for one with a constant that is one of several, else `NONE` for one with
-/// a name of no constant, or with what no proof has. No other term's is as low, but for a chance of one in 2^127.
-type Print = u128;
-const NONE: Print = 0;
-const SEVERAL: Print = 1;
+/// The fingerprints of a listing's nodes, and the doubt about the constants in each. Without a constant for a name, or of what
+/// no proof has, a fingerprint says nothing.
+pub(super) struct Prints {
+    prints: Vec<u128>,
+    doubts: Vec<Doubt>,
+}
 
-fn unknown(prints: &[Print]) -> Option<Print> { prints.iter().copied().filter(|&p| p <= SEVERAL).min() }
+impl Prints {
+    /// Whether the term `node` has the fingerprint `recorded`, and the doubt about its constants; none for no node.
+    pub(super) fn is(&self, node: u32, recorded: u128) -> Option<(bool, Doubt)> {
+        let doubt = *self.doubts.get(node as usize)?;
+        Some((doubt != Doubt::Missing && self.prints[node as usize] == recorded, doubt))
+    }
+}
 
 /// The fingerprint of each of the listing's nodes, by the places of its names.
-pub(super) fn fingerprints(listing: &ConstSection<'_>, place: &[Place<'_>]) -> Vec<Print> {
+pub(super) fn fingerprints(listing: &ConstSection<'_>, places: &[Place<'_>]) -> Prints {
     // The names of universe parameters, each after its prefix.
-    let mut names = vec![NONE; listing.name_count().max(1)];
+    let mut names = vec![0; listing.name_count().max(1)];
     names[0] = tagged(30);
     for id in 1..listing.name_count() as u32 {
         let (prefix, part) = listing.name_part(id);
@@ -76,7 +93,7 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, place: &[Place<'_>]) -> V
             Part::Num(n) => absorb_number(absorb_wide(tagged(32), prefix), &n.to_le_bytes()),
         };
     }
-    let mut levels = vec![NONE; listing.level_count().max(1)];
+    let mut levels = vec![0; listing.level_count().max(1)];
     levels[0] = tagged(0);
     for id in 1..listing.level_count() as u32 {
         let of = |level: crate::level::Level| {
@@ -89,54 +106,46 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, place: &[Place<'_>]) -> V
             LNode::Succ(a) => absorb_wide(tagged(2), of(a)),
             LNode::Max(a, b) => absorb_wide(absorb_wide(tagged(3), of(a)), of(b)),
             LNode::IMax(a, b) => absorb_wide(absorb_wide(tagged(4), of(a)), of(b)),
-            LNode::MVar(_) => NONE,
+            LNode::MVar(_) => unreachable!("a level metavariable in a listing"),
         };
     }
     drop(names);
-    let constants: Vec<Print> = place.iter().map(|place| match *place {
-        Place::At(module, row) => absorb(absorb_bytes(tagged(40), module.as_bytes()), row.into()),
-        Place::Several => SEVERAL,
-        Place::Nowhere => NONE,
-    }).collect();
-    let mut prints: Vec<Print> = Vec::with_capacity(listing.total_node_count());
-    for node in 0..listing.total_node_count() as u32 {
+    let constants: Vec<(u128, Doubt)> = places.iter()
+        .map(|place| (absorb(absorb_bytes(tagged(40), place.module.as_bytes()), place.row.into()), place.doubt)).collect();
+    let count = listing.total_node_count();
+    let (mut prints, mut doubts): (Vec<u128>, Vec<Doubt>) = (Vec::with_capacity(count), Vec::with_capacity(count));
+    const NOTHING: (u128, Doubt) = (0, Doubt::Missing);
+    for node in 0..count as u32 {
         // A node is after those it has.
-        let of = |child: crate::expr::Expr| prints.get(child.0 as usize).copied().unwrap_or(NONE);
-        let compound = |tag, parts: &[Print]| unknown(parts).unwrap_or_else(|| parts.iter().fold(tagged(tag), |h, &part| absorb_wide(h, part)));
-        let print = match listing.expr_view(node) {
-            E::BVar(i) => absorb(tagged(10), i.into()),
-            E::Sort(level) => compound(12, &[levels[level.0 as usize]]),
+        let of = |child: crate::expr::Expr| prints.get(child.0 as usize).map_or(NOTHING, |&print| (print, doubts[child.0 as usize]));
+        let compound = |tag, parts: &[(u128, Doubt)]| parts.iter().fold((tagged(tag), Doubt::Sure), |(h, doubt), &(part, other)| (absorb_wide(h, part), doubt.max(other)));
+        let (print, doubt) = match listing.expr_view(node) {
+            E::BVar(i) => (absorb(tagged(10), i.into()), Doubt::Sure),
+            E::Sort(level) => (absorb_wide(tagged(12), levels[level.0 as usize]), Doubt::Sure),
             E::Const(name, args) => {
+                let (constant, doubt) = constants[name.0 as usize];
                 let args = listing.level_list(args.0);
-                let constant = constants[name.0 as usize];
-                unknown(&[constant]).unwrap_or_else(|| {
-                    let h = absorb(absorb_wide(tagged(13), constant), args.len() as u64);
-                    args.fold(h, |h, level| absorb_wide(h, levels[level as usize]))
-                })
+                let h = absorb(absorb_wide(tagged(13), constant), args.len() as u64);
+                (args.fold(h, |h, level| absorb_wide(h, levels[level as usize])), doubt)
             }
             E::App(a, b) => compound(14, &[of(a), of(b)]),
             E::Lam(_, _, a, b) => compound(15, &[of(a), of(b)]),
             E::Pi(_, _, a, b) => compound(16, &[of(a), of(b)]),
             E::Let(_, a, b, c, _) => compound(17, &[of(a), of(b), of(c)]),
             E::Proj(name, ProjIndex::Small(field), a) => {
-                let (structure, a) = (constants[name.0 as usize], of(a));
-                unknown(&[structure, a]).unwrap_or_else(|| absorb_wide(absorb(absorb_wide(tagged(18), structure), field.into()), a))
+                let ((structure, doubt), (a, other)) = (constants[name.0 as usize], of(a));
+                (absorb_wide(absorb(absorb_wide(tagged(18), structure), field.into()), a), doubt.max(other))
             }
-            E::Nat(n) => absorb_number(tagged(19), &n.to_le_bytes()),
-            E::BigNat(n) => absorb_number(tagged(19), listing.bignat(n)),
-            E::Str(s) => absorb_bytes(tagged(20), listing.str_lit(s)),
+            E::Nat(n) => (absorb_number(tagged(19), &n.to_le_bytes()), Doubt::Sure),
+            E::BigNat(n) => (absorb_number(tagged(19), listing.bignat(n)), Doubt::Sure),
+            E::Str(s) => (absorb_bytes(tagged(20), listing.str_lit(s)), Doubt::Sure),
             E::MData(_, a) => of(a),
-            E::Proj(_, ProjIndex::Big(_), _) | E::FVar(_) | E::MVar(_) => NONE,
+            E::Proj(_, ProjIndex::Big(_), _) | E::FVar(_) | E::MVar(_) => NOTHING,
         };
         prints.push(print);
+        doubts.push(doubt);
     }
-    prints
-}
-
-/// Whether the proof of the fingerprint `listed` is the one the kernel section has `recorded`; none when it isn't known, as the
-/// proof names a constant that is one of several.
-pub(super) fn same(listed: Print, recorded: u128) -> Option<bool> {
-    (listed != SEVERAL).then_some(listed == recorded)
+    Prints { prints, doubts }
 }
 
 /// The names of the listing's constants and structures, by their nodes.

@@ -792,7 +792,7 @@ pub(super) struct ImportsOf<'a> {
 }
 
 impl<'a> ImportsOf<'a> {
-    fn closure(&mut self) -> &(Vec<usize>, rustc_hash::FxHashMap<&'a str, usize>) {
+    fn order(&mut self) -> &(Vec<usize>, rustc_hash::FxHashMap<&'a str, usize>) {
         let (artifacts, k) = (self.artifacts, self.k);
         self.closure.get_or_insert_with(|| {
             let closure = artifacts.closure(k);
@@ -804,7 +804,7 @@ impl<'a> ImportsOf<'a> {
 
 impl crate::kernel::recorded::Imports for ImportsOf<'_> {
     fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
-        let j = *self.closure().1.get(module).ok_or_else(|| format!("the kernel section refers to {module}, which the module doesn't import"))?;
+        let j = *self.order().1.get(module).ok_or_else(|| format!("the kernel section refers to {module}, which the module doesn't import"))?;
         self.rows_at(j as u32)
     }
 
@@ -821,8 +821,8 @@ impl crate::kernel::recorded::Imports for ImportsOf<'_> {
         Ok(rows)
     }
 
-    fn rank_of(&mut self, module: u32) -> usize {
-        self.closure().0.iter().position(|&j| j == module as usize).expect("a module of the import closure")
+    fn closure(&mut self) -> Vec<u32> {
+        self.order().0.iter().map(|&j| j as u32).collect()
     }
 }
 
