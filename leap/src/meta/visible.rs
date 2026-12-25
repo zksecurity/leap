@@ -1027,7 +1027,7 @@ impl Meta {
     pub(crate) fn imported_constant(&self, m: u32, n: Name) -> Option<&Const> {
         let modules = self.modules.as_ref().expect("the build's modules");
         let i = self.loaded_copy_in(m, &modules.loaded(m), &modules.visible(m), n)?;
-        (modules.of_const(i) != m).then(|| self.env.at(&self.st, i))
+        (!modules.is_same_module(modules.of_const(i), m)).then(|| self.env.at(&self.st, i))
     }
 
     /// Whether `c`, listed by module `m`, can stand for the constant of its name that `m`'s imports have, as [`Meta::adopt_const`] and
@@ -1037,7 +1037,7 @@ impl Meta {
         let modules = self.modules.as_ref().expect("the build's modules");
         let (loaded, visible) = (modules.loaded(m), modules.visible(m));
         let Some(i) = self.loaded_copy_in(m, &loaded, &visible, c.name) else { return false };
-        if self.modules.as_ref().is_some_and(|modules| modules.of_const(i) == m) { return false; }
+        if self.modules.as_ref().is_some_and(|modules| modules.is_same_module(modules.of_const(i), m)) { return false; }
         self.can_adopt_const_at_in(Some(m), Some(&loaded), i, c)
             || matches!(self.check_stand_in_adoption(m, &loaded, &visible, c, Exported::Absent, false, lossy), Ok(Some(_)))
     }
@@ -1049,7 +1049,10 @@ impl Meta {
         let loaded = modules.loaded(m);
         let one = [i as u32];
         self.env.copies(n).unwrap_or(&one).iter().map(|&i| i as usize)
-            .filter(|&i| modules.of_const(i) != m && loaded.contains(modules.of_const(i))).map(|i| self.env.at(&self.st, i)).collect()
+            .filter(|&i| {
+                let owner = modules.of_const(i);
+                loaded.contains(owner) && !modules.is_same_module(owner, m)
+            }).map(|i| self.env.at(&self.st, i)).collect()
     }
 
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the

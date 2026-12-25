@@ -9900,7 +9900,7 @@ mod stand_in_validation_tests {
         // A restart reloads M0 from the image. Only a worker skipping the image replays its section.
         let (saved, cached) = meta.root_kernels.sources.replay_section(0, h0).unwrap();
         assert!(!cached);
-        assert_eq!(fs::read(saved.path).unwrap(), sec0);
+        assert_eq!(fs::read(saved.path).unwrap(), *sec0);
         assert!(meta.root_kernels.sources.replay_section(0, [0; 32]).is_err());
         let plan = meta.root_kernels.sources.replay_plan(meta.modules.as_ref().unwrap(), &[3],
             crate::kernel::worker::ReplayFor::ImportRoot, |j| layout.names[j as usize].clone()).unwrap();

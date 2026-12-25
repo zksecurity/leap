@@ -2357,6 +2357,10 @@ impl Modules {
     pub(crate) fn kernel_index(&self, m: u32) -> u32 {
         self.by_name.get(&self.name(m)).expect("registered module").kernel
     }
+    /// Whether `a` and `b` are one module, or a module and its stand-in.
+    pub(crate) fn is_same_module(&self, a: u32, b: u32) -> bool {
+        a == b || self.kernel_index(a) == self.kernel_index(b)
+    }
     /// Membership of a kernel owner in an elaborator import closure.
     pub(crate) fn owner_loaded(&self, loaded: &ModuleSet, owner: u32) -> bool {
         loaded.contains(self.index(self.name(owner)).expect("registered owner"))

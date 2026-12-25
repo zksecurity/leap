@@ -12083,7 +12083,7 @@ mod tests {
                 base: [0u8; 32],
                 direct: Vec::new(),
             };
-            let h = crate::artifact::store(store, &header, &[], &[(crate::artifact::Section::Kernel, kernel_bytes)]).unwrap();
+            let h = crate::kernel::recorded::store_for_test(store, &header, &[], &[(crate::artifact::Section::Kernel, kernel_bytes)]).unwrap();
             let art = crate::artifact::Artifact::open(store, &h).unwrap();
             let (off, len, kh) = art.place(crate::artifact::Section::Kernel).unwrap();
             (h, SectionAt { path: art.path.clone(), offset: off as u64, len: len as u64, hash: kh })

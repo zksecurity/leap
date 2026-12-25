@@ -682,6 +682,48 @@ mod tests {
         }
     }
 
+    /// What the original of a module's stand-in had is no import's, whatever the kernel said: importers have the stand-in's.
+    /// A module's own constants, or those of the original it stands in for, are none either.
+    #[test]
+    fn an_imports_constant_is_its_stand_ins() {
+        let (st, constants, kernel) = module();
+        let mut meta = Meta::new(st, Env::new(vec![]), Default::default());
+        let [import, current] = ["Import", "M"].map(|n| meta.st.names.of(n));
+        let mut modules = Modules::empty();
+        let i = modules.add_module(import, &[], true);
+        let original = modules.add_module(current, &[(i, true, false, false)], true);
+        meta.modules = Some(modules);
+        let [dropped, kept, gone, before, own] = ["Import.dropped", "Import.kept", "Import.gone", "M.before", "M.own"].map(|n| meta.st.names.of(n));
+        let one = |name| Const { name, ..constants.last().unwrap().clone() };
+        let add = |meta: &mut Meta, module: u32, name: Name| {
+            meta.modules.as_mut().unwrap().current = Some(module);
+            meta.add_const(one(name), Exported::AsIs);
+        };
+        add(&mut meta, i, dropped);
+        add(&mut meta, original, before);
+        let import = meta.modules.as_mut().unwrap().stand_in(i);
+        add(&mut meta, import, kept);
+        let m = meta.modules.as_mut().unwrap().stand_in(original);
+        add(&mut meta, m, own);
+        let mut check = |name: Name, redeclared: &[Name]| {
+            let bytes = listing(&meta.st, &constants.iter().cloned().chain([one(name)]).collect::<Vec<_>>());
+            let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
+            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut meta, m, false).map(|checked| checked.compared)
+        };
+        assert_eq!(check(kept, &[]), Ok(Compared { recorded: 12, imported: 1 }));
+        for name in [dropped, before, own] {
+            for redeclared in [&[][..], &[name]] {
+                assert!(check(name, redeclared).unwrap_err().ends_with("which neither the kernel nor an import has"));
+            }
+        }
+        // A constant that was discarded has no module.
+        let first = meta.env.len();
+        add(&mut meta, import, gone);
+        assert_eq!(meta.imported_constants(m, gone).len(), 1);
+        meta.modules.as_mut().unwrap().rollback_module_consts(import, first);
+        assert!(meta.imported_constants(m, gone).is_empty());
+    }
+
     /// Readers take a constant's name and arity from the index or from the record: a listing in which the two differ is refused.
     #[test]
     fn the_index_and_the_records_of_a_listing_must_agree() {
