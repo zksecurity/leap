@@ -3377,8 +3377,11 @@ struct Workspace {
     pack_prewarm: std::cell::RefCell<JoinOnDrop>,
     /// What the command may do of the project's own work ([`Workspace::allow`]).
     work: std::cell::Cell<ProjectWork>,
-    /// Whether a module that the command's script imports has an `.olean` of stock's build ([`Workspace::take_oleans_as_is`]).
-    over_stock: std::cell::Cell<bool>,
+    /// The set that the command's script runs over when one of the modules it takes has an `.olean` of stock's build
+    /// ([`Workspace::take_oleans_as_is`]): these modules, and those of the workspace's set. It is this command's alone. The
+    /// workspace's set holds the builds made for the workspace, which a script finds without a plan, while each run over stock's build
+    /// looks what this is now.
+    over_stock: std::cell::RefCell<Option<TempPath>>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
     _query_scope: plan_cache::QueryScope,
@@ -4842,13 +4845,12 @@ impl Workspace {
         if update_set || !built_raw.is_empty() {
             let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                 .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
-            let over_stock = self.over_stock.get();
-            let set_dir = if over_stock { self.set_over_stock() } else { self.set() };
+            let set_dir = self.built_set();
             let run_store = run_out.join("artifacts");
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let head = base.join("head.jsonl");
-            // The set over stock's files starts afresh from the workspace's.
-            if over_stock || !crate::build::deps::DependencySet::try_update_incremental(
+            // The set over stock's build starts from the workspace's.
+            if set_dir != self.set() || !crate::build::deps::DependencySet::try_update_incremental(
                 &set_dir,
                 &base,
                 &[run_store.as_path(), user_store.as_path()],
@@ -5549,7 +5551,8 @@ impl Workspace {
         let mut oleans: rustc_hash::FxHashMap<String, (PathBuf, bool)> = modules.iter().zip(found).filter_map(|(m, found)| Some((m.name.clone(), found?))).collect();
         if oleans.is_empty() { return false; }
         let taken: rustc_hash::FxHashSet<String> = if script {
-            self.over_stock.set(true);
+            // Named as a build's directory, for what a killed command leaves to go as such a one does ([`sweep_abandoned_build_dirs_in`]).
+            self.over_stock.borrow_mut().get_or_insert_with(|| TempPath::new(self.state.join(format!("build-{}", unique_suffix()))));
             // Those of another source, and what imports them.
             let mut old: rustc_hash::FxHashSet<&str> = oleans.iter().filter(|(_, (_, current))| !current).map(|(m, _)| m.as_str()).collect();
             loop {
@@ -8005,11 +8008,9 @@ impl Workspace {
         self.state.join("set")
     }
 
-    /// The set that a script runs over when one of the modules it takes has an `.olean` of stock's build: these modules, and those of
-    /// the workspace's set. It is apart from that one, which holds the builds made for the workspace: a script finds those without a
-    /// plan, while each of its runs over stock's build looks what this is now.
-    fn set_over_stock(&self) -> PathBuf {
-        self.state.join("set-over-stock")
+    /// The set that takes in what the command builds: the workspace's, or its own over stock's build.
+    fn built_set(&self) -> PathBuf {
+        self.over_stock.borrow().as_ref().map_or_else(|| self.set(), |own| own.path().to_path_buf())
     }
 
     /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
@@ -12016,7 +12017,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
         ws.allow(ProjectWork::MissingModules);
         if ws.build(&mut plan, &missing, cfg, true) { return 1; }
         release_loaded_sets();
-        base = if ws.over_stock.get() { ws.set_over_stock() } else { set.clone() };
+        base = ws.built_set();
         missing = lacks(&base);
     }
     if let Some(import) = missing.first() {

@@ -1367,6 +1367,26 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     write("Second.lean", "import Common\ndef second := common + 4\n");
     build(&stock, &["build"]);
     prints("204\n");
+    // Scripts over different libraries of stock's build, run side by side.
+    let scripts: Vec<_> = (0..4).map(|k| {
+        write(&format!("Side{k}.lean"), &format!("def side{k} := {k}\n"));
+        write(&format!("Script{k}.lean"), &format!("import Side{k}\ndef main : IO Unit := IO.println s!\"side {{side{k}}}\"\n"));
+        format!("[[lean_lib]]\nname = \"Side{k}\"\n")
+    }).collect();
+    write("lakefile.toml", &(fs::read_to_string(dir.join("lakefile.toml")).unwrap() + &scripts.concat()));
+    build(&stock, &["build", "Side0", "Side1", "Side2", "Side3"]);
+    for _ in 0..3 {
+        std::thread::scope(|scope| for k in 0..4 {
+            let (run, leap) = (&run, &leap);
+            scope.spawn(move || {
+                let got = run(leap, &["env", "lean", "--run", &format!("Script{k}.lean")]);
+                assert_eq!(got, (Some(0), format!("side {k}\n"), String::new()));
+            });
+        });
+    }
+    let left: Vec<_> = fs::read_dir(dir.join(".lake/leap")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("build-") && dir.join(".lake/leap").join(name).is_dir()).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
