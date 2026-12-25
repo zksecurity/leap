@@ -3335,7 +3335,7 @@ impl<C: Core> Meta<C> {
             if !origins.is_empty() {
                 assert_eq!(origins.len(), rt.init_order.len(), "an origin for each imported initializer");
                 let order = std::mem::take(&mut rt.init_order);
-                let mut program_inits_by_image: FxHashMap<usize, Vec<(u32, bool, bool, bool)>> = FxHashMap::default();
+                let mut program_inits_by_image: FxHashMap<usize, Vec<(u32, bool, bool)>> = FxHashMap::default();
                 let mut meta_inits_by_image: FxHashMap<usize, rustc_hash::FxHashSet<u32>> = FxHashMap::default();
                 for (f, (image, regular)) in order.into_iter().zip(origins) {
                     if active_scope.as_ref().is_some_and(|s| !s.get(image).copied().unwrap_or(false)) {
@@ -3350,7 +3350,6 @@ impl<C: Core> Meta<C> {
                         continue;
                     }
                     let init = rt.inits.remove(&f);
-                    let is_io_unit = init.is_none();
                     let mask = program_phase_masks.as_ref().map_or(0, |m| m[image]);
                     let is_meta = if mask != 0 && (mask & ProgramInitPhase::All.bit()) == 0 {
                         meta_inits_by_image
@@ -3362,12 +3361,12 @@ impl<C: Core> Meta<C> {
                     };
                     let runs_in_program = (mask & ProgramInitPhase::All.bit()) != 0
                         || ((mask & ProgramInitPhase::Runtime.bit()) != 0
-                            && ProgramInitPhase::Runtime.runs(regular, is_io_unit, is_meta))
+                            && ProgramInitPhase::Runtime.runs(regular, is_meta))
                         || ((mask & ProgramInitPhase::Comptime.bit()) != 0
-                            && ProgramInitPhase::Comptime.runs(regular, is_io_unit, is_meta));
+                            && ProgramInitPhase::Comptime.runs(regular, is_meta));
                     if runs_in_program {
                         if let Some(init) = init { rt.uninitialized.insert(f, init); }
-                        program_inits_by_image.entry(image).or_default().push((f, regular, is_io_unit, is_meta));
+                        program_inits_by_image.entry(image).or_default().push((f, regular, is_meta));
                         if regular {
                             rt.host.pending_inits.entry(image).or_default().push(f);
                         }
@@ -3383,8 +3382,8 @@ impl<C: Core> Meta<C> {
                             .map(|entries| {
                                 entries
                                     .iter()
-                                    .filter(|&&(_, regular, is_io_unit, is_meta)| phase.runs(regular, is_io_unit, is_meta))
-                                    .map(|&(f, _, _, _)| f)
+                                    .filter(|&&(_, regular, is_meta)| phase.runs(regular, is_meta))
+                                    .map(|&(f, _, _)| f)
                                     .collect()
                             })
                             .unwrap_or_default();
@@ -7141,11 +7140,11 @@ impl ProgramInitPhase {
     }
 
     /// Matches `EmitC.emitInitFn` and `EmitC.emitDeclInit` (`Lean/Compiler/LCNF/EmitC.lean:987-1056`).
-    fn runs(self, regular: bool, is_io_unit: bool, is_meta: bool) -> bool {
+    fn runs(self, regular: bool, is_meta: bool) -> bool {
         match self {
             Self::All => true,
             Self::Runtime => !is_meta,
-            Self::Comptime => is_meta && (regular || is_io_unit),
+            Self::Comptime => is_meta && regular,
         }
     }
 }
