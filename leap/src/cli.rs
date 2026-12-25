@@ -2814,10 +2814,14 @@ fn run_leap_lean(
         // The file's imports have no plan, as when the source of one is gone. `lean` still finds their builds, which are leap's in the
         // workspace's set when that has each: the file is checked over those, else its error is that `missing` is not there.
         let over_set = |missing: &MissingImport, is_module: bool, imports: &[crate::build::plan::Import]| {
-            if mode == LeanInvocationMode::RawLean && let Some(set) = ws.builds_of(imports, &missing.plan.workspace) {
-                return build_standalone_file(&set, &file_in_ws, &ws.dir, lean_file, is_module, imports, cfg, defines, mode, None, &[]);
-            }
-            ws.unknown_import(missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg)
+            let below = match (mode == LeanInvocationMode::RawLean).then(|| ws.builds_of(imports, &missing.plan.workspace)) {
+                Some(Ok(set)) => return build_standalone_file(&set, &file_in_ws, &ws.dir, lean_file, is_module, imports, cfg, defines, mode, None, &[]),
+                // The file's imports are there, and what one of them imports is not.
+                Some(Err(Some(import))) if !imports.iter().any(|i| i.module == import) => Some(MissingImport { import, known: false, plan: missing.plan.clone(),
+                    built: imports.iter().map(|i| i.module.clone()).collect() }),
+                _ => None,
+            };
+            ws.unknown_import(below.as_ref().unwrap_or(missing), &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg)
         };
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
@@ -8152,22 +8156,22 @@ impl Workspace {
         }).0.path().to_path_buf()
     }
 
-    /// A set of the workspace's builds of `imports`, which a file imports, and of all they import: none when the workspace's set lacks
-    /// one, or `lean` does not find its build with the packages `workspace`. It is this command's own, as another command may replace
-    /// the workspace's set while the file is checked.
-    fn builds_of(&self, imports: &[crate::build::plan::Import], workspace: &crate::build::plan::WorkspaceLayout) -> Option<PathBuf> {
+    /// A set of the workspace's builds of `imports`, which a file imports, and of all they import: else the first of these, as `lean`
+    /// comes to it, that the workspace's set lacks or whose build `lean` does not find with the packages `workspace`, if there is a set.
+    /// It is this command's own, as another command may replace the workspace's set while the file is checked.
+    fn builds_of(&self, imports: &[crate::build::plan::Import], workspace: &crate::build::plan::WorkspaceLayout) -> Result<PathBuf, Option<String>> {
         let dir = self.set();
         let _reading = lock_file(&self.state.join(".set.lock"), false).ok();
-        if !crate::build::deps::DependencySet::is_complete(&dir) { return None; }
-        let (places, now) = (self.places()?, crate::build::plan::SetPlaces::new(&self.dir, workspace));
+        if !crate::build::deps::DependencySet::is_complete(&dir) { return Err(None); }
+        let (places, now) = (self.places().ok_or(None::<String>)?, crate::build::plan::SetPlaces::new(&self.dir, workspace));
         // Read for this alone: a set that stays loaded keeps its readers' lease.
         let (set, toolchain) = (crate::build::deps::DependencySet::load(&dir), load_set(&self.base));
-        if set.toolchain_key() != toolchain.toolchain_key() { return None; }
-        let modules = set.closure_over(&toolchain, imports.iter().map(|i| i.module.as_str()), |name| places.found_in(&now, name).is_some()).ok()?;
+        if set.toolchain_key() != toolchain.toolchain_key() { return Err(None); }
+        let modules = set.closure_over(&toolchain, imports.iter().map(|i| i.module.as_str()), |name| places.found_in(&now, name).is_some())?;
         let own = self.own_set();
         crate::build::deps::DependencySet::write_from_stores(&own, &toolchain, &[&dir.join("artifacts")], &modules, &toolchain.dir.join("head.jsonl"),
             Some(crate::build::deps::Layers::over(&toolchain))).unwrap_or_else(|e| fail(&e));
-        Some(own)
+        Ok(own)
     }
 
     /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
