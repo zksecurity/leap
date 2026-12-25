@@ -600,6 +600,114 @@ fn receive_next<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> Result<Opt
     receive(&mut chained).map(Some)
 }
 
+/// Source of framed requests for [`requests`]: either a direct reader (tests) or a [`QueuedReader`] thread.
+trait RequestSource {
+    fn next_request(&mut self) -> Result<Option<Request>, String>;
+    /// Join a reader thread that already broke on a terminal request (`Quit`/`Retire`), returning its
+    /// final `[user, sys]` CPU nanoseconds so inherited perf counters and CPU time are folded before
+    /// the reply is sampled.
+    fn finish_terminal(&mut self) -> [u64; 2] { [0; 2] }
+}
+
+impl<R: Read> RequestSource for R {
+    fn next_request(&mut self) -> Result<Option<Request>, String> {
+        receive_next(self)
+    }
+}
+
+/// Capacity of the kernel worker's decoupled request queue, matching `MAX_IN_FLIGHT_IMPORTS` so
+/// pipelined `ImportSection` bursts drain off the IPC socket/pipe without blocking the client's
+/// `write_all` on the OS socket send buffer while bounding per-endpoint queued memory.
+const WORKER_REQUEST_QUEUE: usize = 256;
+
+/// Dedicated reader thread feeding [`requests`] over a bounded channel so the kernel process drains
+/// incoming socket/pipe frames concurrently with replaying earlier modules.
+struct QueuedReader {
+    rx: std::sync::mpsc::Receiver<Result<Option<Request>, String>>,
+    handle: Option<std::thread::JoinHandle<[u64; 2]>>,
+}
+
+impl QueuedReader {
+    fn spawn(mut input: impl Read + Send + 'static, name: String) -> Result<Self, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(WORKER_REQUEST_QUEUE);
+        let handle = std::thread::Builder::new()
+            .name(name)
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                loop {
+                    match receive_next(&mut input) {
+                        Ok(Some(req)) => {
+                            let terminal = matches!(req, Request::Quit | Request::Retire);
+                            if tx.send(Ok(Some(req))).is_err() || terminal {
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            let _ = tx.send(Ok(None));
+                            break;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
+                self_thread_cpu_times()
+            })
+            .map_err(|e| format!("start kernel request reader thread: {e}"))?;
+        Ok(Self { rx, handle: Some(handle) })
+    }
+
+    /// Join the reader thread after its underlying stream has reached EOF, handled a terminal
+    /// request, or been shut down for reads. Returns the reader thread's final `[user, sys]` CPU
+    /// nanoseconds so exited reader time is preserved in endpoint samples.
+    fn join(&mut self) -> [u64; 2] {
+        // Drain/drop only when joining: on EOF or terminal requests the reader already exited.
+        if let Some(handle) = self.handle.take() {
+            return handle.join().unwrap_or([0; 2]);
+        }
+        [0; 2]
+    }
+}
+
+/// Join the base worker's stdin reader only when the stop condition guarantees the reader loop has
+/// already broken (`Quit`, `Retire`, or EOF `Closed`). On `Stop::Irreversible`, the client may still
+/// hold the pipe write end open (including a partial next frame), so the process exits without
+/// blocking on `read`.
+fn join_base_reader_on_stop(stop: &Stop, input: &mut QueuedReader) -> [u64; 2] {
+    match stop {
+        Stop::Quit | Stop::Retire | Stop::Closed => input.join(),
+        Stop::Irreversible | Stop::Fork(..) | Stop::StartWriteImage(..) => [0; 2],
+    }
+}
+
+/// `[utime, stime]` in nanoseconds for the calling thread from `/proc/thread-self/stat`.
+fn self_thread_cpu_times() -> [u64; 2] {
+    if !crate::instr::enabled() { return [0; 2]; }
+    const TICK: u64 = 10_000_000;
+    let Ok(stat) = std::fs::read_to_string("/proc/thread-self/stat") else { return [0; 2] };
+    let Some((_, fields)) = stat.rsplit_once(") ") else { return [0; 2] };
+    let fields: Vec<&str> = fields.split_whitespace().collect();
+    let mut total = [0; 2];
+    for (k, field) in [11, 12].into_iter().enumerate() {
+        total[k] = fields.get(field).and_then(|f| f.parse::<u64>().ok()).unwrap_or(0) * TICK;
+    }
+    total
+}
+
+impl RequestSource for QueuedReader {
+    fn next_request(&mut self) -> Result<Option<Request>, String> {
+        match self.rx.recv() {
+            Ok(item) => item,
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn finish_terminal(&mut self) -> [u64; 2] {
+        self.join()
+    }
+}
+
 /// Optional stderr fd for spawned kernel workers (`--run-main` redirects fd 2 to the program's output
 /// file, so kernel workers inherit this saved build-stderr fd instead of polluting program output).
 static WORKER_STDERR: std::sync::OnceLock<std::os::fd::OwnedFd> = std::sync::OnceLock::new();
@@ -4015,8 +4123,8 @@ fn decode(st: &mut Option<Store>, bytes: &[u8]) -> Vec<Const> {
     cs
 }
 
-fn run(input: Box<dyn Read>, output: Box<dyn Write>) -> Result<(), String> {
-    let (mut input, mut output) = (input, output);
+fn run(input: Box<dyn Read + Send>, output: Box<dyn Write>) -> Result<(), String> {
+    let mut output = output;
     let base = {
         let mut host = HOST.lock().unwrap();
         new_slot(&mut host, false)
@@ -4027,7 +4135,11 @@ fn run(input: Box<dyn Read>, output: Box<dyn Write>) -> Result<(), String> {
     if let Some(inherit_pid) = std::env::var("LEAP_KERNEL_INHERIT_PID").ok().and_then(|v| v.parse::<u32>().ok()) {
         inherit_trust_from(inherit_pid)?;
     }
-    let mut endpoint = Endpoint::begin(EndpointId { pid: std::process::id(), slot: base.index, serial: 0 });
+    let id = EndpointId { pid: std::process::id(), slot: base.index, serial: 0 };
+    let mut endpoint = Endpoint::begin(id);
+    // Spawn after `Endpoint::begin` under `endpoint_name` so the reader thread inherits this
+    // endpoint's perf counters and is included in `EndpointId::cpu_times`.
+    let mut input = QueuedReader::spawn(input, endpoint_name(id.slot))?;
     // Every module the build imports arrives as a section, its dependencies' as their bootstrap sections. The process
     // ends with the worker on `Quit`/`Closed`, so the kernel is forgotten there; on `Retire` it is dropped before
     // waiting for active sessions so the retiring host does not retain dead mutable state beside its replacement.
@@ -4050,12 +4162,14 @@ fn run(input: Box<dyn Read>, output: Box<dyn Write>) -> Result<(), String> {
                 let res = start_write_image(kernel.as_mut().unwrap(), &mut frozen, &mut endpoint.changed, endpoint.replayed_count, endpoint.image.clone(), path, sections);
                 send(&mut output, &endpoint.response(res.map(|()| Vec::new()).map_err(RequestError::Refused), None, false))?;
             }
-            Stop::Quit => {
+            stop @ Stop::Quit => {
+                endpoint.add_cpu(join_base_reader_on_stop(&stop, &mut input));
                 *LATEST_FROZEN.lock().unwrap() = None;
                 std::mem::forget(kernel);
                 return send(&mut output, &endpoint.response(Ok(Vec::new()), None, true));
             }
-            Stop::Retire => {
+            stop @ Stop::Retire => {
+                endpoint.add_cpu(join_base_reader_on_stop(&stop, &mut input));
                 BASE_RETIRING.store(true, std::sync::atomic::Ordering::Release);
                 // Drop every idle session thread's queue sender immediately so dormant threads exit and release their
                 // mimalloc thread-heaps while the retiring worker drains any lingering active sessions.
@@ -4082,7 +4196,8 @@ fn run(input: Box<dyn Read>, output: Box<dyn Write>) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            Stop::Closed => {
+            stop @ (Stop::Closed | Stop::Irreversible) => {
+                endpoint.add_cpu(join_base_reader_on_stop(&stop, &mut input));
                 std::mem::forget(kernel);
                 return Ok(());
             }
@@ -5179,16 +5294,29 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
         Some(frozen) => Kernel::from_input(leap_kernel::snapshot::thaw(&frozen, threads)),
         None => Kernel::empty(threads),
     };
-    let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let read_stream = stream.try_clone().map_err(|e| e.to_string())?;
     let mut output = BufWriter::new(stream);
     let mut endpoint = Endpoint::begin(id);
-    send(&mut output, &endpoint.response(Ok(id.bytes()), None, false))?;
-    let mut no_frozen = None;
-    let res = match requests(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust())? {
-        Stop::Closed => Ok(()),
-        Stop::Quit => send(&mut output, &endpoint.response(Ok(Vec::new()), None, true)),
-        Stop::Fork(..) | Stop::StartWriteImage(_, _) | Stop::Retire => Err("a session opens no sessions and is not retired".into()),
-    };
+    // Spawn after `Endpoint::begin` under `endpoint_name` so the reader thread inherits this
+    // endpoint's perf counters and is included in `EndpointId::cpu_times`.
+    let mut input = QueuedReader::spawn(BufReader::new(read_stream), endpoint_name(id.slot))?;
+    let res = (|| -> Result<(), String> {
+        send(&mut output, &endpoint.response(Ok(id.bytes()), None, false))?;
+        let mut no_frozen = None;
+        match requests(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust())? {
+            Stop::Closed | Stop::Irreversible => Ok(()),
+            Stop::Quit => {
+                endpoint.add_cpu(input.join());
+                send(&mut output, &endpoint.response(Ok(Vec::new()), None, true))
+            }
+            Stop::Fork(..) | Stop::StartWriteImage(_, _) | Stop::Retire => Err("a session opens no sessions and is not retired".into()),
+        }
+    })();
+    let _ = output.get_ref().shutdown(std::net::Shutdown::Read);
+    drop(input.rx);
+    if let Some(handle) = input.handle.take() {
+        let _ = handle.join();
+    }
     drop(kernel);
     if let Some(map) = endpoint.image.take() {
         let _ = crate::expr::release_mmap_pages(&map);
@@ -5210,6 +5338,7 @@ struct Endpoint {
     instructions: u64,
     cycles: u64,
     cpu: [u64; 2],
+    retired_cpu: [u64; 2],
     last_cpu: [u64; 2],
     /// The base's: whether a request changed its input since the last session's freeze.
     changed: bool,
@@ -5232,6 +5361,7 @@ impl Endpoint {
             instructions: crate::instr::count_with_threads(),
             cycles: crate::instr::cycles_with_threads(),
             cpu: id.cpu_times(),
+            retired_cpu: [0; 2],
             last_cpu: [0; 2],
             changed: true,
             image: None,
@@ -5242,9 +5372,15 @@ impl Endpoint {
         }
     }
 
+    fn add_cpu(&mut self, cpu: [u64; 2]) {
+        self.retired_cpu[0] += cpu[0];
+        self.retired_cpu[1] += cpu[1];
+    }
+
     fn response(&mut self, result: Result<Vec<u8>, RequestError>, diagnostic: Option<Diagnostic>, sample_cpu: bool) -> Response {
         if sample_cpu {
-            let cpu = self.id.cpu_times();
+            let live = self.id.cpu_times();
+            let cpu = [live[0] + self.retired_cpu[0], live[1] + self.retired_cpu[1]];
             self.last_cpu = [cpu[0].saturating_sub(self.cpu[0]), cpu[1].saturating_sub(self.cpu[1])];
         }
         Response {
@@ -5276,6 +5412,7 @@ enum Stop {
     Quit,
     Retire,
     Closed,
+    Irreversible,
 }
 
 /// Imports on the base kernel worker between periodic `MADV_DONTNEED` trims of its mapped `kernel-*.image`,
@@ -5290,7 +5427,7 @@ static BATCHES_SINCE_IMAGE_TRIM: std::sync::atomic::AtomicU32 = std::sync::atomi
 /// Serve requests until `Quit`, `Retire` (answered), EOF or irreversible failure (`Closed`), a fork or an image write.
 fn requests(
     kernel: &mut Kernel,
-    input: &mut impl Read,
+    input: &mut impl RequestSource,
     output: &mut impl Write,
     endpoint: &mut Endpoint,
     frozen: &mut Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
@@ -5312,7 +5449,7 @@ fn requests(
     let mut root: Option<leap_kernel::parse::Checkpoint> = None;
     let mut check_details = VecDeque::new();
     loop {
-        let Some(request) = receive_next(input)? else {
+        let Some(request) = input.next_request()? else {
             return Ok(Stop::Closed);
         };
         // A cancellation is its check's: one signalled after the check ended is the next request's to forget.
@@ -5331,6 +5468,7 @@ fn requests(
                 | Request::LoadRootImage(..)
                 | Request::WriteBootstrapImage(..)
                 | Request::WriteImage(..)
+                | Request::Retire
                 | Request::Quit
         );
         let check = matches!(request, Request::Check(..));
@@ -5660,7 +5798,11 @@ fn requests(
                 }
                 Ok(Vec::new())
             }
-            Request::Retire => { retiring = true; Ok(Vec::new()) }
+            Request::Retire => {
+                endpoint.add_cpu(input.finish_terminal());
+                retiring = true;
+                Ok(Vec::new())
+            }
             Request::Quit => return Ok(Stop::Quit),
         };
         // A successful installation closes the transaction. No later error can be
@@ -5692,7 +5834,7 @@ fn requests(
             send(output, &endpoint.response(result, diagnostic, sample_cpu))?;
         }
         cancel_flag().store(false, std::sync::atomic::Ordering::Relaxed);
-        if close { return Ok(Stop::Closed); }
+        if close { return Ok(Stop::Irreversible); }
         if retiring { return Ok(Stop::Retire); }
     }
 }
@@ -6463,7 +6605,7 @@ pub fn serve() {
     // The base runs on a thread of its own, which carries its endpoint's name (the process's main thread names the
     // process): the first slot's.
     let result = starter().and_then(|()| std::thread::Builder::new().name(endpoint_name(0)).stack_size(crate::stack::STACK_BYTES)
-        .spawn(|| run(Box::new(BufReader::new(std::io::stdin().lock())), Box::new(BufWriter::new(std::io::stdout().lock()))))
+        .spawn(|| run(Box::new(BufReader::new(std::io::stdin())), Box::new(BufWriter::new(std::io::stdout().lock()))))
         .map_err(|e| format!("start the kernel's base thread: {e}"))
         .and_then(|base| base.join().unwrap_or_else(|_| Err("the kernel's base thread panicked".into()))));
     // A worker ends without the thread-local destructors and exit handlers `std::process::exit` runs, while its
@@ -7523,7 +7665,7 @@ mod tests {
         assert!(kernel.begin_module_async(native(0)).is_err());
         assert!(!kernel.alive());
         drop(kernel);
-        assert_eq!(thread.join().unwrap(), Stop::Closed);
+        assert_eq!(thread.join().unwrap(), Stop::Irreversible);
     }
 
     #[test]
@@ -7536,7 +7678,7 @@ mod tests {
         let mut output = Vec::new();
         let trust = std::sync::Mutex::new(TrustState { successor: Some((u32::MAX, [0; 16])), ..TrustState::new() });
         let stop = requests(&mut test_kernel(), &mut input, &mut output, &mut Endpoint::local(), &mut None, &trust).unwrap();
-        assert_eq!(stop, Stop::Closed);
+        assert_eq!(stop, Stop::Irreversible);
         assert!(matches!(receive::<Request>(&mut input).unwrap(), Request::RollbackModule));
         let mut output = output.as_slice();
         for _ in 0..2 { receive::<Response>(&mut output).unwrap().result.unwrap(); }
@@ -7550,7 +7692,7 @@ mod tests {
         let (mut kernel, thread) = worker_with_missing_successor();
         kernel.begin_module(native(0)).unwrap();
         assert!(matches!(kernel.commit_module(Provenance::Source), Err(RequestError::Irreversible(_))));
-        assert_eq!(thread.join().unwrap(), Stop::Closed);
+        assert_eq!(thread.join().unwrap(), Stop::Irreversible);
         let _ = kernel.finish();
     }
 
@@ -7654,7 +7796,7 @@ mod tests {
         assert!(!kernel.alive(), "the driver would retry on a live kernel");
         assert!(kernel.begin_module_async(native(0)).is_err());
         drop(kernel);
-        assert_eq!(thread.join().unwrap(), Stop::Closed);
+        assert_eq!(thread.join().unwrap(), Stop::Irreversible);
 
         let (mut kernel, thread) = worker_with_missing_successor();
         kernel.import_cached_section_async(native(0), at.clone()).unwrap();
@@ -7662,14 +7804,14 @@ mod tests {
         assert!(matches!(error, RequestError::Irreversible(reason) if reason.contains("forward commit")));
         assert!(!kernel.alive());
         drop(kernel);
-        assert_eq!(thread.join().unwrap(), Stop::Closed);
+        assert_eq!(thread.join().unwrap(), Stop::Irreversible);
 
         let (mut kernel, thread) = worker_with_missing_successor();
         kernel.import_cached_section_async(native(0), at).unwrap();
         assert!(kernel.flush_imports().unwrap_err().contains("forward commit"));
         assert!(!kernel.alive());
         drop(kernel);
-        assert_eq!(thread.join().unwrap(), Stop::Closed);
+        assert_eq!(thread.join().unwrap(), Stop::Irreversible);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -10703,7 +10845,7 @@ mod tests {
         send(&mut cached_reqs, &Request::Quit).unwrap();
         let mut cached_out = Vec::new();
         let cached_res = requests(&mut test_kernel(), &mut cached_reqs.as_slice(), &mut cached_out, &mut Endpoint::local(), &mut None, &trust_cached);
-        assert!(matches!(cached_res, Ok(Stop::Closed)), "post-import trust failure must close endpoint: {cached_res:?}");
+        assert!(matches!(cached_res, Ok(Stop::Irreversible)), "post-import trust failure must close endpoint: {cached_res:?}");
         let mut cached_cur = cached_out.as_slice();
         assert!(receive::<Response>(&mut cached_cur).unwrap().result.is_ok());
         let RequestError::Irreversible(cached_err) = receive::<Response>(&mut cached_cur).unwrap().result.unwrap_err() else { panic!("expected irreversible error") };
@@ -10724,7 +10866,7 @@ mod tests {
         send(&mut commit_reqs, &Request::Quit).unwrap();
         let mut commit_out = Vec::new();
         let commit_res = requests(&mut test_kernel(), &mut commit_reqs.as_slice(), &mut commit_out, &mut Endpoint::local(), &mut None, &trust_commit);
-        assert!(matches!(commit_res, Ok(Stop::Closed)), "post-commit trust failure must close endpoint: {commit_res:?}");
+        assert!(matches!(commit_res, Ok(Stop::Irreversible)), "post-commit trust failure must close endpoint: {commit_res:?}");
         let mut commit_cur = commit_out.as_slice();
         assert!(receive::<Response>(&mut commit_cur).unwrap().result.is_ok());
         assert!(receive::<Response>(&mut commit_cur).unwrap().result.is_ok());
@@ -11341,5 +11483,164 @@ mod tests {
         drop(ed);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_reader_drains_large_pipelined_burst_saturates_queue_and_preserves_refusals() {
+        use std::os::unix::net::UnixStream;
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut client_write = client.try_clone().unwrap();
+        let mut client_read = BufReader::new(client);
+        let read_server = server.try_clone().unwrap();
+        let mut write_server = BufWriter::new(server.try_clone().unwrap());
+
+        // Exceed both Linux's ~212 KB default AF_UNIX send buffer and `WORKER_REQUEST_QUEUE` (256)
+        // so queue saturation, backpressure, and mid-burst refusals are all exercised end-to-end.
+        let count = WORKER_REQUEST_QUEUE + 64;
+        let big_name = "M_".to_string() + &"x".repeat(3000);
+        let writer_name = big_name.clone();
+        let writer = std::thread::spawn(move || {
+            let mut total_bytes = 0usize;
+            for i in 0..count {
+                let mut frame = Vec::new();
+                let req = if i == 100 {
+                    Request::BeginModule(WireModule {
+                        new_axioms: Vec::new(),
+                        module: NativeModule {
+                            index: i as u32,
+                            name: writer_name.clone(),
+                            imports: Vec::new(),
+                            partial_axioms: vec![999],
+                            expose_all: false,
+                            expose_private_of: Vec::new(),
+                            unexposed_defs: Default::default(),
+                        },
+                    })
+                } else if i == WORKER_REQUEST_QUEUE + 10 {
+                    Request::ImportSection(
+                        WireModule {
+                            new_axioms: Vec::new(),
+                            module: NativeModule {
+                                index: i as u32,
+                                name: writer_name.clone(),
+                                imports: Vec::new(),
+                                partial_axioms: Vec::new(),
+                                expose_all: false,
+                                expose_private_of: Vec::new(),
+                                unexposed_defs: Default::default(),
+                            },
+                        },
+                        SectionAt { path: std::path::PathBuf::from("/nonexistent"), offset: 0, len: 0, hash: [0; 32] },
+                    )
+                } else {
+                    Request::RegisterModule { index: i as u32, name: format!("{writer_name}_{i}") }
+                };
+                send(&mut frame, &req).unwrap();
+                total_bytes += frame.len();
+                client_write.write_all(&frame).unwrap();
+            }
+            assert!(total_bytes > 900 * 1024, "burst must exceed AF_UNIX buffer and queue capacity (got {total_bytes} bytes)");
+            send(&mut client_write, &Request::Quit).unwrap();
+            client_write.flush().unwrap();
+        });
+
+        let server_thread = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut reader = QueuedReader::spawn(BufReader::new(read_server), endpoint_name(ep.id.slot)).unwrap();
+            let stop = requests(
+                &mut test_kernel(),
+                &mut reader,
+                &mut write_server,
+                &mut ep,
+                &mut None,
+                &std::sync::Mutex::new(TrustState::new()),
+            ).unwrap();
+            assert_eq!(stop, Stop::Quit);
+            ep.add_cpu(reader.join());
+            send(&mut write_server, &ep.response(Ok(Vec::new()), None, true)).unwrap();
+            let _ = server.shutdown(std::net::Shutdown::Read);
+        });
+
+        for i in 0..count {
+            let resp: Response = receive(&mut client_read).unwrap();
+            if i == 100 {
+                let err = resp.result.unwrap_err();
+                assert!(matches!(err, RequestError::Refused(ref m) if m.contains("unknown partial axiom index")),
+                    "expected per-module refusal at index 100, got {err:?}");
+            } else if i == WORKER_REQUEST_QUEUE + 10 {
+                let err = resp.result.unwrap_err();
+                assert!(matches!(err, RequestError::Refused(ref m) if m.contains("/nonexistent")),
+                    "expected per-module section refusal after saturation, got {err:?}");
+            } else {
+                assert!(resp.result.is_ok(), "request {i} should succeed after mid-burst refusal");
+            }
+        }
+        let quit_resp: Response = receive(&mut client_read).unwrap();
+        assert!(quit_resp.result.is_ok(), "final Quit reply must succeed");
+        writer.join().unwrap();
+        server_thread.join().unwrap();
+
+        // Clean EOF exit and Retire exit both break the reader loop and join without hanging.
+        let (client_eof, server_eof) = UnixStream::pair().unwrap();
+        let mut r_eof = QueuedReader::spawn(BufReader::new(server_eof), "kernel-eof".into()).unwrap();
+        drop(client_eof);
+        assert!(r_eof.next_request().unwrap().is_none());
+        let _ = r_eof.join();
+
+        let (mut client_retire, server_retire) = UnixStream::pair().unwrap();
+        let mut r_retire = QueuedReader::spawn(BufReader::new(server_retire), "kernel-retire".into()).unwrap();
+        send(&mut client_retire, &Request::Retire).unwrap();
+        assert!(matches!(r_retire.next_request().unwrap(), Some(Request::Retire)));
+        let _ = r_retire.join();
+    }
+
+    #[test]
+    fn base_irreversible_failure_exits_with_open_pipe_and_partial_frame() {
+        // Real OS pipes (as used by the base worker's stdin/stdout): prefill the pipe before
+        // starting the reader with an irreversible commit followed by a real bincode-encoded
+        // nonterminal request truncated by 1 byte, and keep `req_w` open. The reader blocks in
+        // `read()` waiting for the final byte, and the base exit path must not hang joining it.
+        let (req_r, mut req_w) = std::io::pipe().unwrap();
+        let (resp_r, mut resp_w) = std::io::pipe().unwrap();
+
+        let mut prefill = Vec::new();
+        send(&mut prefill, &register(0)).unwrap();
+        send(&mut prefill, &Request::BeginModule(wire_mod(native(0)))).unwrap();
+        send(&mut prefill, &Request::CommitModule(Provenance::Source)).unwrap();
+        let mut partial = Vec::new();
+        send(&mut partial, &register(1)).unwrap();
+        assert!(partial.len() > 1);
+        prefill.extend_from_slice(&partial[..partial.len() - 1]);
+        req_w.write_all(&prefill).unwrap();
+        req_w.flush().unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut reader = QueuedReader::spawn(BufReader::new(req_r), endpoint_name(ep.id.slot)).unwrap();
+            let trust = std::sync::Mutex::new(TrustState { successor: Some((u32::MAX, [0; 16])), ..TrustState::new() });
+            let stop = requests(&mut test_kernel(), &mut reader, &mut resp_w, &mut ep, &mut None, &trust).unwrap();
+            assert_eq!(stop, Stop::Irreversible);
+            ep.add_cpu(join_base_reader_on_stop(&stop, &mut reader));
+            // Give the reader a brief moment to reach the partial frame's blocking `read()`,
+            // proving that `join_base_reader_on_stop` skipped joining a still-blocked reader.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let still_blocked = reader.handle.as_ref().is_some_and(|h| !h.is_finished());
+            assert!(still_blocked, "reader must still be blocked on the open pipe's partial frame");
+            let _ = done_tx.send(reader);
+        });
+
+        let mut replies = BufReader::new(resp_r);
+        assert!(receive::<Response>(&mut replies).unwrap().result.is_ok());
+        assert!(receive::<Response>(&mut replies).unwrap().result.is_ok());
+        assert!(matches!(receive::<Response>(&mut replies).unwrap().result, Err(RequestError::Irreversible(_))));
+
+        // Worker must reach exit promptly while `req_w` is still open.
+        let mut reader = done_rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("base worker blocked joining stdin reader after irreversible failure with open pipe");
+        worker.join().unwrap();
+        // Close the pipe now so the detached reader sees EOF on the partial frame and exits cleanly.
+        drop(req_w);
+        let _ = reader.join();
     }
 }
