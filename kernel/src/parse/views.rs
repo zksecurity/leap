@@ -34,6 +34,8 @@ pub(crate) struct ModuleViews {
     names: Base<Arc<str>>,
     /// Direct requirements, by ordinal, used to order mutually subsuming copies.
     parents: Base<Vec<u32>>,
+    /// Canonical order of an entered prefix. Only relative ranks are significant.
+    ranks: Arc<Vec<usize>>,
     /// Each module's import closure, itself included, as a bitset over ordinals.
     closures: Base<Vec<u64>>,
     /// The number of base modules, which take the first ordinals.
@@ -108,6 +110,7 @@ impl ModuleViews {
             ordinals_by_name: self.ordinals_by_name.clone(),
             names: self.names.share(),
             parents: self.parents.share(),
+            ranks: Arc::clone(&self.ranks),
             closures: self.closures.share(),
             base: self.base,
             owners: self.owners.clone(),
@@ -176,6 +179,9 @@ impl ModuleViews {
         self.identities.truncate(mark.closures);
         self.names.truncate(mark.closures);
         self.parents.truncate(mark.closures);
+        if self.ranks.len() > mark.closures {
+            Arc::make_mut(&mut self.ranks).truncate(mark.closures);
+        }
         self.repeated.truncate(mark.repeated);
         self.base = mark.base;
         self.current = mark.current;
@@ -344,7 +350,7 @@ impl ModuleViews {
     fn select_all(&mut self, t: &Terms, env: &Environment) -> Result<()> {
         let mut local = Map::default();
         let mut i = 0;
-        let mut ranks = None;
+        let mut ranks = Arc::clone(&self.ranks);
         while i < self.repeated.len() {
             let display = self.repeated[i];
             if let Some(chosen) = self.select(t, env, display, &mut ranks)?
@@ -357,11 +363,12 @@ impl ModuleViews {
         if local.len() != 0 {
             self.generation = self.generation.checked_add(1).expect("view generation overflow");
         }
+        self.ranks = ranks;
         self.local = local;
         Ok(())
     }
     /// The declaration of `display` the current view sees, as stock's import keeps one of several copies.
-    fn select(&self, t: &Terms, env: &Environment, display: Name, ranks: &mut Option<Vec<usize>>) -> Result<Option<Name>> {
+    fn select(&self, t: &Terms, env: &Environment, display: Name, ranks: &mut Arc<Vec<usize>>) -> Result<Option<Name>> {
         let copies = &self.copies[&display];
         let mut chosen: Option<Name> = None;
         let mut i = 0;
@@ -375,12 +382,13 @@ impl ModuleViews {
                 None => Some(c),
                 Some(prev) if subsumes(t, env, &self.current_opaque, c, prev) => {
                     if subsumes(t, env, &self.current_opaque, prev, c) {
-                        if ranks.is_none() {
-                            *ranks = Some(self.canonical_ranks());
+                        let left = self.owners.owner(c);
+                        let right = self.owners.owner(prev);
+                        if left.max(right).is_some_and(|owner| owner as usize >= ranks.len()) {
+                            *ranks = Arc::new(self.canonical_ranks());
                         }
-                        let ranks = ranks.as_ref().expect("canonical ranks were calculated");
-                        let rank = |name| self.owners.owner(name).map_or(0, |owner| ranks[owner as usize]);
-                        Some(if rank(c) > rank(prev) { c } else { prev })
+                        let rank = |owner: Option<u32>| owner.map_or(0, |o| ranks[o as usize]);
+                        Some(if rank(left) > rank(right) { c } else { prev })
                     } else {
                         Some(c)
                     }
@@ -396,26 +404,26 @@ impl ModuleViews {
         }
         Ok(chosen)
     }
-    /// Canonical topological order of the current closure, with logical names breaking ties.
+    /// Sort all entered modules, breaking ties by logical name. Restricting this order to any
+    /// import closure gives its own canonical order: removing a ready module outside the closure
+    /// cannot make a module inside it ready. The same holds for any prefix, since parents enter
+    /// before children. Thus adding modules or rolling back a suffix preserves all old comparisons.
     fn canonical_ranks(&self) -> Vec<usize> {
-        let current = self.current.expect("a module view is active") as usize;
-        let closure = &self.closures[current];
-        let mut indegree = vec![0; current + 1];
-        let mut dependents = vec![Vec::new(); current + 1];
+        let count = self.parents.len();
+        let mut indegree = vec![0; count];
+        let mut dependents = vec![Vec::new(); count];
         let mut ready = Vec::new();
         let mut module = 0;
-        while module <= current {
-            if closure[module / 64] & (1 << (module % 64)) != 0 {
-                let parents = &self.parents[module];
-                add_dependents(&mut dependents, parents, module);
-                indegree[module] = parents.len();
-                if indegree[module] == 0 {
-                    self.push_ready(&mut ready, module);
-                }
+        while module < count {
+            let parents = &self.parents[module];
+            add_dependents(&mut dependents, parents, module);
+            indegree[module] = parents.len();
+            if indegree[module] == 0 {
+                self.push_ready(&mut ready, module);
             }
             module += 1;
         }
-        let mut ranks = vec![0; current + 1];
+        let mut ranks = vec![0; count];
         let mut rank = 1;
         while let Some(module) = self.pop_ready(&mut ready) {
             ranks[module] = rank;
