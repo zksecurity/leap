@@ -1821,3 +1821,14 @@ fn do_for_macro_matches_stock() {
 fn nested_proofs_wf_repeated_closure_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
 }
+
+/// Non-exporting `Environment.find?` and `Kernel.Environment.constants.find?` must still see a
+/// non-exposed definition's body when called from Lean code inside a `module` file's `public section`
+/// (e.g. `compileDecl` inside a deriving handler), while exporting `Environment.find?` still masks it.
+#[test]
+fn public_section_deriving_compile_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/public_section_deriving_compile_handler.lean")),
+        ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
+    ]);
+}
