@@ -1565,14 +1565,23 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
 /// Whether stock's build `olean` of module `name` is one of its source `file` as it is, for a command that takes the build as it is.
 ///
 /// A trace may name no source, as after `lake exe cache get`. Such a build counts as one of the source only in a pinned Git checkout,
-/// one of `checkouts` in the workspace `dir`, and when it is newer than the source: Git writes a source anew that a move of the pin
-/// changes, so a build from before the move is older. Elsewhere it may be of any source.
-pub fn built_from(name: &str, file: &Path, olean: &Path, checkouts: &[(String, PathBuf)], dir: &Path) -> bool {
+/// one of `pinned` ([`pinned_dirs`]), and when it is newer than the source: Git writes a source anew that a move of the pin changes, so
+/// a build from before the move is older. Elsewhere it may be of any source.
+pub fn built_from(name: &str, file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
     traced_source_is(name, file, olean).unwrap_or_else(|| {
         let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        checkouts.iter().any(|(_, checkout)| file.starts_with(clean_lexical_path(dir, checkout)))
+        pinned.iter().any(|checkout| file.starts_with(checkout))
             && modified(olean).zip(modified(file)).is_some_and(|(build, source)| build > source)
     })
+}
+
+/// The directories of the pinned Git `checkouts` of the workspace `dir`, also as a module's file names one that links lead to.
+pub fn pinned_dirs(checkouts: &[(String, PathBuf)], dir: &Path) -> Vec<PathBuf> {
+    checkouts.iter().flat_map(|(_, checkout)| {
+        let checkout = clean_lexical_path(dir, checkout);
+        let real = std::fs::canonicalize(&checkout).ok().filter(|real| *real != checkout);
+        std::iter::once(checkout).chain(real)
+    }).collect()
 }
 
 /// Whether the source that the trace beside `olean` records for module `name` is `file` as it is: none when it names no source.
@@ -2331,12 +2340,16 @@ fn resolve_from_meta_with_kept(
         Headers::Sources => Vec::new(),
         Headers::SourcesElseBuilds | Headers::Builds => lean_path(&meta.env),
     };
+    let pinned = match meta.headers {
+        Headers::Builds => pinned_dirs(&meta.git_checkouts, cwd),
+        Headers::Sources | Headers::SourcesElseBuilds => Vec::new(),
+    };
     // A module's file and header by stock's build of it, when that is what `lean` has.
     let by_build = |name: &str, source: &Path| -> Option<Scanned> {
         let gone = !source.is_file();
         if !gone && meta.headers != Headers::Builds { return None; }
         let olean = super::lsp_env::find_olean(name, &search_path, &[]).filter(|olean| olean.is_file())?;
-        if !gone && built_from(name, source, &olean, &meta.git_checkouts, cwd) { return None; }
+        if !gone && built_from(name, source, &olean, &pinned) { return None; }
         let (is_module, imports) = crate::elab::lean_meta::stock_header(&olean).ok()?;
         Some(Scanned::Ok { file: if gone { olean } else { source.to_path_buf() }, is_module, imports })
     };
@@ -3239,13 +3252,18 @@ mod tests {
             write(&file, "def a := 1\n", source);
             write(&olean, "", build);
             write(&olean.with_extension("trace"), trace, build);
-            super::built_from("Lib", &file, &olean, &checkouts, &dir)
+            super::built_from("Lib", &file, &olean, &super::pinned_dirs(&checkouts, &dir))
         };
         let (pinned, fetched) = (".lake/packages/dep", r#"{"inputs": [], "synthetic": true}"#);
         assert!(built(pinned, 1, 2, fetched));
         assert!(!built(pinned, 2, 1, fetched), "a build from before the pin moved");
         assert!(!built(pinned, 1, 1, fetched), "times that tell nothing");
         assert!(!built("", 1, 2, fetched), "a package that is not pinned");
+        // The packages may be linked to from elsewhere, and modules named by their real files.
+        let real = dir.join("shared/dep");
+        std::fs::create_dir_all(dir.join("linked/.lake")).unwrap();
+        std::os::unix::fs::symlink(dir.join("shared"), dir.join("linked/.lake/packages")).unwrap();
+        assert!(!built("shared/dep", 1, 2, fetched) && super::pinned_dirs(&checkouts, &dir.join("linked")).contains(&std::fs::canonicalize(&real).unwrap()));
         // A recorded source decides alone.
         let traced = |hash: u64| format!(r#"{{"inputs": [["Lib.lean", "{hash:016x}"]]}}"#);
         let hash = lean_rt::verified::lake_hash(b"def a := 1\n");
