@@ -106,19 +106,23 @@ check_warning 1
 python3 - "$work/git.json" <<'PY'
 import json, sys
 queries = [r["argv"][1:] for r in map(json.loads, open(sys.argv[1])) if r["event"] == "start"]
-assert queries == [["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], ["diff", "--exit-code", "HEAD"]], queries
+assert queries == [["diff", "--exit-code", "HEAD"]], queries
 PY
 git -C "$checkout" restore --staged --worktree README
 expect hit "a restored checkout"
 check_warning 0
-# Of a clean checkout `git status` alone is asked, which leaves an index that Git trusts.
-GIT_TRACE2_EVENT="$work/git-clean.json" run Extra
-check_warning 0
-python3 - "$work/git-clean.json" <<'PY'
+# The index as a checkout leaves it, no newer than HEAD, is refreshed, once.
+touch -r "$checkout/.git/HEAD" "$checkout/.git/index"
+for want in "status diff" diff; do
+  rm -f "$work/git.json"
+  GIT_TRACE2_EVENT="$work/git.json" run Extra
+  check_warning 0
+  python3 - "$work/git.json" $want <<'PY'
 import json, sys
 queries = [r["argv"][1] for r in map(json.loads, open(sys.argv[1])) if r["event"] == "start"]
-assert queries == ["status"], queries
+assert queries == sys.argv[2:], queries
 PY
+done
 git -C "$checkout" remote set-url origin "$work/wrong"
 expect miss "a changed remote"
 [ "$(git -C "$checkout" remote get-url origin)" = "$work/gdep" ]

@@ -1013,30 +1013,36 @@ pub fn invalidate_query_cache() {
 /// excluding untracked files. Use the same query scope as plan and native validation.
 /// Only exit code 1 means a difference. On any other failure let Lake
 /// materialize the workspace and diagnose the underlying Git error.
-///
-/// Lake's query is `git diff`, which hashes every file as new as the index again, on every run: after a checkout often
-/// thousands of Mathlib's. `git status` does so once, as it refreshes the index, so it is asked first. Where it lists
-/// nothing, there is no difference: the plan these checkouts are from holds only while their HEAD is the revision it
-/// names. It also lists some that Lake's query does not count.
 pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<bool>> {
     let cache = current_query_cache();
     super::par::map(checkouts, |(_, dir)| {
-        let git = |args: &[&str], capture_stdout| run_query(&Spawn {
+        refresh_index(dir);
+        let diff = Spawn {
             cmd: "git".into(),
-            args: args.iter().map(|&a| a.into()).collect(),
+            args: vec!["diff".into(), "--exit-code".into(), "HEAD".into()],
             cwd: dir.clone(),
             env: Vec::new(),
             inherit_env: true,
-            capture_stdout,
-        }, cache.as_deref());
-        let (status, listed) = git(&["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], true);
-        if status == Some(0) && listed == blake3::hash(b"").to_hex().as_str() { return Some(false); }
-        match git(&["diff", "--exit-code", "HEAD"], false).0 {
+            capture_stdout: false,
+        };
+        match run_query(&diff, cache.as_deref()).0 {
             Some(0) => Some(false),
             Some(1) => Some(true),
             _ => None,
         }
     }).into_iter().collect()
+}
+
+/// Let Git refresh the index of the checkout at `dir` if it is as `git checkout` left it. Git hashes every file as new
+/// as the index again whenever it compares them, after a checkout often thousands of Mathlib's. `git diff` leaves the
+/// index so, `git status` writes a newer one. A checkout writes the index just before `.git/HEAD`. This only saves time:
+/// whether it works out does not matter.
+fn refresh_index(dir: &Path) {
+    let modified = |file: &str| std::fs::metadata(dir.join(".git").join(file)).and_then(|m| m.modified());
+    if let (Ok(index), Ok(head)) = (modified("index"), modified("HEAD")) && index <= head {
+        let _ = std::process::Command::new("git").args(["status", "--porcelain", "--untracked-files=no"]).current_dir(dir)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
 }
 
 /// Query `s` run again as the resolver ran it: its exit status and the hash of its output.
@@ -3074,31 +3080,30 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "one"]);
 
-        // An index as old as a file, as a checkout leaves it.
+        // A checkout leaves an index as old as its files and HEAD.
         set_time(&index, old);
+        set_time(&d.join(".git/HEAD"), old);
         assert_eq!(dirty(), Some(vec![false]));
-        assert!(time(&index) > time(&file), "the index was not refreshed");
+        let refreshed = time(&index);
+        assert!(refreshed > old, "the index was not refreshed");
+        assert_eq!(dirty(), Some(vec![false]));
+        assert_eq!(time(&index), refreshed, "refreshed again");
+
         std::fs::write(d.join("untracked"), "").unwrap();
         assert_eq!(dirty(), Some(vec![false]));
-
         std::fs::write(&file, "two\n").unwrap();
         assert_eq!(dirty(), Some(vec![true]));
         git(&["add", "a"]);
         assert_eq!(dirty(), Some(vec![true]), "a staged change");
         std::fs::write(&file, "one\n").unwrap();
-        assert_eq!(dirty(), Some(vec![false]), "a staged change undone in the working tree, which `git status` lists");
+        assert_eq!(dirty(), Some(vec![false]), "a staged change undone in the working tree");
 
-        // `git status` leaves a submodule's untracked files out by default, where Lake's query can count them.
+        // Lake's query fails, where `git status` finds nothing or fails too.
         git(&["reset", "-q", "--hard"]);
-        git(&["init", "-q", "source"]);
-        git(&["-C", "source", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "source", "--allow-empty"]);
-        git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "./source", "sub"]);
-        git(&["commit", "-qm", "sub"]);
-        git(&["config", "diff.ignoreSubmodules", "none"]);
+        std::fs::write(d.join("HEAD"), "").unwrap();
+        assert_eq!(dirty(), None, "a file named HEAD");
+        std::fs::remove_file(d.join("HEAD")).unwrap();
         assert_eq!(dirty(), Some(vec![false]));
-        std::fs::write(d.join("sub/untracked"), "").unwrap();
-        assert_eq!(dirty(), Some(vec![true]), "an untracked file of a submodule");
-
         std::fs::rename(d.join(".git/objects"), d.join("objects")).unwrap();
         assert_eq!(dirty(), None);
     }
