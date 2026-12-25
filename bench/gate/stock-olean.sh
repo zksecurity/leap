@@ -3,6 +3,8 @@
 # from a fresh HOME over Lake's own build of the project, leap's cache out of reach; OUT/results.jsonl gets a row per
 # case, {case, pass, detail}, which verdict.py checks (every case present and passing).
 #   convert     bench/gate/stock-olean/tiny: every module converted, stock's messages replayed; a rebuild does nothing
+#   nested      bench/gate/stock-olean/nested, under --olean-only: a type nested in an import's container, whose recursors
+#               have the container's own one of two theorems of a name, converts
 #   edit        then an edit of Tiny/B.lean: it builds from source, the rest from the cache, without Lake's check
 #   no-olean    then `--no-olean`: every module built by leap, none of the cache's conversions taken
 #   mix-undefined  a call no import defines, one of a declaration with no compiled code (LEAP_TEST_IR_USE), ones of
@@ -75,6 +77,15 @@ conv_prov=$?
 grep -q "info: Tiny/B.lean:.*55" "$out/convert.log"; replayed=$?
 [ $code = 0 ] && [ "$n" = 3 ] && [ $replayed = 0 ] && [ $again = 0 ] && [ $conv_prov = 0 ] && ! grep -q "Built Tiny" "$out/convert-again.log"
 row convert $(( $? == 0 )) "exit $code, $n of 3 converted, messages $([ $replayed = 0 ] && echo replayed || echo missing); rebuild exit $again prov $conv_prov in $ms ms"
+cp -r bench/gate/stock-olean/nested "$w/nested"
+if (cd "$w/nested" && "$TC/lake" build) > "$out/lake-nested.log" 2>&1; then
+  build nested "$w/nested" --olean-only; code=$?
+  n=$(converted "$w/nested")
+  [ $code = 0 ] && [ "$n" = 3 ]
+  row nested $(( $? == 0 )) "exit $code, $n of 3 converted: $(refused nested Nested.N)"
+else
+  row nested 0 "lake build of the nested project failed"
+fi
 # `--no-olean` over the conversions the cache kept (against a snapshot of `home-convert` before `edit`):
 # every module built by leap, none taken from the cache.
 cp -a "$w/home-convert" "$w/home-no-olean"

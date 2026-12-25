@@ -90,7 +90,7 @@ def cold(out, name, failures):
             failures.append((name, r['module'], 'messages differ: ' + first_line(str(r.get('firstMessageDifference')))))
 
 
-STOCK_OLEAN_CASES = ['convert', 'edit', 'no-olean', 'mix-taken', 'mix-run', 'mix-redarg', 'mix-io', 'mix-closure', 'mix-module', 'mix-specialised', 'mix-chain', 'mix-hygienic', 'mix-hygienic-extern', 'mix-aux-other', 'mix-undefined', 'mix-again', 'dep-set', 'overwritten', 'truncated', 'foreign', 'fault-read', 'fault-decode', 'fault-records',
+STOCK_OLEAN_CASES = ['convert', 'nested', 'edit', 'no-olean', 'mix-taken', 'mix-run', 'mix-redarg', 'mix-io', 'mix-closure', 'mix-module', 'mix-specialised', 'mix-chain', 'mix-hygienic', 'mix-hygienic-extern', 'mix-aux-other', 'mix-undefined', 'mix-again', 'dep-set', 'overwritten', 'truncated', 'foreign', 'fault-read', 'fault-decode', 'fault-records',
                      'fault-install', 'mathlib', 'scratch-import', 'lsp-never', 'lsp-always', 'path-olean', 'path-source', 'path-symlink',
                      'native-olean-only', 'native-task-edits', 'lsp-native-never-always', 'concurrent-plans', 'lean-dash-d', 'lake-lean-args',
                      'lake-config-coexistence', 'dep-warning-replay', 'metadata-cache-invalidation', 'lake-target-facets',
