@@ -1575,18 +1575,15 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
 pub fn built_from(name: &str, file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
     traced_source_is(name, file, olean).unwrap_or_else(|| {
         let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        pinned.iter().any(|checkout| file.starts_with(checkout))
+        // Where the file really is: a path into a checkout may lead out of it again.
+        std::fs::canonicalize(file).is_ok_and(|file| pinned.iter().any(|checkout| file.starts_with(checkout)))
             && modified(olean).zip(modified(file)).is_some_and(|(build, source)| build > source)
     })
 }
 
-/// The directories of the pinned Git `checkouts` of the workspace `dir`, also as a module's file names one that links lead to.
+/// The real directories of the pinned Git `checkouts` of the workspace `dir`.
 pub fn pinned_dirs(checkouts: &[(String, PathBuf)], dir: &Path) -> Vec<PathBuf> {
-    checkouts.iter().flat_map(|(_, checkout)| {
-        let checkout = clean_lexical_path(dir, checkout);
-        let real = std::fs::canonicalize(&checkout).ok().filter(|real| *real != checkout);
-        std::iter::once(checkout).chain(real)
-    }).collect()
+    checkouts.iter().filter_map(|(_, checkout)| std::fs::canonicalize(dir.join(checkout)).ok()).collect()
 }
 
 /// Whether the source that the trace beside `olean` records for module `name` is `file` as it is: none when it names no source.
@@ -3264,11 +3261,14 @@ mod tests {
         assert!(!built(pinned, 2, 1, fetched), "a build from before the pin moved");
         assert!(!built(pinned, 1, 1, fetched), "times that tell nothing");
         assert!(!built("", 1, 2, fetched), "a package that is not pinned");
-        // The packages may be linked to from elsewhere, and modules named by their real files.
-        let real = dir.join("shared/dep");
+        // Nor does a path into the checkout that leads out of it, by itself or by a link.
+        assert!(!built(".lake/packages/dep/../../../Mine", 1, 2, fetched));
+        std::os::unix::fs::symlink(dir.join("Mine"), dir.join(pinned).join("out")).unwrap();
+        assert!(!built(".lake/packages/dep/out", 1, 2, fetched));
+        // The packages may be behind a link, and modules named by their real files.
         std::fs::create_dir_all(dir.join("linked/.lake")).unwrap();
-        std::os::unix::fs::symlink(dir.join("shared"), dir.join("linked/.lake/packages")).unwrap();
-        assert!(!built("shared/dep", 1, 2, fetched) && super::pinned_dirs(&checkouts, &dir.join("linked")).contains(&std::fs::canonicalize(&real).unwrap()));
+        std::os::unix::fs::symlink(dir.join(".lake/packages"), dir.join("linked/.lake/packages")).unwrap();
+        assert_eq!(super::pinned_dirs(&checkouts, &dir.join("linked")), super::pinned_dirs(&checkouts, &dir));
         // A recorded source decides alone.
         let traced = |hash: u64| format!(r#"{{"inputs": [["Lib.lean", "{hash:016x}"]]}}"#);
         let hash = lean_rt::verified::lake_hash(b"def a := 1\n");

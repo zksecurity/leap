@@ -1420,17 +1420,21 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     runs_late(&leap);
     fs::write(&olean, &whole).unwrap();
     prints_late("over a file made whole");
-    // Also when the file is made whole while leap builds the source in its place, which prints for a while.
+    // Also when the file is made whole while leap builds the source in its place, which says that it has begun and waits for that.
     let source = fs::read_to_string(dir.join("Late.lean")).unwrap();
-    write("Late.lean", &format!("{source}#eval IO.println (String.ofList (List.replicate 100000 'x'))\n"));
+    write("Late.lean", &format!("{source}#eval do\n  IO.FS.writeFile \"begun\" \"\"\n  for _ in [0:20000] do\n    \
+        if (← (IO.FS.readFile \"whole\").toBaseIO) matches .ok _ then break\n    IO.sleep 5\n"));
     fs::write(&olean, &whole[..1024]).unwrap();
     let aside = dir.join("Late.whole");
     fs::write(&aside, &whole).unwrap();
     std::thread::scope(|scope| {
         let running = scope.spawn(|| runs_late(&leap));
-        let printed = || fs::read_dir(dir.join(".lake/leap")).unwrap().flatten().any(|e| e.path().join("Late.messages").exists());
-        while !running.is_finished() && !printed() { std::thread::sleep(std::time::Duration::from_millis(1)); }
+        while !dir.join("begun").exists() {
+            assert!(!running.is_finished(), "leap did not build the source");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         fs::rename(&aside, &olean).unwrap();
+        write("whole", "");
     });
     prints_late("over a file made whole during a run");
     write("Late.lean", &source);
