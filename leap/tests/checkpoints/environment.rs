@@ -1356,6 +1356,17 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     write("Common.lean", "def common := 200\n");
     build(&stock, &["build"]);
     prints("210 202\n");
+    // A library that leap never built for the project: stock's build runs until stock builds it again, also when leap has checked a
+    // file over the new source in between.
+    write("Script.lean", "import Second\ndef main : IO Unit := IO.println s!\"{second}\"\n");
+    prints("202\n");
+    write("Second.lean", "import Common\ndef second := common + 3\n");
+    prints("202\n");
+    build(&leap, &["env", "lean", "Script.lean"]);
+    prints("202\n");
+    write("Second.lean", "import Common\ndef second := common + 4\n");
+    build(&stock, &["build"]);
+    prints("204\n");
 }
 
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
