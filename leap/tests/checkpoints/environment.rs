@@ -4350,6 +4350,49 @@ end RenameNs
     );
 }
 
+/// Mid-elaboration viewport/cursor requests (`documentHighlight`, `semanticTokens/range`,
+/// `codeAction`, `completionItem/resolve`), stateful `InlayHintState` across scrolls/edits,
+/// and partial streaming refresh (`workspace/inlayHint/refresh`, `workspace/semanticTokens/refresh`)
+/// match stock Lean 4.37.
+#[test]
+fn lsp_viewport_streaming_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_viewport_streaming_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_viewport_streaming_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_viewport_streaming_match_stock failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Editing below declarations refused by the kernel (including `maxHeartbeats` and `maxRecDepth`
 /// limits while workspace imports are in flight on open) must preserve refusals and limits across
 /// rollback, matching stock Lean 4.37.

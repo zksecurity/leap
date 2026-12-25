@@ -8981,6 +8981,17 @@ impl<C: Core> Elab<C> {
         lsp_server::mk_sticky_diag(&mut meta.rt, file_map, msg)
     }
 
+    pub(crate) fn lean_meta_lsp_prepare_cmd_snap(
+        &mut self,
+        file_map: Ref<'_>,
+        snap: Ref<'_>,
+    ) -> Result<lean_rt::obj::Obj, String> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Err("meta layer unavailable".into());
+        };
+        lsp_server::prepare_cmd_snap(&mut meta.rt, file_map, snap)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lean_meta_lsp_build_document(
         &mut self,
@@ -8992,6 +9003,7 @@ impl<C: Core> Elab<C> {
         snaps: &[Ref<'_>],
         diags: &[Ref<'_>],
         sticky_diags: &[Ref<'_>],
+        is_complete: bool,
     ) -> Result<lean_rt::obj::Obj, String> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
@@ -9006,6 +9018,7 @@ impl<C: Core> Elab<C> {
             snaps,
             diags,
             sticky_diags,
+            is_complete,
         )
     }
 
@@ -9087,6 +9100,64 @@ impl<C: Core> Elab<C> {
             return Err("meta layer unavailable".into());
         };
         lsp_server::handle_json_request(&mut meta.rt, fn_name, doc, init_params, params_json)
+    }
+
+    pub(crate) fn lean_meta_lsp_semantic_tokens_full(
+        &mut self,
+        doc: Ref<'_>,
+        init_params: Ref<'_>,
+        params_json: &str,
+        is_complete: bool,
+    ) -> Result<String, String> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Err("meta layer unavailable".into());
+        };
+        lsp_server::handle_semantic_tokens_full(&mut meta.rt, doc, init_params, params_json, is_complete)
+    }
+
+    pub(crate) fn lean_meta_lsp_init_inlay_hint_state(&mut self) -> Result<lean_rt::obj::Obj, String> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Err("meta layer unavailable".into());
+        };
+        lsp_server::init_inlay_hint_state(&mut meta.rt)
+    }
+
+    pub(crate) fn lean_meta_lsp_inlay_hints_did_change(
+        &mut self,
+        doc: Ref<'_>,
+        init_params: Ref<'_>,
+        state: Ref<'_>,
+        params_json: &str,
+    ) -> Result<(lean_rt::obj::Obj, bool), String> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Err("meta layer unavailable".into());
+        };
+        lsp_server::handle_inlay_hints_did_change(&mut meta.rt, doc, init_params, state, params_json)
+    }
+
+    pub(crate) fn lean_meta_lsp_inlay_hints_cancelled(
+        &mut self,
+        doc: Ref<'_>,
+        state: Ref<'_>,
+    ) -> Result<String, String> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Err("meta layer unavailable".into());
+        };
+        lsp_server::handle_inlay_hints_cancelled(&mut meta.rt, doc, state)
+    }
+
+    pub(crate) fn lean_meta_lsp_inlay_hints(
+        &mut self,
+        doc: Ref<'_>,
+        init_params: Ref<'_>,
+        state: Ref<'_>,
+        params_json: &str,
+        is_complete: bool,
+    ) -> Result<(String, lean_rt::obj::Obj), String> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Err("meta layer unavailable".into());
+        };
+        lsp_server::handle_inlay_hints(&mut meta.rt, doc, init_params, state, params_json, is_complete)
     }
 
     pub(crate) fn lean_meta_lsp_collect_snap_refs(

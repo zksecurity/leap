@@ -164,6 +164,8 @@ struct CommandSnapshot {
     diagnostics: Vec<LeanDiagnostic>,
     /// The command's frozen input, shared by interactive queries and reference scans.
     snap_input: Option<lean_meta::EditorInput>,
+    /// Prebuilt `LeapServer.PreparedCmdSnap` cached across incremental `ensure_document` calls.
+    prepared_snap: Option<lean_rt::obj::Obj>,
     /// Cached `(Lsp.ModuleRefs × Server.Decls)` extracted from `snap_input` for incremental `step_module_refs`.
     cached_refs: Option<lean_rt::obj::Obj>,
     /// Cached `Widget.InteractiveDiagnostic` objects for this command (preserves RPC identity across edits below).
@@ -217,6 +219,10 @@ pub(crate) struct LspSession {
     lean_file_map: Option<lean_rt::obj::Obj>,
     sticky_messages: Vec<String>,
     cached_doc: Option<lean_rt::obj::Obj>,
+    /// Whether elaboration of `doc_version` has completed through EOF and drained pending kernel/lint work.
+    doc_complete: bool,
+    /// Persistent `Lean.Server.FileWorker.InlayHintState` carried across requests and edits.
+    inlay_hint_state: Option<lean_rt::obj::Obj>,
     /// Pre-edit `EditableDocument` snapshots keyed by client request id, saved when phase 1 of a
     /// `codeAction` / `codeAction/resolve` returns `__leapQueryModule`, taken on finish, and
     /// dropped on cancellation (matching stock `Lean/Server/Requests.lean:179-182`).
@@ -1450,6 +1456,7 @@ impl LspSession {
             consts_len: 0,
             diagnostics: header.diagnostics,
             snap_input: header.input,
+            prepared_snap: None,
             cached_refs: None,
             interactive_diags: header.interactive,
         };
@@ -1476,6 +1483,8 @@ impl LspSession {
             lean_file_map,
             sticky_messages: Vec::new(),
             cached_doc: None,
+            doc_complete: false,
+            inlay_hint_state: None,
             code_action_docs: FxHashMap::default(),
             work_dir,
             learned_dir,
@@ -1592,6 +1601,7 @@ impl LspSession {
         if !is_initial || self.lean_file_map.is_none() {
             self.lean_file_map = self.cx.e.lean_meta_lsp_mk_file_map(new_text).ok();
         }
+        self.doc_complete = false;
         self.cached_doc = None;
 
         // 1. Check header for changes or parse errors.
@@ -1642,6 +1652,7 @@ impl LspSession {
                 snap.token_end = new_header_end;
                 snap.file_mark = self.fe.file.mark();
                 snap.snap_input = header.input;
+                snap.prepared_snap = None;
                 snap.diagnostics = header.diagnostics;
                 snap.interactive_diags = header.interactive;
                 snap.cached_refs = None;
@@ -1766,6 +1777,7 @@ impl LspSession {
                                 if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
                                     si.replace_trees(linted_trees);
                                 }
+                                self.snapshots[snap_idx].prepared_snap = None;
                                 self.snapshots[snap_idx].cached_refs = None;
                                 self.cached_doc = None;
                             }
@@ -1849,6 +1861,7 @@ impl LspSession {
                                 si.push_report_messages(lean_report);
                             }
                         }
+                        self.snapshots[snap_idx].prepared_snap = None;
                         if let Some(fm) = self.lean_file_map.as_ref() {
                             let idiags = messages_to_interactive_diags(
                                 &mut self.cx.e,
@@ -2571,6 +2584,7 @@ impl LspSession {
                 consts_len: self.consts.len(),
                 diagnostics: cmd_diags,
                 snap_input,
+                prepared_snap: None,
                 cached_refs: None,
                 interactive_diags,
             };
@@ -2629,6 +2643,8 @@ impl LspSession {
             );
         }
         self.last_text = new_text.to_owned();
+        self.doc_complete = true;
+        self.cached_doc = None;
         ElaborateOutcome::Done {
             reused_commands: keep,
             elaborated_commands,
@@ -2653,7 +2669,18 @@ impl LspSession {
             .first_mut()
             .and_then(|s| s.input(&mut self.cx.e))
             .ok_or_else(|| "header snapshot unavailable".to_owned())?;
-        let snaps: Vec<lean_rt::obj::Obj> = self.snapshots.iter_mut().skip(1).filter_map(|s| s.input(&mut self.cx.e)).collect();
+        let mut prepared: Vec<lean_rt::obj::Obj> = Vec::with_capacity(self.snapshots.len().saturating_sub(1));
+        for s in self.snapshots.iter_mut().skip(1) {
+            if s.prepared_snap.is_none()
+                && let Some(input) = s.input(&mut self.cx.e)
+            {
+                let prep = self.cx.e.lean_meta_lsp_prepare_cmd_snap(fm.borrow(), input.borrow())?;
+                s.prepared_snap = Some(prep);
+            }
+            if let Some(prep) = &s.prepared_snap {
+                prepared.push(prep.clone());
+            }
+        }
         let diags: Vec<lean_rt::obj::Obj> = self.snapshots.iter().flat_map(|s| s.interactive_diags.iter().cloned()).collect();
         let sticky: Vec<lean_rt::obj::Obj> = self
             .sticky_messages
@@ -2667,12 +2694,82 @@ impl LspSession {
             self.doc_version,
             fm.borrow(),
             header.borrow(),
-            &refs(&snaps),
+            &refs(&prepared),
             &refs(&diags),
             &refs(&sticky),
+            self.doc_complete,
         )?;
         self.cached_doc = Some(doc.clone());
         Ok((doc, init))
+    }
+
+    fn ensure_inlay_hint_state(&mut self) -> Result<lean_rt::obj::Obj, String> {
+        if let Some(st) = &self.inlay_hint_state {
+            return Ok(st.clone());
+        }
+        let st = self.cx.e.lean_meta_lsp_init_inlay_hint_state()?;
+        self.inlay_hint_state = Some(st.clone());
+        Ok(st)
+    }
+
+    pub(crate) fn on_inlay_hints_did_change(&mut self, params_json: &str) -> bool {
+        let Ok((doc, init)) = self.ensure_document() else {
+            return false;
+        };
+        let Ok(st) = self.ensure_inlay_hint_state() else {
+            return false;
+        };
+        match self.cx.e.lean_meta_lsp_inlay_hints_did_change(
+            doc.borrow(),
+            init.borrow(),
+            st.borrow(),
+            params_json,
+        ) {
+            Ok((new_st, is_insertion)) => {
+                self.inlay_hint_state = Some(new_st);
+                is_insertion
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn handle_inlay_hints_cancelled(&mut self) -> Result<String, String> {
+        let Some(st) = self.inlay_hint_state.clone() else {
+            return Ok(r#"{"ok":[],"isComplete":false}"#.to_owned());
+        };
+        let (doc, _) = self.ensure_document()?;
+        self.cx.e.lean_meta_lsp_inlay_hints_cancelled(doc.borrow(), st.borrow())
+    }
+
+    fn handle_semantic_tokens_full(&mut self, params_json: &str) -> Result<String, String> {
+        lsp_phase("request: begin");
+        let (doc, init) = self.ensure_document()?;
+        lsp_phase("request: document");
+        let out = self.cx.e.lean_meta_lsp_semantic_tokens_full(
+            doc.borrow(),
+            init.borrow(),
+            params_json,
+            self.doc_complete,
+        );
+        lsp_phase("LeapServer.handleSemanticTokensFull");
+        out
+    }
+
+    fn handle_inlay_hints(&mut self, params_json: &str) -> Result<String, String> {
+        lsp_phase("request: begin");
+        let (doc, init) = self.ensure_document()?;
+        let st = self.ensure_inlay_hint_state()?;
+        lsp_phase("request: document");
+        let (out, new_st) = self.cx.e.lean_meta_lsp_inlay_hints(
+            doc.borrow(),
+            init.borrow(),
+            st.borrow(),
+            params_json,
+            self.doc_complete,
+        )?;
+        self.inlay_hint_state = Some(new_st);
+        lsp_phase("LeapServer.handleInlayHints");
+        Ok(out)
     }
 
     pub(crate) fn rpc_connect(&mut self) -> Result<String, String> {
@@ -2821,9 +2918,9 @@ impl LspSession {
             "textDocument/documentSymbol" => self.handle_lean_request("LeapServer.handleDocumentSymbol", params_json),
             "textDocument/foldingRange" => self.handle_lean_request("LeapServer.handleFoldingRange", params_json),
             "textDocument/signatureHelp" => self.handle_lean_request("LeapServer.handleSignatureHelp", params_json),
-            "textDocument/semanticTokens/full" => self.handle_lean_request("LeapServer.handleSemanticTokensFull", params_json),
+            "textDocument/semanticTokens/full" => self.handle_semantic_tokens_full(params_json),
             "textDocument/semanticTokens/range" => self.handle_lean_request("LeapServer.handleSemanticTokensRange", params_json),
-            "textDocument/inlayHint" => self.handle_lean_request("LeapServer.handleInlayHints", params_json),
+            "textDocument/inlayHint" => self.handle_inlay_hints(params_json),
             "textDocument/codeAction" => self.handle_code_action_request(id, "LeapServer.handleCodeAction", params_json),
             "codeAction/resolve" => self.handle_code_action_request(id, "LeapServer.handleCodeActionResolve", params_json),
             "$/leap/finishCodeAction" => self.handle_finish_code_action_request(id, "LeapServer.finishCodeAction", params_json),

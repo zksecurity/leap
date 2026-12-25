@@ -14,12 +14,30 @@ use crate::lsp::import_completion::ImportCompleter;
 use crate::lsp::jsonrpc::{self, ErrorCode, Message, RequestId};
 use crate::lsp::protocol::*;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::io::{self, BufReader, BufWriter};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
+
+/// Timeout before `textDocument/semanticTokens/full` returns the finished prefix mid-elaboration
+/// (`Lean/Server/FileWorker/SemanticHighlighting.lean:937`).
+const SEMANTIC_TOKENS_FULL_TIMEOUT: Duration = Duration::from_millis(3000);
+/// Interval between `workspace/semanticTokens/refresh` requests after a partial response
+/// (`Lean/Server/FileWorker/SemanticHighlighting.lean:965`).
+const SEMANTIC_TOKENS_REFRESH_INTERVAL: Duration = Duration::from_millis(2000);
+/// Delay after a non-insertion edit before serving fresh inlay hints
+/// (`Lean/Server/FileWorker/InlayHints.lean:144`).
+const INLAY_HINT_EDIT_DELAY: Duration = Duration::from_millis(3000);
+/// Interval between `workspace/inlayHint/refresh` requests after a partial response
+/// (`Lean/Server/FileWorker/InlayHints.lean:248`).
+const INLAY_HINT_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+/// Cap on successive refresh requests when the client stops responding (e.g. switched tabs;
+/// `Lean/Server/FileWorker.lean:974`).
+const MAX_REFRESH_ATTEMPTS: u32 = 10;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum WorkerEvent {
@@ -33,12 +51,17 @@ pub(super) enum WorkerEvent {
     Exit,
 }
 
-fn send_server_envelope(io_out: &WorkerIo, id: RequestId, raw: Result<String, String>) -> io::Result<()> {
+/// Write a `LeapServer` JSON envelope (`{"ok": ..., "isComplete"?: bool}` or `{"error": ...}`)
+/// to the client and return whether the response was complete (`false` for partial or error
+/// responses, matching `Lean/Server/FileWorker.lean:847-861`).
+fn send_server_envelope(io_out: &WorkerIo, id: RequestId, raw: Result<String, String>) -> io::Result<bool> {
     match raw {
         Ok(json_str) => match serde_json::from_str::<Value>(&json_str) {
             Ok(Value::Object(mut map)) => {
                 if let Some(ok_val) = map.remove("ok") {
-                    io_out.write_msg(&Message::response(id, ok_val))
+                    let is_complete = map.remove("isComplete").and_then(|v| v.as_bool()).unwrap_or(true);
+                    io_out.write_msg(&Message::response(id, ok_val))?;
+                    Ok(is_complete)
                 } else if let Some(Value::Object(err)) = map.remove("error") {
                     let code = err
                         .get("code")
@@ -49,51 +72,226 @@ fn send_server_envelope(io_out: &WorkerIo, id: RequestId, raw: Result<String, St
                         .and_then(Value::as_str)
                         .unwrap_or("request error")
                         .to_owned();
-                    io_out.write_msg(&Message::ResponseError { id, code, message: msg, data: None })
+                    io_out.write_msg(&Message::ResponseError { id, code, message: msg, data: None })?;
+                    Ok(false)
                 } else {
                     io_out.write_msg(&Message::error(
                         id,
                         ErrorCode::InternalError,
                         format!("malformed server response: {json_str}"),
-                    ))
+                    ))?;
+                    Ok(false)
                 }
             }
-            Ok(_) | Err(_) => io_out.write_msg(&Message::error(
-                id,
-                ErrorCode::InternalError,
-                format!("invalid server response JSON: {json_str}"),
-            )),
+            Ok(_) | Err(_) => {
+                io_out.write_msg(&Message::error(
+                    id,
+                    ErrorCode::InternalError,
+                    format!("invalid server response JSON: {json_str}"),
+                ))?;
+                Ok(false)
+            }
         },
-        Err(e) => io_out.write_msg(&Message::error(id, ErrorCode::InternalError, e)),
+        Err(e) => {
+            io_out.write_msg(&Message::error(id, ErrorCode::InternalError, e))?;
+            Ok(false)
+        }
     }
 }
 
-/// Check whether a queued interactive request can be answered cooperatively using snapshots
-/// elaborated up to `elaborated_end` bytes (so queries above a slow tactic do not starve).
-fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elaborated_end: usize) -> bool {
+#[derive(Clone, Copy, Debug, Default)]
+struct InlayHintSchedule {
+    /// True after a `didChange` until the first `textDocument/inlayHint` immediately returns
+    /// shifted `oldInlayHints` (`Lean/Server/FileWorker/InlayHints.lean:128-141`).
+    first_after_edit: bool,
+    /// Deadline of the 3000ms post-edit delay (`None` on initial open or after an inlay-hint
+    /// insertion edit).
+    delay_until: Option<Instant>,
+}
+
+impl InlayHintSchedule {
+    fn ready_at(&self, now: Instant) -> bool {
+        self.first_after_edit || self.delay_until.is_none_or(|t| now >= t)
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        if self.first_after_edit {
+            None
+        } else {
+            self.delay_until
+        }
+    }
+
+    fn on_dispatched(&mut self) {
+        if self.first_after_edit {
+            self.first_after_edit = false;
+        }
+    }
+}
+
+struct PartialRefreshSlot {
+    method: &'static str,
+    refresh_method: &'static str,
+    interval: Duration,
+    in_flight: usize,
+    pending: Option<(Instant, u32)>,
+}
+
+/// Tracks stock Lean's `partialHandlersRef` / `runRefreshTasks` state
+/// (`Lean/Server/FileWorker.lean:458-464,863-883,966-1025`) for `semanticTokens/full` and
+/// `inlayHint`: suppresses refreshes while a request of that method is in flight, arms a timer
+/// whenever a response is incomplete, and caps successive refreshes at `MAX_REFRESH_ATTEMPTS`.
+struct PartialRefreshTracker {
+    slots: [PartialRefreshSlot; 2],
+    next_id: u64,
+}
+
+impl PartialRefreshTracker {
+    fn new(now: Instant) -> Self {
+        Self {
+            slots: [
+                PartialRefreshSlot {
+                    method: "textDocument/semanticTokens/full",
+                    refresh_method: "workspace/semanticTokens/refresh",
+                    interval: SEMANTIC_TOKENS_REFRESH_INTERVAL,
+                    in_flight: 0,
+                    pending: Some((now, 0)),
+                },
+                PartialRefreshSlot {
+                    method: "textDocument/inlayHint",
+                    refresh_method: "workspace/inlayHint/refresh",
+                    interval: INLAY_HINT_REFRESH_INTERVAL,
+                    in_flight: 0,
+                    pending: Some((now, 0)),
+                },
+            ],
+            next_id: 1,
+        }
+    }
+
+    fn slot_mut(&mut self, method: &str) -> Option<&mut PartialRefreshSlot> {
+        self.slots.iter_mut().find(|s| s.method == method)
+    }
+
+    fn on_request_queued(&mut self, method: &str) {
+        if let Some(s) = self.slot_mut(method) {
+            s.pending = None;
+            s.in_flight += 1;
+        }
+    }
+
+    fn on_response_sent(&mut self, method: &str, is_complete: bool, now: Instant) {
+        if let Some(s) = self.slot_mut(method) {
+            s.in_flight = s.in_flight.saturating_sub(1);
+            s.pending = if is_complete { None } else { Some((now, 0)) };
+        }
+    }
+
+    fn on_request_cancelled(&mut self, method: &str, now: Instant) {
+        self.on_response_sent(method, false, now);
+    }
+
+    fn take_due_refreshes(&mut self, now: Instant) -> Vec<(RequestId, &'static str)> {
+        let mut out = Vec::new();
+        for s in &mut self.slots {
+            let Some((last, attempts)) = s.pending else {
+                continue;
+            };
+            if attempts >= MAX_REFRESH_ATTEMPTS {
+                s.pending = None;
+                continue;
+            }
+            if s.in_flight > 0 {
+                continue;
+            }
+            if now >= last + s.interval {
+                s.pending = Some((now, attempts + 1));
+                let id = RequestId::Str(format!("refresh_{}", self.next_id));
+                self.next_id += 1;
+                out.push((id, s.refresh_method));
+            }
+        }
+        out
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.slots
+            .iter()
+            .filter(|s| s.in_flight == 0)
+            .filter_map(|s| {
+                let (last, attempts) = s.pending?;
+                (attempts < MAX_REFRESH_ATTEMPTS).then_some(last + s.interval)
+            })
+            .min()
+    }
+}
+
+fn emit_due_refreshes(io_out: &WorkerIo, tracker: &mut PartialRefreshTracker, now: Instant) -> io::Result<()> {
+    for (id, refresh_method) in tracker.take_due_refreshes(now) {
+        io_out.write_msg(&Message::request(id, refresh_method, Value::Null))?;
+    }
+    Ok(())
+}
+
+fn parse_pos_value(v: &Value) -> Option<Position> {
+    Some(Position {
+        line: v.get("line")?.as_u64()? as u32,
+        character: v.get("character")?.as_u64()? as u32,
+    })
+}
+
+/// Check whether a queued request can be answered cooperatively using snapshots elaborated up to
+/// `elaborated_end` bytes (so viewport and cursor queries above slow trailing proofs do not starve).
+fn request_ready_at(
+    method: &str,
+    params_json: &str,
+    file_map: &FileMap,
+    elaborated_end: usize,
+    arrived_at: Instant,
+    now: Instant,
+    inlay_schedule: InlayHintSchedule,
+) -> bool {
     if matches!(
         method,
         "$/lean/rpc/connect" | "$/leap/finishCodeAction" | "$/leap/finishCodeActionResolve"
     ) {
         return true;
     }
-    if matches!(
-        method,
-        "textDocument/documentHighlight"
-            | "textDocument/documentSymbol"
-            | "textDocument/foldingRange"
-            | "textDocument/semanticTokens/full"
-            | "textDocument/semanticTokens/range"
-            | "textDocument/inlayHint"
-            | "textDocument/codeAction"
-            | "codeAction/resolve"
-            | "completionItem/resolve"
-    ) {
+    if matches!(method, "textDocument/documentSymbol" | "textDocument/foldingRange") {
         return false;
     }
+    if matches!(method, "textDocument/codeAction" | "codeAction/resolve") {
+        return code_action_ready_at(method, params_json, file_map, elaborated_end);
+    }
+    if method == "textDocument/semanticTokens/full" {
+        return now.saturating_duration_since(arrived_at) >= SEMANTIC_TOKENS_FULL_TIMEOUT;
+    }
+    if method == "textDocument/inlayHint" {
+        return inlay_schedule.ready_at(now);
+    }
     let Ok(val) = serde_json::from_str::<Value>(params_json) else {
-        return false;
+        return true;
     };
+    if method == "textDocument/semanticTokens/range" {
+        let Some(end_pos) = val.pointer("/range/end").and_then(parse_pos_value) else {
+            return true;
+        };
+        let end_byte = file_map.lsp_to_utf8(end_pos);
+        return end_byte <= elaborated_end || elaborated_end >= file_map.text().len();
+    }
+    if method == "completionItem/resolve" {
+        let Some(data) = val.get("data") else {
+            return true;
+        };
+        if data.get("id").is_none() || data.get("cPos").is_none() {
+            return true;
+        }
+        let Some(pos) = data.get("pos").and_then(parse_pos_value) else {
+            return true;
+        };
+        let pos_byte = file_map.lsp_to_utf8(pos);
+        return pos_byte < elaborated_end || (elaborated_end == file_map.text().len() && pos_byte <= elaborated_end);
+    }
     let Some(pos_val) = val.get("position") else {
         return false;
     };
@@ -161,26 +359,30 @@ fn dispatch_worker_request<S: SessionBackend>(
     id: RequestId,
     method: &str,
     params_json: &str,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     if method == "textDocument/completion"
         && let Some(list) = imports.try_complete(&io_out.uri, file_map, params_json)
     {
-        return io_out.write_msg(&Message::response(id, list));
+        io_out.write_msg(&Message::response(id, list))?;
+        return Ok(true);
     }
     let Some(sess) = session else {
         if method == "completionItem/resolve"
             && let Ok(item) = serde_json::from_str::<Value>(params_json)
         {
-            return io_out.write_msg(&Message::response(id, item));
+            io_out.write_msg(&Message::response(id, item))?;
+            return Ok(true);
         }
         if let Some(empty) = empty_response_for_header_error(method) {
-            return io_out.write_msg(&Message::response(id, empty));
+            io_out.write_msg(&Message::response(id, empty))?;
+            return Ok(true);
         }
-        return io_out.write_msg(&Message::error(
+        io_out.write_msg(&Message::error(
             id,
             ErrorCode::InternalError,
             "File session unavailable.",
-        ));
+        ))?;
+        return Ok(false);
     };
     let raw = sess.dispatch_request(&id, method, params_json);
     send_server_envelope(io_out, id, raw)
@@ -374,6 +576,11 @@ fn code_action_ready_at(method: &str, params_json: &str, file_map: &FileMap, ela
     let Ok(val) = serde_json::from_str::<Value>(params_json) else {
         return true;
     };
+    if method == "codeAction/resolve"
+        && val.pointer("/data/providerName").and_then(Value::as_str) == Some("unknownIdentifiers")
+    {
+        return true;
+    }
     match code_action_end_byte(method, &val, file_map) {
         None => elaborated_end >= file_map.text().len(),
         Some(end_byte) => end_byte <= elaborated_end,
@@ -597,13 +804,13 @@ impl CodeActionHolds {
             .any(|h| h.version < version)
     }
 
-    fn has_accepted_not_in(&self, items: &[(RequestId, String, String)]) -> bool {
+    fn has_accepted_not_in(&self, items: &[QueuedRequest]) -> bool {
         self.0
             .lock()
             .expect("code_action_holds lock")
             .holds
             .iter()
-            .any(|h| h.accepted && !items.iter().any(|(id, _, _)| id == &h.id))
+            .any(|h| h.accepted && !items.iter().any(|r| &r.id == &h.id))
     }
 
     #[cfg(test)]
@@ -612,10 +819,17 @@ impl CodeActionHolds {
     }
 }
 
+struct QueuedRequest {
+    id: RequestId,
+    method: String,
+    params_json: String,
+    arrived_at: Instant,
+}
+
 /// Queue of worker requests paired with `CodeActionHolds` so every removal releases any hold in
 /// one place (and dropping the queue clears any remaining holds).
 struct PendingRequests {
-    items: Vec<(RequestId, String, String)>,
+    items: Vec<QueuedRequest>,
     holds: CodeActionHolds,
 }
 
@@ -624,9 +838,14 @@ impl PendingRequests {
         Self { items: Vec::new(), holds }
     }
 
-    fn push(&mut self, item: (RequestId, String, String)) {
+    fn push(&mut self, item: (RequestId, String, String), arrived_at: Instant) {
         self.holds.mark_accepted(&item.0);
-        self.items.push(item);
+        self.items.push(QueuedRequest {
+            id: item.0,
+            method: item.1,
+            params_json: item.2,
+            arrived_at,
+        });
     }
 
     fn debug_assert_idle_consistent(&self, version: i64) {
@@ -640,31 +859,31 @@ impl PendingRequests {
         self.items.is_empty()
     }
 
-    fn iter(&self) -> std::slice::Iter<'_, (RequestId, String, String)> {
+    fn iter(&self) -> std::slice::Iter<'_, QueuedRequest> {
         self.items.iter()
     }
 
-    fn remove(&mut self, idx: usize) -> (RequestId, String, String) {
+    fn remove(&mut self, idx: usize) -> QueuedRequest {
         let item = self.items.remove(idx);
-        self.holds.remove(&item.0);
+        self.holds.remove(&item.id);
         item
     }
 
     /// Pop a request for cooperative dispatch inside `elaborate`; ownership of any active hold
     /// transfers to `send_response`, which releases it once the response is written.
-    fn take_for_coop(&mut self, idx: usize) -> (RequestId, String, String) {
+    fn take_for_coop(&mut self, idx: usize) -> QueuedRequest {
         self.items.remove(idx)
     }
 
-    fn remove_by_id(&mut self, id: &RequestId) -> Option<(RequestId, String, String)> {
-        let idx = self.items.iter().position(|(rid, _, _)| rid == id)?;
+    fn remove_by_id(&mut self, id: &RequestId) -> Option<QueuedRequest> {
+        let idx = self.items.iter().position(|r| &r.id == id)?;
         Some(self.remove(idx))
     }
 
-    fn drain_all(&mut self) -> Vec<(RequestId, String, String)> {
+    fn drain_all(&mut self) -> Vec<QueuedRequest> {
         let drained: Vec<_> = self.items.drain(..).collect();
-        for (id, _, _) in &drained {
-            self.holds.remove(id);
+        for r in &drained {
+            self.holds.remove(&r.id);
         }
         drained
     }
@@ -1152,6 +1371,10 @@ trait SessionBackend {
     fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String>;
     fn rpc_release(&mut self, params_json: &str) -> Result<(), String>;
     fn drop_code_action_doc(&mut self, _id: &RequestId) {}
+    fn on_inlay_hints_did_change(&mut self, _params_json: &str) -> bool { false }
+    fn handle_inlay_hints_cancelled(&mut self) -> Result<String, String> {
+        Ok(r#"{"ok":[],"isComplete":false}"#.to_owned())
+    }
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
     fn finish_run() {}
     fn release_memory() {}
@@ -1211,6 +1434,14 @@ impl SessionBackend for LspSession {
         LspSession::drop_code_action_doc(self, id)
     }
 
+    fn on_inlay_hints_did_change(&mut self, params_json: &str) -> bool {
+        LspSession::on_inlay_hints_did_change(self, params_json)
+    }
+
+    fn handle_inlay_hints_cancelled(&mut self) -> Result<String, String> {
+        LspSession::handle_inlay_hints_cancelled(self)
+    }
+
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String> {
         LspSession::dispatch_request(self, id, method, params_json)
     }
@@ -1249,6 +1480,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
     let mut pending_requests = PendingRequests::new(code_action_holds.clone());
     let mut deferred_events: Vec<WorkerEvent> = Vec::new();
     let mut elaborated_end_for_version: (i64, usize) = (-1, 0);
+    let refresh_tracker = RefCell::new(PartialRefreshTracker::new(Instant::now()));
+    let inlay_schedule = RefCell::new(InlayHintSchedule::default());
     let stats_enabled = std::env::var_os("LEAP_LSP_STATS").is_some();
     // Background housekeeping queued after elaboration completes; interactive requests and new edits
     // preempt every step so goals, hover, and completion never wait behind refs or cleanup.
@@ -1307,7 +1540,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 let uri_for_coop = io_out.uri.clone();
                 let mut coop_notifications: std::collections::VecDeque<CooperativeAction> =
                     std::collections::VecDeque::new();
-                sess.elaborate(
+                let coop_active: RefCell<Option<(RequestId, String, Instant)>> = RefCell::new(None);
+                let mut outcome = sess.elaborate(
                     &file_map,
                     my_version,
                     is_initial,
@@ -1356,6 +1590,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         }
                     },
                     |elaborated_end| {
+                        let now = Instant::now();
                         let mut saw_did_change = deferred_events
                             .iter()
                             .any(|e| matches!(e, WorkerEvent::DidChange(_)));
@@ -1376,7 +1611,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                                 | "$/leap/finishCodeActionResolve"
                                         )
                                     {
-                                        pending_requests.push((id, method, params_json));
+                                        refresh_tracker.borrow_mut().on_request_queued(&method);
+                                        pending_requests.push((id, method, params_json), now);
                                     } else {
                                         deferred_events.push(WorkerEvent::Request { id, method, params_json });
                                     }
@@ -1384,11 +1620,12 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 WorkerEvent::Cancel(cancel_id) => {
                                     let removed_hold = holds_ref.remove(&cancel_id).is_some();
                                     coop_notifications.push_back(CooperativeAction::DropCodeActionDoc(cancel_id.clone()));
-                                    if let Some((id, _, _)) = pending_requests.remove_by_id(&cancel_id) {
+                                    if let Some(req) = pending_requests.remove_by_id(&cancel_id) {
+                                        refresh_tracker.borrow_mut().on_request_cancelled(&req.method, now);
                                         let mut guard = out_for_coop.lock().expect("stdout lock");
                                         let _ = jsonrpc::write_message(
                                             &mut *guard,
-                                            &Message::error(id, ErrorCode::RequestCancelled, ""),
+                                            &Message::error(req.id, ErrorCode::RequestCancelled, ""),
                                         );
                                     }
                                     if removed_hold
@@ -1412,29 +1649,58 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             return Some(act);
                         }
                         let edit_pending = latest_ref.load(Ordering::Acquire) > my_version;
-                        while let Some(idx) = pending_requests.iter().position(|(_, m, p)| {
+                        let cur_inlay = *inlay_schedule.borrow();
+                        let is_ready = |r: &QueuedRequest| {
                             if edit_pending {
                                 matches!(
-                                    m.as_str(),
+                                    r.method.as_str(),
                                     "$/lean/rpc/connect"
                                         | "$/leap/finishCodeAction"
                                         | "$/leap/finishCodeActionResolve"
-                                ) || (matches!(m.as_str(), "textDocument/codeAction" | "codeAction/resolve")
-                                    && code_action_ready_at(m, p, &file_map, elaborated_end))
+                                ) || (matches!(r.method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
+                                    && code_action_ready_at(&r.method, &r.params_json, &file_map, elaborated_end))
                             } else {
-                                request_ready_at(m, p, &file_map, elaborated_end)
+                                request_ready_at(
+                                    &r.method,
+                                    &r.params_json,
+                                    &file_map,
+                                    elaborated_end,
+                                    r.arrived_at,
+                                    now,
+                                    cur_inlay,
+                                )
                             }
-                        }) {
-                            let (id, method, params_json) = pending_requests.take_for_coop(idx);
-                            if method == "textDocument/completion"
-                                && let Some(list) = imports.try_complete(&uri_for_coop, &file_map, &params_json)
+                        };
+                        while let Some(idx) = pending_requests
+                            .iter()
+                            .position(|r| is_interactive_request(&r.method) && is_ready(r))
+                            .or_else(|| pending_requests.iter().position(is_ready))
+                        {
+                            let req = pending_requests.take_for_coop(idx);
+                            if req.method == "textDocument/completion"
+                                && let Some(list) = imports.try_complete(&uri_for_coop, &file_map, &req.params_json)
                             {
-                                holds_ref.remove(&id);
+                                holds_ref.remove(&req.id);
                                 let mut guard = out_for_coop.lock().expect("stdout lock");
-                                let _ = jsonrpc::write_message(&mut *guard, &Message::response(id, list));
+                                let _ = jsonrpc::write_message(&mut *guard, &Message::response(req.id, list));
                                 continue;
                             }
-                            return Some(CooperativeAction::Request { id, method, params_json });
+                            *coop_active.borrow_mut() = Some((req.id.clone(), req.method.clone(), req.arrived_at));
+                            return Some(CooperativeAction::Request {
+                                id: req.id,
+                                method: req.method,
+                                params_json: req.params_json,
+                            });
+                        }
+                        if !edit_pending {
+                            let tmp = WorkerIo {
+                                out: out_for_coop.clone(),
+                                uri: String::new(),
+                                incremental_diagnostic_support: false,
+                                sticky_diags: Vec::new(),
+                                accumulated_diags: Vec::new(),
+                            };
+                            let _ = emit_due_refreshes(&tmp, &mut refresh_tracker.borrow_mut(), now);
                         }
                         None
                     },
@@ -1447,7 +1713,14 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             accumulated_diags: Vec::new(),
                         };
                         let hold_id = id.clone();
-                        let _ = send_server_envelope(&tmp, id, raw);
+                        let active_method = coop_active.borrow_mut().take().map(|(_, m, _)| m);
+                        let is_complete = send_server_envelope(&tmp, id, raw).unwrap_or(false);
+                        if let Some(method) = active_method {
+                            refresh_tracker.borrow_mut().on_response_sent(&method, is_complete, Instant::now());
+                            if method == "textDocument/inlayHint" {
+                                inlay_schedule.borrow_mut().on_dispatched();
+                            }
+                        }
                         if holds_ref.remove(&hold_id).is_some()
                             && latest_ref.load(Ordering::Acquire) > my_version
                             && !holds_ref.holds_version(my_version)
@@ -1455,7 +1728,17 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             crate::lsp::set_cancelled(true);
                         }
                     },
-                )
+                );
+                if let ElaborateOutcome::Cancelled { ref mut interrupted_request, .. } = outcome
+                    && let Some(req) = interrupted_request.take()
+                {
+                    let arrived_at = coop_active.borrow_mut().take().map_or_else(Instant::now, |(_, _, t)| t);
+                    // Preserve original `in_flight` accounting (already incremented when queued).
+                    pending_requests.push(req, arrived_at);
+                } else {
+                    coop_active.borrow_mut().take();
+                }
+                outcome
             } else {
                 ElaborateOutcome::HeaderChanged
             };
@@ -1523,7 +1806,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 ElaborateOutcome::Cancelled { valid_end, interrupted_request } => {
                     elaborated_end_for_version = (version, valid_end);
                     if let Some(req) = interrupted_request {
-                        pending_requests.push(req);
+                        pending_requests.push(req, Instant::now());
                     }
                     pending_refs_version = None;
                     pending_memory_release = false;
@@ -1552,12 +1835,13 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
         let mut remaining_events = Vec::with_capacity(events.len());
         for ev in events {
             if let WorkerEvent::Cancel(ref cancel_id) = ev
-                && let Some((id, _, _)) = pending_requests.remove_by_id(cancel_id)
+                && let Some(req) = pending_requests.remove_by_id(cancel_id)
             {
+                refresh_tracker.borrow_mut().on_request_cancelled(&req.method, Instant::now());
                 if let Some(sess) = session.as_mut() {
                     sess.drop_code_action_doc(cancel_id);
                 }
-                let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
+                let _ = io_out.write_msg(&Message::error(req.id, ErrorCode::RequestCancelled, ""));
                 continue;
             }
             remaining_events.push(ev);
@@ -1593,22 +1877,23 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         // cancelled elaboration before reaching the target command, stock returns
                         // an empty code action list (or snapshot-not-found on resolve) rather than
                         // ContentModified (`Lean/Server/CodeActions/Basic.lean:126,155`).
+                        let now = Instant::now();
                         let mut keep_reqs = Vec::new();
-                        for (id, method, params_json) in pending_requests.drain_all() {
+                        for req in pending_requests.drain_all() {
                             if matches!(
-                                method.as_str(),
+                                req.method.as_str(),
                                 "$/lean/rpc/connect"
                                     | "$/leap/finishCodeAction"
                                     | "$/leap/finishCodeActionResolve"
                             ) {
-                                keep_reqs.push((id, method, params_json));
-                            } else if matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve") {
+                                keep_reqs.push(req);
+                            } else if matches!(req.method.as_str(), "textDocument/codeAction" | "codeAction/resolve") {
                                 let snap_ready = session.is_some()
                                     && ((!need_elaborate && processed_version >= prev_version)
                                         || (elaborated_end_for_version.0 == prev_version
                                             && code_action_ready_at(
-                                                &method,
-                                                &params_json,
+                                                &req.method,
+                                                &req.params_json,
                                                 &file_map,
                                                 elaborated_end_for_version.1,
                                             )));
@@ -1618,31 +1903,69 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                         &file_map,
                                         &mut imports,
                                         &io_out,
-                                        id,
-                                        &method,
-                                        &params_json,
+                                        req.id,
+                                        &req.method,
+                                        &req.params_json,
                                     );
-                                } else if method == "textDocument/codeAction" {
-                                    let _ = io_out.write_msg(&Message::response(id, json!([])));
+                                } else if req.method == "textDocument/codeAction" {
+                                    let _ = io_out.write_msg(&Message::response(req.id, json!([])));
                                 } else {
                                     let _ = io_out.write_msg(&Message::error(
-                                        id,
+                                        req.id,
                                         ErrorCode::InternalError,
                                         "snapshot not found",
                                     ));
                                 }
+                            } else if req.method == "textDocument/semanticTokens/full" {
+                                // Stock `SemanticHighlighting.lean:937` + `Requests.lean:178`
+                                // returns the pre-edit finished prefix on edit cancellation and
+                                // arms `workspace/semanticTokens/refresh` rather than returning
+                                // `ContentModified`.
+                                let _ = dispatch_worker_request(
+                                    session.as_mut(),
+                                    &file_map,
+                                    &mut imports,
+                                    &io_out,
+                                    req.id,
+                                    &req.method,
+                                    &req.params_json,
+                                );
+                                refresh_tracker
+                                    .borrow_mut()
+                                    .on_response_sent(&req.method, false, now);
+                            } else if req.method == "textDocument/inlayHint" {
+                                // Stock `InlayHints.lean:154-164` responds with `oldInlayHints`
+                                // and arms `workspace/inlayHint/refresh` when interrupted by an
+                                // edit rather than returning `ContentModified`.
+                                let raw = match session.as_mut() {
+                                    Some(sess) => sess.handle_inlay_hints_cancelled(),
+                                    None => Ok(r#"{"ok":[],"isComplete":false}"#.to_owned()),
+                                };
+                                let _ = send_server_envelope(&io_out, req.id, raw);
+                                refresh_tracker
+                                    .borrow_mut()
+                                    .on_response_sent(&req.method, false, now);
                             } else {
                                 let _ = io_out.write_msg(&Message::error(
-                                    id,
+                                    req.id,
                                     ErrorCode::ContentModified,
                                     "File changed.",
                                 ));
                             }
                         }
+                        if let Some(sess) = session.as_mut()
+                            && let Ok(change_json) = serde_json::to_string(&change)
+                        {
+                            let is_insertion = sess.on_inlay_hints_did_change(&change_json);
+                            *inlay_schedule.borrow_mut() = InlayHintSchedule {
+                                first_after_edit: true,
+                                delay_until: (!is_insertion).then(|| now + INLAY_HINT_EDIT_DELAY),
+                            };
+                        }
                         file_map.apply_changes(&change.content_changes);
                         elaborated_end_for_version = (-1, 0);
                         for req in keep_reqs {
-                            pending_requests.push(req);
+                            pending_requests.push((req.id, req.method, req.params_json), req.arrived_at);
                         }
                         pending_refs_version = None;
                         pending_memory_release = false;
@@ -1704,7 +2027,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     }
                 }
                 WorkerEvent::Request { id, method, params_json } => {
-                    pending_requests.push((id, method, params_json));
+                    refresh_tracker.borrow_mut().on_request_queued(&method);
+                    pending_requests.push((id, method, params_json), Instant::now());
                 }
                 WorkerEvent::Cancel(cancel_id) => {
                     code_action_holds.remove(&cancel_id);
@@ -1714,8 +2038,11 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     if let Some(idx) = waiters.iter().position(|(id, _)| *id == cancel_id) {
                         let (id, _) = waiters.remove(idx);
                         let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
-                    } else if let Some((id, _, _)) = pending_requests.remove_by_id(&cancel_id) {
-                        let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
+                    } else if let Some(req) = pending_requests.remove_by_id(&cancel_id) {
+                        refresh_tracker
+                            .borrow_mut()
+                            .on_request_cancelled(&req.method, Instant::now());
+                        let _ = io_out.write_msg(&Message::error(req.id, ErrorCode::RequestCancelled, ""));
                     }
                 }
             }
@@ -1735,9 +2062,9 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
         }
         if need_elaborate {
             // Answer any `$/lean/rpc/connect` immediately before entering elaboration.
-            while let Some(idx) = pending_requests.iter().position(|(_, m, _)| m == "$/lean/rpc/connect") {
-                let (id, method, params_json) = pending_requests.remove(idx);
-                if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
+            while let Some(idx) = pending_requests.iter().position(|r| r.method == "$/lean/rpc/connect") {
+                let req = pending_requests.remove(idx);
+                if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, req.id, &req.method, &req.params_json).is_err() {
                     return 1;
                 }
             }
@@ -1746,20 +2073,50 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
 
         // Dispatch one ready request per turn, prioritizing interactive cursor/RPC queries ahead of
         // whole-file requests and re-draining `rx` between requests so edits cancel stale work immediately.
+        let now = Instant::now();
+        let cur_inlay = *inlay_schedule.borrow();
+        let post_ready = |r: &QueuedRequest| {
+            if session.is_some() && r.method == "textDocument/inlayHint" {
+                cur_inlay.ready_at(now)
+            } else {
+                true
+            }
+        };
         let next_req = if processed_version >= version {
             pending_requests
                 .iter()
-                .position(|(_, m, _)| is_interactive_request(m))
-                .or_else(|| (!pending_requests.is_empty()).then_some(0))
+                .position(|r| is_interactive_request(&r.method) && post_ready(r))
+                .or_else(|| pending_requests.iter().position(post_ready))
         } else {
-            pending_requests.iter().position(|(_, m, _)| m == "$/lean/rpc/connect")
+            pending_requests.iter().position(|r| r.method == "$/lean/rpc/connect")
         };
         if let Some(idx) = next_req {
-            let (id, method, params_json) = pending_requests.remove(idx);
-            if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
-                return 1;
+            let req = pending_requests.remove(idx);
+            let is_complete = match dispatch_worker_request(
+                session.as_mut(),
+                &file_map,
+                &mut imports,
+                &io_out,
+                req.id,
+                &req.method,
+                &req.params_json,
+            ) {
+                Ok(c) => c,
+                Err(_) => return 1,
+            };
+            refresh_tracker
+                .borrow_mut()
+                .on_response_sent(&req.method, is_complete, Instant::now());
+            if req.method == "textDocument/inlayHint" {
+                inlay_schedule.borrow_mut().on_dispatched();
             }
             continue;
+        }
+
+        if session.is_some()
+            && emit_due_refreshes(&io_out, &mut refresh_tracker.borrow_mut(), now).is_err()
+        {
+            return 1;
         }
 
         // Only when no edits or requests are pending, advance background housekeeping by one step
@@ -1820,11 +2177,37 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
         if pending_requests.is_empty() && deferred_events.is_empty() && !need_elaborate {
             pending_requests.debug_assert_idle_consistent(version);
         }
-        match rx.recv() {
-            Ok(ev) => deferred_events.push(ev),
-            Err(_) => {
-                S::finish_run();
-                return 0;
+        let next_wake = if session.is_some() {
+            let refresh_deadline = refresh_tracker.borrow().next_deadline();
+            let inlay_deadline = pending_requests
+                .iter()
+                .any(|r| r.method == "textDocument/inlayHint")
+                .then(|| inlay_schedule.borrow().next_deadline())
+                .flatten();
+            match (refresh_deadline, inlay_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(deadline) = next_wake {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(ev) => deferred_events.push(ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    S::finish_run();
+                    return 0;
+                }
+            }
+        } else {
+            match rx.recv() {
+                Ok(ev) => deferred_events.push(ev),
+                Err(_) => {
+                    S::finish_run();
+                    return 0;
+                }
             }
         }
     }
@@ -1871,8 +2254,10 @@ mod tests {
 
         let fm = FileMap::new("def a := 1\ndef b := 2");
         let eof_pos = json!({"position": {"line": 1, "character": 10}}).to_string();
-        assert!(!request_ready_at("$/lean/plainGoal", &eof_pos, &fm, 11));
-        assert!(request_ready_at("$/lean/plainGoal", &eof_pos, &fm, fm.text().len()));
+        let now = Instant::now();
+        let sched = InlayHintSchedule::default();
+        assert!(!request_ready_at("$/lean/plainGoal", &eof_pos, &fm, 11, now, now, sched));
+        assert!(request_ready_at("$/lean/plainGoal", &eof_pos, &fm, fm.text().len(), now, now, sched));
     }
 
     /// Shared buffer backing `WorkerIo` in unit tests so we can parse emitted JSON-RPC messages.
@@ -2695,5 +3080,204 @@ mod tests {
             )),
             "expected RequestCancelled for interrupted codeAction 80, got {msgs:?}"
         );
+    }
+
+    #[test]
+    fn viewport_and_cursor_request_ready_at() {
+        let fm = FileMap::new("def a := 1\ndef b := 2\n");
+        let now = Instant::now();
+        let sched = InlayHintSchedule::default();
+
+        // documentHighlight: ready once cursor byte < elaborated_end
+        let hl_top = json!({"position": {"line": 0, "character": 4}}).to_string();
+        let hl_bot = json!({"position": {"line": 1, "character": 4}}).to_string();
+        assert!(request_ready_at("textDocument/documentHighlight", &hl_top, &fm, 11, now, now, sched));
+        assert!(!request_ready_at("textDocument/documentHighlight", &hl_bot, &fm, 11, now, now, sched));
+
+        // semanticTokens/range: ready once range.end <= elaborated_end
+        let sr_top = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 0}}}).to_string();
+        let sr_bot = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 0}}}).to_string();
+        assert!(request_ready_at("textDocument/semanticTokens/range", &sr_top, &fm, 11, now, now, sched));
+        assert!(!request_ready_at("textDocument/semanticTokens/range", &sr_bot, &fm, 11, now, now, sched));
+
+        // codeAction & codeAction/resolve
+        let ca_top = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}, "context": {"diagnostics": []}}).to_string();
+        let ca_org = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}, "context": {"diagnostics": [], "only": ["source.organizeImports"]}}).to_string();
+        assert!(request_ready_at("textDocument/codeAction", &ca_top, &fm, 11, now, now, sched));
+        assert!(!request_ready_at("textDocument/codeAction", &ca_org, &fm, 11, now, now, sched));
+        let ca_res_imm = json!({"title": "Import", "data": {"providerName": "unknownIdentifiers", "params": {"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}}}}}).to_string();
+        assert!(request_ready_at("codeAction/resolve", &ca_res_imm, &fm, 0, now, now, sched));
+
+        // completionItem/resolve
+        let comp_no_data = json!({"label": "foo"}).to_string();
+        let comp_top = json!({"label": "a", "data": {"pos": {"line": 0, "character": 4}, "id": "a", "cPos": 4}}).to_string();
+        let comp_bot = json!({"label": "b", "data": {"pos": {"line": 1, "character": 4}, "id": "b", "cPos": 15}}).to_string();
+        assert!(request_ready_at("completionItem/resolve", &comp_no_data, &fm, 0, now, now, sched));
+        assert!(request_ready_at("completionItem/resolve", &comp_top, &fm, 11, now, now, sched));
+        assert!(!request_ready_at("completionItem/resolve", &comp_bot, &fm, 11, now, now, sched));
+
+        // semanticTokens/full: waits 3s during elaboration, then serves finished prefix
+        assert!(!request_ready_at("textDocument/semanticTokens/full", "{}", &fm, 11, now, now + Duration::from_millis(2999), sched));
+        assert!(request_ready_at("textDocument/semanticTokens/full", "{}", &fm, 11, now, now + Duration::from_millis(3000), sched));
+
+        // inlayHint: immediate on initial open and first_after_edit, delayed 3s after normal edit
+        assert!(request_ready_at("textDocument/inlayHint", "{}", &fm, 11, now, now, sched));
+        let after_edit = InlayHintSchedule { first_after_edit: true, delay_until: Some(now + INLAY_HINT_EDIT_DELAY) };
+        assert!(request_ready_at("textDocument/inlayHint", "{}", &fm, 11, now, now, after_edit));
+        let waiting_delay = InlayHintSchedule { first_after_edit: false, delay_until: Some(now + INLAY_HINT_EDIT_DELAY) };
+        assert!(!request_ready_at("textDocument/inlayHint", "{}", &fm, 11, now, now + Duration::from_millis(2999), waiting_delay));
+        assert!(request_ready_at("textDocument/inlayHint", "{}", &fm, 11, now, now + Duration::from_millis(3000), waiting_delay));
+
+        // Whole-file requests still wait for completion
+        assert!(!request_ready_at("textDocument/documentSymbol", "{}", &fm, 11, now, now + Duration::from_secs(10), sched));
+        assert!(!request_ready_at("textDocument/foldingRange", "{}", &fm, 11, now, now + Duration::from_secs(10), sched));
+    }
+
+    #[test]
+    fn partial_refresh_tracker_respects_in_flight_completion_and_cap() {
+        let t0 = Instant::now();
+        let mut tr = PartialRefreshTracker::new(t0);
+        // Nothing due immediately at t0.
+        assert!(tr.take_due_refreshes(t0).is_empty());
+
+        // Queueing inlayHint suppresses refresh while in flight.
+        tr.on_request_queued("textDocument/inlayHint");
+        assert!(tr.take_due_refreshes(t0 + Duration::from_millis(600)).is_empty());
+
+        // Incomplete response arms refresh after 500ms.
+        let t1 = t0 + Duration::from_millis(700);
+        tr.on_response_sent("textDocument/inlayHint", false, t1);
+        assert!(tr.take_due_refreshes(t1 + Duration::from_millis(499)).is_empty());
+        let due = tr.take_due_refreshes(t1 + Duration::from_millis(500));
+        assert!(due.iter().any(|(_, m)| *m == "workspace/inlayHint/refresh"), "got {due:?}");
+
+        // Complete response clears pending refresh.
+        tr.on_request_queued("textDocument/inlayHint");
+        tr.on_response_sent("textDocument/inlayHint", true, t1 + Duration::from_millis(600));
+        assert!(tr
+            .take_due_refreshes(t1 + Duration::from_millis(1200))
+            .iter()
+            .all(|(_, m)| *m != "workspace/inlayHint/refresh"));
+
+        // Successive refreshes cap at MAX_REFRESH_ATTEMPTS.
+        let mut t = t1 + Duration::from_secs(5);
+        tr.on_request_queued("textDocument/semanticTokens/full");
+        tr.on_response_sent("textDocument/semanticTokens/full", false, t);
+        let mut count = 0u32;
+        for _ in 0..15 {
+            t += SEMANTIC_TOKENS_REFRESH_INTERVAL;
+            count += tr
+                .take_due_refreshes(t)
+                .iter()
+                .filter(|(_, m)| *m == "workspace/semanticTokens/refresh")
+                .count() as u32;
+        }
+        assert_eq!(count, MAX_REFRESH_ATTEMPTS);
+    }
+
+    #[test]
+    fn mid_elab_dispatches_viewport_requests_and_did_change_answers_partial_tokens_and_inlay_hints() {
+        let buf = SharedBuf::default();
+        let (mut l, tx, latest, _exiting, _holds) = test_loop_with_holds(&buf);
+        l.file_map = FileMap::new("def a := 1\ndef b := 2\n");
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let latest_elab = latest.clone();
+        let log_elab = log.clone();
+        let tx_done = tx.clone();
+        let mock = MidElabSession {
+            log: log.clone(),
+            on_elab: Box::new(move |v, _is_cancelled, _emit, _on_cmd, poll_action, send_response| {
+                log_elab.lock().unwrap().push(format!("elab:v{v}"));
+                if v == 1 {
+                    let top_pos = json!({"position": {"line": 0, "character": 4}}).to_string();
+                    let top_range = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 0}}}).to_string();
+                    let top_ca = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}, "context": {"diagnostics": []}}).to_string();
+                    let comp_res = json!({"label": "a", "data": {"pos": {"line": 0, "character": 4}, "id": "a", "cPos": 4}}).to_string();
+                    for (id, method, params_json) in [
+                        (101, "textDocument/documentHighlight", top_pos.clone()),
+                        (102, "textDocument/semanticTokens/range", top_range.clone()),
+                        (103, "textDocument/codeAction", top_ca),
+                        (104, "textDocument/inlayHint", top_range),
+                        (105, "textDocument/hover", top_pos),
+                        (106, "completionItem/resolve", comp_res),
+                    ] {
+                        tx_elab.send(WorkerEvent::Request {
+                            id: RequestId::Int(id),
+                            method: method.into(),
+                            params_json,
+                        }).unwrap();
+                    }
+                    // Drain all 6 cooperatively at `elaborated_end = 11` (line 0 done, line 1 pending).
+                    while let Some(CooperativeAction::Request { id, method, .. }) = poll_action(11) {
+                        log_elab.lock().unwrap().push(format!("coop:{method}"));
+                        let resp = if method == "textDocument/inlayHint" {
+                            json!({"ok": [], "isComplete": false}).to_string()
+                        } else {
+                            json!({"ok": method}).to_string()
+                        };
+                        send_response(id, Ok(resp));
+                    }
+                    // Now queue semanticTokens/full and inlayHint, followed by didChange(v2):
+                    // both must return partial responses rather than ContentModified.
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(107),
+                        method: "textDocument/semanticTokens/full".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(108),
+                        method: "textDocument/inlayHint".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    latest_elab.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 1\ndef b := 9\n".into() }],
+                    })).unwrap();
+                    // First inlayHint after edit must answer immediately during v2 elaboration.
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(109),
+                        method: "textDocument/inlayHint".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    return ElaborateOutcome::Cancelled { valid_end: 11, interrupted_request: None };
+                } else if v == 2 {
+                    while let Some(CooperativeAction::Request { id, method, .. }) = poll_action(11) {
+                        log_elab.lock().unwrap().push(format!("coop_v2:{method}"));
+                        send_response(id, Ok(json!({"ok": ["shifted"], "isComplete": false}).to_string()));
+                    }
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+                ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
+            }),
+            on_dispatch: Box::new(|_, _| {}),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        // Interactive hover and completionItem/resolve preempted viewport requests mid-elaboration.
+        let i_hover = events.iter().position(|e| e == "coop:textDocument/hover").unwrap();
+        let i_comp = events.iter().position(|e| e == "coop:completionItem/resolve").unwrap();
+        let i_hl = events.iter().position(|e| e == "coop:textDocument/documentHighlight").unwrap();
+        let i_sr = events.iter().position(|e| e == "coop:textDocument/semanticTokens/range").unwrap();
+        let i_ca = events.iter().position(|e| e == "coop:textDocument/codeAction").unwrap();
+        let i_ih = events.iter().position(|e| e == "coop:textDocument/inlayHint").unwrap();
+        assert!(i_hover < i_hl && i_comp < i_hl, "interactive requests must run first: {events:?}");
+        assert!(i_sr > 0 && i_ca > 0 && i_ih > 0, "all viewport requests must run cooperatively: {events:?}");
+        assert!(
+            events.iter().any(|e| e == "coop_v2:textDocument/inlayHint"),
+            "first inlayHint after didChange must dispatch immediately: {events:?}"
+        );
+
+        let msgs = read_all_messages(&buf);
+        for id in [101, 102, 103, 104, 105, 106, 107, 108, 109] {
+            assert!(
+                msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(rid), .. } if *rid == id)),
+                "expected ok response (not ContentModified) for request {id}, got {msgs:?}"
+            );
+        }
     }
 }
