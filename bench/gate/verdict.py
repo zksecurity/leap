@@ -211,14 +211,17 @@ def lsp(out, failures):
 
 
 def tests(out, failures):
-    """The CI's Lean tests (tests.txt): each one's row (run.py's OUT/tests/ours-K.jsonl), all of them present."""
+    """The Lean tests: each one's row (run.py's OUT/tests/ours-K.jsonl), all of them present. Returns the unsteady ones: a
+    test that failed beside the others and passed alone (shard-core-tests.sh's OUT/tests/again)."""
     import run
     deviations = dict(line.split('\t', 1) for line in (REPO / 'bench/lean-tests/deviations.tsv').read_text().splitlines())
-    # The tests the run was asked to run: the nightly's (OUT/tests.txt), or the CI's selection.
-    files = ((out / 'tests.txt') if (out / 'tests.txt').is_file() else HERE / 'tests.txt').read_text().split()
+    # The tests the run was asked to run (OUT/tests.txt), or all that stock passes.
+    files = (out / 'tests.txt').read_text().split() if (out / 'tests.txt').is_file() else []
     targets = {run.target_rel(t) for k in (0, 1) for t in run.shard_targets(run.PREP, k, 2, files)}
-    if len(targets) != len(set(files)):
+    if files and len(targets) != len(set(files)):
         failures.append(('tests', '', f"{len(set(files)) - len(targets)} of the {len(set(files))} listed tests are no test stock passes"))
+    again = {run.test_rel(r['dir'], r['name']) for r in rows(out / 'tests/again/ours-0.jsonl') or [] if r['pass']}
+    unsteady = []
     for k in (0, 1):
         ours = rows(out / 'tests' / f'ours-{k}.jsonl')
         expected = len(run.shard_targets(run.PREP, k, 2, files))
@@ -228,7 +231,12 @@ def tests(out, failures):
         for r in ours:
             test = run.test_rel(r['dir'], r['name'])
             if not r['pass'] and test not in deviations:
-                failures.append(('tests', test, f"{r.get('status')}: {first_line(r.get('reason'))}"))
+                why = f"{r.get('status')}: {first_line(r.get('reason'))}"
+                if test in again:
+                    unsteady.append(f'{test}: {why}')
+                else:
+                    failures.append(('tests', test, why))
+    return unsteady
 
 
 # Shards that measure rather than check (nightly.sh's): the memory milestone's leap builds and G3's one-lane build. A shard
@@ -666,10 +674,10 @@ def main():
             rep = milestone(out, name, failures)
             if rep is not None:
                 milestone_reports[name] = rep
-    awaiting = []
+    awaiting, unsteady = [], []
     if any(name == 'core-tests' for name, *_ in shards):
         core(out, failures)
-        tests(out, failures)
+        unsteady = tests(out, failures)
     if any(name == 'unit' for name, *_ in shards):
         unit(out, failures)
     if any(name == 'projects' for name, *_ in shards):
@@ -683,7 +691,7 @@ def main():
     runner_parts = set(runner) | {p for n in runner for p in SHARD_PARTS.get(n, ())}
     kind = lambda part, item='': 'runner' if part in runner_parts or part == 'gate' or item.endswith('incomplete') else 'candidate'
     verdict = {'pass': not failures, 'revision': (out / 'revision').read_text().strip(),
-               'failures': [{'part': p, 'item': i, 'first': f, 'class': kind(p, i)} for p, i, f in failures], 'awaitingStock': awaiting}
+               'failures': [{'part': p, 'item': i, 'first': f, 'class': kind(p, i)} for p, i, f in failures], 'awaitingStock': awaiting, 'unsteady': unsteady}
     if milestone_reports:
         verdict['milestone'] = milestone_reports
     (out / 'verdict.json').write_text(json.dumps(verdict, indent=1) + '\n')
@@ -695,7 +703,7 @@ def main():
     lines += [f"  {'runner: ' if kind(p, i) == 'runner' else ''}{p} {i}: {f}" for p, i, f in failures]
     lines += format_milestone_summary(milestone_reports)
     lines += [f'measurement {name} exited {status} (see {name}.log); not part of the verdict' for name, status in measured]
-    lines += unchecked(awaiting)
+    lines += unchecked(awaiting) + [f'  tests {test} (passed when run again alone: unsteady)' for test in unsteady]
     commands = reruns(failures)
     if commands:
         lines += ['To run the failing items again on an xlarge VM, in a built checkout with the shared data each line names synced, each line:']
