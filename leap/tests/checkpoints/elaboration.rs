@@ -1807,3 +1807,10 @@ declare_config_elab readBigConfig BigCfg
     assert!(epr_pos < solver_pos, "expected stock to emit EprSymBreak before SolverMode: {stock_defs:?}");
     assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
 }
+
+/// Native `expandDoFor` (`core_macros.rs`) matches stock Lean on all single/multi-collection,
+/// pattern, hole, proof, nested control-flow, and error forms.
+#[test]
+fn do_for_macro_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_for_macro_compat.lean"))]);
+}
