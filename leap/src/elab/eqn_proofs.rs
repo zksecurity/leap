@@ -1025,3 +1025,48 @@ fn slice_to_nat(s: &str) -> Option<usize> {
     }
     last_was_digit.then_some(n)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_realized_const_does_not_register_namespaces_outside_realization() {
+        let mut st = crate::env::Store::empty();
+        let owner = st.names.of("Demo.Owner");
+        let pending_aux = st.names.of("Demo.PendingAux");
+        let realized = st.names.of("Demo.Owner.eq_1");
+        let owner_ns = st.names.of("Demo.Owner");
+        let prop = st.prop();
+        let mut env = crate::env::Env::new(vec![]);
+        env.push(Const { name: owner, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        let mut e = Elab::new(crate::meta::Meta::new(st, env, Default::default()));
+        e.in_file = true;
+        e.enable_realizations(owner);
+        e.queue_aux_decl(super::super::decl::AuxDecl {
+            name: pending_aux,
+            lparams: vec![],
+            ty: prop,
+            value: prop,
+            kind: super::super::decl::AuxKind::Axiom,
+            exported: Exported::AsIs,
+            unsafe_: false,
+            partial: false,
+            check_limit: None,
+            kernel_replacement: None,
+            all: crate::env::Block::Alone,
+        });
+        let aux_ref = e.m.st().cnst(pending_aux, &[]);
+        let realized_const = Const {
+            name: realized,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Thm { value: aux_ref.into(), all: crate::env::Block::Alone },
+            unsafe_: false,
+        };
+        assert!(e.realizing.is_empty());
+        e.add_realized_const(owner, realized_const).unwrap();
+        assert!(!e.command.file_namespaces.contains(&owner_ns));
+        assert!(!e.effects.entries.iter().any(|r| matches!(r, crate::record::Record::Tag(crate::record::Tag::Namespace, n) if *n == owner_ns)));
+    }
+}

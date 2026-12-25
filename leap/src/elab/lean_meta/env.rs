@@ -17967,26 +17967,29 @@ fn realize_const_in<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realize:
     r
 }
 
-/// Restore `extraModUses` on `env1` (both `base.private` and `checked`) back to `env0`'s state.
+/// Restore `extraModUses` and `namespacesExt` on `env1` (both `base.private` and `checked`) back
+/// to `env0`'s state.
 ///
 /// In Lean 4.37 (`Lean/ExtraModUses.lean:72`, `Lean/Namespace.lean:47-49`,
 /// `Lean/Environment.lean:3207-3300`), `realizeConst` runs in a separate `realizeEnv` whose
 /// extension writes never update `env.base`, and only replays extensions with `replay?`:
 /// `extraModUses` filters out every entry not already present in the caller's `checked` set, and
 /// `namespacesExt` has `asyncMode := .local` and `replay? := none`. Restore both from `env0` when
-/// leaving `realizeConst` so realization-local writes stay visible inside the realization without
-/// leaking into the caller's environment or exported module records.
+/// leaving `realizeConst` or a native realization (`as_realization_of`) so realization-local
+/// writes stay visible inside the realization without leaking into the caller's environment or
+/// exported module records.
 ///
 /// Non-13-field kernel environments, Lean-array extension states, and frozen/version-0 states do
-/// not occur for a live elaboration `Core.State.env` modified during `realizeConst`, so skipping
+/// not occur for a live elaboration `Core.State.env` modified during a realization, so skipping
 /// them cannot leak entries.
 ///
 /// For `checked` (`field(2)`):
-/// - Every realization that adds a declaration calls `add_decl` -> `with_epoch` -> `with_env_kernel`,
-///   which completes `env1.checked` (`task_result() == Some(k1)`). When `env0.checked` is also
-///   completed (`Some(k0)`), we restore each extension on `k1` from `k0`; when `env0.checked` was
-///   pending (`promiseChecked`), `with_env_kernel` branched `k1` from `base.private`, so we restore
-///   from `env0.base.private` — keeping `k1`'s realized constants and all other extensions intact.
+/// - Every realization that adds a declaration updates `env1` via `add_decl` or `bind_constants`,
+///   both of which go through `with_epoch` -> `with_env_kernel` and complete `env1.checked`
+///   (`task_result() == Some(k1)`). When `env0.checked` is also completed (`Some(k0)`), we
+///   restore each extension on `k1` from `k0`; when `env0.checked` was pending (`promiseChecked`),
+///   `with_env_kernel` branched `k1` from `base.private`, so we restore from `env0.base.private` —
+///   keeping `k1`'s realized constants and all other extensions intact.
 /// - `env1.checked` remains pending (`None`) only when `env0.checked` was pending and no declaration
 ///   was added (`checked0.epoch() == checked1.epoch()`). In that case, restoring `env0.checked` when
 ///   only restored extensions changed locally drops no constants or other writes.
