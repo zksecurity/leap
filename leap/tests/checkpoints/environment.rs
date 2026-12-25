@@ -4821,6 +4821,8 @@ fn lsp_missing_import_match_stock() {
     let populate = |dir: &std::path::Path| {
         let dep_dir = dir.join("dep");
         fs::create_dir_all(dir.join("App")).unwrap();
+        fs::create_dir_all(dir.join("PreApp")).unwrap();
+        fs::create_dir_all(dir.join("PreImpApp")).unwrap();
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::create_dir_all(dir.join("Shared")).unwrap();
         fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
@@ -4859,6 +4861,14 @@ path = \"dep\"
 name = \"App\"
 
 [[lean_lib]]
+name = \"PreApp\"
+precompileModules = true
+
+[[lean_lib]]
+name = \"PreImpApp\"
+precompileImports = true
+
+[[lean_lib]]
 name = \"Sub\"
 roots = [\"Sub.A\"]
 
@@ -4886,6 +4896,12 @@ root = \"Tool\"
         fs::write(dir.join("App/Cyc3A.lean"), "import App.Cyc3B\n").unwrap();
         fs::write(dir.join("App/Cyc3B.lean"), "import App.Cyc3C\n").unwrap();
         fs::write(dir.join("App/Cyc3C.lean"), "import App.Cyc3A\n").unwrap();
+        fs::write(dir.join("PreApp/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("PreApp/CycA.lean"), "import PreApp.CycB\ndef a := 1\n").unwrap();
+        fs::write(dir.join("PreApp/CycB.lean"), "import PreApp.CycA\ndef b := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/CycA.lean"), "import PreImpApp.CycB\ndef a := 1\n").unwrap();
+        fs::write(dir.join("PreImpApp/CycB.lean"), "import PreImpApp.CycA\ndef b := 1\n").unwrap();
         fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
     };
     populate(&stock_proj);
