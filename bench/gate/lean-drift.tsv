@@ -54,7 +54,7 @@ v4.37.0	v4.38.0-rc2	view	Lean.ReducibilityHints	6948a8194f67	657e319be325	0171f4
 v4.37.0	v4.38.0-rc2	port	Init/Data/Char/Basic.lean	08b2bfff3151	aa4fe2fc3156	649ceccbe3b1	deprecated alias renames only; scalar value range unchanged in parse/module.rs
 v4.37.0	v4.38.0-rc2	port	Init/Meta/Defs.lean	8f5f5c847c9b	b2aba7451222	72b84229e512	ported decodeByteStrLit in syntax_cmds/mod.rs
 v4.37.0	v4.38.0-rc2	port	Lean/AddDecl.lean	4081f4edd7a2	3307a489da94	d6266389b300	ported trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and env.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	6749f4f7caed	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	fc40b6380747	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/Checker.lean	4f5ea212c5b1	727f788a51e4	aac0fb35313d	4.38 IR.Expr.fap/pap mod field and byteArray lit handled in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/InferBorrow.lean	cca8976f5b33	e370abeec70f	8dbdd3178798	ported exported borrow isPossibleRef check and initParamsIfNotExported in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/ToLCNF.lean	2bdf19994099	88791e9e4791	eb480d28c1b1	ported ByteArray literal and exportBorrowAnnotation delegation in lcnf_to_lcnf.rs
@@ -63,9 +63,9 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/App.lean	9c91c61acad2	abca3b7f6c11	64bbc66364
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Attributes.lean	f5bbc0ed19bf	2329337d4220	be938ad8dc16	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinDo/Forward.lean	008c4315ac11	3ad401609fda	7114aa1d315d	ported checkMutVarsForShadowing on do<- binders in do_elab/control.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinTerm.lean	-	c1eec7b68d3c	f04d43025df0	ported elabByteStrLit in notation.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	356ac13c2f4c	80b7c729e7fd	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/Declaration.lean	cffeca7f3d24	ffd4f14c7f66	40013eaac281	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/Deriving/Basic.lean	88f8b6ca4904	09377464f50c	485ad943e9dd	defaultHandler runs in Lean; deriving.rs calls enable_realizations for native handlers
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	356ac13c2f4c	dde7f4434d0f	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/Declaration.lean	cffeca7f3d24	ffd4f14c7f66	ab145d595358	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/Deriving/Basic.lean	88f8b6ca4904	09377464f50c	66ff1979c262	defaultHandler runs in Lean; deriving.rs calls enable_realizations for native handlers
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Import.lean	731f453bdba7	b319301857ad	d763caeddf17	import header syntax unchanged; verified against 4.38
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/MutualDef.lean	3cd45d7740ee	241fd6fbd7a2	4af59b827e9f	async cancellation and unusedSectionVars refactor preserve observable behavior
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/MutualInductive.lean	360bb5319072	2071ea90fcca	e6d6eeeff058	ported Sort polymorphism and InductFlags in inductive.rs and command.rs
@@ -82,7 +82,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/Split.lean	63adbc09184f	f9d3fed8e2ce	f
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Term/TermElabM.lean	6ce97c75904e	9b56122236f0	5e6bf379c18a	4.38 TermElabM changes audited; blockImplicitLambda and recover behavior matches
 v4.37.0	v4.38.0-rc2	port	Lean/Environment.lean	7706b8fe9d3a	305385e1a2c1	447f6cb993ed	4.38 borrow ABI, skipRealize, and constTrie/module visibility ported in env.rs and visible.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Level.lean	f7a78ba92c4e	3d895ae92897	8270fbc01b4f	4.38 Level normalization and comparison ported in level.rs and terms.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Meta/Basic.lean	46767b1dfeff	aec5e6c67b90	e8f6f621e13c	4.38 ByteArray stringLitToCtor and useEtaStruct hasEta ported in defeq.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Meta/Basic.lean	46767b1dfeff	aec5e6c67b90	f0966322036b	4.38 ByteArray stringLitToCtor and useEtaStruct hasEta ported in defeq.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/ExprDefEq.lean	48eaf3872500	be507d7787b3	32ec8bc818c3	4.38 ExprDefEq ByteArray and etaStruct changes ported in defeq.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/FunInfo.lean	40645348bcfe	829c1b0ea353	7619bf600130	collectDeps refactor only; behavior identical
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/InferType.lean	8ada3e435b54	be1156029a49	1ce87ba63863	4.38 ByteArray literal type and withInferTypeConfig ported in defeq.rs and lcnf_types.rs
@@ -112,7 +112,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.CollectAxioms.collect	3660adee707e	ef270b21948b	a
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.mkKey	330abcc02fba	1e6c9e812ce6	f693dc7f902a	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.specCacheExt	ecc890cf6ce0	31cbc0394bcd	6fb10cfd8447	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Declaration.getNativeComputationAxioms	-	45f11903802b	65a9f73c95bc	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Attribute.marksDeprecated	-	bd525a400162	f177786682f0	ported 4.38 Attribute.marksDeprecated via forwardedAttrs in command.rs, decl.rs, diagnostics.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Attribute.marksDeprecated	-	bd525a400162	28b0861eb41e	ported 4.38 Attribute.marksDeprecated via forwardedAttrs in command.rs, decl.rs, diagnostics.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Command.Structure.mkCoercionToCopiedParent	4264384968c9	d296454b86f6	36fc04b732b4	ported 4.38 Sort-poly structure parent level-mvar diagnostics in inductive.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.ComputedFields.isScalarField	81ca3d7680f0	a726331a4143	b30964e832d6	ported 4.38 ComputedFields validation, ctorHasRelevantField, InductFlags, and nospecialize
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.ComputedFields.mkImplType	6f7d50b8bd09	5094296dddbc	7412637feeda	ported 4.38 ComputedFields validation, ctorHasRelevantField, InductFlags, and nospecialize
@@ -171,7 +171,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.Expr.byteArrayLitData	-	96d3d5ae5f4a	f50817847beb
 v4.37.0	v4.38.0-rc2	cited	Lean.Expr.hasNativeComputationAxiom	-	7d1cb3ab231d	4cd562361110	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.IR.findInterpDecl	4dad289171d9	8186be6288a1	0657f56334a9	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.ImportedModule.irData?	c1312c111211	5615b0369fe2	e689da783273	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.Kernel.Exception	7c050c1cefc8	4f44238a483f	268d4a089004	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.Kernel.Exception	7c050c1cefc8	4f44238a483f	a4d32299b9f3	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Level.geq	fe8b882e2d63	2a30082502df	0340dc47a422	ported 4.38 Level and LevelDefEq updates in level.rs and levels.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Level.isEquiv	23c5968ad135	452ccf313ffc	278e5d233556	ported 4.38 Level and LevelDefEq updates in level.rs and levels.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Level.normalize	bacdff19f187	357e009adcb6	7c07543f2246	ported 4.38 Level and LevelDefEq updates in level.rs and levels.rs
