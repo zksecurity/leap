@@ -4,9 +4,9 @@
 [generated_stamp]
 patches none
 mode whole
-sources a024335faed7076b4c4c6b8c4f7f366714a40f6c5f437a6e048318be9efb17f5
+sources 6a2f700221a1a8648e8d0b6f0c08d03ed5ba0c48ce487c849f2bb46471832218
 translate f84fa51c626f659242298fe108f05ca4b9df1686727a66d3194772742743a297
-generated b1e4ad80ac470455ba08c03d1958c3a6a91cb56077b8ce04077b023ced5ec73c
+generated af544fe74aa004ff41d28d549d6a2d09eea4c3d5fce97a32efa0f43bdb615ad4
 charon 0.1.308 (90d3f8dc4cce1bfc0be93af508ead6afee833492)
 aeneas 9197b3f6
 lean leanprover/lean4:v4.36.0
@@ -38,12 +38,12 @@ closure.m1_m3_callbacks:
   lib_opaque    reachable= 51  D= 12  H= 37  I=  0  O=  2  U=  0
 
 [sha256]
-c89d07d0dca01a26cd576c73abfb5640f82786eb33d02a41123b70342c7d910d  generated/Kernel/Funs.lean
+1069dad55c3cdca482aebb645a67f5495ff08beba5d9aa793bfa814d3a88d704  generated/Kernel/Funs.lean
 6717b8da167aeb4f2272ef4991ff94d6230ca073a4faef5c03701a5d76c4145f  generated/Kernel/FunsExternal.lean
-78ce390444ede59f7c4c0c353b049885e042ee24308772a3b68e3ccc36025db8  generated/Kernel/FunsExternal_Template.lean
-20a10b722989d87fdc4916022b3a7f6243cde91ace6b1fcb2c48ceefcd628a2c  generated/Kernel/Generated.stamp
+10d5bce292d9ceb6fd88b3a378ad30c17108ff0c58fa796548a23681eb500b26  generated/Kernel/FunsExternal_Template.lean
+f091781c5aebad25b7ac8296c073f2528866fd157ff2b68b5479c4e5c84ce4a2  generated/Kernel/Generated.stamp
 dfe12bcb2e966db7a5d5dd135560ecd5a0abaa4227070281a328c9add7c17845  generated/Kernel/Monotonicity.lean
-331735648dac06078c1ddba813ace21e1e078cb95edf4efaf8832b92e35bf764  generated/Kernel/Types.lean
+ea31cf2574cff82439a99e6fa75d113e4b9dc7eb3b14bcea1d218959eae6c08d  generated/Kernel/Types.lean
 273d92de5844099e3420595078d5a0e317afee69067ad5dfa0a5026b087a9c5e  generated/Kernel/TypesExternal.lean
 a4967a7986aca1c06c378a1ecca6e18bbde95305d432e3963a03849ac479c52d  generated/Kernel/TypesExternal_Template.lean
 2a78a1ca314e6f703ece161f4285549bd29d4e5cc5d318f162b4691ce6da62f5  inventory/m1-callsites.tsv
