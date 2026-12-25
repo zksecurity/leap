@@ -1,4 +1,4 @@
-"""shard-core-tests.sh's second run of failed tests, with stand-ins for the two builders."""
+"""shard-core-tests.sh with stand-ins for its two builders: Lean core's parts, and the second run of failed tests."""
 from __future__ import annotations
 
 import json
@@ -30,18 +30,33 @@ with open('calls', 'a') as f:
     f.write(json.dumps([shard, tests]) + '\n')
 """
 
+# dependencies.py: a set, and a status that names what it was built over.
+DEPENDENCIES = r"""import json, os, sys
+out, part, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+if part == 'lean':
+    assert os.path.isfile(rest[1] + '/modules.txt'), rest
+    rest = rest[2:]
+for d in ('set', 'build'):
+    os.makedirs(f'{out}/{d}')
+open(f'{out}/set/modules.txt', 'w').write('set')
+open(f'{out}/summary.json', 'w').write('{}')
+open(f'{out}/build/status.jsonl', 'w').write(json.dumps(rest))
+"""
+
 
 class Again(unittest.TestCase):
     def shard(self, failed: list[str]) -> tuple[list[list[str]], list[dict[str, object]]]:
         """The tests of each second run, and its rows."""
         with tempfile.TemporaryDirectory() as tmp:
             top = Path(tmp)
-            for name, text in (("bench/lean-tests/run.py", RUN), ("bench/file-build/dependencies.py", ""),
-                               ("home/code/leap-scratch/deps/ours/modules.txt", "Init x\nLean x\n")):
+            for name, text in (("bench/lean-tests/run.py", RUN), ("bench/file-build/dependencies.py", DEPENDENCIES),
+                               ("home/code/leap-scratch/deps/ours/modules.txt", "Init.A x\nLake x\nLeanExport x\nLean x\nStd x\n")):
                 (top / name).parent.mkdir(parents=True, exist_ok=True)
                 (top / name).write_text(text)
             env = {**os.environ, "HOME": str(top / "home"), "FAILED": "".join(f"{t}\n" for t in failed)}
             subprocess.run(["bash", str(SCRIPT), "out"], cwd=top, env=env, check=True, timeout=60)
+            self.assertEqual([json.loads((top / f"out/core/{part}/status.jsonl").read_text()) for part in ("core", "lean")],
+                             [["Init.A", "Std"], ["Lake", "Lean"]])
             calls = [json.loads(line) for line in (top / "calls").read_text().splitlines()]
             self.assertEqual(sorted(shard for shard, tests in calls if not tests), ["0/2", "1/2"])
             rows = [json.loads(line) for f in sorted((top / "out/tests/again").glob("*/ours-0.jsonl")) for line in f.read_text().splitlines()]

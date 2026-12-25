@@ -14,6 +14,8 @@
 set -uo pipefail
 out=$1
 status=0
+work=$(mktemp -d /tmp/gate-core-tests.XXXXXX) || exit 1
+trap 'rm -rf "$work"' EXIT
 # timed NAME CMD...: CMD, and its wall seconds a line of OUT/timing-core-tests.txt ("NAME SECONDS").
 timed() {
   local name=$1 t=$SECONDS s=0
@@ -25,15 +27,15 @@ timed() {
 # modules ROOTS: Lean core's modules under ROOTS (alternatives of a regular expression).
 modules() { cut -d' ' -f1 "$HOME/code/leap-scratch/deps/ours/modules.txt" | grep -E "^($1)(\.|$)"; }
 part() {
-  local name=$1 w=/tmp/gate-$1
+  local name=$1 w=$work/$1
   shift
-  rm -rf "$w" "$out/core/$name"
+  rm -rf "$out/core/$name"
   mkdir -p "$out/core/$name"
   python3 -B bench/file-build/dependencies.py "$w" "$@" > "$out/core/$name/log" 2>&1 || status=1
   for f in summary.json build/status.jsonl; do [ ! -e "$w/$f" ] || cp "$w/$f" "$out/core/$name/"; done
 }
-# The Init and Std set stays on the VM (/tmp/gate-core/set): copying it back would cost the CI minutes.
-# Lean tests read the published deps/lean (independent of /tmp/gate-core/set), so they run alongside core -> lean:
+# The Init and Std set stays on the VM ($work/core/set): copying it back would cost the CI minutes.
+# Lean tests read the published deps/lean (independent of that set), so they run alongside core -> lean:
 # 8 lanes for core/lean + 2x4 lanes for tests saturate a 16-vCPU xlarge gate VM without memory pressure (~5-6 GiB peak).
 rm -rf "$out/timing-core-tests.txt" "$out/tests/again"
 cpus=$(nproc 2>/dev/null || echo 8)
@@ -42,8 +44,8 @@ mkdir -p "$out/tests"
 pids=()
 (
   timed core part core core $(modules 'Init|Std')
-  if [ -s /tmp/gate-core/set/modules.txt ]; then
-    timed lean part lean lean --deps /tmp/gate-core/set $(modules 'Lean|Lake')
+  if [ -s "$work/core/set/modules.txt" ]; then
+    timed lean part lean lean --deps "$work/core/set" $(modules 'Lean|Lake')
   fi
   exit "$status"
 ) &
@@ -53,7 +55,7 @@ for k in 0 1; do
   pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || status=1; done
-rm -rf /tmp/gate-core /tmp/gate-lean
+rm -rf "$work/core" "$work/lean"
 mapfile -t failed < <(python3 -B bench/lean-tests/run.py failed "$out/tests")
 # again TEST...: a run of its own for each, as the tests of one run share the machine.
 again() {
