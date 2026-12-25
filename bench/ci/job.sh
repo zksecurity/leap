@@ -187,12 +187,7 @@ run() {
       verdict core-tests "$status" projects "$projects"
       ;;
     unit)
-<<<<<<< HEAD
       local tests ignored=0
-      # Beside the checks, whose failure ends the job at once. An error of the data's is the job's result, too.
-      (inputs && bash bench/gate/unit-tests.sh "$out/unit") & tests=$!
-=======
-      local tests
       # Beside the checks, whose failure ends the job at once. The tests start target/release/leap-elab's kernel worker: the
       # merge's, not an older one that the checkout holds. A build or data that fails is the job's result, too.
       (
@@ -200,7 +195,6 @@ run() {
         inputs
         bash bench/gate/unit-tests.sh "$out/unit"
       ) & tests=$!
->>>>>>> ci-unit-job
       checks
       wait "$tests" || status=$?
       [ ! -e "$out/status.json" ] || exit 0
