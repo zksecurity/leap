@@ -7597,6 +7597,86 @@ mod tests {
         }
     }
 
+    /// Two imports each have a theorem of one name, and the one's container type has it in its constructor. A type nested in the
+    /// container has recursors with the container's own one, where the module sees the other: given again as the module lists
+    /// them, they are the kernel's. Recursors that differ in more are not.
+    #[test]
+    fn a_nested_types_recursors_can_have_a_constant_the_module_sees_another_of() {
+        use leap_kernel::parse::artifact::{Import, Module};
+        let entry = |index, name, imports| Module { index, name, toolchain: [0; 32], imports, partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let mut st = Store::empty();
+        let (prop, one) = (st.prop(), st.lv.succ(crate::level::LevelStore::ZERO));
+        let ty = st.sort(one);
+        let [same, tag, carrier, mk, tree, node] = ["same", "Tag", "Carrier", "Carrier.mk", "Tree", "Tree.node"].map(|n| st.names.of(n));
+        let constant = |name, ty, kind| Const { name, lparams: vec![], ty, kind, unsafe_: false };
+        let inductive = |name, ty, constructor, made, nparams, nfields| [
+            constant(name, ty, Kind::Induct { nparams, nindices: 0, all: vec![name], ctors: vec![constructor], is_rec: nparams == 0, reflexive: false, nnested: 1 - nparams }),
+            constant(constructor, made, Kind::Ctor { induct: name, cidx: 0, nparams, nfields }),
+        ];
+        let arrow = |st: &mut Store, a, b| st.pi(Name::ANON, crate::expr::BI::Default, a, b);
+        let [v0, v1, v2] = [0, 1, 2].map(|i| st.bvar(i));
+        let statement = { let to_itself = arrow(&mut st, v0, v1); arrow(&mut st, prop, to_itself) };
+        let proof = { let body = st.lam(Name::ANON, crate::expr::BI::Default, v0, v0); st.lam(Name::ANON, crate::expr::BI::Default, prop, body) };
+        let theorem = constant(same, statement, Kind::Thm { value: proof.into(), all: Block::Alone });
+        let tag = constant(tag, arrow(&mut st, statement, ty), Kind::Axiom);
+        let family = arrow(&mut st, ty, ty);
+        let filled = {
+            let [of_tag, of_same, of_carrier] = [tag.name, same, carrier].map(|n| st.cnst(n, &[]));
+            let (tagged, whole) = (st.app(of_tag, of_same), st.app(of_carrier, v2));
+            [v1, tagged, ty].into_iter().fold(whole, |out, a| arrow(&mut st, a, out))
+        };
+        let (mut kernel, mut again) = (test_kernel(), test_kernel());
+        let mut imports = Vec::new();
+        for (i, name) in [(0, "A"), (1, "Z")] {
+            let module = entry(i, name, &[]);
+            kernel.input.name_native_module(i, name).unwrap();
+            let entered = kernel.input.begin_module_artifact(&module).unwrap();
+            kernel.check_finished(&st, &[&theorem]).unwrap();
+            if i == 0 {
+                kernel.check_finished(&st, &[&tag]).unwrap();
+                kernel.inductive(&mut st, &inductive(carrier, family, mk, filled, 1, 2)).unwrap();
+            }
+            let section = kernel.input.commit_module_artifact(entered, &module, leap_kernel::parse::artifact::Provenance::Source).unwrap();
+            again.input.name_native_module(i, name).unwrap();
+            again.input.import_module_artifact(&module, &section.bytes, section.hash).unwrap();
+            imports.push(Import { module: i, hash: section.hash });
+        }
+        let module = entry(2, "N", &imports);
+        for kernel in [&mut kernel, &mut again] { kernel.input.name_native_module(2, "N").unwrap(); }
+        let _entered = kernel.input.begin_module_artifact(&module).unwrap();
+        let [of_carrier, of_tree] = [carrier, tree].map(|n| st.cnst(n, &[]));
+        let nested = st.app(of_carrier, of_tree);
+        let made = arrow(&mut st, nested, of_tree);
+        let listed = kernel.inductive(&mut st, &inductive(tree, ty, node, made, 0, 1)).unwrap();
+        let mut submit = |st: &Store, constants: &[Const]| {
+            let (st, constants) = crate::ingest::read_module(Store::empty(), &Writer::transport(st, &constants.iter().collect::<Vec<_>>()));
+            let entered = again.input.begin_module_artifact(&module).unwrap();
+            let result = h(0).check(&mut again, &st, &constants.iter().collect::<Vec<_>>(), None);
+            again.input.rollback_module_artifact(entered).unwrap();
+            again.to = Default::default();
+            result
+        };
+        assert_eq!(submit(&st, &listed), Ok(()));
+        let recursors: Vec<usize> = (0..listed.len()).filter(|&i| matches!(listed[i].kind, Kind::Rec { .. })).collect();
+        assert_eq!(recursors.len(), 2);
+        let of_same = st.cnst(same, &[]);
+        for &i in &recursors {
+            // Another type, another right side, another constructor of a rule.
+            for change in 0..3 {
+                let mut changed = listed.clone();
+                let c = &mut changed[i];
+                let Kind::Rec { rules, .. } = &mut c.kind else { unreachable!() };
+                match change {
+                    0 => c.ty = ty,
+                    1 => rules[0].rhs = of_same,
+                    _ => rules[0].ctor = if rules[0].ctor == mk { node } else { mk },
+                }
+                let name = st.names.display(c.name).to_string();
+                assert_eq!(submit(&st, &changed), Err(format!("{name}: the kernel makes another one of its inductive type")), "change {change}");
+            }
+        }
+    }
+
     #[test]
     fn a_refused_declaration_is_replaced_as_add_as_axiom_does_and_the_batch_goes_on() {
         let mut st = Store::empty();

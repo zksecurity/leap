@@ -706,7 +706,8 @@ impl ToKernel {
                         same = c.lparams.iter().zip(params).all(|(&p, made)| self.name(st, k, p) == made);
                         let mut terms = vec![(self.expr(st, k, c.ty), ty)];
                         for (rule, (ctor, nfields, rhs)) in rules.iter().zip(made) {
-                            same &= self.constant(st, k, rule.ctor).0 == ctor && rule.nfields as usize == nfields;
+                            let constructor = self.constant(st, k, rule.ctor).0;
+                            same &= same_constant(k, constructor, ctor) && rule.nfields as usize == nfields;
                             terms.push((self.expr(st, k, rule.rhs), rhs));
                         }
                         same = same && same_terms(k, terms);
@@ -802,9 +803,16 @@ impl ToKernel {
     }
 }
 
-/// Whether the kernel's terms of each pair are the same one. Those of one input are mostly one handle, but an imported
-/// term need not be the one the same nodes make here.
-fn same_terms(k: &Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
+/// Whether two of the kernel's constants display one name.
+fn same_constant(k: &mut Input, a: kt::Name, b: kt::Name) -> bool {
+    a == b || k.display_name(a) == k.display_name(b)
+}
+
+/// Whether the kernel's terms of each pair are the same one, a constant by the name it displays. Those of one input are
+/// mostly one handle, but an imported term need not be the one the same nodes make here. And of a name that modules outside
+/// each other's import closures declare, a recursor can have another one than the module sees: that of the constructor it is
+/// made of. The kernel enters a module only where such copies stand for each other.
+fn same_terms(k: &mut Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut levels = Vec::new();
     while let Some((a, b)) = pairs.pop() {
@@ -812,11 +820,11 @@ fn same_terms(k: &Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
         match (k.get_node(a), k.get_node(b)) {
             (Node::Bound(a), Node::Bound(b)) if a == b => {}
             (Node::Sort(a), Node::Sort(b)) => levels.push((a, b)),
-            (Node::Const(a, us), Node::Const(b, vs)) if a == b && us.len() == vs.len() =>
+            (Node::Const(a, us), Node::Const(b, vs)) if us.len() == vs.len() && same_constant(k, a, b) =>
                 levels.extend(us.as_slice().iter().copied().zip(vs.as_slice().iter().copied())),
             (Node::App(a, b), Node::App(c, d)) | (Node::Lam(a, b), Node::Lam(c, d)) | (Node::Pi(a, b), Node::Pi(c, d)) => pairs.extend([(a, c), (b, d)]),
             (Node::Let(a, b, c), Node::Let(x, y, z)) => pairs.extend([(a, x), (b, y), (c, z)]),
-            (Node::Proj(n, i, a), Node::Proj(m, j, b)) if (n, i) == (m, j) => pairs.push((a, b)),
+            (Node::Proj(n, i, a), Node::Proj(m, j, b)) if i == j && same_constant(k, n, m) => pairs.push((a, b)),
             (Node::Nat(a), Node::Nat(b)) if a == b => {}
             (Node::Str(a), Node::Str(b)) if a == b => {}
             _ => return false,

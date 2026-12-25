@@ -1,0 +1,6 @@
+name = "nested"
+defaultTargets = ["Nested"]
+
+[[lean_lib]]
+name = "Nested"
+roots = ["Nested.A", "Nested.Z", "Nested.N"]
