@@ -1412,7 +1412,14 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
-            EraseAttr::Instance => self.scope_instance_event(crate::info::InstanceScopeAction::Erase(decl)),
+            EraseAttr::Instance => {
+                if self.in_file {
+                    let instance = self.m.n("instance");
+                    self.with_ref(ident, |me| me.lean_meta_erase_attribute(decl, instance, ident))?;
+                } else {
+                    self.scope_instance_event(crate::info::InstanceScopeAction::Erase(decl));
+                }
+            }
             EraseAttr::Ext => self.with_ref(ident, |me| me.erase_ext(decl, ident))?,
             EraseAttr::Lean(name) => self.with_ref(ident, |me| me.lean_meta_erase_attribute(decl, name, ident))?,
         }

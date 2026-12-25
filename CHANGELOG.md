@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `leap env lean FILE` reports an import that is not built as an error, as stock Lean does, instead of building it. `leap build` builds the workspace, and `leap lean FILE` builds the file's imports and then checks it (#775).
+- `leap env lean --run FILE` prints the file's messages before it runs `main`, and `leap lean FILE` prints the file's messages as `lean` does, without a build's progress lines. Both report a missing `main`, a missing import and a missing manifest in stock Lean's words (#775).
+
 ## NOT APPROVED 4.37-0.15
 
 - PLACEHOLDER: the approved text on the fix goes here.
