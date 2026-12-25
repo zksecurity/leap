@@ -8612,26 +8612,6 @@ fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     Ok(namespaces_pext(rt)?.map(|p| p.field(0)))
 }
 
-/// Visibility stored for `key` in a `Std.DHashMap.Raw Name Visibility` (`SMap.map₁`).
-fn namespace_hashmap_vis(map: Ref<'_, lean::HashMapRaw<lean::Name, Any>>, key: Ref<'_, lean::Name>) -> Option<usize> {
-    let buckets = map.buckets();
-    let len = buckets.len();
-    if len == 0 {
-        return None;
-    }
-    let h = lean_rt::name::hash(key);
-    let fold = h ^ (h >> 32);
-    let idx = ((fold ^ (fold >> 16)) as usize) & (len - 1);
-    let mut cur = buckets.get(idx)?;
-    while let lean::AssocListView::Cons(c) = cur.view() {
-        if lean_rt::name::eq(c.key(), key) {
-            return Some(c.value().unbox());
-        }
-        cur = c.tail();
-    }
-    None
-}
-
 /// The namespaces that `env1` adds to `Lean.namespacesExt` beyond `env0_root`.
 ///
 /// Matches stock `Lean.namespacesExt` (`Lean/Namespace.lean`): `registerNamespace` inserts into
@@ -8656,21 +8636,17 @@ pub(super) fn added_namespaces<C: Core>(
     }
     let mut out = Vec::new();
     let mut map1_added = Vec::new();
+    // `namespacesExt` switches out of stage 1 during `addImportedFn`, so `map₁` is normally shared
+    // between `env0_root` and `env1`. When `map₁` is a different object, keep the previous rule:
+    // record keys absent from `s0`.
     if !s0.field1().same(s1.field1()) {
         for bucket in s1.field1().buckets().iter() {
             let mut cur = bucket;
             while let lean::AssocListView::Cons(c) = cur.view() {
                 let k = c.key();
-                let new_vis = c.value().unbox();
-                let old_vis = namespace_hashmap_vis(s0.field1(), k);
-                if old_vis.is_none() || (new_vis == 1 && old_vis != Some(1)) {
-                    let h = lean_rt::name::hash(k);
-                    let in_old_map2 = super::phm::phm_find(s0.field2(), h, |ok| Ok::<_, ()>(lean_rt::name::eq(ok, k)))
-                        .unwrap().is_some();
-                    if !in_old_map2 {
-                        map1_added.push(k);
-                        out.push(k.to_owned());
-                    }
+                if maps::lookup(s0, k.erase()).is_none() {
+                    map1_added.push(k);
+                    out.push(k.to_owned());
                 }
                 cur = c.tail();
             }

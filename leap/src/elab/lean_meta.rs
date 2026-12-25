@@ -1475,6 +1475,7 @@ pub(super) fn new_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::St
         for ns in added {
             let native = syntax::native_name_ref(&mut rt.host, ns.borrow());
             let json = serde_json::json!({ "namespace": crate::record::name_json(&rt.elab().m.st_ref().names, native) }).to_string();
+            // `Leap.RecordEntry`: tag 0 (`ext`, `entry`).
             let entry = Obj::ctor(0, [ext_name.clone().erase(), ns.erase()], 0);
             let entries = Obj::array_of(std::iter::once(entry));
             pairs.push(Obj::pair(Obj::<lean_rt::view::Str>::string_of(&json), entries));
