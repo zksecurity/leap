@@ -1190,7 +1190,7 @@ fn lean_runs_no_job_of_a_built_project() {
         target {library}Obj pkg : System.FilePath := do\n  IO.FS.writeFile (pkg.dir / \"ran-native\") \"\"\n  \
           buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
         @[default_target]\nlean_lib {library} where\n  needs := #[{library}Gen]\n  precompileModules := true\n  moreLinkObjs := #[{library}Obj]\n");
-    let own = |option, build| lakefile("p", "Root", "require dep from \"..\"/\"dep\"\n", option, build);
+    let own = |option: bool, build: &str| lakefile("p", "Root", "require dep from \"..\"/\"dep\"\n", option, build);
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, source) in [
