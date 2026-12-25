@@ -866,8 +866,7 @@ impl Plan {
 
     /// The directories of the workspace's `.olean` files, where `lean` finds them under `lake env`.
     pub(crate) fn search_path(&self) -> Vec<String> {
-        let path = self.env.iter().rev().find(|(k, _)| k == "LEAN_PATH").and_then(|(_, v)| v.as_deref()).unwrap_or_default();
-        path.split(':').filter(|dir| !dir.is_empty()).map(str::to_owned).collect()
+        lean_path(&self.env)
     }
 
     /// The modules of the workspace's other packages in plan order (without canonical topological sorting),
@@ -1527,6 +1526,12 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
     }
 }
 
+/// The directories of `LEAN_PATH` in the environment `env` of a workspace's programs.
+fn lean_path(env: &[(String, Option<String>)]) -> Vec<String> {
+    let path = env.iter().rev().find(|(k, _)| k == "LEAN_PATH").and_then(|(_, v)| v.as_deref()).unwrap_or_default();
+    path.split(':').filter(|dir| !dir.is_empty()).map(str::to_owned).collect()
+}
+
 /// Where Lake's build of module `name` of source `file` puts its `.olean`: `.lake/build/lib/lean/M.olean` in its
 /// package, the directory holding its source's package root (the source's directory less the module's path), or none for
 /// a source that is not at its module's path.
@@ -1567,6 +1572,17 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
     hash == format!("{:016x}", lean_rt::verified::lake_hash(source.as_bytes()))
 }
 
+/// Where a plan has a module's imports from.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Headers {
+    /// Its source.
+    #[default]
+    Sources,
+    /// Stock's build of it, when it has one that is not of its source as it is, or its source is gone: what `lean` imports for a
+    /// script (`leap env lean --run`).
+    Builds,
+}
+
 /// Slim workspace metadata emitted by `LakeOptions meta` so the driver can scan all module headers in parallel in Rust.
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1602,6 +1618,8 @@ pub struct WorkspaceMeta {
     pub kept_checked: bool,
     #[serde(default)]
     pub kept_text: Option<String>,
+    #[serde(skip)]
+    pub headers: Headers,
 }
 
 /// Target-independent workspace metadata persisted in `.lake/leap/workspace-meta` so switching to a sibling
@@ -1626,6 +1644,8 @@ pub struct WorkspaceCatalog {
     pub root_server_options: Option<Box<RawValue>>,
     #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
     pub git_checkouts: Vec<(String, PathBuf)>,
+    #[serde(skip)]
+    pub headers: Headers,
 }
 
 impl WorkspaceMeta {
@@ -1642,6 +1662,7 @@ impl WorkspaceMeta {
             more_global_server_args: self.more_global_server_args.clone(),
             root_server_options: self.root_server_options.clone(),
             git_checkouts: self.git_checkouts.clone(),
+            headers: self.headers,
         }
     }
 }
@@ -2153,6 +2174,9 @@ enum Scanned {
 pub struct ScannedHeaders {
     pub(crate) taken: i64,
     pub(crate) files: Vec<PathBuf>,
+    /// The traces beside the `.olean` files of stock's build where it was looked for ([`Headers::Builds`]). One records the hash of
+    /// each file of its module's build, so it stands for them.
+    pub(crate) traces: Vec<PathBuf>,
     pub(crate) captured: super::plan_cache::CapturedObs,
 }
 
@@ -2280,13 +2304,30 @@ fn resolve_from_meta_with_kept(
         }
     }
 
+    let search_path: Vec<String> = match meta.headers {
+        Headers::Sources => Vec::new(),
+        Headers::Builds => lean_path(&meta.env),
+    };
+    // Stock's build of a module, when it is what `lean` has: the trace that says so, and the module's file and header by it.
+    let from_build = |name: &str, source: &Path| -> (Option<PathBuf>, Option<Scanned>) {
+        let Some(olean) = super::lsp_env::find_olean(name, &search_path, &[]) else { return (None, None) };
+        let trace = olean.with_extension("trace");
+        if !olean.is_file() || (source.is_file() && source_traced(name, source, &olean)) { return (Some(trace), None); }
+        let header = crate::elab::lean_meta::stock_header(&olean).ok();
+        let scanned = header.map(|(is_module, imports)| {
+            let file = if source.is_file() { source.to_path_buf() } else { olean };
+            Scanned::Ok { file, is_module, imports }
+        });
+        (Some(trace), scanned)
+    };
+    let mut traces: Vec<PathBuf> = Vec::new();
     let mut scanned: FxHashMap<String, Scanned> = FxHashMap::default();
     while !frontier.is_empty() {
         let batch = std::mem::take(&mut frontier);
         for (_, file) in &batch {
             read_files.push(clean_lexical_path(cwd, file));
         }
-        let results: Vec<(String, PathBuf, super::plan_cache::CapturedRead, Scanned)> = super::par::map(&batch, |(name, file)| {
+        let results: Vec<(String, PathBuf, super::plan_cache::CapturedRead, Scanned, Option<PathBuf>)> = super::par::map(&batch, |(name, file)| {
             let abs = clean_lexical_path(cwd, file);
             let s1 = super::plan_cache::stamp(&abs);
             let bytes_res = std::fs::read(&abs);
@@ -2312,9 +2353,11 @@ fn resolve_from_meta_with_kept(
                     (content, scanned)
                 }
             };
-            (name.clone(), abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, res)
+            let (trace, build) = from_build(name, &abs);
+            (name.clone(), abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, build.unwrap_or(res), trace)
         });
-        for (name, abs, cap, res) in results {
+        for (name, abs, cap, res, trace) in results {
+            traces.extend(trace);
             captured.read.insert(abs, cap);
             if let Scanned::Ok { ref imports, .. } = res {
                 for imp in imports {
@@ -2594,7 +2637,7 @@ fn resolve_from_meta_with_kept(
         workspace,
         source_hash: None,
     };
-    Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, captured }))
+    Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, traces, captured }))
 }
 
 /// Outcome of resolving CLI targets directly from a cached [`WorkspaceCatalog`].
@@ -3121,6 +3164,7 @@ pub fn resolve_targets_from_catalog(
         pkg_configs: Vec::new(),
         kept_checked: false,
         kept_text: None,
+        headers: catalog.headers,
     };
     match resolve_from_meta_with_kept(meta, kept_path, cwd, Some((resolve_started, kept_names, kept_abs, kept_cap, kept_stat)), captured) {
         Ok((plan, scanned)) => {

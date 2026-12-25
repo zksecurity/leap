@@ -1585,6 +1585,13 @@ fn build_with(
                             reason: "no up-to-date stock .olean (from-source build disabled)".into(),
                         },
                     }
+                } else if layout.files[k].extension().is_some_and(|e| e == "olean") {
+                    // The build is all there is of the module ([`super::plan::Headers::Builds`]).
+                    let reason = match olean_error {
+                        Some(OleanError::Retryable { reason, .. } | OleanError::Irreversible { reason, .. }) => reason,
+                        None => "not converted".into(),
+                    };
+                    Status::Failed { stage: "olean", command: None, line: None, kind: None, reason: format!("{reason} (its source is gone)") }
                 } else if lane_batch_len > 1 && lane_batch_done > 0 {
                     break;
                 } else {

@@ -1323,7 +1323,7 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     fs::create_dir(&dir).unwrap();
     let write = |path: &str, text: &str| fs::write(dir.join(path), text).unwrap();
     write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
-    write("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"First\", \"Second\"]\n[[lean_lib]]\nname = \"First\"\n[[lean_lib]]\nname = \"Second\"\n[[lean_lib]]\nname = \"Common\"\n");
+    write("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"First\", \"Second\"]\n[[lean_lib]]\nname = \"First\"\n[[lean_lib]]\nname = \"Second\"\n[[lean_lib]]\nname = \"Common\"\n[[lean_lib]]\nname = \"More\"\n");
     write("Common.lean", "def common := 100\n");
     write("First.lean", "import Common\ndef first := common + 1\n");
     write("Second.lean", "import Common\ndef second := common + 2\n");
@@ -1364,6 +1364,19 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
     prints("202\n");
     build(&leap, &["env", "lean", "Script.lean"]);
     prints("202\n");
+    build(&stock, &["build"]);
+    prints("203\n");
+    // Nor do its imports by now matter, or whether its source is still there.
+    write("Second.lean", "def second := 99\n");
+    prints("203\n");
+    write("More.lean", "def more := 1\n");
+    write("Second.lean", "import Common\nimport More\ndef second := common + more\n");
+    prints("203\n");
+    let (source, aside) = (dir.join("Second.lean"), dir.join("Second.txt"));
+    fs::rename(&source, &aside).unwrap();
+    prints("203\n");
+    prints("203\n");
+    fs::rename(&aside, &source).unwrap();
     write("Second.lean", "import Common\ndef second := common + 4\n");
     build(&stock, &["build"]);
     prints("204\n");
