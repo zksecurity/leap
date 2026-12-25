@@ -5291,7 +5291,7 @@ mod tests {
     #[test]
     fn a_build_is_found_where_its_package_was() {
         let library = |package: &str, root: &str| super::WorkspaceLib {
-            pkg_key_name: package.into(), src_dir: "/".into(), roots: vec![root.into()], globs: vec![super::GlobMeta { name: root.into(), kind: "submodules".into() }],
+            pkg_key_name: package.into(), src_dir: "/".into(), roots: vec![root.into()], globs: vec![super::GlobMeta { name: root.into(), kind: "one".into() }],
             should_precompile_imports: false,
         };
         let package = |name: &str, dir: &str| super::WorkspacePkg { key_name: name.into(), dir: dir.into(), lean_lib_dir: format!("{dir}/.lake/build/lib/lean"), ir_dir: format!("{dir}/.lake/build/ir") };
