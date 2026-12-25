@@ -6795,9 +6795,8 @@ fn exact_required_mask_from(
 /// present artifacts of its imports, is to be built from source, as it has a theorem of an import's with a proof that import
 /// no longer has.
 fn takes_another_proof(cx: &Cx, k: usize, module: &str, artifact: &Artifact) -> bool {
-    let index = cx.artifacts.native(k, cx.e.m.modules.as_ref().expect("the build's modules")).index;
     let found = artifact.section(Section::Constants).and_then(|constants| {
-        crate::kernel::recorded::takes_another_proof(module, constants, artifact.section(Section::Rows)?, &mut cx.artifacts.imports(k), &cx.e.m, index)
+        crate::kernel::recorded::takes_another_proof(module, constants, artifact.section(Section::Rows)?, &mut cx.artifacts.imports(k), &cx.e.m, k as u32)
     });
     match found {
         Ok(false) => false,

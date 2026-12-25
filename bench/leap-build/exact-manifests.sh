@@ -55,6 +55,12 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/CopyA.lean").write_text("module\npublic import Proj.Base\npublic theorem same : True := True.intro\npublic axiom Tag : True → Type\npublic inductive Carrier (α : Type) where\n  | mk : Tag same → α → Carrier α\n")
 (proj / "Proj/CopyZ.lean").write_text("module\npublic import Proj.Base\npublic theorem same : True := True.intro\n")
 (proj / "Proj/Nested.lean").write_text("module\npublic import Proj.CopyA\npublic import Proj.CopyZ\npublic inductive Nest where\n  | node : Carrier Nest → Nest\npublic theorem nest_same : True := same\n")
+# A module that realizes a theorem an import has where the module doesn't see it, and so takes that import's.
+def hidden(proof):
+    (proj / "Proj/Hidden.lean").write_text(f"module\npublic theorem hiddenTrue : True := {proof}\n")
+hidden("True.intro")
+(proj / "Proj/Bridge.lean").write_text("module\nimport Proj.Hidden\npublic theorem bridge : True := True.intro\n")
+(proj / "Proj/Takes.lean").write_text("module\nimport Proj.Bridge\nimport Lean\nopen Lean\nrun_meta do\n  if (← getEnv).containsOnBranch `hiddenTrue then throwError \"a visible import\"\n  Meta.realizeConst ``True `hiddenTrue do\n    addDecl <| .thmDecl { name := `hiddenTrue, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }\n")
 KERNEL, ROWS = 5, 9
 importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses", "Proj.CopyA", "Proj.CopyZ", "Proj.Nested"]
 with_unsafe = ["Proj.Top", "Proj.Loop", "Proj.CopyA", "Proj.Nested"]  # an inductive type's `ctorIdx` and a partial definition have unsafe ones
@@ -211,5 +217,15 @@ assert code == 0 and out.count("Proj.Left: building it from source: an import ha
 assert not rows["Proj.Left"].get("cached") and all(r["status"] == "built" for r in rows.values()), rows
 exact(rows)
 print("another proof of an import's: the module is built from source")
+# The same after an edit of that proof alone, which leaves the module's key as it was.
+state(work / "saved", work)
+assert first["Proj.Takes"]["compared"]["imported"] == 1, first["Proj.Takes"]
+hidden("id True.intro")
+rows, _, _ = build("an import's proof edited")
+said = (proj / ".lake/leap/build.log").read_text()
+assert "Proj.Takes: building it from source: an import has another proof" in said and not rows["Proj.Takes"].get("cached"), (rows["Proj.Takes"], said)
+assert rows["Proj.Bridge"].get("cached") and rows["Proj.Takes"]["compared"]["proofs"] == 1, rows
+exact(rows)
+print("an import's proof edited: the module that took the theorem is built from source")
 print("leap-build exact-manifests: pass")
 PY

@@ -17,7 +17,7 @@ use crate::build::const_section::ConstSection;
 use crate::env::{Const, Hints};
 use crate::meta::Meta;
 use rustc_hash::FxHashMap;
-use proofs::{Doubt, Place};
+use proofs::{ById, Doubt, Nodes, Place};
 use rows::Rows;
 use terms::Walk;
 use std::path::Path;
@@ -540,19 +540,20 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
         }
         if let Some(node) = listing.proof(i) { taken.push((i, node)); }
     }
-    for (verdict, (i, _)) in judge_taken(&listing, &taken, imports, meta, m)?.into_iter().zip(taken) {
+    let levels = if taken.is_empty() && theorems.is_empty() { vec![] } else { proofs::levels(&listing) };
+    for (verdict, (i, _)) in judge_taken(&listing, &levels, &taken, imports, meta, m)?.into_iter().zip(taken) {
         if !compared.count(verdict) { return Err(format!("the module lists {} with another proof than an import has", display(&listing, i))); }
     }
-    if !theorems.is_empty() { compare_proofs(&listing, theorems, &own, &others, imports, meta, m, &mut compared)?; }
+    if !theorems.is_empty() { compare_proofs(&listing, &levels, theorems, &own, &others, imports, meta, m, &mut compared)?; }
     Ok(Checked { constants, kernel, rows: rows.encode(), compared })
 }
 
 /// Compare the proofs of the listing's `theorems`, given by position with the fingerprints the kernel section has, and count
 /// them in `compared`. `own` and `others` are as [`judge`] takes them.
 #[allow(clippy::too_many_arguments)]
-fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
+fn compare_proofs(listing: &ConstSection<'_>, levels: &[u128], theorems: Vec<(usize, u128)>, own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
     let nodes: Vec<_> = theorems.iter().map(|&(position, recorded)| (listing.proof(position).expect("a theorem"), recorded)).collect();
-    for (verdict, (position, _)) in judge(listing, &nodes, own, others, imports, meta, m)?.into_iter().zip(theorems) {
+    for (verdict, (position, _)) in judge(listing, levels, &nodes, own, others, imports, meta, m)?.into_iter().zip(theorems) {
         if !compared.count(verdict) { return Err(format!("the module lists {} with another proof than the kernel has", display(listing, position))); }
     }
     Ok(())
@@ -570,14 +571,15 @@ pub(crate) fn takes_another_proof(module: &str, constants: &[u8], rows: &[u8], i
         let imported = || listing.find_name(listing.const_name_and_lparams(i).0, &meta.st.names).is_some_and(|name| !meta.imported_positions(m, name).is_empty());
         rows.row(i as u32).is_none() || imported()
     }).collect();
-    Ok(judge_taken(&listing, &theorems, imports, meta, m)?.iter().any(|verdict| matches!(verdict, Verdict::Other)))
+    let levels = if theorems.is_empty() { vec![] } else { proofs::levels(&listing) };
+    Ok(judge_taken(&listing, &levels, &theorems, imports, meta, m)?.iter().any(|verdict| matches!(verdict, Verdict::Other)))
 }
 
 /// Whether the proofs of the listing's `theorems`, given by position and node, are those the kernel sections of module `m`'s
 /// imports have of theorems of their names. An import's fingerprint has the constants that import sees.
 ///
 /// The imports the environment has one of are asked first, then the others.
-fn judge_taken(listing: &ConstSection<'_>, theorems: &[(usize, u32)], imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<Vec<Verdict>, String> {
+fn judge_taken(listing: &ConstSection<'_>, levels: &[u128], theorems: &[(usize, u32)], imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<Vec<Verdict>, String> {
     if theorems.is_empty() { return Ok(vec![]); }
     let id = |position| listing.const_name_and_lparams(position).0;
     let modules = meta.modules.as_ref().expect("the build's modules");
@@ -597,16 +599,16 @@ fn judge_taken(listing: &ConstSection<'_>, theorems: &[(usize, u32)], imports: &
         let (asked, proofs): (Vec<usize>, Vec<(u32, u128)>) = import.of_names(listing, &ids).into_iter().zip(asked)
             .filter_map(|(row, i)| Some((i, (theorems[i].1, import.proof(row?)?)))).unzip();
         if proofs.is_empty() { return Ok(()); }
-        let mut named: Vec<u32> = proofs.iter().flat_map(|&(node, _)| proofs::named_in(listing, node)).collect();
-        named.sort_unstable();
-        named.dedup();
-        let mut own = Own { module: &import.module, rows: vec![None; listing.name_count()] };
+        let (_, named) = proofs::reached(listing, proofs.iter().map(|&(node, _)| node));
+        let mut own = Own { module: &import.module, rows: ById::Few(FxHashMap::default()) };
         let mut others = Vec::new();
         for (row, &id) in import.of_names(listing, &named).into_iter().zip(&named) {
-            own.rows[id as usize] = row;
-            if row.is_none() { others.push((id, None)); }
+            match row {
+                Some(row) => own.rows.set(id, row),
+                None => others.push((id, None)),
+            }
         }
-        for (verdict, i) in judge(listing, &proofs, &own, &others, &mut *imports.of(module), meta, owner)?.into_iter().zip(asked) {
+        for (verdict, i) in judge(listing, levels, &proofs, &own, &others, &mut *imports.of(module), meta, owner)?.into_iter().zip(asked) {
             if !matches!(verdict, Verdict::Other) && !matches!(verdicts[i], Verdict::Same { .. }) { verdicts[i] = verdict; }
         }
         Ok(())
@@ -622,7 +624,7 @@ fn judge_taken(listing: &ConstSection<'_>, theorems: &[(usize, u32)], imports: &
 }
 
 /// Whether a proof is the one a kernel section has the fingerprint of.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Verdict {
     /// By a constant `chosen` of several imports' for a name, or by the only ones there are.
     Same { chosen: bool },
@@ -637,8 +639,10 @@ enum Verdict {
 ///
 /// A proof can have another module's constant of a name than those, and the environment can have a constant of fewer modules
 /// than the kernel. So a proof that isn't the kernel's by them is compared again by all of the module's imports, and where
-/// several have a constant, by each of theirs, before it is another.
-fn judge(listing: &ConstSection<'_>, proofs: &[(u32, u128)], own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<Vec<Verdict>, String> {
+/// several have a constant, by each of theirs, before it is another. With the rows of few names in `own`, no more of the
+/// listing is read than the proofs.
+#[allow(clippy::too_many_arguments)]
+fn judge(listing: &ConstSection<'_>, levels: &[u128], proofs: &[(u32, u128)], own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<Vec<Verdict>, String> {
     let closure = if others.is_empty() { vec![] } else { imports.closure() };
     let modules = meta.modules.as_ref().expect("the build's modules");
     let mut held: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -660,19 +664,24 @@ fn judge(listing: &ConstSection<'_>, proofs: &[(u32, u128)], own: &Own<'_>, othe
                 if let Some(row) = row { found.entry(id).or_default().push((import.clone(), row)); }
             }
         }
-        let mut places: Vec<Place<'_>> = own.rows.iter().map(|row| match *row {
-            Some(row) => Place { doubt: Doubt::Sure, module: own.module, row },
-            None => Place { doubt: Doubt::Missing, module: "", row: 0 },
-        }).collect();
+        let place = |row: u32| Place { doubt: Doubt::Sure, module: own.module, row };
+        let mut places = match &own.rows {
+            ById::All(rows) => ById::All(rows.iter().map(|row| row.map(place)).collect()),
+            ById::Few(rows) => ById::Few(rows.iter().map(|(&id, &row)| (id, place(row))).collect()),
+        };
         for &(id, place) in others {
             if let Some((import, row)) = found.get(&id).and_then(|found| found.last()) {
                 // Of equal ones the kernel takes the last in this order (`ModuleViews::select`).
-                places[id as usize] = Place { doubt: if found[&id].len() > 1 { Doubt::Chosen } else { Doubt::Only }, module: &import.module, row: *row };
+                places.set(id, Place { doubt: if found[&id].len() > 1 { Doubt::Chosen } else { Doubt::Only }, module: &import.module, row: *row });
             } else if let Some((module, row)) = place.filter(|_| !all) {
-                places[id as usize] = Place { doubt: Doubt::Only, module, row };
+                places.set(id, Place { doubt: Doubt::Only, module, row });
             }
         }
-        let prints = proofs::fingerprints(listing, &places, left.iter().map(|&i| proofs[i].0).max().expect("a proof left"));
+        let roots = left.iter().map(|&i| proofs[i].0);
+        let prints = match own.rows {
+            ById::All(_) => proofs::fingerprints(listing, levels, &places, Nodes::UpTo(roots.max().expect("a proof left"))),
+            ById::Few(_) => proofs::fingerprints(listing, levels, &places, Nodes::These(&proofs::reached(listing, roots).0)),
+        };
         left.retain(|&i| {
             let (node, recorded) = proofs[i];
             let (verdict, again) = match prints.is(node, recorded) {
@@ -689,8 +698,9 @@ fn judge(listing: &ConstSection<'_>, proofs: &[(u32, u128)], own: &Own<'_>, othe
         // With each constant of the names several imports have.
         for &i in &left {
             let (node, recorded) = proofs[i];
-            let several: Vec<(u32, &[(std::rc::Rc<ImportRows>, u32)])> = proofs::named_in(listing, node).into_iter()
-                .filter_map(|id| found.get(&id).filter(|found| found.len() > 1 && own.rows[id as usize].is_none()).map(|found| (id, &found[..]))).collect();
+            let (nodes, named) = proofs::reached(listing, [node]);
+            let several: Vec<(u32, &[(std::rc::Rc<ImportRows>, u32)])> = named.into_iter()
+                .filter_map(|id| found.get(&id).filter(|found| found.len() > 1).map(|found| (id, &found[..]))).collect();
             const TRIED: usize = 256;
             let Some(count) = several.iter().try_fold(1usize, |count, (_, found)| count.checked_mul(found.len())).filter(|&count| count <= TRIED) else {
                 verdicts[i] = Verdict::Unknown;
@@ -701,9 +711,9 @@ fn judge(listing: &ConstSection<'_>, proofs: &[(u32, u128)], own: &Own<'_>, othe
                 for &(id, found) in &several {
                     let (import, row) = &found[rest % found.len()];
                     rest /= found.len();
-                    places[id as usize] = Place { doubt: Doubt::Chosen, module: &import.module, row: *row };
+                    places.set(id, Place { doubt: Doubt::Chosen, module: &import.module, row: *row });
                 }
-                if proofs::fingerprints(listing, &places, node).is(node, recorded).is_some_and(|(same, _)| same) {
+                if proofs::fingerprints(listing, levels, &places, Nodes::These(&nodes)).is(node, recorded).is_some_and(|(same, _)| same) {
                     verdicts[i] = Verdict::Same { chosen: true };
                     break;
                 }
@@ -716,7 +726,7 @@ fn judge(listing: &ConstSection<'_>, proofs: &[(u32, u128)], own: &Own<'_>, othe
 /// The module of a listing, and by the listing's names the rows of its own constants.
 struct Own<'a> {
     module: &'a str,
-    rows: Vec<Option<u32>>,
+    rows: ById<u32>,
 }
 
 /// The name of the listing's constant at `position`.
@@ -744,10 +754,10 @@ pub(crate) enum Route {
 }
 
 /// The test of what follows a difference (`LEAP_TEST_RECORDED_FAULT`, which only that test sets) names the module that has
-/// one: `MODULE`, on every route, or `MODULE:ROUTE`.
+/// one: `MODULE`, on every route it is stored by, or `MODULE:ROUTE`.
 fn fault(module: &str, route: Route) -> bool {
     std::env::var("LEAP_TEST_RECORDED_FAULT").is_ok_and(|f| match f.strip_prefix(module) {
-        Some(rest) => rest.is_empty() || rest == format!(":{route:?}"),
+        Some(rest) => rest.is_empty() && !matches!(route, Route::Taken) || rest == format!(":{route:?}"),
         None => false,
     })
 }
@@ -822,15 +832,16 @@ fn compare<'a>(constants: &'a [u8], kernel: &'a [u8], imports: &mut dyn Imports)
         return Err(format!("the kernel has {}, which the module doesn't list", walk.names.display(missing.name)));
     }
     let theorems: Vec<(usize, u128)> = positions.iter().enumerate().filter_map(|(i, row)| Some((i, kernel.declared[(*row)? as usize].proof?))).collect();
-    let (mut own, mut others) = (Own { module: kernel.module, rows: Vec::new() }, Vec::new());
+    let (mut own, mut others) = (Own { module: kernel.module, rows: ById::All(Vec::new()) }, Vec::new());
     if !theorems.is_empty() {
-        own.rows.resize(listing.name_count(), None);
+        let mut rows = vec![None; listing.name_count()];
         let imported = walk.imported();
         for id in proofs::named(&listing) {
             let name = walk.table.number(&mut walk.names, id);
-            own.rows[id as usize] = row(name);
+            rows[id as usize] = row(name);
             if row(name).is_none() { others.push((id, imported.get(&name).copied().flatten())); }
         }
+        own.rows = ById::All(rows);
     }
     drop(walk);
     let compared = Compared { recorded, imported: without.len(), ..Compared::default() };
@@ -1451,6 +1462,63 @@ mod tests {
             for c in constants { meta.add_const(c.clone(), Exported::AsIs); }
         }
         Built { dir, stored, kernel, listed, meta, index }
+    }
+
+    /// Where two imports have each of a proof's constants, it is compared with every choice, but for more than 256 of them.
+    #[test]
+    fn a_proof_is_compared_with_each_imports_constants() {
+        let mut st = Store::empty();
+        let p = st.names.of("p");
+        let of_p = st.cnst(p, &[]);
+        let names: Vec<Name> = (0..9).map(|i| st.names.of(&format!("c{i}"))).collect();
+        let axioms: Vec<Const> = names.iter().map(|&name| Const { name, lparams: vec![], ty: of_p, kind: K::Axiom, unsafe_: false }).collect();
+        // The proofs with the first eight, and with all nine, and another with eight.
+        let mut proof = |names: &[Name]| names.iter().fold(of_p, |f, &c| { let c = st.cnst(c, &[]); st.app(f, c) });
+        let proofs = [proof(&names[..8]), proof(&names), proof(&names[1..])];
+        let theorems: Vec<Const> = proofs.iter().enumerate().map(|(i, &value)| {
+            Const { name: st.names.num(Name::ANON, i as u64), lparams: vec![], ty: of_p, kind: K::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }
+        }).collect();
+        let dir = std::env::temp_dir().join(format!("leap-recorded-choices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let imported = listing(&st, &axioms);
+        // The rows of `L` in the listing's order, those of `R` in the other.
+        let modules = [("L", false), ("R", true)].map(|(module, reversed)| {
+            let rows = Rows::of((0..9).map(|i| Some(if reversed { 8 - i } else { i })), vec![]).encode();
+            let header = Header { module: module.into(), origin: artifact::Origin::Built, base: [0; 32], direct: vec![] };
+            (module, store_for_test(&dir, &header, &[], &[(Section::Constants, &imported), (Section::Kernel, b"kernel"), (Section::Rows, &rows)]).unwrap())
+        });
+        let bytes = listing(&st, &theorems);
+        let section = ConstSection::parse(&bytes).unwrap();
+        let levels = proofs::levels(&section);
+        let ids: Vec<u32> = names.iter().map(|&name| (0..section.name_count() as u32).find(|&id| section.find_name(id, &st.names) == Some(name)).unwrap()).collect();
+        let of_type = (0..section.name_count() as u32).find(|&id| section.find_name(id, &st.names) == Some(p)).unwrap();
+        // The fingerprint of the proof of a theorem with the constants of `R` for the bits of `choice`.
+        let recorded = |theorem: usize, choice: u32| {
+            let mut places = ById::Few(FxHashMap::default());
+            places.set(of_type, Place { doubt: Doubt::Sure, module: "N", row: 0 });
+            for (i, &id) in ids.iter().enumerate() {
+                let i = i as u32;
+                let (module, row) = if choice >> i & 1 == 1 { ("R", 8 - i) } else { ("L", i) };
+                places.set(id, Place { doubt: Doubt::Sure, module, row });
+            }
+            let node = section.proof(theorem).unwrap();
+            let prints = proofs::fingerprints(&section, &levels, &places, Nodes::UpTo(node));
+            prints.of(node)
+        };
+        let mut meta = Meta::new(st, Env::new(vec![]), Default::default());
+        meta.modules = Some(Modules::empty());
+        let own = { let mut rows = ById::Few(FxHashMap::default()); rows.set(of_type, 0); Own { module: "N", rows } };
+        let others: Vec<(u32, Option<(&str, u32)>)> = ids.iter().map(|&id| (id, None)).collect();
+        let verdict = |theorem: usize, print: u128| {
+            let mut imports = Stored { dir: &dir, modules: modules.to_vec(), closure: vec![0, 1], of: vec![] };
+            judge(&section, &levels, &[(section.proof(theorem).unwrap(), print)], &own, &others, &mut imports, &meta, 0).unwrap()[0]
+        };
+        for choice in [0b1111_1111, 0, 1, 0b1000_0000, 0b0101_1010] { assert_eq!(verdict(0, recorded(0, choice)), Verdict::Same { chosen: true }, "{choice:b}"); }
+        assert_eq!(verdict(0, recorded(2, 0)), Verdict::Other);
+        // The kernel's own choice is asked first, whatever the number.
+        assert_eq!(verdict(1, recorded(1, 0b1_1111_1111)), Verdict::Same { chosen: true });
+        for print in [recorded(1, 0), recorded(2, 0)] { assert_eq!(verdict(1, print), Verdict::Unknown); }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A module lists a theorem of an import's without a row. Its proof has the constants the import sees, which the module can
