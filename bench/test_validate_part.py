@@ -1,8 +1,11 @@
-"""validate-part.sh's fixture_leftovers, the function's own text, over processes of a stand-in tree whose target is a link."""
+"""validate-part.sh's fixture_leftovers, the function's own text, over processes of a stand-in tree whose target is a link, and
+its comparison of the native and the interpreted build, the script's own text, over stand-in outputs."""
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -13,6 +16,7 @@ FUNCTION = re.search(r'^ *fixture_leftovers\(\) \{\n.*?^      \}\n', SCRIPT.read
 # As the part has it: the script's options, and the exit trap, whose rm must run.
 PART = 'set -euo pipefail\ntree=$1 tmp=$2\n' + FUNCTION + "trap 'fixture_leftovers; rm -rf \"$tmp\"' EXIT\ntrap 'exit 143' TERM\n"
 
+COMPARISON = re.search(r"files\.report\" <<'EOF'\n(# Every output file.*?)^EOF$", SCRIPT.read_text(), re.M | re.S).group(1)
 
 class FixtureLeftovers(unittest.TestCase):
     def setUp(self):
@@ -84,6 +88,31 @@ class FixtureLeftovers(unittest.TestCase):
         self.assertEqual(status, 143)
         self.assertIn('does not resolve', stderr)
         self.assertNotIn('swept', stderr)
+
+
+class InterpComparison(unittest.TestCase):
+    ROW = {'module': 'A', 'status': 'built', 'compatible': True, 'elapsedMs': 1, 'instructions': 5, 'memory': 7}
+
+    def compared(self, native, interpreted):
+        """What the comparison says of the output files NATIVE and INTERPRETED, {name: text}."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for side, files in (('a', native), ('b', interpreted)):
+                for name, text in files.items():
+                    (Path(tmp) / side / name).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / side / name).write_text(text)
+            return subprocess.run([sys.executable, '-c', COMPARISON, f'{tmp}/a', f'{tmp}/b'], check=True, capture_output=True, text=True).stdout.splitlines()
+
+    def status(self, **changed):
+        return {'status.jsonl': json.dumps({**self.ROW, **changed}) + '\n', 'A.messages': 'm', 'A.log': 'l'}
+
+    def test_measurements_and_logs_are_no_difference(self):
+        self.assertEqual(self.compared(self.status(), {**self.status(elapsedMs=2, instructions=6, memory=8), 'A.log': 'other', 'deps/x': '1'}), [])
+
+    def test_another_result_is_a_difference(self):
+        self.assertEqual(self.compared(self.status(), self.status(compatible=False)), ['status.jsonl: differs'])
+        self.assertEqual(self.compared(self.status(), {**self.status(), 'A.messages': 'n'}), ['A.messages: differs'])
+        self.assertEqual(self.compared(self.status(), {**self.status(), 'B.messages': ''}), ['B.messages: only in the interpreted run'])
+        self.assertEqual(self.compared({}, {}), ['no outputs'])
 
 
 if __name__ == '__main__':

@@ -703,10 +703,16 @@ impl Handles {
         self.conv_rev.clear();
         self.conv_collected = self.conv_collected.min(self.conv_tracked_len());
     }
+
+    /// Can any store term have a Lean object to recover in the current bindings?
+    pub(super) fn has_reverse_exprs(&self) -> bool {
+        self.fvar_alts.is_empty() && !self.conv_rev.is_empty()
+    }
+
     /// The most recent shared Lean `Expr` converted to native store term `e` (or its alpha-shared form),
     /// preserving pointer identity for `Sym`'s maximal sharing when exporting metavariable assignments.
     pub(super) fn conv_rev_expr(&self, e: Expr) -> Option<Obj<lean_rt::views::Expr>> {
-        if !self.fvar_alts.is_empty() {
+        if !self.has_reverse_exprs() {
             return None;
         }
         match self.conv_rev.get(&e)? {
@@ -3553,6 +3559,23 @@ mod tests {
         populate(&mut h);
         h.release_volatile_conversions();
         check(&h, CONV_MVAR);
+    }
+
+    #[test]
+    fn reverse_exprs_require_a_conversion_and_unambiguous_bindings() {
+        let mut h = Handles::default();
+        assert!(!h.has_reverse_exprs());
+
+        let e = Expr(10);
+        let obj = Obj::ctor(tags::BVAR as u8, [Obj::scalar(1)], 8);
+        h.conversions[0].push(obj.clone());
+        h.conv_rev.insert(e, ConvRev::Conversion { deps: 0, slot: 0 });
+        assert!(h.has_reverse_exprs());
+        assert_eq!(h.conv_rev_expr(e).unwrap().borrow().addr(), obj.borrow().addr());
+
+        h.add_fvar_alt(NameKey::of(name("x").borrow()), 1, 2);
+        assert!(!h.has_reverse_exprs());
+        assert!(h.conv_rev_expr(e).is_none());
     }
 
     #[test]
