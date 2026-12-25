@@ -454,6 +454,9 @@ for key in (
     "did_change_coalesced",
     "did_change_delayed",
     "did_change_mid_elab",
+    "did_change_mid_elab_above",
+    "did_change_same_cmd_after_range",
+    "did_change_at_end_pos_unchanged_cmd",
 ):
     assert leap_res[key] == stock_res[key], (
         f"{key} code actions differ:\nstock={stock_res[key]}\nleap={leap_res[key]}"

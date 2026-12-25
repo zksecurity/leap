@@ -3343,10 +3343,16 @@ mod tests {
 
         if std::env::var_os(CHILD).is_none() {
             let Some(set_dir) = find_toolchain_set() else {
+                eprintln!(
+                    "cancelled_coop_drain_rolls_back_and_matches_clean_diagnostics: skipped (no toolchain set)"
+                );
                 return;
             };
             let exe = std::env::current_exe().expect("test binary");
             if !exe.ancestors().skip(1).any(|d| d.join("leap-elab").is_file()) {
+                eprintln!(
+                    "cancelled_coop_drain_rolls_back_and_matches_clean_diagnostics: skipped (no sibling leap-elab)"
+                );
                 return;
             }
             let run_child = |mode: &str| -> String {

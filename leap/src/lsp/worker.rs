@@ -398,9 +398,10 @@ fn starts_with_lean_trivia(text: &str, byte: usize) -> bool {
 
 /// Whether a command whose last token ends at `token_end` and whose trailing trivia ends at
 /// `raw_end` is changed by an edit starting at `edit` in the same document version.
-/// Matches stock's `stx.eqWithInfo old.stx` boundary (`Lean/Language/Lean.lean:607`):
-/// an edit at `raw_end` leaves the command unchanged when it already has trailing whitespace
-/// (`token_end < raw_end`) and the edit does not introduce new trailing trivia.
+/// An edit at `raw_end` leaves the command unchanged when it already has trailing whitespace
+/// (`token_end < raw_end`) and the edit does not introduce new trailing trivia, except when
+/// the edit inserts a continuation token (e.g. `+ 2`, `where`, `|`, `termination_by`, `deriving`)
+/// that would extend this command on reparse (bounded to one command; tracked in #893).
 fn command_changed_by_edit(token_end: usize, raw_end: usize, edit: PendingEdit) -> bool {
     edit.min_byte < raw_end
         || (edit.min_byte == raw_end && (token_end == raw_end || edit.starts_trivia))
