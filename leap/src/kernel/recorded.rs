@@ -2,8 +2,8 @@
 //!
 //! Importers and `#print axioms` go by the listing, and take each constant in it for what the kernel accepted. So the two
 //! must have the same constants, each with the same kind, safety, universe parameters, structure, type, value and rules
-//! ([`terms`]). A constant the kernel section has no row of must be the same as an import's, but for a theorem's proof
-//! ([`check`]). Of a theorem's proof the kernel section has a fingerprint only, which must be that of the listed one
+//! ([`terms`]). A constant the kernel section has no row of must be the same as an import's ([`check`]). Of a theorem's proof
+//! the kernel section, the import's for one without a row, has a fingerprint only, which must be that of the listed one
 //! ([`proofs`]). Where more than one import has a constant a proof names, and the proof is not the kernel's with the one the
 //! kernel takes of equal ones, it can be another or the kernel took another constant: such a proof is counted, not refused.
 //! The kernel records an unsafe or partial definition's value without having checked it.
@@ -21,6 +21,8 @@ use proofs::{Doubt, Place};
 use rows::Rows;
 use terms::Walk;
 use std::path::Path;
+#[cfg(test)]
+pub(crate) use rows::fixture as rows_fixture;
 pub(crate) use rows::ImportRows;
 pub(crate) use terms::{Imports, Terms};
 
@@ -449,7 +451,7 @@ pub(crate) struct Checked<'a> {
 }
 
 /// How many constants a module lists that its kernel section records, and that an import has. How many proofs are the
-/// kernel's; how many of those name a constant more than one import has, by the one taken; and how many of such are not
+/// kernel's, an import's for a constant without a row; how many of those name a constant more than one import has, by the one taken; and how many of such are not
 /// the kernel's by it, so that it is not known whether they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Compared {
@@ -491,8 +493,8 @@ pub(crate) fn store_for_test(dir: &Path, header: &Header, manifest: &[artifact::
 /// The kernel section has no row of a constant the module took from an import, or declared as an import had. The import's
 /// must be recorded the same, and either be the same as the listed one, type and value compared, but for a theorem's proof;
 /// or the kernel said when it took a declaration of that name, in the session that made this section, that it had it already
-/// (`redeclared`). Either way it must have the terms of the import's, but for what the kernel doesn't have of a term and for
-/// a theorem's proof. `lossy`: stock's stand-ins come from a lossy export.
+/// (`redeclared`). Either way it must have the terms of the import's, but for what the kernel doesn't have of a term, and a
+/// theorem the proof the kernel section of an import has. `lossy`: stock's stand-ins come from a lossy export.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], imports: &mut dyn Imports, meta: &mut Meta, m: u32, lossy: bool) -> Result<Checked<'a>, String> {
     if fault(module, route) {
@@ -504,7 +506,7 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
         let c = {
             let empty = FxHashMap::default();
             let mut sink = crate::build::const_section::MutStoreSink { st: &mut meta.st, persist: false, renamed: &empty };
-            // A theorem's proof, which nothing here reads, stays where it is.
+            // A theorem's proof, which is compared by its nodes below, stays where it is.
             listing.decode_const(i, Some(u32::MAX), &mut sink, &mut Default::default())
         };
         let own = Recorded::of(&c);
@@ -522,20 +524,88 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
         if let Some(what) = differences.iter().copied().min_by_key(Option::is_some).flatten() {
             return Err(format!("the module lists {} with another {what} than an import has", display()));
         }
+        if let Some(node) = listing.proof(i) { compare_taken(&listing, i, node, imports, meta, m, &mut compared)?; }
     }
     if !theorems.is_empty() { compare_proofs(&listing, theorems, &own, &others, imports, meta, m, &mut compared)?; }
     Ok(Checked { constants, kernel, rows: rows.encode(), compared })
 }
 
 /// Compare the proofs of the listing's `theorems`, given by position with the fingerprints the kernel section has, and count
-/// them in `compared`. `own` has the rows of the module's own constants, by name, and `others` the names of imports' that
-/// terms have, each with the module and the row the kernel's have there, if they have one.
-///
-/// A proof can have another module's constant of a name than those, and the environment can have a constant of fewer modules
-/// than the kernel. So a proof that isn't the kernel's by them is compared again by all of the module's imports, before it is
-/// refused.
+/// them in `compared`. `own` and `others` are as [`judge`] takes them.
 #[allow(clippy::too_many_arguments)]
 fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
+    let nodes: Vec<_> = theorems.iter().map(|&(position, recorded)| (listing.proof(position).expect("a theorem"), recorded)).collect();
+    for (verdict, (position, _)) in judge(listing, &nodes, own, others, imports, meta, m)?.into_iter().zip(theorems) {
+        match verdict {
+            Verdict::Same { chosen } => {
+                compared.proofs += 1;
+                compared.chosen += usize::from(chosen);
+            }
+            Verdict::Unknown => compared.ambiguous += 1,
+            Verdict::Other => return Err(format!("the module lists {} with another proof than the kernel has", display(listing, position))),
+        }
+    }
+    Ok(())
+}
+
+/// Compare the proof `node` of the listing's theorem at `position`, which has no row, with what the kernel sections of module
+/// `m`'s imports have of theorems of its name, and count it in `compared`: it must be one's. An import's fingerprint has the
+/// constants that import sees.
+///
+/// The imports the environment has it of are asked first, then all.
+fn compare_taken(listing: &ConstSection<'_>, position: usize, node: u32, imports: &mut dyn Imports, meta: &Meta, m: u32, compared: &mut Compared) -> Result<(), String> {
+    let id = listing.const_name_and_lparams(position).0;
+    let modules = meta.modules.as_ref().expect("the build's modules");
+    let held = listing.find_name(id, &meta.st.names).map_or(vec![], |name| meta.imported_positions(m, name));
+    let held: Vec<(u32, u32)> = held.into_iter().map(|i| modules.of_const(i)).map(|owner| (modules.kernel_index(owner), owner)).collect();
+    let named = proofs::named_in(listing, node);
+    let mut unknown = false;
+    for all in [false, true] {
+        // The build's order numbers a module as its own slot of the elaborator's.
+        let owners = if all { imports.closure().into_iter().map(|module| (module, module)).collect() } else { held.clone() };
+        for (module, owner) in owners {
+            let import = imports.rows_at(module)?;
+            let Some(recorded) = import.of_names(listing, &[id])[0].and_then(|row| import.proof(row)) else { continue };
+            let mut own = Own { module: &import.module, rows: vec![None; listing.name_count()] };
+            let mut others = Vec::new();
+            for (row, &id) in import.of_names(listing, &named).into_iter().zip(&named) {
+                own.rows[id as usize] = row;
+                if row.is_none() { others.push((id, None)); }
+            }
+            match judge(listing, &[(node, recorded)], &own, &others, &mut *imports.of(module), meta, owner)?[0] {
+                Verdict::Same { chosen } => {
+                    compared.proofs += 1;
+                    compared.chosen += usize::from(chosen);
+                    return Ok(());
+                }
+                Verdict::Unknown => unknown = true,
+                Verdict::Other => {}
+            }
+        }
+    }
+    if !unknown { return Err(format!("the module lists {} with another proof than an import has", display(listing, position))); }
+    compared.ambiguous += 1;
+    Ok(())
+}
+
+/// Whether a proof is the one a kernel section has the fingerprint of.
+#[derive(Clone, Copy)]
+enum Verdict {
+    /// By the constant `chosen` of several imports' for a name, or by the only ones there are.
+    Same { chosen: bool },
+    Other,
+    /// It isn't by the constants the kernel takes of equal ones, but another can have been taken.
+    Unknown,
+}
+
+/// Whether each term of the listing given in `proofs` has the fingerprint beside it, which the kernel section of module `m`
+/// has. `own` has the rows of that module's own constants, by name, and `others` the names of imports' that the terms have,
+/// each with the module and the row the kernel's terms have there, if they have one.
+///
+/// A proof can have another module's constant of a name than those, and the environment can have a constant of fewer modules
+/// than the kernel. So a proof that isn't the kernel's by them is compared again by all of the module's imports before it is
+/// another.
+fn judge(listing: &ConstSection<'_>, proofs: &[(u32, u128)], own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<Vec<Verdict>, String> {
     let closure = if others.is_empty() { vec![] } else { imports.closure() };
     let modules = meta.modules.as_ref().expect("the build's modules");
     let mut held: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -544,7 +614,8 @@ fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, own:
         for i in meta.imported_positions(m, name) { held.entry(modules.kernel_index(modules.of_const(i))).or_default().push(id); }
     }
     let every: Vec<u32> = others.iter().map(|&(id, _)| id).collect();
-    let mut left = theorems;
+    let mut verdicts = vec![Verdict::Other; proofs.len()];
+    let mut left: Vec<usize> = (0..proofs.len()).collect();
     for all in [false, true] {
         let mut found: FxHashMap<u32, (std::rc::Rc<ImportRows>, u32, Doubt)> = FxHashMap::default();
         for &module in &closure {
@@ -570,24 +641,21 @@ fn compare_proofs(listing: &ConstSection<'_>, theorems: Vec<(usize, u128)>, own:
                 places[id as usize] = Place { doubt: Doubt::Only, module, row };
             }
         }
-        let prints = proofs::fingerprints(listing, &places);
-        let mut unlike = Vec::new();
-        for (position, recorded) in left {
-            let node = listing.proof(position).expect("a theorem");
-            match prints.is(node, recorded) {
-                Some((true, doubt)) => {
-                    compared.proofs += 1;
-                    if doubt == Doubt::Chosen { compared.chosen += 1; }
-                }
-                Some((false, Doubt::Chosen)) if all => compared.ambiguous += 1,
-                Some((false, doubt)) if !all && doubt != Doubt::Sure => unlike.push((position, recorded)),
-                _ => return Err(format!("the module lists {} with another proof than the kernel has", display(listing, position))),
-            }
-        }
-        if unlike.is_empty() { break; }
-        left = unlike;
+        let prints = proofs::fingerprints(listing, &places, left.iter().map(|&i| proofs[i].0).max().expect("a proof left"));
+        left.retain(|&i| {
+            let (node, recorded) = proofs[i];
+            let (verdict, again) = match prints.is(node, recorded) {
+                Some((true, doubt)) => (Verdict::Same { chosen: doubt == Doubt::Chosen }, false),
+                Some((false, Doubt::Chosen)) => (Verdict::Unknown, !all),
+                Some((false, doubt)) => (Verdict::Other, !all && doubt != Doubt::Sure),
+                None => (Verdict::Other, false),
+            };
+            verdicts[i] = verdict;
+            again
+        });
+        if left.is_empty() { break; }
     }
-    Ok(())
+    Ok(verdicts)
 }
 
 /// The module of a listing, and by the listing's names the rows of its own constants.
@@ -709,7 +777,7 @@ fn compare<'a>(constants: &'a [u8], kernel: &'a [u8], imports: &mut dyn Imports)
     }
     drop(walk);
     let compared = Compared { recorded, imported: without.len(), ..Compared::default() };
-    Ok(Comparison { listing, compared, without, rows: Rows::of(positions.into_iter()), theorems, own, others })
+    Ok(Comparison { listing, compared, without, rows: Rows::of(positions.iter().copied(), theorems.iter().map(|&(i, proof)| (positions[i].expect("a theorem's row"), proof)).collect()), theorems, own, others })
 }
 
 /// Whether `name` is the constant that a kernel section names by `row` of the kernel section `kernel` of `module`.
@@ -747,6 +815,7 @@ mod tests {
             Err(format!("no module {module}"))
         }
         fn closure(&mut self) -> Vec<u32> { vec![] }
+        fn of(&self, _: u32) -> Box<dyn Imports + '_> { Box::new(Alone) }
     }
 
     /// [`super::compare`] of a module without imports.
@@ -1087,6 +1156,8 @@ mod tests {
             ImportRows::open(self.dir, hash, module).map(std::rc::Rc::new)
         }
         fn closure(&mut self) -> Vec<u32> { self.closure.clone() }
+        // Of modules without imports, but for the last.
+        fn of(&self, _: u32) -> Box<dyn Imports + '_> { Box::new(Alone) }
     }
 
     /// A term's constant of an import is the one its listing has in the row's place, by the rows of the artifact the build
@@ -1143,7 +1214,7 @@ mod tests {
         let own = importer.input.commit_module_artifact(entered, &module(1, "N", &imports), Provenance::Source).unwrap().bytes;
 
         let compare = |constants: &[Const], hash: Hash| super::compare(&listing(&st, constants), &own, &mut Stored { dir: &dir, modules: vec![("M", hash)], closure: vec![0] }).map(|found| found.rows);
-        assert_eq!(compare(&right, hash), Ok(Rows { count: right.len() as u32, moved: vec![] }));
+        assert_eq!(compare(&right, hash), Ok(Rows { count: right.len() as u32, moved: vec![], theorems: vec![] }));
         assert_eq!(compare(&typed, hash), Err("the module lists N.of with another type than the kernel has".into()));
         assert_eq!(compare(&structured, hash), Err("the module lists N.field with another value than the kernel has".into()));
         // A rule of another of its constructors, or of none, its fields and its right side as they were.
@@ -1163,10 +1234,10 @@ mod tests {
         let mut exchanged: Vec<u32> = (0..rows.count).map(|row| rows.position(row).unwrap()).collect();
         exchanged.swap(row(t) as usize, row(other) as usize);
         let moved = exchanged.into_iter().enumerate().filter(|&(row, position)| row as u32 != position).map(|(row, position)| (row as u32, position)).collect();
-        let exchanged = store(Some(&Rows { count: rows.count, moved }.encode()), &kernel);
+        let exchanged = store(Some(&Rows { count: rows.count, moved, theorems: vec![] }.encode()), &kernel);
         assert_eq!(compare(&right, exchanged), Err("the module lists N.of with another type than the kernel has".into()));
         assert!(compare(&right, store(None, &kernel)).unwrap_err().ends_with("no Rows section"));
-        let none = store(Some(&Rows { count: 0, moved: vec![] }.encode()), &kernel);
+        let none = store(Some(&Rows { count: 0, moved: vec![], theorems: vec![] }.encode()), &kernel);
         assert!(compare(&right, none).unwrap_err().ends_with(" of M, which has no such row"));
         let another = store(Some(&rows.encode()), b"another");
         assert!(compare(&right, another).unwrap_err().ends_with("the kernel section refers to another kernel section of M than the build has"));
@@ -1187,7 +1258,7 @@ mod tests {
         let without = {
             let ax = constants.iter().position(|c| c.name == ax).unwrap() as u32;
             let rows = compare(&imported, &kernel).unwrap().2;
-            Rows::of((0..constants.len() as u32).map(|position| if position == ax { None } else { rows.row(position).map(|row| row - u32::from(row > rows.row(ax).unwrap())) })).encode()
+            Rows::of((0..constants.len() as u32).map(|position| if position == ax { None } else { rows.row(position).map(|row| row - u32::from(row > rows.row(ax).unwrap())) }), vec![]).encode()
         };
         let hashes = [("M", &rows), ("Other", &rows), ("Other", &without)].map(|(module, rows)| {
             let header = Header { module: module.into(), origin: artifact::Origin::Built, base: [0; 32], direct: vec![] };
@@ -1249,6 +1320,18 @@ mod tests {
         for order in [[0, 2], [2, 0]] {
             assert_eq!(check(&mut meta, two, &order, through), found(2, 0, 0));
             assert_eq!(check(&mut meta, two, &order, by_ax), another);
+        }
+        // A theorem without a row must have the proof an import's kernel section has, by the constants that import sees.
+        let proved = constants.iter().find(|c| matches!(c.kind, K::Thm { .. })).unwrap().clone();
+        let mut check_taken = |meta: &mut Meta, module: u32, order: &[usize], value: Expr| {
+            let bytes = listing(&meta.st, &[theorem(lemma, by_ax), theorem(thm, through), Const { kind: K::Thm { value: value.into(), all: Block::Alone }, ..proved.clone() }]);
+            let modules = vec![hashes[0], hashes[if order.contains(&2) { 2 } else { 1 }]];
+            let mut imports = Stored { dir: &dir, modules, closure: order.iter().map(|&i| u32::from(i > 0)).collect() };
+            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut imports, meta, module, false).map(|checked| checked.compared)
+        };
+        assert_eq!(check_taken(&mut meta, one, &[0], by_ax), Ok(Compared { recorded: 2, imported: 1, proofs: 3, ..Compared::default() }));
+        for value in [through, same, nobody] {
+            assert_eq!(check_taken(&mut meta, one, &[0], value), Err("the module lists M.thm with another proof than an import has".into()));
         }
         // Nor does the environment decide it: it can be without a constant the kernel has.
         meta.env.unlist(ax, |_| false);
@@ -1392,7 +1475,6 @@ mod tests {
         }
         // An import's theorem can stand for an axiom a module gives, but not for one it lists.
         let thm = |c: &Const| Const { name: proved, kind: K::Thm { value: value.into(), all: Block::Alone }, ..c.clone() };
-        assert_eq!(check(&thm(&one), &[]), taken);
         for redeclared in [&[][..], &[proved]] {
             assert!(check(&Const { kind: K::Axiom, ..thm(&one) }, redeclared).unwrap_err().starts_with("the module lists Import.proved as"));
         }

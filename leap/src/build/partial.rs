@@ -756,7 +756,7 @@ pub(crate) mod tests {
         crate::kernel::recorded::store_for_test(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold),
             // Its two rows the other way round: `hidden`, then `thm`.
-            (Section::Rows, &[2u32, 2, 0, 1, 1, 0].map(u32::to_le_bytes).concat())]).unwrap()
+            (Section::Rows, &[2u32, 2, 0, 0, 1, 1, 0].map(u32::to_le_bytes).concat())]).unwrap()
     }
 
     /// Frames of a deferred pack each beginning where the one before ends make one run, fetched by one range request.
@@ -926,8 +926,8 @@ pub(crate) mod tests {
                 artifacts.set(1, hash, origin);
                 ["a", "b"].map(|name| is(&artifacts, "W", 0, name))
             };
-            assert_eq!(store(crate::artifact::Origin::Built, &[2, 0]), [Ok(true), Ok(false)]);
-            assert_eq!(store(crate::artifact::Origin::StandIn, &[2, 2, 0, 1, 1, 0]), [Ok(false), Ok(true)]);
+            assert_eq!(store(crate::artifact::Origin::Built, &[2, 0, 0]), [Ok(true), Ok(false)]);
+            assert_eq!(store(crate::artifact::Origin::StandIn, &[2, 2, 0, 0, 1, 1, 0]), [Ok(false), Ok(true)]);
         });
     }
 

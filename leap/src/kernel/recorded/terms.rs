@@ -25,6 +25,8 @@ pub(crate) trait Imports {
     fn rows_at(&mut self, module: u32) -> Result<Rc<ImportRows>, String>;
     /// The module's import closure in canonical order, as `rows_at` takes them.
     fn closure(&mut self) -> Vec<u32>;
+    /// The modules that one of its import closure can refer to.
+    fn of(&self, module: u32) -> Box<dyn Imports + '_>;
 }
 
 const NONE: u32 = u32::MAX;

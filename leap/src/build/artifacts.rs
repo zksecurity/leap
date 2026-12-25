@@ -824,6 +824,10 @@ impl crate::kernel::recorded::Imports for ImportsOf<'_> {
     fn closure(&mut self) -> Vec<u32> {
         self.order().0.iter().map(|&j| j as u32).collect()
     }
+
+    fn of(&self, module: u32) -> Box<dyn crate::kernel::recorded::Imports + '_> {
+        Box::new(self.artifacts.imports(module as usize))
+    }
 }
 
 impl PartialAxiomIndex {

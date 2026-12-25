@@ -31,6 +31,11 @@ fn container() {
 }
 
 #[test]
+fn rows() {
+    assert_format("rows", &crate::kernel::recorded::rows_fixture());
+}
+
+#[test]
 fn entries() {
     use lean_rt::obj::*;
     let name = lean_rt::name::mk_num(Obj::<lean_rt::views::Name>::of_str("Format.entries"), 3).erase();

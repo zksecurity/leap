@@ -30,18 +30,19 @@ const PAGE: usize = 4096;
 pub type Hash = [u8; 32];
 
 /// What each encoding of an artifact's content writes for its fixtures, as BLAKE3 hashes of the bytes: the container
-/// (header, manifest, directory), the Lean entries region, the constants, the records, the module data and the kernel
-/// section. Each encoding's test (`build::format_fixtures`'s, and the kernel section's beside the kernel worker) writes its
+/// (header, manifest, directory), the Lean entries region, the constants, the records, the module data, the kernel
+/// section and the rows. Each encoding's test (`build::format_fixtures`'s, and the kernel section's beside the kernel worker) writes its
 /// fixtures and fails until its hash here is the bytes'; the fixtures cover every case of their encoding. The hashes
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
-pub const FORMAT: [(&str, &str); 6] = [
+pub const FORMAT: [(&str, &str); 7] = [
     ("container", "95de315ae9f1342efe79e14acaf1ef6648929bb24de0765546a97e3efd6c8f52"),
     ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
     ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "276c209be5fdf481d9592529ca75f25bbebfeed417b7504536fe5edfd550d11a"),
     ("kernel", "1579cfe593bb8d3b9976ea69d69254ad15b7b9e9763ebd116c2b74fa8555b022"),
+    ("rows", "33ff013154fc8c871ef40ae40e6f3212a9be4c3cadc2b1a1fcfc8f84649718d1"),
 ];
 
 /// The digest of the artifacts' format: the Lean version the stack implements, the container's version and [`FORMAT`].
@@ -59,7 +60,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "3376425350a12dfa631858fba0c6200c2f49c78bb831d4eb732a9e331d42657a";
+pub const FORMAT_DIGEST: &str = "28c6777f834d973826092caadee8755fc928e1067056363026b37deca4ad76f8";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
 /// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or

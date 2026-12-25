@@ -79,8 +79,8 @@ impl Prints {
     }
 }
 
-/// The fingerprint of each of the listing's nodes, by the places of its names.
-pub(super) fn fingerprints(listing: &ConstSection<'_>, places: &[Place<'_>]) -> Prints {
+/// The fingerprint of each of the listing's nodes up to `last`, by the places of its names.
+pub(super) fn fingerprints(listing: &ConstSection<'_>, places: &[Place<'_>], last: u32) -> Prints {
     // The names of universe parameters, each after its prefix.
     let mut names = vec![0; listing.name_count().max(1)];
     names[0] = tagged(30);
@@ -112,7 +112,7 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, places: &[Place<'_>]) -> 
     drop(names);
     let constants: Vec<(u128, Doubt)> = places.iter()
         .map(|place| (absorb(absorb_bytes(tagged(40), place.module.as_bytes()), place.row.into()), place.doubt)).collect();
-    let count = listing.total_node_count();
+    let count = listing.total_node_count().min(last as usize + 1);
     let (mut prints, mut doubts): (Vec<u128>, Vec<Doubt>) = (Vec::with_capacity(count), Vec::with_capacity(count));
     const NOTHING: (u128, Doubt) = (0, Doubt::Missing);
     for node in 0..count as u32 {
@@ -155,6 +155,28 @@ pub(super) fn named(listing: &ConstSection<'_>) -> Vec<u32> {
         if let E::Const(name, _) | E::Proj(name, ..) = listing.expr_view(node) { seen[name.0 as usize] = true; }
     }
     (0..seen.len() as u32).filter(|&id| seen[id as usize]).collect()
+}
+
+/// Those in the term `node`.
+pub(super) fn named_in(listing: &ConstSection<'_>, node: u32) -> Vec<u32> {
+    let (mut names, mut seen, mut todo) = (rustc_hash::FxHashSet::default(), rustc_hash::FxHashSet::default(), vec![node]);
+    while let Some(node) = todo.pop() {
+        if node as usize >= listing.total_node_count() || !seen.insert(node) { continue; }
+        match listing.expr_view(node) {
+            E::Const(name, _) => { names.insert(name.0); }
+            E::Proj(name, _, a) => {
+                names.insert(name.0);
+                todo.push(a.0);
+            }
+            E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => todo.extend([a.0, b.0]),
+            E::Let(_, a, b, c, _) => todo.extend([a.0, b.0, c.0]),
+            E::MData(_, a) => todo.push(a.0),
+            _ => {}
+        }
+    }
+    let mut names: Vec<u32> = names.into_iter().collect();
+    names.sort_unstable();
+    names
 }
 
 /// Whether the name `id` of `a` is the name `other` of `b`.
