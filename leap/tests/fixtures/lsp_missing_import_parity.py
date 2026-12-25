@@ -19,14 +19,19 @@ leap_bin, stock_lake, stock_project, leap_project = sys.argv[1:]
 stock_dir = Path(stock_project).resolve()
 leap_dir = Path(leap_project).resolve()
 
-JOB_COUNTER_RE = re.compile(r"^(\u2716 )\[\d+/\d+\]( Running )")
+JOB_COUNTER_RE = re.compile(r"^(\u2716 )\[\d+/\d+\]( (?:Running|Building) )")
+BUILD_TIME_RE = re.compile(r"^(\u2716 \[K/N\] Building .+?) \(\d+(?:\.\d+)?m?s\)$")
 
 
 def normalize_setup_msg(msg: str, project_dir: Path) -> list[str]:
-    """Normalize only Lake's polling-dependent `[k/n]` job counters and the project path."""
+    """Normalize only polling-dependent `[k/n]` job counters, wall-clock build durations, stock
+    Lake's `trace: .> LEAN_PATH=...` command line, and the project path."""
     out = []
     for line in msg.splitlines():
+        if line.startswith("trace: .> LEAN_PATH="):
+            continue
         line = JOB_COUNTER_RE.sub(r"\1[K/N]\2", line)
+        line = BUILD_TIME_RE.sub(r"\1", line)
         out.append(line.replace(str(project_dir), "<PROJ>"))
     return out
 
@@ -35,6 +40,7 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
     out = {}
     check_file = project_dir / "App" / "Check.lean"
     self_disk_file = project_dir / "App" / "SelfDisk.lean"
+    self_missing_file = project_dir / "App" / "SelfMissing.lean"
     outside_file = project_dir / "Outside.lean"
     for mode in ("always", "never"):
         client = LspClient(cmd, project_dir, env=extra_env)
@@ -46,6 +52,7 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 ("dep_missing", check_file, "import Dep.Missing\ndef x := 1\n"),
                 ("self_import", check_file, "import App.Check\ndef x := 1\n"),
                 ("on_disk_self_import", self_disk_file, "import App.SelfDisk\ndef s := 1\n"),
+                ("self_buf_disk_missing", self_missing_file, "import App.SelfMissing\ndef sm := 1\n"),
                 ("transitive_missing", check_file, "import App.Mid\ndef x := 1\n"),
                 ("transitive_missing_2hop", check_file, "import App.Mid2\ndef x := 1\n"),
                 ("missing_plus_bad", check_file, "import App.Missing\nimport App.Bad\ndef x := 1\n"),
@@ -109,22 +116,44 @@ stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect([stock_lake, "serve", "--", str(stock_dir)], stock_dir, extra_env=stock_env)
 leap_res = collect([leap_bin, "serve"], leap_dir)
 
+def canonicalize_concurrent_jobs(lines: list[str]) -> tuple[list[str], list[list[str]], list[str], list[str]]:
+    """Canonicalize only the completion order of concurrent job blocks (`✖ [K/N] ...`) and failed
+    target bullets (`- ...`) under `Some required targets logged failures:`, while keeping every
+    line of every block verbatim."""
+    prefix: list[str] = []
+    blocks: list[list[str]] = []
+    targets: list[str] = []
+    suffix: list[str] = []
+    in_targets = False
+    for line in lines:
+        if line == "Some required targets logged failures:":
+            in_targets = True
+            suffix.append(line)
+            continue
+        if in_targets:
+            if line.startswith("- "):
+                targets.append(line)
+            else:
+                suffix.append(line)
+            continue
+        if line.startswith("\u2716 [K/N] "):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+        else:
+            prefix.append(line)
+    return (prefix, sorted(blocks), sorted(targets), suffix)
+
+
 for key in sorted(stock_res):
     if key == "always:missing_plus_bad":
-        # Both stock and leap run `App.Bad` alongside `App.Missing`, reporting both failures under
-        # the same setup header range; stock's `App.Bad` block includes `trace: .> LEAN_PATH=...`
-        # and a wall-clock duration, so compare range/severity and both failure blocks + target list.
+        # Stock Lake runs `App.Bad` and `setup-file` concurrently so their completion order varies
+        # between runs; compare range/severity and every line of every block verbatim modulo block order.
         assert len(leap_res[key]) == len(stock_res[key]) == 1, (stock_res[key], leap_res[key])
         assert leap_res[key][0][:3] == stock_res[key][0][:3], (stock_res[key], leap_res[key])
-        for label, lines in (("stock", stock_res[key][0][3]), ("leap", leap_res[key][0][3])):
-            text = "\n".join(lines)
-            assert "\u2716 [K/N] Running App.Missing" in lines, (label, lines)
-            assert "error: App/Check.lean: bad import 'App.Missing'" in lines, (label, lines)
-            assert "App/Bad.lean:1:17: Type mismatch" in text, (label, lines)
-            assert "- App.Missing" in lines, (label, lines)
-            assert "- setup-file <PROJ>/App/Check.lean" in lines, (label, lines)
-            assert "- App.Bad" in lines, (label, lines)
-            assert "Failed to build module dependencies." in lines, (label, lines)
+        assert canonicalize_concurrent_jobs(leap_res[key][0][3]) == canonicalize_concurrent_jobs(
+            stock_res[key][0][3]
+        ), f"{key} mismatch:\nstock={stock_res[key]}\nleap={leap_res[key]}"
         continue
     assert leap_res[key] == stock_res[key], (
         f"{key} mismatch:\nstock={stock_res[key]}\nleap={leap_res[key]}"
@@ -144,6 +173,14 @@ assert any(
     "error: App/SelfDisk.lean: bad import 'App.SelfDisk'" in line
     for line in leap_res["always:on_disk_self_import"][0][3]
 ), leap_res["always:on_disk_self_import"]
+assert any(
+    "error: App/SelfMissing.lean: bad import 'App.SelfMissing'" in line
+    for line in leap_res["always:self_buf_disk_missing"][0][3]
+), leap_res["always:self_buf_disk_missing"]
+assert any(
+    line == "\u2716 [K/N] Building App.Bad"
+    for line in leap_res["always:missing_plus_bad"][0][3]
+), leap_res["always:missing_plus_bad"]
 assert any(
     "error: App/Mid.lean: bad import 'App.Missing'" in line
     for line in leap_res["always:transitive_missing"][0][3]
