@@ -683,6 +683,22 @@ impl<C: Core> TaskContext<C> {
     }
 }
 
+/// The environment Lean's interpreter runs function `f` in: an `evalConst`'s, else the current module's; none when no module
+/// is being elaborated (the runtime's initializers), or no one environment has `f`.
+fn interpreter_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp::R<Option<env::State>> {
+    if let Some(env) = rt.host.eval_envs.last() { return Ok(Some(env.clone())); }
+    if !rt.host.has_elab() { return Ok(None); }
+    let module = rt.elab().module;
+    if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) { return Ok(None); }
+    env::resolve_environment(rt, module).map(Some)
+}
+
+/// The message of `trap`, raised by Lean code that ran for the elaborator.
+fn trap_message<C: Core>(rt: &mut Rt<MetaHost<C>>, trap: Trap) -> String {
+    let frames = rt.trap_frames();
+    if trap.is_missing_extern() { trap.0 } else { format!("meta layer: {} (in {frames})", trap.0) }
+}
+
 impl<C: Core> Host for MetaHost<C> {
     fn readers_interrupted(rt: &mut Rt<Self>) -> lean_rt::interp::R<()> {
         proof_worker::Owners::resume(rt)
@@ -809,6 +825,21 @@ impl<C: Core> Host for MetaHost<C> {
         e.aux_name_idx = idx + 1;
         e.aux_name_parents = parents;
     }
+    fn missing_extern(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<Option<Trap>> {
+        let Some(env) = interpreter_environment(rt, f)? else { return Ok(None) };
+        if !rt.host.has_elab() { return Ok(None); }
+        let name = rt.fns[f as usize].name().to_owned();
+        let (module, native) = (rt.elab().module, syntax::native_name_ref(&mut rt.host, name.borrow().erase()));
+        if let Some(definer) = env::ir_definer(rt, module, native)?
+            && in_toolchain(&rt.elab().m.st_ref().names.module_text(definer))
+        {
+            return Ok(None);
+        }
+        if rt.arity(f) == Some(0) { return Ok(Some(Trap::missing_constant(&name.borrow().to_string()))); }
+        let symbol = lean_rt::calls::get_symbol_stem(rt, env.into_obj(), name.clone())?;
+        let boxed = lean_rt::calls::mk_mangled_boxed_name(rt, symbol.clone())?;
+        Ok(Some(Trap::missing_extern(&name.borrow().to_string(), boxed.borrow().as_str(), symbol.borrow().as_str())))
+    }
     /// Lean's interpreter finds a function's IR in the environment it runs in: an `evalConst`'s, else the current
     /// module's.
     fn resolve(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<bool> {
@@ -847,18 +878,7 @@ impl<C: Core> Host for MetaHost<C> {
                 }
                 return Ok(true);
             }
-            let env = match rt.host.eval_envs.last() {
-                Some(env) => env.clone(),
-                // No module is being elaborated (the runtime's initializers).
-                None if !rt.host.has_elab() => return Ok(false),
-                None => {
-                    let module = rt.elab().module;
-                    if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) {
-                        return Ok(false);
-                    }
-                    env::resolve_environment(rt, module)?
-                }
-            };
+            let Some(env) = interpreter_environment(rt, f)? else { return Ok(false) };
             let resolve_one = |rt: &mut Rt<Self>, id: u32, env: &env::State, for_pending_direct: bool| -> lean_rt::interp::R<bool> {
                 // Pending intra-module direct callees of a precompiled module resolve directly
                 // from the owning precompiled module's already-mapped `Section::Ir` when
@@ -3716,7 +3736,10 @@ impl<C: Core> Meta<C> {
         let ctx = self.macro_context(stx.clone(), current);
         let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
         let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())])
-            .map_err(|Trap(t)| MacroError { message: format!("meta layer: {t}"), at: None })?;
+            .map_err(|t| {
+                let message = if t.is_missing_extern() { t.0 } else { format!("meta layer: {}", t.0) };
+                MacroError { message, at: None }
+            })?;
         let r: Obj<MacroResult> = r.downcast().map_err(|t| MacroError { message: format!("meta layer: {t}"), at: None })?;
         let (value, state) = match r.borrow().view() {
             StateResultView::Ok(v) => (Ok(v.field0()), v.field1()),
@@ -3869,7 +3892,7 @@ impl<C: Core> Meta<C> {
                 mod_obs.extend_from(cmd_obs);
             }
         }
-        let r = r.map_err(|Trap(t)| format!("meta layer: {t} (in {})", rt.trap_frames()));
+        let r = r.map_err(|t| trap_message(rt, t));
         if rt.elab().reset_generation == generation {
             state::restore_base(rt);
             rt.elab().m.set_lctx(lctx);
@@ -3983,7 +4006,7 @@ impl<C: Core> Meta<C> {
         let roots = rt.host.term_states.roots();
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased));
         boundary::end_term_state_roots(rt, roots);
-        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
+        let r = r.map_err(|t| crate::meta::Ex::error(trap_message(rt, t)))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
@@ -4025,7 +4048,7 @@ impl<C: Core> Meta<C> {
         let recover = rt.elab().tactic_recover;
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_tactic(rt, spec, tac, elaborator, stx, gl, recover, lean_rt::typed::Erased));
         boundary::end_term_state_roots(rt, roots);
-        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
+        let r = r.map_err(|t| crate::meta::Ex::error(trap_message(rt, t)))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         let gs = match ran.check() {
             Ok(()) => ran.value(),
@@ -6289,6 +6312,15 @@ pub(crate) fn toolchain_module(name: &str) -> bool {
     core_module(name) || name.split('.').next() == Some("LeapMeta")
 }
 
+/// Whether the toolchain leap runs has the module `name`. A project's module can begin with the name of a toolchain's
+/// library too ([`toolchain_module`]), `Lake.Extra` for example.
+fn in_toolchain(name: &str) -> bool {
+    match toolchain_set() {
+        Some(set) if set.contains_key("LeapMeta") => set.contains_key(name),
+        _ => toolchain_module(name),
+    }
+}
+
 /// This machine's cache of what leap prepares from content: native libraries (`native/`), the interpreter's
 /// prepared code (`prepared/`) and image hashes.
 pub(crate) fn cache_dir() -> std::path::PathBuf {
@@ -7728,7 +7760,7 @@ pub(self) fn artifact_ir(module: &str) -> bool {
 /// The hash of the artifact whose IR is `module`'s image's.
 fn artifact_ir_hash(module: &str) -> Option<[u8; 32]> {
     if let Some(hash) = toolchain_set().and_then(|t| t.get(module).map(|d| d.hash)) { return Some(hash); }
-    if toolchain_module(module) { return None; }
+    if in_toolchain(module) { return None; }
     DEPENDENCY_IMAGES.with(|d| d.borrow().get(module).map(|d| d.hash))
 }
 

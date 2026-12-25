@@ -584,3 +584,5 @@ Lean.Meta.LazyDiscrTree.blacklistInsertion as lazy_discr_blacklist
 Lean.Linter.isDeprecated as library_deprecated
 Lean.Meta.LazyDiscrTree.PreDiscrTree.push as lazy_discr_pre_push
 Lean.Environment.registerNamespace as register_namespace
+Lean.getSymbolStem as get_symbol_stem
+Lean.mkMangledBoxedName as mk_mangled_boxed_name

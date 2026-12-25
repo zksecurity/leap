@@ -6,8 +6,8 @@
 #   tests ITEM...          the Lean tests so named, in the CI's two shards (bench/lean-tests/run.py build)
 #   projects ITEM...       the projects' guard modules so named, with the project modules they import, over the
 #                          published dependency sets (shard-projects.sh); without ITEMs all of them
-#   core ITEM...           Lean core's modules so named, Init and Std ones over nothing, Lean and Lake ones over the CI's
-#                          Init and Std set (bench/file-build/dependencies.py); without ITEMs the CI's whole slice
+#   core ITEM...           Lean core's modules so named, Init and Std ones over nothing, Lean and Lake ones over all
+#                          of Init and Std (bench/file-build/dependencies.py); without ITEMs all of them
 #   mathlib-K ITEM...      a Mathlib shard's modules so named with their closures, cold, compared with stock
 #                          (shard-mathlib.sh); without ITEMs the shard's whole selection
 #   mathlib-NAME ITEM...   a nightly project part's modules so named (mathlib-compstark, -aeneas, -clean, and each
@@ -24,15 +24,16 @@ case $part in
   ignored) bash bench/ignored-tests.sh . "$out/ignored" "$@" ;;
   projects) bash bench/gate/shard-projects.sh "$out" "$@" ;;
   tests)
-    if [ $# = 0 ]; then cp bench/gate/tests.txt "$out/tests.txt"; else printf '%s\n' "$@" > "$out/tests.txt"; fi
+    [ $# = 0 ] || printf '%s\n' "$@" > "$out/tests.txt"
     mkdir -p "$out/tests"
-    for k in 0 1; do python3 -B bench/lean-tests/run.py build "$out/tests" "$k/2" $(cat "$out/tests.txt") > "$out/tests/shard-$k.log" 2>&1 & done
+    for k in 0 1; do python3 -B bench/lean-tests/run.py build "$out/tests" "$k/2" "$@" > "$out/tests/shard-$k.log" 2>&1 & done
     wait ;;
   core)
+    modules() { cut -d' ' -f1 "$HOME/code/leap-scratch/deps/ours/modules.txt" | grep -E "^($1)(\.|$)"; }
     init=() lean=()
     for m in "$@"; do case $m in Init* | Std*) init+=("$m") ;; *) lean+=("$m") ;; esac; done
-    [ $# -gt 0 ] || lean=($(cat bench/gate/lean-roots.txt))
-    [ ${#lean[@]} = 0 ] || init=($(cat bench/gate/core-roots.txt))
+    [ $# -gt 0 ] || lean=($(modules 'Lean|Lake'))
+    [ ${#lean[@]} = 0 ] || init=($(modules 'Init|Std'))
     run_part() {
       local name=$1 w=/tmp/rerun-$1
       shift
