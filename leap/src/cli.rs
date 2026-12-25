@@ -18105,6 +18105,7 @@ package dep
                 weak_lean_args: weak.iter().map(|s| (*s).into()).collect(),
                 server_options: None,
                 skip_stock_olean: false,
+                olean_as_is: None,
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 precompile: false,
