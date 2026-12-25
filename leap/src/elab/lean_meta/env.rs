@@ -8645,8 +8645,7 @@ pub(super) fn added_namespaces<C: Core>(
     let mut out = Vec::new();
     let mut map1_added = Vec::new();
     // `namespacesExt` switches out of stage 1 during `addImportedFn`, so `map₁` is normally shared
-    // between `env0_root` and `env1`. When `map₁` is a different object, keep the previous rule:
-    // record keys absent from `s0`.
+    // between `env0_root` and `env1`. When `map₁` is a different object, record the keys absent from `s0`.
     if !s0.field1().same(s1.field1()) {
         for bucket in s1.field1().buckets().iter() {
             let mut cur = bucket;
@@ -8855,11 +8854,69 @@ fn restore_local_exts_mark<C: Core>(rt: &mut Rt<H<C>>, mark: LocalExtsMark, labe
     Ok(())
 }
 
+/// Module states of all `asyncMode := .local` extensions and `Core.State.env` at the entry to a
+/// native realization ([`crate::elab::Elab::realization_exts_mark`]).
+pub(crate) struct RealizationExtsMark {
+    local: LocalExtsMark,
+    core_env: Option<Obj>,
+    start: crate::elab::RealizationStart,
+}
+
 /// Module states of all `asyncMode := .local` extensions at the start of a forked proof body
 /// ([`crate::elab::Elab::proof_branch_exts_mark`]).
 pub(crate) struct ProofBranchExtsMark(LocalExtsMark);
 
 impl<C: Core> crate::elab::Elab<C> {
+    /// Save all `asyncMode := .local` extension states (and the active `Core.State.env`, if any)
+    /// when entering a native realization (`as_realization_of`), to be restored on exit
+    /// ([`Self::restore_realization_exts`]).
+    pub(in crate::elab) fn realization_exts_mark(&mut self) -> Option<RealizationExtsMark> {
+        if !super::Meta::<C>::loaded() { return None; }
+        let start = self.realization_start();
+        let mut meta = super::Meta::enter(self)?;
+        let rt = &mut meta.rt;
+        let local = local_exts_mark(rt).unwrap_or_else(|e| panic!("meta layer: local extensions mark: {e:?}"));
+        let core_env = rt.host.core_state().and_then(|cell| cell.borrow().try_with_value(rt, |st| st.env().to_owned()));
+        Some(RealizationExtsMark { local, core_env, start })
+    }
+
+    /// Restore all `asyncMode := .local` module extension states and reconcile `Core.State.env`
+    /// back to `mark` when a native realization exits so realization-local extension writes do not
+    /// leak into the enclosing command or Lean tactic state.
+    pub(in crate::elab) fn restore_realization_exts(&mut self, mark: RealizationExtsMark) {
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let result: R<()> = (|| {
+            restore_local_exts_mark(rt, mark.local, "realization")?;
+            if let Some(env0) = mark.core_env
+                && let Some(cell) = rt.host.core_state()
+                && let Some(cur) = cell.borrow().try_with_value(rt, |st| st.env().to_owned())
+                && !cur.borrow().same(env0.borrow())
+            {
+                let made_now: Vec<Name> = {
+                    let e = rt.elab();
+                    let mut seen = FxHashSet::default();
+                    e.replayed.get(mark.start.replayed..).unwrap_or_default().iter().copied()
+                        .chain(e.effects.consts.get(mark.start.consts..).unwrap_or_default().iter().map(|c| c.name))
+                        .chain(e.aux_decls.get(mark.start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
+                        .filter(|&c| seen.insert(c))
+                        .collect()
+                };
+                let env1 = reconcile_realization_exts(rt, env0.borrow(), cur.clone(), &made_now)?;
+                if !env1.borrow().same(cur.borrow()) {
+                    let orig_addr = cur.borrow().addr();
+                    update_state_environment(rt, cell.borrow(), |_, cur_now| {
+                        debug_assert_eq!(cur_now.addr(), orig_addr, "Core.State.env changed during reconcile_realization_exts");
+                        env1
+                    })?;
+                }
+            }
+            Ok(())
+        })();
+        drop(meta);
+        result.unwrap_or_else(|e| panic!("meta layer: restoring realization extensions: {e:?}"))
+    }
+
     /// The module's branch-local extension states as a forked proof body starts, which the body's
     /// end restores ([`Self::restore_proof_branch_exts`]).
     pub(in crate::elab) fn proof_branch_exts_mark(&mut self) -> Option<ProofBranchExtsMark> {
@@ -18160,11 +18217,12 @@ fn reconcile_ext_version<C: Core>(
 ///   `defeqAttr`, `IR.declMapExt`, etc. retain only entries for `made`).
 ///
 /// For `checked` (`field(2)`):
-/// - Every realization that adds a declaration calls `add_decl` -> `with_epoch` -> `with_env_kernel`,
-///   which completes `env1.checked` (`task_result() == Some(k1)`). When `env0.checked` is also
-///   completed (`Some(k0)`), we reconcile `k1` against `k0`; when `env0.checked` was pending
-///   (`promiseChecked`), `with_env_kernel` branched `k1` from `base.private`, so we apply the
-///   reconciled `base.private` states onto `k1` — keeping `k1`'s realized constants intact.
+/// - Every realization that adds a declaration updates `env1` via `add_decl` or `bind_constants`,
+///   both of which go through `with_epoch` -> `with_env_kernel` and complete `env1.checked`
+///   (`task_result() == Some(k1)`). When `env0.checked` is also completed (`Some(k0)`), we
+///   reconcile `k1` against `k0`; when `env0.checked` was pending (`promiseChecked`),
+///   `with_env_kernel` branched `k1` from `base.private`, so we apply the reconciled `base.private`
+///   states onto `k1` — keeping `k1`'s realized constants intact.
 /// - `env1.checked` remains pending (`None`) only when `env0.checked` was pending and no declaration
 ///   was added (`checked0.epoch() == checked1.epoch()`). In that case, restoring `env0.checked` when
 ///   every changed `checked` extension reconciled back to `env0` drops no constants or other writes.
