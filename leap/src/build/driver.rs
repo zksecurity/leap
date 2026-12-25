@@ -358,6 +358,7 @@ fn build_with(
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
+    let mut search_path = Vec::new();
     let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
@@ -382,6 +383,7 @@ fn build_with(
             let resolved = rows.resolve_natives_for_run_with(plan, run_meta.native_keys);
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
+            search_path = rows.search_path();
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
             (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
@@ -970,7 +972,7 @@ fn build_with(
         (Some(parser_cache), restored, ps)
     };
     startup_phase("parser tables", &mut phase);
-    let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), stock_auxiliaries: FxHashMap::default(),
+    let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), search_path, stock_auxiliaries: FxHashMap::default(),
         out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
@@ -3784,6 +3786,8 @@ pub(super) struct Cx {
     /// Stock's builds of imports leap built whose auxiliary definitions were compared ([`stock_olean`]), by import, or
     /// why one is not read.
     pub(super) stock_oleans: FxHashMap<Name, Result<crate::elab::lean_meta::StockOlean, String>>,
+    /// Where `lean` looks for the `.olean` files of the plan's modules.
+    pub(super) search_path: Vec<String>,
     /// Of auxiliary definitions of imports leap built that were compared with stock's ([`same_auxiliaries`]), by import
     /// and name: none when neither build has one; else none when stock's is leap's, or how it differs.
     pub(super) stock_auxiliaries: FxHashMap<(Name, Name), Option<Option<String>>>,
@@ -5987,10 +5991,10 @@ fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer
 fn stock_files(cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
     let module = cx.e.m.st.names.module_text(definer);
     let file = sources[&definer];
-    match crate::build::plan::lake_olean(&module, file) {
+    match super::lsp_env::find_olean(&module, &cx.search_path, &[]) {
         Some(olean) if crate::build::plan::source_traced(&module, file, &olean) => crate::elab::lean_meta::StockFiles::of(&olean),
         Some(_) => Err("its build's trace does not record its source as it is".into()),
-        None => Err(format!("its source is not at the path of {module}")),
+        None => Err(format!("stock has no build of {module}")),
     }
 }
 
