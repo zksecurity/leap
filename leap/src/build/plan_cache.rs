@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// How many entries a workspace keeps: the most recently used.
 const KEEP: usize = 8;
 
-/// How many logical rows a single keyed cache entry keeps: the most recently written.
+/// How many keys a single keyed cache entry keeps, the most recently written, each with at most [`KEEP`] rows.
 const MAX_KEYED_ROWS: usize = 256;
 
 /// Monotonic per-process sequence so concurrent threads in one process never share staging paths.
@@ -1365,6 +1365,15 @@ impl ReadContentsSource<'_> {
     }
 }
 
+/// Whether each environment variable of `names` has the value recorded for it in `values`: the one `given` sets, else the
+/// process's own.
+fn env_matches<'a>(names: impl IntoIterator<Item = &'a String>, values: &[Option<String>], given: &[(&str, String)]) -> bool {
+    names.into_iter().zip(values).all(|(name, recorded)| match given.iter().find(|(k, _)| k == name) {
+        Some((_, value)) => recorded.as_deref() == Some(value.as_str()),
+        None => recorded.as_deref() == std::env::var(name).ok().as_deref(),
+    })
+}
+
 /// Validate a settled recorded snapshot against disk, environment, and read-only Git queries without cloning
 /// recorded contents or allocating a fresh [`Snapshot`]. Runs Git queries in parallel with filesystem checks and
 /// runs `bg` (e.g. `PlanBin` deserialization) concurrently inside the same thread scope.
@@ -1382,18 +1391,8 @@ fn validate_settled_with_bg<T: Send>(
     if !rec.settled || !rec.matches_obs_lens(obs) || !obs.spawned.iter().all(is_query) {
         return None;
     }
-    for (name, expected) in obs.env.iter().zip(&rec.env) {
-        let matches = if let Some((_, gv)) = given.iter().find(|(k, _)| k == name) {
-            expected.as_deref() == Some(gv.as_str())
-        } else {
-            match std::env::var(name) {
-                Ok(v) => expected.as_deref() == Some(v.as_str()),
-                Err(_) => expected.is_none(),
-            }
-        };
-        if !matches {
-            return None;
-        }
+    if !env_matches(&obs.env, &rec.env, given) {
+        return None;
     }
 
     let query_cache = current_query_cache();
@@ -2446,13 +2445,27 @@ pub(crate) fn store_value_snapshot(entry: &Path, value_bytes: &[u8], observed: &
 struct KeyedTable {
     next_seq: u64,
     snaps: Vec<KeyedSnapshot>,
-    rows: std::collections::BTreeMap<String, KeyedRow>,
+    /// A key's rows, the most recently written last. They differ in the environment they were recorded in, so that builds
+    /// from an editor and a terminal, whose `PATH`s differ, each find their own.
+    rows: std::collections::BTreeMap<String, Vec<KeyedRow>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct KeyedSnapshot {
     observed: Observed,
     snapshot: Snapshot,
+}
+
+impl KeyedSnapshot {
+    /// The recorded value of the environment variable `name`, if this observed it.
+    fn env(&self, name: &str) -> Option<&Option<String>> {
+        self.observed.env.iter().zip(&self.snapshot.env).find(|(n, _)| *n == name).map(|(_, value)| value)
+    }
+
+    /// Whether every environment variable that both observed had the same value.
+    fn same_env(&self, other: &KeyedSnapshot) -> bool {
+        self.observed.env.iter().zip(&self.snapshot.env).all(|(name, value)| other.env(name).is_none_or(|v| v == value))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2465,7 +2478,8 @@ struct KeyedRow {
 
 /// Look up cached JSON values for `keys` in a context-keyed table at `entry`, validating each referenced
 /// base and per-row observation snapshot at most once per call (and settling any unsettled snapshots
-/// opportunistically). A row hits iff both its shared base snapshot and its per-row snapshot match.
+/// opportunistically). A row hits iff both its shared base snapshot and its per-row snapshot match,
+/// and a key takes its most recently written row that does.
 pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]) -> Vec<(String, Vec<u8>)> {
     if keys.is_empty() {
         return Vec::new();
@@ -2490,6 +2504,7 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
             return !matches!(cached, CheckedSnap::Miss);
         }
         let state = match table.snaps.get(snap_idx) {
+            Some(ks) if !env_matches(&ks.observed.env, &ks.snapshot.env, given) => CheckedSnap::Miss,
             Some(ks) if ks.snapshot.settled() => {
                 if matches_recorded_settled_observed(&ks.observed, &ks.snapshot, None, given) {
                     CheckedSnap::SettledHit
@@ -2516,8 +2531,8 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
     };
     let mut hits = Vec::new();
     for &key in keys {
-        let Some(row) = table.rows.get(key) else { continue };
-        if check_snap(row.base_snap) && check_snap(row.lib_snap) {
+        let Some(rows) = table.rows.get(key) else { continue };
+        if let Some(row) = rows.iter().rev().find(|row| check_snap(row.base_snap) && check_snap(row.lib_snap)) {
             hits.push((key.to_owned(), row.value.clone()));
         }
     }
@@ -2553,9 +2568,9 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
 }
 
 /// Merge `(key, value_bytes, row_observed)` rows sharing `base_observed` into the context-keyed table at `entry`
-/// (snapshotting `base_observed` once and each row's isolated observations independently), bounding row retention
-/// at [`MAX_KEYED_ROWS`] (LRU), compacting unreferenced snapshots, and bounding context entries in `entry`'s
-/// parent directory at [`KEEP`].
+/// (snapshotting `base_observed` once and each row's isolated observations independently). A row replaces those its key
+/// has for the same environment. This bounds keys at [`MAX_KEYED_ROWS`] and each key's rows at [`KEEP`] (LRU), compacts
+/// unreferenced snapshots, and bounds context entries in `entry`'s parent directory at [`KEEP`].
 pub fn store_keyed_values(
     entry: &Path,
     base_observed: &Observed,
@@ -2633,10 +2648,17 @@ fn store_keyed_values_snapshots_capped(
         table.snaps.push(KeyedSnapshot { observed: clean_row, snapshot: row_snap.clone() });
         let seq = table.next_seq;
         table.next_seq = table.next_seq.wrapping_add(1);
-        table.rows.insert(k.to_owned(), KeyedRow { value: v.to_vec(), base_snap: base_idx, lib_snap: lib_idx, seq });
+        let KeyedTable { snaps, rows, .. } = &mut table;
+        let kept = rows.entry(k.to_owned()).or_default();
+        kept.retain(|r| {
+            let new = [&snaps[base_idx], &snaps[lib_idx]];
+            [r.base_snap, r.lib_snap].iter().any(|&old| snaps.get(old).is_none_or(|old| new.iter().any(|new| !old.same_env(new))))
+        });
+        kept.push(KeyedRow { value: v.to_vec(), base_snap: base_idx, lib_snap: lib_idx, seq });
+        kept.drain(..kept.len().saturating_sub(KEEP));
     }
     if table.rows.len() > max_rows {
-        let mut by_age: Vec<(u64, String)> = table.rows.iter().map(|(k, r)| (r.seq, k.clone())).collect();
+        let mut by_age: Vec<(u64, String)> = table.rows.iter().map(|(k, rows)| (rows.last().map_or(0, |r| r.seq), k.clone())).collect();
         by_age.sort_by_key(|(seq, _)| *seq);
         let drop_n = table.rows.len() - max_rows;
         for (_, old_key) in by_age.into_iter().take(drop_n) {
@@ -2645,7 +2667,7 @@ fn store_keyed_values_snapshots_capped(
     }
     // Compact snapshots to only those still referenced by surviving rows.
     let mut used = vec![false; table.snaps.len()];
-    for row in table.rows.values() {
+    for row in table.rows.values().flatten() {
         if let Some(slot) = used.get_mut(row.base_snap) {
             *slot = true;
         }
@@ -2662,7 +2684,7 @@ fn store_keyed_values_snapshots_capped(
         }
     }
     table.snaps = new_snaps;
-    for row in table.rows.values_mut() {
+    for row in table.rows.values_mut().flatten() {
         row.base_snap = remap[row.base_snap];
         row.lib_snap = remap[row.lib_snap];
     }
@@ -3159,6 +3181,57 @@ mod tests {
         }
         assert!(untouched.iter().all(|p| p.join("table.json").is_file()));
         assert!(unrelated.is_dir() && link.is_symlink() && cache.join(".lock").is_file());
+    }
+
+    #[test]
+    fn keyed_values_keep_a_row_for_each_environment() {
+        let dir = Dir::new("keyed-environments");
+        let (lakefile, source) = (dir.0.join("lakefile.lean"), dir.0.join("a.c"));
+        std::fs::write(&lakefile, "-- v1\n").unwrap();
+        std::fs::write(&source, "int a = 1;\n").unwrap();
+        let mut base = Observed::default();
+        base.read.insert(lakefile.clone());
+        base.env.extend(["HOME".to_owned(), "PATH".to_owned()]);
+        let mut lib = Observed::default();
+        lib.read.insert(source.clone());
+        lib.env.insert("CC".to_owned());
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let env = |path: &str, cc: &str| [("HOME", "/home/u".to_owned()), ("PATH", path.to_owned()), ("CC", cc.to_owned())];
+        let store = |value: &str, env: &[(&str, String)]| assert!(store_keyed_values(&entry, &base, &[("pkg Lib", value.as_bytes(), &lib)], env));
+        let look = |env: &[(&str, String)]| lookup_keyed_values(&entry, &["pkg Lib"], env).pop().map(|(_, v)| String::from_utf8(v).unwrap());
+        let rows = || {
+            let table: KeyedTable = serde_json::from_slice(&std::fs::read(entry.join("table.json")).unwrap()).unwrap();
+            (table.rows["pkg Lib"].len(), table.snaps.len())
+        };
+
+        // An editor and a terminal, and another compiler, which the row's own snapshot observes.
+        let (editor, terminal, clang) = (env("/editor", "cc"), env("/terminal", "cc"), env("/terminal", "clang"));
+        store("editor", &editor);
+        assert_eq!(look(&terminal), None);
+        store("terminal", &terminal);
+        store("clang", &clang);
+        for _ in 0..2 {
+            assert_eq!(look(&editor).as_deref(), Some("editor"));
+            assert_eq!(look(&terminal).as_deref(), Some("terminal"));
+            assert_eq!(look(&clang).as_deref(), Some("clang"));
+        }
+        assert_eq!(look(&env("/editor", "clang")), None);
+
+        // A changed file invalidates the row of every environment, and a new row replaces only its own environment's.
+        std::fs::write(&source, "int a = 23;\n").unwrap();
+        assert!([&editor, &terminal, &clang].iter().all(|e| look(*e).is_none()));
+        store("editor again", &editor);
+        assert_eq!(look(&editor).as_deref(), Some("editor again"));
+        assert_eq!(look(&terminal), None);
+        assert_eq!(rows(), (3, 6));
+
+        // The most recently written environments stay, with their snapshots alone.
+        for i in 0..KEEP {
+            store("other", &env(&format!("/other{i}"), "cc"));
+        }
+        assert_eq!(rows(), (KEEP, 2 * KEEP));
+        assert_eq!(look(&editor), None);
+        assert_eq!(look(&env("/other0", "cc")).as_deref(), Some("other"));
     }
 
     #[test]
