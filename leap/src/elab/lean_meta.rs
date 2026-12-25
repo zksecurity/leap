@@ -2746,13 +2746,9 @@ fn intern_name_persistent(
     if let Some(&r) = cache.get(s) {
         return r;
     }
-    let r = match s.rsplit_once('.') {
-        Some((parent, leaf)) => lean_rt::name::cached_name_str_persistent(
-            intern_name_persistent(cache, by_addr, parent),
-            leaf,
-        ),
-        None => lean_rt::name::cached_name_str_persistent(Persistent::scalar(0), s),
-    };
+    let (parent, leaf) = crate::name::split_module_text(s);
+    let parent = parent.map_or_else(|| Persistent::scalar(0), |parent| intern_name_persistent(cache, by_addr, parent));
+    let r = lean_rt::name::cached_name_str_persistent(parent, leaf);
     let key: std::rc::Rc<str> = std::rc::Rc::from(s);
     by_addr.insert(r.get().addr(), std::rc::Rc::clone(&key));
     cache.insert(key, r);
@@ -2792,7 +2788,6 @@ fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String
         .iter()
         .map(|n| intern_name(&mut img_cache.names, &mut img_cache.by_addr, n))
         .collect();
-    let mut fallback_buf = String::new();
     let images = image_index::imported_by_name(
         path.split(':').map(Into::into).collect(),
         &roots,
@@ -2800,8 +2795,7 @@ fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String
             if let Some(name) = img_cache.by_addr.get(&n.addr()).cloned() {
                 artifact_image_with(&name, &mut img_cache)
             } else {
-                lean_rt::name::write_to_str(n, &mut fallback_buf);
-                artifact_image_with(&fallback_buf, &mut img_cache)
+                artifact_image_with(&crate::name::lean_module_text(n), &mut img_cache)
             }
         },
     );
@@ -2813,7 +2807,7 @@ fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String
                 .by_addr
                 .get(&m.name.addr())
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| name_string(m.name))
+                .unwrap_or_else(|| crate::name::lean_module_text(m.name))
         })
         .collect();
     save_region_headers();
@@ -3092,7 +3086,7 @@ impl<C: Core> Meta<C> {
             }
         };
         log_meta("load_rt");
-        let mod_names = mod_names.unwrap_or_else(|| im.modules().iter().map(|m| name_string(m.name)).collect());
+        let mod_names = mod_names.unwrap_or_else(|| im.modules().iter().map(|m| crate::name::lean_module_text(m.name)).collect());
         assert_eq!(mod_names.len(), im.modules().len(), "module name table length matches loaded images");
         let startup_runs = initialized_at_start_with_names(
             &im,
@@ -4475,7 +4469,7 @@ pub fn freeze_import_layers() {
 fn interpreted_report<C: Core>(rt: &Rt<MetaHost<C>>) {
     let mut regions: Vec<(usize, usize, &str)> = rt.host.im.modules().iter()
         .map(|m| (m.ir.begin, m.ir.begin + m.ir.size, "")).collect();
-    let names: Vec<String> = rt.host.im.modules().iter().map(|m| name_string(m.name)).collect();
+    let names: Vec<String> = rt.host.im.modules().iter().map(|m| crate::name::lean_module_text(m.name)).collect();
     for (r, n) in regions.iter_mut().zip(&names) { r.2 = n.as_str(); }
     regions.sort_unstable_by_key(|r| r.0);
     let stale: rustc_hash::FxHashSet<&str> = rt.host.native_stale.iter().map(String::as_str).collect();
@@ -4653,7 +4647,7 @@ fn install_source_file<C: Core>(
     rt.host.file_name_obj = Some(file.clone());
     rt.host.source = source.clone();
     let module = rt.elab().module;
-    let module_name = rt.elab().m.st_ref().names.display(module);
+    let module_name = rt.elab().m.st_ref().names.module_text(module);
     rt.host.pkg_root = package_root(file.borrow().as_str(), &module_name);
     rt.host.file_name_log = FileNameLog::default();
     let out = lean_rt::calls::set_file(rt, file, source, lean_rt::typed::Erased)?;
@@ -5665,7 +5659,7 @@ fn extension_export_orders_proofs_after_their_own_headers() {
 /// Lean's own `Expr`s. The module's artifact holds both regions, and its importers map them from there
 /// ([`install_module_entries`]).
 pub(crate) fn export_module_entries<C: Core>(e: &mut Elab<C>, consts: &[crate::name::Name], order: &ExportOrder) -> Result<Option<ExportedRegions>, String> {
-    let module = e.m.st_ref().names.display(e.module).to_string();
+    let module = e.m.st_ref().names.module_text(e.module);
     let is_module = e.module_file;
     let Some(mut meta) = Meta::enter(e) else { return Ok(None); };
     assert!(file_build(), "module entries outside a file build");
@@ -5728,7 +5722,7 @@ impl StockFiles {
             std::env::current_dir().map_err(|e| format!("current_dir: {e}"))?.join(olean)
         };
         let base = olean.with_extension("");
-        let trace = base.with_extension("trace");
+        let trace = olean.with_extension("trace");
         let text = std::fs::read_to_string(&trace).map_err(|e| format!("{}: {e}", trace.display()))?;
         let trace_hash = *blake3::hash(text.as_bytes()).as_bytes();
         let mut json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", trace.display()))?;
@@ -6858,7 +6852,6 @@ pub fn native_env(args: &[String]) {
             .iter()
             .map(|n| intern_name(&mut img_cache.names, &mut img_cache.by_addr, n))
             .collect();
-        let mut fallback_buf = String::new();
         let images = Images::imported_by_name(
             path.split(':').map(Into::into).collect(),
             &roots,
@@ -6866,8 +6859,7 @@ pub fn native_env(args: &[String]) {
                 if let Some(name) = img_cache.by_addr.get(&n.addr()).cloned() {
                     artifact_image_with(&name, &mut img_cache)
                 } else {
-                    lean_rt::name::write_to_str(n, &mut fallback_buf);
-                    artifact_image_with(&fallback_buf, &mut img_cache)
+                    artifact_image_with(&crate::name::lean_module_text(n), &mut img_cache)
                 }
             },
         ).unwrap_or_else(|e| panic!("loading the toolchain's images: {e}"));
@@ -7012,17 +7004,13 @@ fn initialized_at_start_with_names(
     let mut index: FxHashMap<lean_rt::name::AnyNameRef<'_>, usize> =
         FxHashMap::with_capacity_and_hasher(modules.len(), Default::default());
     let mut todo = Vec::with_capacity(root_set.len());
-    let mut name_buf = String::new();
     for (i, m) in modules.iter().enumerate() {
         index.insert(lean_rt::name::AnyNameRef(m.name.erase()), i);
         let name = match mod_names {
-            Some(names) => names[i].as_str(),
-            None => {
-                lean_rt::name::write_to_str(m.name, &mut name_buf);
-                name_buf.as_str()
-            }
+            Some(names) => std::borrow::Cow::Borrowed(names[i].as_str()),
+            None => crate::name::lean_module_text(m.name).into(),
         };
-        if root_set.contains(name) {
+        if root_set.contains(name.as_ref()) {
             todo.push(i);
         }
     }
@@ -9133,7 +9121,7 @@ impl<C: Core> Elab<C> {
             return None;
         }
         let logged = (file_build() && !entries.borrow().is_empty())
-            .then(|| push_record(self.m.st_ref().names.display(self.module).to_string(), &r, self.effects.entries.layer));
+            .then(|| push_record(self.m.st_ref().names.module_text(self.module), &r, self.effects.entries.layer));
         if self.realizing.is_empty() && let crate::record::Record::ExtraModUse { module, exported, meta } = r {
             self.command.mod_uses.record((module, exported, meta), self.async_proof, self.effects.entries.layer);
         }
@@ -10351,7 +10339,7 @@ impl<C: Core> Elab<C> {
         let mut uses = if file_build() { self.checked_module_uses(usize::MAX)? } else { self.m.extra_mod_uses() };
         uses.reverse();
         if !order.proofs.is_empty() && uses.len() > 1 {
-            let module = self.m.st_ref().names.display(self.module).to_string();
+            let module = self.m.st_ref().names.module_text(self.module);
             let log = records_of(&module, 0);
             order.order_uses(&mut uses, log.iter().filter_map(|r| Some((r.id as usize, r.record.module_use()?))));
         }

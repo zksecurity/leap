@@ -1871,7 +1871,7 @@ fn no_symlink_ancestors(dir: &Path, up: usize) -> bool {
 /// Compute the package source root of `source` for dotted Lean `module_name` by peeling matching trailing
 /// components (e.g. `.../mathlib/Mathlib/Data/Nat/Basic.lean` for `Mathlib.Data.Nat.Basic` yields `.../mathlib`).
 pub(crate) fn module_source_root(source: &Path, module_name: &str) -> Option<PathBuf> {
-    let parts: Vec<&str> = module_name.split('.').collect();
+    let parts: Vec<&str> = crate::name::module_parts(module_name).collect();
     if parts.is_empty() {
         return None;
     }
