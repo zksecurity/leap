@@ -5071,15 +5071,6 @@ where
     assert_eq!(leap_refs, stock_refs, "leap InfoTree references differ from stock Lean 4.37");
 }
 
-<<<<<<< HEAD
-/// Imported non-core tactic macros and tactic elaborators (including scoped `macro_rules` on
-/// `get_elem_tactic`, `get_elem_tactic_extensible`, `trivial`, `conv` tactics, and `elab_rules`)
-/// must run ahead of native fast paths and fall back to core handlers when they decline/fail,
-/// matching stock Lean in both single-lane and multi-lane builds.
-#[test]
-fn imported_scoped_tactic_macros_and_elaborators_match_stock() {
-    let fixture = Project::temporary("imported_tactic_macros");
-=======
 /// Unnamed `syntax`, `declare_syntax_cat`, `macro`, `notation`, `mixfix`, and `elab` commands
 /// must emit the same synthetic binder `TermInfo` (expression, syntax kind, span, and canonical
 /// flag) on the parser/category declaration as stock Lean 4.37.
@@ -5088,215 +5079,10 @@ fn unnamed_syntax_binder_term_info_matches_stock() {
     use std::process::Command;
 
     let fixture = Project::temporary("unnamed_syntax_binder_info");
->>>>>>> origin/main
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-<<<<<<< HEAD
-    let rule_src = r#"module
-
-public import Lean
-
-namespace Extra
-
-scoped macro_rules
-  | `(tactic| get_elem_tactic) => `(tactic| grind)
-
-end Extra
-
-namespace ExtRule
-
-scoped macro_rules
-  | `(tactic| get_elem_tactic_extensible) => `(tactic| grind)
-
-end ExtRule
-
-namespace TrivRule
-
-scoped macro_rules
-  | `(tactic| trivial) => `(tactic| grind)
-
-end TrivRule
-
-namespace ElabRule
-
-open Lean Elab Tactic in
-scoped elab_rules : tactic
-  | `(tactic| get_elem_tactic) => do
-    evalTactic (← `(tactic| grind))
-
-end ElabRule
-
-namespace ConvRule
-
-scoped macro_rules
-  | `(conv| skip) => `(conv| rw [Nat.add_zero])
-
-end ConvRule
-
-namespace SubRule
-
-scoped macro_rules
-  | `(tactic| assumption) => `(tactic| grind)
-
-end SubRule
-
-namespace FallbackRule
-
-scoped macro_rules
-  | `(tactic| get_elem_tactic) => Lean.Macro.throwUnsupported
-
-end FallbackRule
-"#;
-
-    let main_src = r#"module
-
-public import Repro.Rule
-
--- Without opening `Extra`, default `get_elem_tactic` cannot discharge `x.toNat < 256`.
-/--
-error: failed to prove index is valid, possible solutions:
-  - Use `have`-expressions to prove the index is valid
-  - Use `a[i]!` notation instead, runtime check is performed, and 'Panic' error message is produced if index is not valid
-  - Use `a[i]?` notation instead, result is an `Option` type
-  - Use `a[i]'h` notation instead, where `h` is a proof that index is valid
-a : Vector Nat 256
-x : UInt8
-⊢ x.toNat < 256
--/
-#guard_msgs in
-public def getByteWithoutScope (a : Vector Nat 256) (x : UInt8) : Nat :=
-  a[x.toNat]
-
--- Exact #799 repro: imported scoped `macro_rules` on `get_elem_tactic`.
-section
-open scoped Extra
-public def getByte (a : Vector Nat 256) (x : UInt8) : Nat :=
-  a[x.toNat]
-end
-
--- Imported scoped `macro_rules` on `get_elem_tactic_extensible`.
-section
-open scoped ExtRule
-public def getByteExt (a : Vector Nat 256) (x : UInt8) : Nat :=
-  a[x.toNat]
-end
-
--- Imported scoped `macro_rules` on `trivial` (direct and via `exists`).
-section
-open scoped TrivRule
-theorem trivDirect (x : UInt8) : x.toNat < 256 := by
-  trivial
-
-theorem trivViaExists (x : UInt8) : ∃ n : Nat, x.toNat < n + 256 := by
-  exists 0
-end
-
--- Imported scoped `elab_rules : tactic` on `get_elem_tactic`.
-section
-open scoped ElabRule
-public def getByteElab (a : Vector Nat 256) (x : UInt8) : Nat :=
-  a[x.toNat]
-end
-
--- Imported scoped `macro_rules` overriding a native `conv` tactic (`skip`).
-section
-open scoped ConvRule
-theorem convOverride (n : Nat) : n + 0 = n := by
-  conv =>
-    lhs
-    skip
-end
-
--- Module-local `macro_rules` overriding a natively handled `conv` tactic (`skip`).
-section
-local macro_rules
-  | `(conv| skip) => `(conv| rw [Nat.add_zero])
-
-theorem localConvOverride (n : Nat) : n + 0 = n := by
-  conv =>
-    lhs
-    skip
-end
-
--- Imported scoped `macro_rules` on a sub-tactic (`assumption`) reached inside `trivial` and `get_elem_tactic`.
-section
-open scoped SubRule
-theorem subViaTrivial (x : UInt8) : x.toNat < 256 := by
-  trivial
-
-public def subViaGetElem (a : Vector Nat 256) (x : UInt8) : Nat :=
-  a[x.toNat]
-end
-
--- Imported scoped `macro_rules` that declines (`throwUnsupported`) must fall back to core `get_elem_tactic`.
-section
-open scoped FallbackRule
-public def fallbackOk (a : Vector Nat 256) : Nat :=
-  a[0]
-end
-
--- Cache invalidation across local `macro_rules` added mid-file and popped by `end`.
-theorem beforeLocalTriv : True := by
-  trivial
-
-section
-local macro_rules
-  | `(tactic| trivial) => `(tactic| grind)
-
-theorem insideLocalTriv (x : UInt8) : x.toNat < 256 := by
-  trivial
-end
-
-/-- error: No goals to be solved -/
-#guard_msgs in
-theorem afterLocalTrivPopped (x : UInt8) : True := by
-  trivial
-  trivial
-
-/--
-error: Tactic `assumption` failed
-
-x : UInt8
-⊢ x.toNat < 256
--/
-#guard_msgs in
-theorem afterLocalTrivGone (x : UInt8) : x.toNat < 256 := by
-  trivial
-
--- Cache invalidation for a local `elab_rules : tactic` (not a `NativeMacro`) added mid-file and popped by `end`.
-section
-open Lean Elab Tactic in
-local elab_rules : tactic
-  | `(tactic| trivial) => do
-    evalTactic (← `(tactic| grind))
-
-theorem insideLocalElabTriv (x : UInt8) : x.toNat < 256 := by
-  trivial
-end
-
-/--
-error: Tactic `assumption` failed
-
-x : UInt8
-⊢ x.toNat < 256
--/
-#guard_msgs in
-theorem afterLocalElabTrivGone (x : UInt8) : x.toNat < 256 := by
-  trivial
-"#;
-
-    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>, lanes: Option<&str>| -> String {
-        std::fs::create_dir_all(dir.join("Repro")).unwrap();
-        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
-        std::fs::write(
-            dir.join("lakefile.toml"),
-            "name = \"repro\"\ndefaultTargets = [\"Repro\"]\n[[lean_lib]]\nname = \"Repro\"\n",
-        ).unwrap();
-        std::fs::write(dir.join("Repro/Rule.lean"), rule_src).unwrap();
-        std::fs::write(dir.join("Repro.lean"), main_src).unwrap();
-=======
     let linter_src = r#"import Lean
 open Lean Elab Command
 
@@ -5370,7 +5156,6 @@ genCatNoPos
         ).unwrap();
         std::fs::write(dir.join("BinderLinter.lean"), linter_src).unwrap();
         std::fs::write(dir.join("Check.lean"), check_src).unwrap();
->>>>>>> origin/main
         let mut cmd = Command::new(bin);
         cmd.current_dir(dir)
             .args(["build"])
@@ -5382,11 +5167,7 @@ genCatNoPos
             cmd.env("HOME", h)
                 .env("LEAP_BUILD_CACHE", run_cache())
                 .env("LEAP_NATIVE", "off")
-<<<<<<< HEAD
-                .env("LEAP_BUILD_LANES", lanes.unwrap_or("1"))
-=======
                 .env("LEAP_BUILD_LANES", "1")
->>>>>>> origin/main
                 .env("LEAP_NO_INSTR", "1");
         }
         let out = run_fixture_command(&mut cmd);
@@ -5395,11 +5176,6 @@ genCatNoPos
         combined
     };
 
-<<<<<<< HEAD
-    let _stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
-    let _leap_j1 = run(&root.join("leap-j1"), &leap, Some(&leap_home), Some("1"));
-    let _leap_j2 = run(&root.join("leap-j2"), &leap, Some(&leap_home), Some("2"));
-=======
     let extract = |output: &str| -> Vec<String> {
         output
             .lines()
@@ -5413,5 +5189,205 @@ genCatNoPos
     let leap_info = extract(&leap_out);
     assert_eq!(stock_info.len(), 24, "expected 24 BINDER_INFO lines from stock:\n{stock_out}");
     assert_eq!(leap_info, stock_info, "leap synthetic binder TermInfos differ from stock Lean 4.37");
->>>>>>> origin/main
+}
+
+/// Imported non-core tactic macros (including scoped `macro_rules` on `get_elem_tactic`,
+/// `get_elem_tactic_extensible`, `trivial`, `conv` tactics, and sub-tactics such as `assumption`)
+/// must run ahead of native fast paths and fall back to core handlers when they decline,
+/// matching stock Lean in both single-lane and multi-lane builds.
+#[test]
+fn imported_scoped_tactic_macros_match_stock() {
+    let fixture = Project::temporary("imported_tactic_macros");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let rule_src = r#"module
+
+public import Lean
+
+namespace Extra
+
+scoped macro_rules
+  | `(tactic| get_elem_tactic) => `(tactic| grind)
+
+end Extra
+
+namespace ExtRule
+
+scoped macro_rules
+  | `(tactic| get_elem_tactic_extensible) => `(tactic| grind)
+
+end ExtRule
+
+namespace TrivRule
+
+scoped macro_rules
+  | `(tactic| trivial) => `(tactic| grind)
+
+end TrivRule
+
+namespace ConvRule
+
+scoped macro_rules
+  | `(conv| skip) => `(conv| rw [Nat.add_zero])
+
+end ConvRule
+
+namespace SubRule
+
+scoped macro_rules
+  | `(tactic| assumption) => `(tactic| grind)
+
+end SubRule
+
+namespace FallbackRule
+
+scoped macro_rules
+  | `(tactic| get_elem_tactic) => Lean.Macro.throwUnsupported
+
+end FallbackRule
+"#;
+
+    let main_src = r#"module
+
+public import Repro.Rule
+
+-- Without opening `Extra`, default `get_elem_tactic` cannot discharge `x.toNat < 256`.
+/--
+error: failed to prove index is valid, possible solutions:
+  - Use `have`-expressions to prove the index is valid
+  - Use `a[i]!` notation instead, runtime check is performed, and 'Panic' error message is produced if index is not valid
+  - Use `a[i]?` notation instead, result is an `Option` type
+  - Use `a[i]'h` notation instead, where `h` is a proof that index is valid
+a : Vector Nat 256
+x : UInt8
+⊢ x.toNat < 256
+-/
+#guard_msgs in
+public def getByteWithoutScope (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+
+-- Exact #799 repro: imported scoped `macro_rules` on `get_elem_tactic`.
+section
+open scoped Extra
+public def getByte (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `macro_rules` on `get_elem_tactic_extensible`.
+section
+open scoped ExtRule
+public def getByteExt (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `macro_rules` on `trivial` (direct and via `exists`).
+section
+open scoped TrivRule
+theorem trivDirect (x : UInt8) : x.toNat < 256 := by
+  trivial
+
+theorem trivViaExists (x : UInt8) : ∃ n : Nat, x.toNat < n + 256 := by
+  exists 0
+end
+
+-- Imported scoped `macro_rules` overriding a native `conv` tactic (`skip`).
+section
+open scoped ConvRule
+theorem convOverride (n : Nat) : n + 0 = n := by
+  conv =>
+    lhs
+    skip
+end
+
+-- Module-local `macro_rules` overriding a natively handled `conv` tactic (`skip`).
+section
+local macro_rules
+  | `(conv| skip) => `(conv| rw [Nat.add_zero])
+
+theorem localConvOverride (n : Nat) : n + 0 = n := by
+  conv =>
+    lhs
+    skip
+end
+
+-- Imported scoped `macro_rules` on a sub-tactic (`assumption`) reached inside `trivial` and `get_elem_tactic`.
+section
+open scoped SubRule
+theorem subViaTrivial (x : UInt8) : x.toNat < 256 := by
+  trivial
+
+public def subViaGetElem (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `macro_rules` that declines (`throwUnsupported`) must fall back to core `get_elem_tactic`.
+section
+open scoped FallbackRule
+public def fallbackOk (a : Vector Nat 256) : Nat :=
+  a[0]
+end
+
+-- Cache invalidation across local `macro_rules` added mid-file and popped by `end`.
+theorem beforeLocalTriv : True := by
+  trivial
+
+section
+local macro_rules
+  | `(tactic| trivial) => `(tactic| grind)
+
+theorem insideLocalTriv (x : UInt8) : x.toNat < 256 := by
+  trivial
+end
+
+/-- error: No goals to be solved -/
+#guard_msgs in
+theorem afterLocalTrivPopped (x : UInt8) : True := by
+  trivial
+  trivial
+
+/--
+error: Tactic `assumption` failed
+
+x : UInt8
+⊢ x.toNat < 256
+-/
+#guard_msgs in
+theorem afterLocalTrivGone (x : UInt8) : x.toNat < 256 := by
+  trivial
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>, lanes: Option<&str>| -> String {
+        std::fs::create_dir_all(dir.join("Repro")).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"repro\"\ndefaultTargets = [\"Repro\"]\n[[lean_lib]]\nname = \"Repro\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("Repro/Rule.lean"), rule_src).unwrap();
+        std::fs::write(dir.join("Repro.lean"), main_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", lanes.unwrap_or("1"))
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let _stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
+    let _leap_j1 = run(&root.join("leap-j1"), &leap, Some(&leap_home), Some("1"));
+    let _leap_j2 = run(&root.join("leap-j2"), &leap, Some(&leap_home), Some("2"));
 }

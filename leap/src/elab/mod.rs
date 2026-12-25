@@ -770,7 +770,7 @@ pub struct Elab<C: Core> {
     /// `isBuiltinSimproc`'s answers: Lean's builtin simproc declarations, fixed once its initializers ran.
     pub builtin_simprocs: rustc_hash::FxHashMap<Name, bool>,
     pub extra_mod_uses_of: rustc_hash::FxHashMap<(Name, Name, bool, bool), std::rc::Rc<[(Name, bool, bool)]>>,
-    /// The handler declarations `expandEval` records for a tactic kind and whether any applicable handler
+    /// The handler declarations `expandEval` records for a tactic kind and whether any applicable macro
     /// is non-core, by module, kind, the active namespaces' hash and the exporting view (`lean_tactic_handler`).
     pub(in crate::elab) lean_handlers: rustc_hash::FxHashMap<(Name, Name, u64, bool), lean_meta::TacticHandler>,
     /// Set by `eval_native_tactic` when the native elaborator has no handler of the tactic's kind.
@@ -778,6 +778,10 @@ pub struct Elab<C: Core> {
     /// The macros of a kind that apply, by module, kind, the active namespaces' hash and the exporting view
     /// (`macro_candidates`).
     pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// Last `lend::meta_epoch()` and `MetaHost::macro_state_version` at which `lean_handlers` and
+    /// `macro_candidates_of` were synchronized.
+    pub(in crate::elab) handler_meta_epoch: u64,
+    pub(in crate::elab) handler_macro_version: u64,
     /// The entries their matcher, sparse-case and reducibility registrations replaced, restored at `reset`.
     aux_restore: Vec<AuxRegistration>,
     /// The matchers and sparse `casesOn`s the module made before the current declaration (Lean's module-local
@@ -1168,6 +1172,8 @@ impl<C: Core> Elab<C> {
             lean_handlers: Default::default(),
             native_tactic_unhandled: false,
             macro_candidates_of: Default::default(),
+            handler_meta_epoch: 0,
+            handler_macro_version: 0,
             aux_restore: Vec::new(),
             module_matchers: ModuleCache::new(&module_marks, ListKind::Matchers),
             module_aux_lemmas: ModuleCache::new(&module_marks, ListKind::Lemmas),

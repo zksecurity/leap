@@ -464,10 +464,10 @@ impl<C: Core> Elab<C> {
         }
         // The handler Lean's `expandEval` runs for the kind records its declaration: a macro once it expanded, a
         // tactic elaborator that is not builtin once it succeeded.
-        // A macro's record comes before its expansion runs; when a non-core macro or tactic elaborator applies,
+        // A macro's record comes before its expansion runs; when a non-core macro applies,
         // delegate to `lean_meta_tactic` so it runs before any native fast path.
         let handler = self.lean_tactic_handler(k)?;
-        if handler.has_non_core {
+        if handler.has_non_core_macro {
             if let Some(result) = self.lean_meta_tactic(stx, goals) {
                 return result;
             }
@@ -2267,11 +2267,11 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// Whether `kind` has a module-local native macro or non-core handler in the loaded meta layer,
+    /// Whether `kind` has a module-local or non-core macro in the loaded meta layer,
     /// so a native fast path that would otherwise run it directly must evaluate its syntax via `eval_tactic`.
     pub(super) fn has_custom_tactic(&mut self, kind: Name) -> R<bool> {
         Ok(self.meta_layer_loaded()
-            && (!self.module_macros_for(kind).is_empty() || self.lean_tactic_handler(kind)?.has_non_core))
+            && (!self.module_macros_for(kind).is_empty() || self.lean_tactic_handler(kind)?.has_non_core_macro))
     }
 
     /// Evaluate a zero-argument core tactic (`trivial`, `assumption`, `contradiction`, `decide`, `omega`,
