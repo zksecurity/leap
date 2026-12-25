@@ -34,6 +34,7 @@ def normalize_setup_msg(msg: str, project_dir: Path) -> list[str]:
 def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None = None) -> dict:
     out = {}
     check_file = project_dir / "App" / "Check.lean"
+    self_disk_file = project_dir / "App" / "SelfDisk.lean"
     outside_file = project_dir / "Outside.lean"
     for mode in ("always", "never"):
         client = LspClient(cmd, project_dir, env=extra_env)
@@ -44,6 +45,10 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
                 ("in_pkg_missing", check_file, "import App.Missing\ndef x := 1\n"),
                 ("dep_missing", check_file, "import Dep.Missing\ndef x := 1\n"),
                 ("self_import", check_file, "import App.Check\ndef x := 1\n"),
+                ("on_disk_self_import", self_disk_file, "import App.SelfDisk\ndef s := 1\n"),
+                ("transitive_missing", check_file, "import App.Mid\ndef x := 1\n"),
+                ("transitive_missing_2hop", check_file, "import App.Mid2\ndef x := 1\n"),
+                ("missing_plus_bad", check_file, "import App.Missing\nimport App.Bad\ndef x := 1\n"),
                 ("outside_missing", outside_file, "import App.Missing\ndef x := 1\n"),
                 ("two_missing", check_file, "import App.MissingA\nimport App.MissingB\ndef x := 1\n"),
                 ("nonexistent_plus_buildable", check_file, "import NoSuch.Mod\nimport App.Missing\ndef x := 1\n"),
@@ -55,7 +60,14 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
             ver = 1
             opened: set[str] = set()
             for name, path, text in cases:
-                if mode == "never" and name not in ("in_pkg_missing", "tool_missing", "dep_sub_missing"):
+                if mode == "never" and name not in (
+                    "in_pkg_missing",
+                    "on_disk_self_import",
+                    "transitive_missing",
+                    "missing_plus_bad",
+                    "tool_missing",
+                    "dep_sub_missing",
+                ):
                     continue
                 uri = path.resolve().as_uri()
                 if uri not in opened:
@@ -98,6 +110,22 @@ stock_res = collect([stock_lake, "serve", "--", str(stock_dir)], stock_dir, extr
 leap_res = collect([leap_bin, "serve"], leap_dir)
 
 for key in sorted(stock_res):
+    if key == "always:missing_plus_bad":
+        # Both stock and leap run `App.Bad` alongside `App.Missing`, reporting both failures under
+        # the same setup header range; stock's `App.Bad` block includes `trace: .> LEAN_PATH=...`
+        # and a wall-clock duration, so compare range/severity and both failure blocks + target list.
+        assert len(leap_res[key]) == len(stock_res[key]) == 1, (stock_res[key], leap_res[key])
+        assert leap_res[key][0][:3] == stock_res[key][0][:3], (stock_res[key], leap_res[key])
+        for label, lines in (("stock", stock_res[key][0][3]), ("leap", leap_res[key][0][3])):
+            text = "\n".join(lines)
+            assert "\u2716 [K/N] Running App.Missing" in lines, (label, lines)
+            assert "error: App/Check.lean: bad import 'App.Missing'" in lines, (label, lines)
+            assert "App/Bad.lean:1:17: Type mismatch" in text, (label, lines)
+            assert "- App.Missing" in lines, (label, lines)
+            assert "- setup-file <PROJ>/App/Check.lean" in lines, (label, lines)
+            assert "- App.Bad" in lines, (label, lines)
+            assert "Failed to build module dependencies." in lines, (label, lines)
+        continue
     assert leap_res[key] == stock_res[key], (
         f"{key} mismatch:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
@@ -112,6 +140,21 @@ assert any(
     "error: App/Check.lean: bad import 'App.Missing'" in line
     for line in leap_res["always:in_pkg_missing"][0][3]
 ), leap_res["always:in_pkg_missing"]
+assert any(
+    "error: App/SelfDisk.lean: bad import 'App.SelfDisk'" in line
+    for line in leap_res["always:on_disk_self_import"][0][3]
+), leap_res["always:on_disk_self_import"]
+assert any(
+    "error: App/Mid.lean: bad import 'App.Missing'" in line
+    for line in leap_res["always:transitive_missing"][0][3]
+), leap_res["always:transitive_missing"]
+assert any(
+    "error: App/Mid2.lean: bad import 'App.Mid'" in line
+    for line in leap_res["always:transitive_missing_2hop"][0][3]
+), leap_res["always:transitive_missing_2hop"]
+assert leap_res["never:missing_plus_bad"][0][3] == [
+    'Imports are out of date and must be rebuilt; use the "Restart File" command in your editor.'
+], leap_res["never:missing_plus_bad"]
 assert any(
     "setup-file <PROJ>/App/Check.lean - --no-build --no-cache" in line
     for line in leap_res["never:in_pkg_missing"][0][3]
