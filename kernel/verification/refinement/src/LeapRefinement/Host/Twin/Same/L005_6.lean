@@ -6,8 +6,10 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_8
+public import LeapRefinement.Host.Twin.Same.L001_5
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_4
+public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_5
@@ -24,10 +26,10 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.register_artifact_declaration
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.screen_copy_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.ModuleViews.canonical_ranks_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.TheoremPairs.compare_declaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.TheoremPairs.compare_expression
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.bootstrap.Input.finish_bootstrap_declarations
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.prop_cheap
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.scope_backend.Storage.find_hinted_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.scope_backend.Storage.meta_at
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.scope_backend.Storage.try_meta_at.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeMeta.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.scope_backend.Storage.unpack
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_6

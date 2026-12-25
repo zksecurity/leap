@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// How many entries a workspace keeps: the most recently used.
 const KEEP: usize = 8;
 
-/// How many logical rows a single keyed cache entry keeps: the most recently written.
+/// How many keys a single keyed cache entry keeps, the most recently written, each with at most [`KEEP`] rows.
 const MAX_KEYED_ROWS: usize = 256;
 
 /// Monotonic per-process sequence so concurrent threads in one process never share staging paths.
@@ -340,6 +340,7 @@ impl SnapshotMetaBin {
             real,
             env: self.env,
             spawned: self.spawned,
+            metas: None,
         }
     }
 }
@@ -499,6 +500,66 @@ pub struct Snapshot {
     env: Vec<Option<String>>,
     /// Each query's exit status (none when it did not start or a signal ended it) and the hash of its output.
     spawned: Vec<(Option<i32>, String)>,
+    /// The metadata it read, if that was recorded. A keyed table keeps it beside the snapshot ([`KeyedSnapshot`]); a plan's
+    /// does not have it.
+    #[serde(skip)]
+    metas: Option<Vec<LookedAt>>,
+}
+
+/// A path whose metadata was read (`IO.FS.Metadata`), with the size and modification time (nanoseconds since the epoch)
+/// that gave, or none when two reads gave different ones. A directory's are not recorded.
+#[derive(Debug, Clone)]
+struct LookedAt {
+    path: PathBuf,
+    /// Whether the path itself was looked at, not what a final symbolic link leads to.
+    link: bool,
+    meta: Option<(u64, i64)>,
+}
+
+impl LookedAt {
+    fn paths(o: &Observed) -> impl Iterator<Item = (&PathBuf, bool)> {
+        o.stat.iter().map(|p| (p, false)).chain(o.lstat.iter().map(|p| (p, true)))
+    }
+
+    /// Those of `o`, by the values captured when it looked.
+    fn captured(o: &Observed) -> Vec<Self> {
+        Self::paths(o).filter_map(|(path, link)| {
+            let meta = *(if link { &o.captured.lstat_meta } else { &o.captured.stat_meta }).get(path)?;
+            Some(Self { path: path.clone(), link, meta })
+        }).collect()
+    }
+
+    /// Those of `o`, as they are now.
+    fn now(o: &Observed) -> Vec<Self> {
+        Self::paths(o).filter_map(|(path, link)| {
+            let s = SeenMeta::now(path, link)?;
+            (path_kind(path) != Kind::Dir).then_some(Self { path: s.path, link, meta: Some((s.len, s.modified)) })
+        }).collect()
+    }
+}
+
+/// The metadata a check got of a path, which a Lake target can depend on. A file's contents do not show its
+/// modification time, nor what is known of a link to it.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone)]
+struct SeenMeta {
+    path: PathBuf,
+    link: bool,
+    len: u64,
+    modified: i64,
+}
+
+impl SeenMeta {
+    fn now(path: &Path, link: bool) -> Option<Self> {
+        let s = if link { lstat_stamp(path) } else { stamp(path) }?;
+        Some(Self { path: path.to_owned(), link, len: s.len, modified: s.modified })
+    }
+
+    fn unchanged(&self) -> bool { Self::now(&self.path, self.link).as_ref() == Some(self) }
+
+    /// That of `looked_at`, or none when a path changed meanwhile: what was seen is not evidence of any one state.
+    fn of<'a>(looked_at: impl Iterator<Item = &'a LookedAt>) -> Option<Vec<Self>> {
+        looked_at.map(|l| l.meta.map(|(len, modified)| Self { path: l.path.clone(), link: l.link, len, modified })).collect()
+    }
 }
 
 impl Snapshot {
@@ -596,7 +657,7 @@ pub(crate) fn snapshot_from_observed(o: &Observed, given: &[(&str, String)]) -> 
         spawned.push(entry.clone()?);
     }
     let taken = if cap.taken != 0 { cap.taken } else { now() };
-    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned })
+    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, metas: Some(LookedAt::captured(o)) })
 }
 
 /// Captures exact filesystem, environment, and git-query observations as a pure-Rust resolver performs them,
@@ -793,6 +854,8 @@ impl ObservedRecorder {
             real,
             env,
             spawned: self.spawned_out,
+            // It looks only whether a file is there.
+            metas: Some(Vec::new()),
         };
         (self.obs, Some(snap))
     }
@@ -1338,7 +1401,7 @@ fn snapshot_with_captured(
             .unwrap_or_else(|| run_query(sp, query_cache.as_deref()))
     });
 
-    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned })
+    Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, metas: None })
 }
 
 enum ReadContentsSource<'a> {
@@ -1365,6 +1428,15 @@ impl ReadContentsSource<'_> {
     }
 }
 
+/// Whether each environment variable of `names` has the value recorded for it in `values`: the one `given` sets, else the
+/// process's own.
+fn env_matches<'a>(names: impl IntoIterator<Item = &'a String>, values: &[Option<String>], given: &[(&str, String)]) -> bool {
+    names.into_iter().zip(values).all(|(name, recorded)| match given.iter().find(|(k, _)| k == name) {
+        Some((_, value)) => recorded.as_deref() == Some(value.as_str()),
+        None => recorded.as_deref() == std::env::var(name).ok().as_deref(),
+    })
+}
+
 /// Validate a settled recorded snapshot against disk, environment, and read-only Git queries without cloning
 /// recorded contents or allocating a fresh [`Snapshot`]. Runs Git queries in parallel with filesystem checks and
 /// runs `bg` (e.g. `PlanBin` deserialization) concurrently inside the same thread scope.
@@ -1382,18 +1454,8 @@ fn validate_settled_with_bg<T: Send>(
     if !rec.settled || !rec.matches_obs_lens(obs) || !obs.spawned.iter().all(is_query) {
         return None;
     }
-    for (name, expected) in obs.env.iter().zip(&rec.env) {
-        let matches = if let Some((_, gv)) = given.iter().find(|(k, _)| k == name) {
-            expected.as_deref() == Some(gv.as_str())
-        } else {
-            match std::env::var(name) {
-                Ok(v) => expected.as_deref() == Some(v.as_str()),
-                Err(_) => expected.is_none(),
-            }
-        };
-        if !matches {
-            return None;
-        }
+    if !env_matches(&obs.env, &rec.env, given) {
+        return None;
     }
 
     let query_cache = current_query_cache();
@@ -2446,13 +2508,28 @@ pub(crate) fn store_value_snapshot(entry: &Path, value_bytes: &[u8], observed: &
 struct KeyedTable {
     next_seq: u64,
     snaps: Vec<KeyedSnapshot>,
-    rows: std::collections::BTreeMap<String, KeyedRow>,
+    /// A key's rows, the most recently written last. They differ in the environment they were recorded in, so that builds
+    /// from an editor and a terminal, whose `PATH`s differ, each find their own.
+    rows: std::collections::BTreeMap<String, Vec<KeyedRow>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct KeyedSnapshot {
     observed: Observed,
     snapshot: Snapshot,
+    metas: Vec<SeenMeta>,
+}
+
+impl KeyedSnapshot {
+    /// The recorded value of the environment variable `name`, if this observed it.
+    fn env(&self, name: &str) -> Option<&Option<String>> {
+        self.observed.env.iter().zip(&self.snapshot.env).find(|(n, _)| *n == name).map(|(_, value)| value)
+    }
+
+    /// Whether every environment variable that both observed had the same value.
+    fn same_env(&self, other: &KeyedSnapshot) -> bool {
+        self.observed.env.iter().zip(&self.snapshot.env).all(|(name, value)| other.env(name).is_none_or(|v| v == value))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2465,7 +2542,9 @@ struct KeyedRow {
 
 /// Look up cached JSON values for `keys` in a context-keyed table at `entry`, validating each referenced
 /// base and per-row observation snapshot at most once per call (and settling any unsettled snapshots
-/// opportunistically). A row hits iff both its shared base snapshot and its per-row snapshot match.
+/// opportunistically). A row hits iff both its shared base snapshot and its per-row snapshot match, with the size and
+/// modification time of each path whose metadata was read,
+/// and a key takes its most recently written row that does.
 pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]) -> Vec<(String, Vec<u8>)> {
     if keys.is_empty() {
         return Vec::new();
@@ -2490,6 +2569,9 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
             return !matches!(cached, CheckedSnap::Miss);
         }
         let state = match table.snaps.get(snap_idx) {
+            Some(ks) if !env_matches(&ks.observed.env, &ks.snapshot.env, given) || !ks.metas.iter().all(SeenMeta::unchanged) => {
+                CheckedSnap::Miss
+            }
             Some(ks) if ks.snapshot.settled() => {
                 if matches_recorded_settled_observed(&ks.observed, &ks.snapshot, None, given) {
                     CheckedSnap::SettledHit
@@ -2516,8 +2598,8 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
     };
     let mut hits = Vec::new();
     for &key in keys {
-        let Some(row) = table.rows.get(key) else { continue };
-        if check_snap(row.base_snap) && check_snap(row.lib_snap) {
+        let Some(rows) = table.rows.get(key) else { continue };
+        if let Some(row) = rows.iter().rev().find(|row| check_snap(row.base_snap) && check_snap(row.lib_snap)) {
             hits.push((key.to_owned(), row.value.clone()));
         }
     }
@@ -2553,9 +2635,10 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
 }
 
 /// Merge `(key, value_bytes, row_observed)` rows sharing `base_observed` into the context-keyed table at `entry`
-/// (snapshotting `base_observed` once and each row's isolated observations independently), bounding row retention
-/// at [`MAX_KEYED_ROWS`] (LRU), compacting unreferenced snapshots, and bounding context entries in `entry`'s
-/// parent directory at [`KEEP`].
+/// (snapshotting `base_observed` once and each row's isolated observations independently). A row replaces those its key
+/// has for the same environment. This bounds keys at [`MAX_KEYED_ROWS`] and each key's rows at [`KEEP`], dropping those
+/// written longest ago, compacts unreferenced snapshots, and bounds context entries in `entry`'s parent directory at
+/// [`KEEP`].
 pub fn store_keyed_values(
     entry: &Path,
     base_observed: &Observed,
@@ -2587,10 +2670,14 @@ fn store_keyed_values_capped(
     if rows.is_empty() {
         return true;
     }
-    let Some(base_snapshot) = snapshot_with(base_observed, &HashSet::new(), None, given) else { return false };
+    let snapshot_now = |observed: &Observed| {
+        let snapshot = snapshot_with(observed, &HashSet::new(), None, given)?;
+        Some(Snapshot { metas: Some(LookedAt::now(observed)), ..snapshot })
+    };
+    let Some(base_snapshot) = snapshot_now(base_observed) else { return false };
     let mut prepared: Vec<(&str, &[u8], &Observed, Snapshot)> = Vec::with_capacity(rows.len());
     for &(k, v, row_obs) in rows {
-        if let Some(snap) = snapshot_with(row_obs, &HashSet::new(), None, given) {
+        if let Some(snap) = snapshot_now(row_obs) {
             prepared.push((k, v, row_obs, snap));
         }
     }
@@ -2612,6 +2699,16 @@ fn store_keyed_values_snapshots_capped(
     if rows.is_empty() {
         return true;
     }
+    // Loading a workspace looks whether its modules' files are there, and every edit changes one: what the base saw of a
+    // Lean source that it did not open is only that. A library's own check looks at one for its metadata.
+    let only_there = |l: &LookedAt| l.path.extension().is_some_and(|x| x == "lean") && !base_observed.read.contains(&l.path);
+    let base_metas = base_snapshot.metas.as_ref().and_then(|l| SeenMeta::of(l.iter().filter(|l| !only_there(l))));
+    let Some(base_metas) = base_metas else { return false };
+    let rows: Vec<_> = rows.iter()
+        .filter_map(|&(k, v, obs, snap)| Some((k, v, obs, snap, SeenMeta::of(snap.metas.as_ref()?.iter())?))).collect();
+    if rows.is_empty() {
+        return false;
+    }
     let Some(dir) = entry.parent() else { return false };
     if std::fs::create_dir_all(dir).is_err() {
         return false;
@@ -2622,21 +2719,33 @@ fn store_keyed_values_snapshots_capped(
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    // A row of a damaged table may name a snapshot that is not there, whose index one appended below would take.
     let base_idx = table.snaps.len();
+    table.rows.retain(|_, rows| {
+        rows.retain(|r| r.base_snap < base_idx && r.lib_snap < base_idx);
+        !rows.is_empty()
+    });
     let mut clean_base = base_observed.clone();
     clean_base.clear_captured();
-    table.snaps.push(KeyedSnapshot { observed: clean_base, snapshot: base_snapshot.clone() });
-    for &(k, v, row_obs, row_snap) in rows {
+    table.snaps.push(KeyedSnapshot { observed: clean_base, snapshot: base_snapshot.clone(), metas: base_metas });
+    for (k, v, row_obs, row_snap, metas) in rows {
         let lib_idx = table.snaps.len();
         let mut clean_row = row_obs.clone();
         clean_row.clear_captured();
-        table.snaps.push(KeyedSnapshot { observed: clean_row, snapshot: row_snap.clone() });
+        table.snaps.push(KeyedSnapshot { observed: clean_row, snapshot: row_snap.clone(), metas });
         let seq = table.next_seq;
         table.next_seq = table.next_seq.wrapping_add(1);
-        table.rows.insert(k.to_owned(), KeyedRow { value: v.to_vec(), base_snap: base_idx, lib_snap: lib_idx, seq });
+        let KeyedTable { snaps, rows, .. } = &mut table;
+        let kept = rows.entry(k.to_owned()).or_default();
+        kept.retain(|r| {
+            let new = [&snaps[base_idx], &snaps[lib_idx]];
+            [r.base_snap, r.lib_snap].iter().any(|&old| new.iter().any(|new| !snaps[old].same_env(new)))
+        });
+        kept.push(KeyedRow { value: v.to_vec(), base_snap: base_idx, lib_snap: lib_idx, seq });
+        kept.drain(..kept.len().saturating_sub(KEEP));
     }
     if table.rows.len() > max_rows {
-        let mut by_age: Vec<(u64, String)> = table.rows.iter().map(|(k, r)| (r.seq, k.clone())).collect();
+        let mut by_age: Vec<(u64, String)> = table.rows.iter().map(|(k, rows)| (rows.last().map_or(0, |r| r.seq), k.clone())).collect();
         by_age.sort_by_key(|(seq, _)| *seq);
         let drop_n = table.rows.len() - max_rows;
         for (_, old_key) in by_age.into_iter().take(drop_n) {
@@ -2645,7 +2754,7 @@ fn store_keyed_values_snapshots_capped(
     }
     // Compact snapshots to only those still referenced by surviving rows.
     let mut used = vec![false; table.snaps.len()];
-    for row in table.rows.values() {
+    for row in table.rows.values().flatten() {
         if let Some(slot) = used.get_mut(row.base_snap) {
             *slot = true;
         }
@@ -2662,7 +2771,7 @@ fn store_keyed_values_snapshots_capped(
         }
     }
     table.snaps = new_snaps;
-    for row in table.rows.values_mut() {
+    for row in table.rows.values_mut().flatten() {
         row.base_snap = remap[row.base_snap];
         row.lib_snap = remap[row.lib_snap];
     }
@@ -2826,6 +2935,7 @@ pub(crate) fn merge_with_snapshot(
         real: real_vals,
         env: env_vals,
         spawned: spawned_vals,
+        metas: base_snap.metas.iter().zip(&more_snap.metas).next().map(|(a, b)| a.iter().chain(b).cloned().collect()),
     };
     Some((out_obs, out_snap))
 }
@@ -3159,6 +3269,177 @@ mod tests {
         }
         assert!(untouched.iter().all(|p| p.join("table.json").is_file()));
         assert!(unrelated.is_dir() && link.is_symlink() && cache.join(".lock").is_file());
+    }
+
+    #[test]
+    fn keyed_values_keep_a_row_for_each_environment() {
+        let dir = Dir::new("keyed-environments");
+        let (lakefile, source) = (dir.0.join("lakefile.lean"), dir.0.join("a.c"));
+        std::fs::write(&lakefile, "-- v1\n").unwrap();
+        std::fs::write(&source, "int a = 1;\n").unwrap();
+        let mut base = Observed::default();
+        base.read.insert(lakefile.clone());
+        base.env.extend(["HOME".to_owned(), "PATH".to_owned()]);
+        let mut lib = Observed::default();
+        lib.read.insert(source.clone());
+        lib.env.insert("CC".to_owned());
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let env = |path: &str, cc: &str| [("HOME", "/home/u".to_owned()), ("PATH", path.to_owned()), ("CC", cc.to_owned())];
+        let store = |value: &str, env: &[(&str, String)]| assert!(store_keyed_values(&entry, &base, &[("pkg Lib", value.as_bytes(), &lib)], env));
+        let look = |env: &[(&str, String)]| lookup_keyed_values(&entry, &["pkg Lib"], env).pop().map(|(_, v)| String::from_utf8(v).unwrap());
+        let rows = || {
+            let table: KeyedTable = serde_json::from_slice(&std::fs::read(entry.join("table.json")).unwrap()).unwrap();
+            (table.rows["pkg Lib"].len(), table.snaps.len())
+        };
+
+        // An editor and a terminal, and another compiler, which the row's own snapshot observes.
+        let (editor, terminal, clang) = (env("/editor", "cc"), env("/terminal", "cc"), env("/terminal", "clang"));
+        store("editor", &editor);
+        assert_eq!(look(&terminal), None);
+        store("terminal", &terminal);
+        store("clang", &clang);
+        for _ in 0..2 {
+            assert_eq!(look(&editor).as_deref(), Some("editor"));
+            assert_eq!(look(&terminal).as_deref(), Some("terminal"));
+            assert_eq!(look(&clang).as_deref(), Some("clang"));
+        }
+        assert_eq!(look(&env("/editor", "clang")), None);
+
+        // A changed file invalidates the row of every environment, and a new row replaces only its own environment's.
+        std::fs::write(&source, "int a = 23;\n").unwrap();
+        assert!([&editor, &terminal, &clang].iter().all(|e| look(*e).is_none()));
+        store("editor again", &editor);
+        assert_eq!(look(&editor).as_deref(), Some("editor again"));
+        assert_eq!(look(&terminal), None);
+        assert_eq!(rows(), (3, 6));
+
+        // The most recently written environments stay, with their snapshots alone.
+        for i in 0..KEEP {
+            store("other", &env(&format!("/other{i}"), "cc"));
+        }
+        assert_eq!(rows(), (KEEP, 2 * KEEP));
+        assert_eq!(look(&editor), None);
+        assert_eq!(look(&env("/other0", "cc")).as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn storing_keyed_values_drops_rows_that_name_no_snapshot() {
+        let dir = Dir::new("keyed-damaged");
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let table_path = entry.join("table.json");
+        let obs = Observed::default();
+        let load = || serde_json::from_slice::<KeyedTable>(&std::fs::read(&table_path).unwrap()).unwrap();
+        // Far past the snapshots, and at the index the next one appended takes; in either field, for the key that is
+        // written again and for another one.
+        for past in [0, 100_000] {
+            for lib in [false, true] {
+                let _ = std::fs::remove_dir_all(&entry);
+                assert!(store_keyed_values(&entry, &obs, &[("pkg A", b"old", &obs), ("pkg B", b"old", &obs)], &[]));
+                let mut table = load();
+                let index = table.snaps.len() + past;
+                for row in table.rows.values_mut().flatten() {
+                    *(if lib { &mut row.lib_snap } else { &mut row.base_snap }) = index;
+                }
+                std::fs::write(&table_path, serde_json::to_vec(&table).unwrap()).unwrap();
+                assert!(lookup_keyed_values(&entry, &["pkg A", "pkg B"], &[]).is_empty());
+
+                assert!(store_keyed_values(&entry, &obs, &[("pkg A", b"new", &obs)], &[]));
+                assert_eq!(lookup_keyed_values(&entry, &["pkg A", "pkg B"], &[]), [("pkg A".to_owned(), b"new".to_vec())]);
+                let table = load();
+                assert_eq!((table.rows.len(), table.rows["pkg A"].len(), table.snaps.len()), (1, 1, 2));
+            }
+        }
+    }
+
+    /// A Lake target can depend on the size or modification time of a file, or of a link to it, whether or not the check
+    /// opened that file.
+    #[test]
+    fn keyed_values_compare_the_metadata_a_check_read() {
+        let dir = Dir::new("keyed-metadata");
+        let [file, link, source, opened] = ["data", "choice", "Main.lean", "opened"].map(|n| dir.0.join(n));
+        let write = |path: &Path, contents: &str, modified: u64| {
+            std::fs::write(path, contents).unwrap();
+            File::options().write(true).open(path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified)).unwrap();
+        };
+        let point = |to: &str| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(to, &link).unwrap();
+        };
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let paths = |paths: &[&PathBuf]| paths.iter().map(|p| (*p).clone()).collect::<std::collections::BTreeSet<_>>();
+        let row = |stat: &[&PathBuf], lstat: &[&PathBuf], read: &[&PathBuf]| Observed {
+            stat: paths(stat), lstat: paths(lstat), read: paths(read), ..Observed::default()
+        };
+        // Whether a check of `lib` in the workspace `base` still counts after `change`.
+        let counts = |base: &Observed, lib: &Observed, change: &dyn Fn()| {
+            write(&file, "1234567", 1_000_000);
+            write(&source, "def x := 1", 1_000_000);
+            write(&opened, "text", 1_000_000);
+            point("data");
+            let _ = std::fs::remove_file(dir.0.join("new"));
+            assert!(store_keyed_values(&entry, base, &[("pkg Lib", b"up to date", lib)], &[]));
+            let hit = || lookup_keyed_values(&entry, &["pkg Lib"], &[]).len() == 1;
+            assert!(hit());
+            change();
+            hit()
+        };
+        let none = Observed::default();
+        for opened_too in [false, true] {
+            let read: &[&PathBuf] = if opened_too { &[&file, &link] } else { &[] };
+            let (stat, lstat) = (row(&[&file], &[], read), row(&[], &[&link], read));
+            assert!(!counts(&none, &stat, &|| write(&file, "12345678901", 1_000_000)), "another size");
+            assert!(!counts(&none, &stat, &|| write(&file, "1234567", 1_000_001)), "modified, with the same contents");
+            assert!(!counts(&none, &lstat, &|| point("./data")), "a link of another length to the same file");
+            assert!(counts(&none, &lstat, &|| write(&file, "1234567", 1_000_001)), "only the link was looked at");
+        }
+        assert!(counts(&none, &row(&[], &[], &[&opened]), &|| write(&opened, "text", 1_000_001)), "opened only: its contents count");
+        assert!(counts(&none, &row(&[&dir.0], &[], &[]), &|| write(&dir.0.join("new"), "", 1)), "a directory counts by being there");
+
+        // A Lean source that the workspace has counts by being there, one that a library's check looked at does not.
+        let edit = || write(&source, "def x := 12", 1_000_001);
+        assert!(counts(&row(&[&source], &[&source], &[]), &none, &edit));
+        assert!(!counts(&row(&[&source], &[], &[&source]), &none, &edit));
+        assert!(!counts(&none, &row(&[&source], &[], &[]), &edit));
+        assert!(!counts(&row(&[&source], &[&source], &[]), &none, &|| std::fs::remove_file(&source).unwrap()));
+    }
+
+    /// The values are those of the moment the file was looked at. Two for one path are evidence of neither, whether or not
+    /// it was opened.
+    #[test]
+    fn keyed_values_take_metadata_as_it_was_read() {
+        let dir = Dir::new("keyed-metadata-captured");
+        let [mode, source] = ["mode", "Main.lean"].map(|n| dir.0.join(n));
+        for path in [&mode, &source] { std::fs::write(path, "12345678901").unwrap(); }
+        let entry = dir.0.join("natives-check/00000000000000000000000000000001");
+        let observed = |path: &Path, meta: Option<(u64, i64)>, opened: bool| {
+            let mut o = Observed::default();
+            o.stat.insert(path.to_owned());
+            o.captured.stat.insert(path.to_owned(), 1);
+            o.captured.stat_meta.insert(path.to_owned(), meta);
+            if opened {
+                let hash = lean_rt::prims::io::CapturedReadContent::Hash(blake3::hash(b"12345678901").to_hex().to_string());
+                o.read.insert(path.to_owned());
+                o.captured.read.insert(path.to_owned(), (None, hash));
+            }
+            let snapshot = snapshot_from_observed(&o, &[]).unwrap();
+            (o, snapshot)
+        };
+        let empty = (Observed::default(), snapshot_from_observed(&Observed::default(), &[]).unwrap());
+        let stored_and_found = |(base, base_snap): &(Observed, Snapshot), (lib, lib_snap): &(Observed, Snapshot)| {
+            let _ = std::fs::remove_dir_all(&entry);
+            let stored = store_keyed_values_snapshots(&entry, base, base_snap, &[("pkg Lib", b"v", lib, lib_snap)]);
+            (stored, lookup_keyed_values(&entry, &["pkg Lib"], &[]).len())
+        };
+        let now = stamp(&mode).unwrap();
+        for opened in [false, true] {
+            assert_eq!(stored_and_found(&empty, &observed(&mode, Some((now.len, now.modified)), opened)), (true, 1));
+            assert_eq!(stored_and_found(&empty, &observed(&mode, Some((7, now.modified)), opened)), (true, 0));
+            assert_eq!(stored_and_found(&empty, &observed(&mode, None, opened)), (false, 0));
+            assert_eq!(stored_and_found(&observed(&mode, None, opened), &empty), (false, 0));
+        }
+        assert_eq!(stored_and_found(&observed(&source, None, false), &empty), (true, 1), "a source edited while the workspace loads");
+        assert_eq!(stored_and_found(&empty, &observed(&source, None, false)), (false, 0));
     }
 
     #[test]
