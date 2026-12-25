@@ -201,6 +201,32 @@ class LspClient:
         self._send_raw(msg)
         return req_id, q
 
+    def request_and_notify(
+        self,
+        method: str,
+        params: Any,
+        notify_method: str,
+        notify_params_fn: Any,
+    ) -> tuple[int, queue.Queue]:
+        """Write a request and follow-up notification in one stdin write."""
+        assert self.proc and self.proc.stdin
+        with self._lock:
+            req_id = self._next_id
+            self._next_id += 1
+            q: queue.Queue = queue.Queue()
+            self._pending[req_id] = q
+            req_msg: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+            if params is not None:
+                req_msg["params"] = params
+            notif_msg: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "method": notify_method,
+                "params": notify_params_fn(req_id),
+            }
+            self.proc.stdin.write(lsp_encode(req_msg) + lsp_encode(notif_msg))
+            self.proc.stdin.flush()
+        return req_id, q
+
     def await_response(self, method: str, req_id: int, q: queue.Queue, timeout: float | None = None) -> dict[str, Any]:
         try:
             resp = q.get(timeout=timeout or self.timeout)

@@ -554,7 +554,10 @@ impl<C: Core> Elab<C> {
             let reference = self.command.decl_refs.get(&name).cloned().unwrap_or_else(|| self.get_ref().clone());
             let outer = std::mem::take(&mut self.messages);
             let logged = match &r.report {
-                Some(rep) => super::lean_meta::log_kernel_refusal(self, &reference, rep),
+                Some(rep) => {
+                    let source = self.refusal_source_for_name(name);
+                    super::lean_meta::log_kernel_refusal(self, &reference, rep, &source)
+                }
                 None => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into()),
             };
             self.render_message_texts();
@@ -670,11 +673,14 @@ impl<C: Core> Elab<C> {
             if !self.command.suppressed_decls.contains(&name) {
                 let reference = self.command.decl_refs.get(&name).cloned().unwrap_or_else(|| self.get_ref().clone());
                 match &r.report {
-                    Some(rep) => match super::lean_meta::log_kernel_refusal(self, &reference, rep) {
+                    Some(rep) => {
+                        let source = self.refusal_source_for_name(name);
+                        match super::lean_meta::log_kernel_refusal(self, &reference, rep, &source) {
                         Ok(()) => {}
                         Err(ex) if ex.is_runtime() => return Err(ex),
                         Err(_) => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into())?,
-                    },
+                        }
+                    }
                     None => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into())?,
                 }
             }
@@ -781,7 +787,10 @@ impl<C: Core> Elab<C> {
             let reference = self.command.decl_refs.get(&name).cloned().unwrap_or_else(|| self.get_ref().clone());
             let outer = std::mem::take(&mut self.messages);
             let logged = match &r.report {
-                Some(rep) => super::lean_meta::log_kernel_refusal(self, &reference, rep),
+                Some(rep) => {
+                    let source = self.refusal_source_for_name(name);
+                    super::lean_meta::log_kernel_refusal(self, &reference, rep, &source)
+                }
                 None => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into()),
             };
             self.render_message_texts();
@@ -874,6 +883,22 @@ impl<C: Core> Elab<C> {
             }
         }
         consts.retain(|c| !group.contains(&c.name));
+    }
+
+    fn refusal_source_for_name(&self, name: crate::name::Name) -> crate::core::RefusalSource {
+        let mut decls = Vec::new();
+        if let Some(c) = self.m.env_get(name).or_else(|| self.m.find(name)) {
+            let all: Vec<_> = c.all().to_vec();
+            decls.push(c.clone());
+            for other in all {
+                if other != name
+                    && let Some(d) = self.m.env_get(other).or_else(|| self.m.find(other))
+                {
+                    decls.push(d.clone());
+                }
+            }
+        }
+        crate::core::RefusalSource::decls(decls)
     }
 
     /// The refused declaration `consts[i]` replaced as the kernel's refusal `r` says (`addAsAxiom`, `sorry`, dropped).

@@ -165,7 +165,7 @@ pub(crate) fn now() -> i64 {
 /// `[8B CACHE_BIN_MAGIC][u32 meta_len][CacheMetaBin][u32 read_len][Vec<Content>][u32 plan_len][PlanBin]`.
 /// Splitting out `Vec<Content>` and `PlanBin` lets settled cache hits avoid deserializing recorded headers/hashes
 /// when stamps match and overlap `PlanBin` deserialization with filesystem and Git validation.
-const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0006";
+const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0007";
 const CACHE_BIN_FILE: &str = "cache.bin";
 const CACHE_BIN_MIN_MODULES: usize = 32;
 

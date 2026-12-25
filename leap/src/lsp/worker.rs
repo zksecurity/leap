@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 use crate::build::lsp_env::{
     CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, ModuleRefsStep, SessionConfig,
-    fatal_header_diagnostic,
+    fatal_header_diagnostic, setup_header_diagnostic,
 };
 use crate::lsp::file_map::FileMap;
 use crate::lsp::import_completion::ImportCompleter;
@@ -71,7 +71,10 @@ fn send_server_envelope(io_out: &WorkerIo, id: RequestId, raw: Result<String, St
 /// Check whether a queued interactive request can be answered cooperatively using snapshots
 /// elaborated up to `elaborated_end` bytes (so queries above a slow tactic do not starve).
 fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elaborated_end: usize) -> bool {
-    if method == "$/lean/rpc/connect" {
+    if matches!(
+        method,
+        "$/lean/rpc/connect" | "$/leap/finishCodeAction" | "$/leap/finishCodeActionResolve"
+    ) {
         return true;
     }
     if matches!(
@@ -84,8 +87,6 @@ fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elabora
             | "textDocument/inlayHint"
             | "textDocument/codeAction"
             | "codeAction/resolve"
-            | "$/leap/finishCodeAction"
-            | "$/leap/finishCodeActionResolve"
             | "completionItem/resolve"
     ) {
         return false;
@@ -181,7 +182,7 @@ fn dispatch_worker_request<S: SessionBackend>(
             "File session unavailable.",
         ));
     };
-    let raw = sess.dispatch_request(method, params_json);
+    let raw = sess.dispatch_request(&id, method, params_json);
     send_server_envelope(io_out, id, raw)
 }
 
@@ -570,8 +571,7 @@ pub fn run(_args: &[String]) -> i32 {
         serde_json::to_value(setup_notif).expect("serialize WorkerSetupParams"),
     ));
     let module_name = setup.module_name;
-    let failed = |io_out: &mut WorkerIo, pos: usize, err: String| {
-        let diag = fatal_header_diagnostic(&file_map, pos, err);
+    let failed_diag = |io_out: &mut WorkerIo, diag: LeanDiagnostic| {
         let _ = io_out.emit_diagnostics(version, vec![diag], false);
         let _ = io_out.emit_progress(
             version,
@@ -582,14 +582,14 @@ pub fn run(_args: &[String]) -> i32 {
         );
         let _ = io_out.emit_module_refs_failure(version, &module_name);
     };
-    let serve_failed = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, pos: usize, err: String| {
-        failed(&mut io_out, pos, err);
+    let serve_failed_diag = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, diag: LeanDiagnostic| {
+        failed_diag(&mut io_out, diag);
         serve(Loop { io_out, file_map: FileMap::new(&init.text), imports: ImportCompleter::new(src_search_path.clone(), workspace_module_names.clone()),
             version, processed_version: version, latest_version: latest_version.clone(),
             exiting: exiting.clone(), rx, module_name: module_name.clone() }, None)
     };
     if let Some(err) = setup.startup_error {
-        return serve_failed(io_out, rx, 0, err);
+        return serve_failed_diag(io_out, rx, setup_header_diagnostic(&file_map, err));
     }
     let config = SessionConfig {
         set_dir: setup.set_dir,
@@ -600,6 +600,7 @@ pub fn run(_args: &[String]) -> i32 {
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
         olean_search_path: setup.olean_search_path,
+        workspace_roots: setup.workspace_roots,
         silent_diagnostic_support: init.silent_diagnostic_support,
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
@@ -613,7 +614,7 @@ pub fn run(_args: &[String]) -> i32 {
     });
     let socket = match socket {
         Ok(socket) => socket,
-        Err((pos, err)) => return serve_failed(io_out, rx, pos, err),
+        Err((pos, err)) => return serve_failed_diag(io_out, rx, fatal_header_diagnostic(&file_map, pos, err)),
     };
     // Tell the watchdog the template is listening so it can close our stdin pipe, receive any drained
     // events, and connect directly to the template — letting this setup process exit immediately.
@@ -743,7 +744,8 @@ trait SessionBackend {
     fn add_sticky_diagnostic(&mut self, msg: String);
     fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String>;
     fn rpc_release(&mut self, params_json: &str) -> Result<(), String>;
-    fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String>;
+    fn drop_code_action_doc(&mut self, _id: &RequestId) {}
+    fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
     fn finish_run() {}
     fn release_memory() {}
     fn log_stats(&self, _uri: &str, _version: i64, _reused: usize, _elaborated: usize, _resubmitted: usize) {}
@@ -787,8 +789,12 @@ impl SessionBackend for LspSession {
         LspSession::rpc_release(self, params_json)
     }
 
-    fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String> {
-        LspSession::dispatch_request(self, method, params_json)
+    fn drop_code_action_doc(&mut self, id: &RequestId) {
+        LspSession::drop_code_action_doc(self, id)
+    }
+
+    fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String> {
+        LspSession::dispatch_request(self, id, method, params_json)
     }
 
     fn finish_run() {
@@ -921,6 +927,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     pending_requests.push((id, method, params_json));
                                 }
                                 WorkerEvent::Cancel(cancel_id) => {
+                                    coop_notifications.push_back(CooperativeAction::DropCodeActionDoc(cancel_id.clone()));
                                     if let Some(idx) = pending_requests.iter().position(|(id, _, _)| *id == cancel_id) {
                                         let (id, _, _) = pending_requests.remove(idx);
                                         let mut guard = out_for_coop.lock().expect("stdout lock");
@@ -928,9 +935,10 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                             &mut *guard,
                                             &Message::error(id, ErrorCode::RequestCancelled, ""),
                                         );
-                                    } else {
-                                        deferred_events.push(WorkerEvent::Cancel(cancel_id));
                                     }
+                                    // Always defer so `drop_code_action_doc` runs even if elaboration exits
+                                    // before `coop_notifications` is drained.
+                                    deferred_events.push(WorkerEvent::Cancel(cancel_id));
                                 }
                                 other => deferred_events.push(other),
                             }
@@ -1054,16 +1062,38 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     return 0;
                 }
                 WorkerEvent::DidChange(change) => {
+                    let prev_version = version;
                     if let Some(v) = change.text_document.version {
                         version = v;
                     }
                     if !change.content_changes.is_empty() {
-                        file_map.apply_changes(&change.content_changes);
-                        // Fail any queued document-dependent requests with ContentModified (-32801).
+                        // Stock `FileWorker` dispatches `codeAction` / `codeAction/resolve` on the
+                        // pre-edit document snapshot before processing a subsequent `didChange`,
+                        // and finishes in-flight unknown-identifier queries against that snapshot
+                        // (`Lean/Server/Requests.lean:179-182`).
                         let mut keep_reqs = Vec::new();
                         for (id, method, params_json) in pending_requests.drain(..) {
-                            if method == "$/lean/rpc/connect" {
+                            if matches!(
+                                method.as_str(),
+                                "$/lean/rpc/connect"
+                                    | "$/leap/finishCodeAction"
+                                    | "$/leap/finishCodeActionResolve"
+                            ) {
                                 keep_reqs.push((id, method, params_json));
+                            } else if !need_elaborate
+                                && processed_version >= prev_version
+                                && session.is_some()
+                                && matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
+                            {
+                                let _ = dispatch_worker_request(
+                                    session.as_mut(),
+                                    &file_map,
+                                    &mut imports,
+                                    &io_out,
+                                    id,
+                                    &method,
+                                    &params_json,
+                                );
                             } else {
                                 let _ = io_out.write_msg(&Message::error(
                                     id,
@@ -1072,6 +1102,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 ));
                             }
                         }
+                        file_map.apply_changes(&change.content_changes);
                         pending_requests = keep_reqs;
                         pending_refs_version = None;
                         pending_memory_release = false;
@@ -1136,6 +1167,9 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     pending_requests.push((id, method, params_json));
                 }
                 WorkerEvent::Cancel(cancel_id) => {
+                    if let Some(sess) = session.as_mut() {
+                        sess.drop_code_action_doc(&cancel_id);
+                    }
                     if let Some(idx) = waiters.iter().position(|(id, _)| *id == cancel_id) {
                         let (id, _) = waiters.remove(idx);
                         let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
@@ -1372,7 +1406,7 @@ mod tests {
         fn add_sticky_diagnostic(&mut self, _msg: String) {}
         fn rpc_keep_alive(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
         fn rpc_release(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
-        fn dispatch_request(&mut self, method: &str, _params_json: &str) -> Result<String, String> {
+        fn dispatch_request(&mut self, _id: &RequestId, method: &str, _params_json: &str) -> Result<String, String> {
             self.log.lock().unwrap().push(format!("req:{method}"));
             (self.on_dispatch)(method);
             Ok(json!({"ok": method}).to_string())
@@ -1570,5 +1604,76 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(ref_versions, vec![2], "stale v1 moduleRefs must never be emitted");
+    }
+
+    #[test]
+    fn coalesced_code_action_and_did_change_dispatches_on_pre_edit_snapshot() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let latest_elab = latest.clone();
+        let tx_done = tx.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 1,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(move |v| {
+                if v == 1 {
+                    // Queue codeAction, codeAction/resolve, an ordinary request, and a newer-version
+                    // DidChange together so all four are drained in one event batch.
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(30),
+                        method: "textDocument/codeAction".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(31),
+                        method: "codeAction/resolve".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(32),
+                        method: "textDocument/hover".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    latest_elab.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
+                    })).unwrap();
+                }
+            }),
+            on_dispatch: Box::new(|_| {}),
+            on_ref_step: Box::new(move |step, v| {
+                if v == 2 && step == 2 {
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+            }),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                "elab:v1",
+                "req:textDocument/codeAction",
+                "req:codeAction/resolve",
+                "elab:v2",
+                "refs_step:1:v2",
+                "refs_step:2:v2",
+            ],
+            "coalesced codeAction and codeAction/resolve must dispatch on the pre-edit v1 snapshot before v2 elaborates"
+        );
+        let msgs = read_all_messages(&buf);
+        assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(30), .. })));
+        assert!(msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(31), .. })));
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            Message::ResponseError { id: RequestId::Int(32), code, .. } if *code == ErrorCode::ContentModified as i32
+        )));
     }
 }
