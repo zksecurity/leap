@@ -169,6 +169,52 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         cur_ver, cur_src = next_ver, next_src
         client.wait_for_diagnostics(main_uri, cur_ver)
 
+        # 3. `didChange` arriving while the document version targeted by `codeAction` is still
+        #    elaborating (#789): write `didChange(mid_ver)` + `codeAction` + `didChange(post_ver)`
+        #    atomically so `mid_ver` is never yet finished when `post_ver` arrives. Both servers
+        #    must finish `mid_ver` for the `codeAction` and return edits targeting `mid_ver`.
+        mid_ver = cur_ver + 1
+        post_ver = cur_ver + 2
+        mid_src = cur_src + "\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 1\n"
+        post_src = cur_src + "\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 2\n"
+        _, q_mid = client.notify_request_notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": mid_ver},
+                "contentChanges": [{"text": mid_src}],
+            },
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(mid_src, "extraSpecialValue 13", "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": post_ver},
+                "contentChanges": [{"text": post_src}],
+            },
+        )
+        mid_edit_resp = q_mid.get(timeout=30.0)
+        assert "error" not in mid_edit_resp, (
+            f"expected pre-edit codeAction result after mid-elaboration didChange, got: {mid_edit_resp}"
+        )
+        out["did_change_mid_elab"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (mid_edit_resp.get("result") or [])
+        ]
+        assert any(
+            title == "Import extraSpecialValue from App.Extra"
+            for title, _, _ in out["did_change_mid_elab"]
+        ), out["did_change_mid_elab"]
+        for title, _, edit in out["did_change_mid_elab"]:
+            for ch in (edit or {}).get("documentChanges") or []:
+                assert ch["textDocument"]["version"] == mid_ver, (
+                    f"expected edit for pre-edit version {mid_ver}, got {ch} ({title})"
+                )
+        cur_ver, cur_src = post_ver, post_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
         if check_cancel:
             # 1b. Coalesced `codeAction` + `$/cancelRequest` exercises pre-delay / phase-1
             #     cancellation (`PendingRequest.cancelled`) with RequestCancelled (-32800).
@@ -242,6 +288,7 @@ for key in (
     "multi_decl",
     "did_change_coalesced",
     "did_change_delayed",
+    "did_change_mid_elab",
 ):
     assert leap_res[key] == stock_res[key], (
         f"{key} code actions differ:\nstock={stock_res[key]}\nleap={leap_res[key]}"
