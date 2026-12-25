@@ -863,3 +863,83 @@ fn assign_overwrite_invalidates_grew_since_and_restores_prior_value() {
     m.restore(empty);
     assert_eq!(m.assignment(id), None);
 }
+
+#[test]
+fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
+    fn delayed(m: &mut Meta, param: Expr, body: Expr) -> Expr {
+        let prop = m.st.prop();
+        let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let d = m.new_mvar(ty, MKind::SyntheticOpaque);
+        let p = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(id) = m.st.get(d) else { unreachable!() };
+        let E::MVar(pending) = m.st.get(p) else { unreachable!() };
+        m.assign_delayed(id, vec![m.fvar_id(param)], pending);
+        m.assign(pending, body);
+        d
+    }
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let binary = m.st.pi(Name::ANON, BI::Default, prop, unary);
+    let pair = m.push_local_raw(Name::ANON, binary, None, BI::Default);
+    let g = m.push_local_raw(Name::ANON, unary, None, BI::Default);
+    let a = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let gx = m.st.app(g, x);
+    let original = m.lctx;
+    let alias = m.push_local_alias(original, m.fvar_id(x), prop, None, false);
+    let ga = m.st.app(g, alias);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let both = m.st.apps(pair, &[gx, ga]);
+    // The term is newer than y, but its cached bound shows that every free variable is older.
+    assert!(gx.0 < alias.0 && y.0 < both.0);
+    assert_eq!(m.abstract_fvars_newer(both, &[m.fvar_id(y)]), both);
+    assert!(m.fvbound_get(both).unwrap() < y.0);
+    for (outer, inner) in [(x, alias), (alias, x)] {
+        let independent = delayed(&mut m, y, both);
+        let independent_b = m.st.app(independent, b);
+        let shadow = delayed(&mut m, inner, both);
+        let shadow_b = m.st.app(shadow, b);
+        // Inherit the outer result before shadowing it. Check it again in a fresh sibling.
+        let independent_a = m.st.app(independent, a);
+        let after = m.st.apps(pair, &[shadow_b, independent_a]);
+        let children = m.st.apps(pair, &[independent_b, after]);
+        let body = m.st.apps(pair, &[both, children]);
+        let d = delayed(&mut m, outer, body);
+        let call = m.st.app(d, a);
+        let g_a = m.st.app(g, a);
+        let g_b = m.st.app(g, b);
+        let left = m.st.apps(pair, &[g_a, g_a]);
+        let right = m.st.apps(pair, &[g_b, g_b]);
+        let tail = m.st.apps(pair, &[right, left]);
+        let nested = m.st.apps(pair, &[left, tail]);
+        let expected = m.st.apps(pair, &[left, nested]);
+        assert_eq!(m.instantiate_mvars(call), expected);
+        assert_eq!(m.instantiate_mvars(call), expected);
+    }
+
+    // With only y in scope, the cached bound lets us skip the entire term.
+    let independent = delayed(&mut m, y, both);
+    let unchanged = m.st.app(independent, b);
+    // The receiving context then maps both occurrences back to the original x.
+    let original_body = m.st.apps(pair, &[gx, gx]);
+    assert_eq!(m.instantiate_mvars_in(original, unchanged), original_body);
+
+    // Substituting a second alias must reach the first, lifting the open argument
+    // under the inner binder even when the same term was just visited outside it.
+    let second = m.push_local_alias(m.lctx, m.fvar_id(alias), prop, None, false);
+    let under = m.st.pi(Name::ANON, BI::Default, prop, ga);
+    let body = m.st.apps(pair, &[ga, under]);
+    let d = delayed(&mut m, second, body);
+    let b0 = m.st.bvar(0);
+    let b1 = m.st.bvar(1);
+    let call = m.st.app(d, b0);
+    let input = m.st.pi(Name::ANON, BI::Default, prop, call);
+    let g0 = m.st.app(g, b0);
+    let g1 = m.st.app(g, b1);
+    let inner = m.st.pi(Name::ANON, BI::Default, prop, g1);
+    let result = m.st.apps(pair, &[g0, inner]);
+    let expected = m.st.pi(Name::ANON, BI::Default, prop, result);
+    assert_eq!(m.instantiate_mvars(input), expected);
+}

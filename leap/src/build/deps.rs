@@ -1203,17 +1203,22 @@ impl DependencySet {
         }
     }
 
-    /// Carry forward earlier workspace modules over the same base set whose direct imports all kept their
-    /// earlier hashes (so by induction in topological import order every transitive import stayed unchanged).
+    /// Carry forward the earlier modules `earlier_ws`, which are not in the base set, whose direct imports all kept their
+    /// earlier hashes (so by induction in topological import order every transitive import stayed unchanged): `base_names`
+    /// are the base set's modules, each with whether it kept its own.
     /// Shared by [`Self::try_update_incremental`] and [`crate::cli::Workspace::with_earlier`].
     pub(crate) fn carry_forward_workspace_modules<'a>(
-        base_names: impl IntoIterator<Item = &'a str>,
+        base_names: impl IntoIterator<Item = (&'a str, bool)>,
         base_key: Hash,
         earlier_ws: &[(&'a Header, Hash)],
         built: Vec<(String, Hash)>,
     ) -> Vec<(String, Hash)> {
-        let mut seen: rustc_hash::FxHashSet<String> = base_names.into_iter().map(str::to_owned).collect();
-        let mut same_as_earlier = seen.clone();
+        let mut seen: rustc_hash::FxHashSet<String> = Default::default();
+        let mut same_as_earlier: rustc_hash::FxHashSet<String> = Default::default();
+        for (name, same) in base_names {
+            seen.insert(name.to_owned());
+            if same { same_as_earlier.insert(name.to_owned()); }
+        }
         for (name, _) in &built {
             seen.insert(name.clone());
         }
@@ -1399,7 +1404,7 @@ impl DependencySet {
             .map(|m| (&m.header, m.hash))
             .collect();
         let made = Self::carry_forward_workspace_modules(
-            prev_idx.modules[..base_len].iter().map(|m| m.header.module.as_str()),
+            prev_idx.modules[..base_len].iter().map(|m| (m.header.module.as_str(), true)),
             base_key,
             &earlier_ws,
             built,
@@ -2795,7 +2800,7 @@ mod tests {
             let earlier_ws: Vec<(&Header, Hash)> =
                 earlier.modules[n..].iter().map(|m| (&m.header, m.hash)).collect();
             let made = DependencySet::carry_forward_workspace_modules(
-                base.modules.iter().map(|m| m.header.module.as_str()),
+                base.modules.iter().map(|m| (m.header.module.as_str(), true)),
                 base.toolchain_key(),
                 &earlier_ws,
                 built.to_vec(),
