@@ -180,7 +180,7 @@ fn same_number(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Whether the terms of the listing's constant at `position`, but for a theorem's proof, have none of the nodes that end the
-/// listing, which only a proof has: a partial artifact doesn't have them.
+/// listing, which only a proof has: a partial artifact doesn't have them. Nor a node that is not after those it has.
 pub(super) fn in_prefix(listing: &ConstSection<'_>, position: usize) -> bool {
     let Terms { ty, value, rules } = listing.terms(position);
     let mut todo: Vec<u32> = [ty].into_iter().chain(value).chain(rules.into_iter().map(|(_, side)| side)).collect();
@@ -188,12 +188,15 @@ pub(super) fn in_prefix(listing: &ConstSection<'_>, position: usize) -> bool {
     while let Some(node) = todo.pop() {
         if node as usize >= listing.non_proof_node_count() { return false; }
         if !seen.insert(node) { continue; }
-        match listing.expr_view(node) {
-            E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => todo.extend([a.0, b.0]),
-            E::Let(_, a, b, c, _) => todo.extend([a.0, b.0, c.0]),
-            E::Proj(_, _, a) | E::MData(_, a) => todo.push(a.0),
-            _ => {}
-        }
+        let below = match listing.expr_view(node) {
+            E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => smallvec::SmallVec::<[u32; 3]>::from_slice(&[a.0, b.0]),
+            E::Let(_, a, b, c, _) => smallvec::smallvec![a.0, b.0, c.0],
+            E::Proj(_, _, a) | E::MData(_, a) => smallvec::smallvec![a.0],
+            _ => continue,
+        };
+        // A node is after those it has.
+        if below.iter().any(|&child| child >= node) { return false; }
+        todo.extend(below);
     }
     true
 }

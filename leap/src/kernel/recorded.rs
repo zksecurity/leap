@@ -194,7 +194,8 @@ struct Declared {
 }
 
 /// A kernel section, its names as numbers. Each term and level is after those it has, and every row of a table of the
-/// section, and every slot, is one it has.
+/// section, and every slot, is one it has. The row of a slot is looked up where [`Walk`] compares its constant; that of a
+/// recursor's inductive type, which a nested recursor can have of an import, is not.
 struct KernelSection<'a> {
     /// The modules whose declarations it refers to, each with the hash of its kernel section.
     referenced: Vec<(&'a str, &'a Hash)>,
