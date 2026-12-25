@@ -1249,9 +1249,8 @@ fn lean_runs_no_job_of_a_built_project() {
         assert!(project_files(dir) == before, "{got:#?}");
         got
     };
-    let expect = |local: &str, native: &str| {
-        let main = format!("{local}main {}\n", local.lines().next().unwrap());
-        [local, &main, local, native, native].map(|out| (Some(0), out.to_owned(), String::new())).to_vec()
+    let expect = |checked: &str, ran: &str, native: &str| {
+        [checked, ran, checked, native, native].map(|out| (Some(0), out.to_owned(), String::new())).to_vec()
     };
     let build = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str]| {
         let (code, out, err) = run(dir, bin, args);
@@ -1261,14 +1260,15 @@ fn lean_runs_no_job_of_a_built_project() {
     let ours = make("leap");
     build(&ours, &leap, &["build"]);
     assert_eq!(ran(&ours).len(), 6);
-    assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "7\n3\n"));
+    assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "42\nfalse\nmain 42\n", "7\n3\n"));
     // The C code runs as it was linked until a build links it again.
     fs::write(ours.join("p/c.c"), "#include <stdint.h>\nuint32_t root_c(uint32_t n) { return n + 2; }\n").unwrap();
-    assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "7\n3\n"));
+    assert_eq!(prints(&ours, &leap), expect("42\nfalse\n", "42\nfalse\nmain 42\n", "7\n3\n"));
     fs::write(ours.join("p/Root/Sub.lean"), "import Far\ndef answer : Nat := 41 + far\n").unwrap();
-    assert_eq!(prints(&ours, &leap), expect("43\nfalse\n", "7\n3\n"));
+    // Checking a file builds an import again whose source has changed; running it takes the last build, as stock's `lean` does.
+    assert_eq!(prints(&ours, &leap), expect("43\nfalse\n", "42\nfalse\nmain 42\n", "7\n3\n"));
     build(&ours, &leap, &["lean", "Native.lean"]);
-    assert_eq!(prints(&ours, &leap), expect("43\nfalse\n", "8\n3\n"));
+    assert_eq!(prints(&ours, &leap), expect("43\nfalse\n", "43\nfalse\nmain 43\n", "8\n3\n"));
 
     let theirs = make("stock");
     build(&theirs, &stock, &["build"]);
@@ -1281,7 +1281,7 @@ fn lean_runs_no_job_of_a_built_project() {
     assert_eq!(prints(&theirs, &stock), expected);
     assert_eq!(prints(&theirs, &leap), expected);
     build(&theirs, &leap, &["build"]);
-    assert_eq!(prints(&theirs, &leap), expect("42\ntrue\n", "7\n3\n"));
+    assert_eq!(prints(&theirs, &leap), expect("42\ntrue\n", "42\ntrue\nmain 42\n", "7\n3\n"));
 }
 
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
