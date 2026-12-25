@@ -4875,6 +4875,11 @@ root = \"Tool\"
         fs::write(dir.join("Shared/Ok.lean"), "def sharedOk : Nat := 3\n").unwrap();
         fs::write(dir.join("Tool.lean"), "def main : IO Unit := pure ()\n").unwrap();
         fs::write(dir.join("App/Check.lean"), "import App\ndef x := 1\n").unwrap();
+        fs::write(dir.join("App/Mid.lean"), "import App.Missing\ndef mid := 1\n").unwrap();
+        fs::write(dir.join("App/Mid2.lean"), "import App.Mid\ndef mid2 := 1\n").unwrap();
+        fs::write(dir.join("App/SelfDisk.lean"), "import App.SelfDisk\ndef s := 1\n").unwrap();
+        fs::write(dir.join("App/SelfMissing.lean"), "import App.Missing\ndef sm := 1\n").unwrap();
+        fs::write(dir.join("App/Bad.lean"), "def bad : Nat := \"oops\"\n").unwrap();
         fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
     };
     populate(&stock_proj);
