@@ -1310,6 +1310,54 @@ fn lean_runs_no_job_of_a_built_project() {
     assert_eq!(prints(&theirs, &leap), expect("43\ntrue\n", "43\ntrue\nmain 43\n", "7\n3\n"));
 }
 
+/// A script that imports one library leap built and another that stock alone built runs the builds that are there, as with stock's
+/// `lean`: also when the first one's source has changed since or is not there, and when stock has built what both import again.
+#[test]
+fn lean_runs_a_script_over_builds_of_leap_and_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lean-mixed-builds");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let dir = root.join("p");
+    fs::create_dir(&dir).unwrap();
+    let write = |path: &str, text: &str| fs::write(dir.join(path), text).unwrap();
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"First\", \"Second\"]\n[[lean_lib]]\nname = \"First\"\n[[lean_lib]]\nname = \"Second\"\n[[lean_lib]]\nname = \"Common\"\n");
+    write("Common.lean", "def common := 100\n");
+    write("First.lean", "import Common\ndef first := common + 1\n");
+    write("Second.lean", "import Common\ndef second := common + 2\n");
+    write("Script.lean", "import First\nimport Second\ndef main : IO Unit := IO.println s!\"{first} {second}\"\n");
+    let run = |bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(&dir).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let build = |bin: &std::path::Path, args: &[&str]| {
+        let (code, out, err) = run(bin, args);
+        assert_eq!(code, Some(0), "{args:?}\n{out}\n{err}");
+    };
+    let prints = |text: &str| {
+        for bin in [&stock, &leap, &leap] {
+            assert_eq!(run(bin, &["env", "lean", "--run", "Script.lean"]), (Some(0), text.to_owned(), String::new()), "{}", bin.display());
+        }
+    };
+    build(&stock, &["build"]);
+    build(&leap, &["--no-olean", "build", "First"]);
+    prints("101 102\n");
+    write("First.lean", "import Common\ndef first := common + 10\n");
+    prints("101 102\n");
+    let (source, aside) = (dir.join("First.lean"), dir.join("First.txt"));
+    fs::rename(&source, &aside).unwrap();
+    prints("101 102\n");
+    fs::rename(&aside, &source).unwrap();
+    write("Common.lean", "def common := 200\n");
+    build(&stock, &["build"]);
+    prints("210 202\n");
+}
+
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
 /// `main`, an import of no package or one that is not built, in a workspace without a manifest too. leap's own are the jobs'
 /// numbers and times and a hint below Lean's message.

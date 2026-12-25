@@ -4846,7 +4846,8 @@ impl Workspace {
             let run_store = run_out.join("artifacts");
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let head = base.join("head.jsonl");
-            if !crate::build::deps::DependencySet::try_update_incremental(
+            // The set over stock's files starts afresh from the workspace's.
+            if as_is || !crate::build::deps::DependencySet::try_update_incremental(
                 &set_dir,
                 &base,
                 &[run_store.as_path(), user_store.as_path()],
@@ -4856,7 +4857,7 @@ impl Workspace {
                 let base_set = load_set(&base);
                 let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
                 let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
-                let made = if as_is { built } else { self.with_earlier(&base_set, built) };
+                let made = self.with_earlier(&base_set, built);
                 crate::build::deps::DependencySet::update(
                     &set_dir,
                     &base_set,
@@ -7985,9 +7986,9 @@ impl Workspace {
         self.state.join("set")
     }
 
-    /// The set that a script runs over whose imports stock built ([`Workspace::take_oleans_as_is`]). It is apart from the workspace's
-    /// set, which holds the builds made for the workspace: a script finds those without a plan, while each of its runs over stock's
-    /// files looks which these are now.
+    /// The set that a script runs over some of whose imports stock built ([`Workspace::take_oleans_as_is`]): these, and the modules of
+    /// the workspace's set. It is apart from that one, which holds the builds made for the workspace: a script finds those without a
+    /// plan, while each of its runs over stock's files looks which these are now.
     fn set_as_is(&self) -> PathBuf {
         self.state.join("set-as-is")
     }
@@ -11983,10 +11984,12 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     let mut base = toolchain;
     if let Some((_, set)) = &set && crate::build::deps::DependencySet::is_complete(set) { base = set.clone(); }
     let mut missing = lacks(&base);
-    if !missing.is_empty() && let Some((dir, set)) = &set {
+    // The missing ones alone, as a build that is there is what `lean` reads, whatever its source is by now. Then all of them if that
+    // build changed what another one imports, which the set then no longer has.
+    for whole in [false, true] {
+        let Some((dir, set)) = set.as_ref().filter(|_| !missing.is_empty()) else { break };
         let ws = opened.get_or_insert_with(|| open(dir));
-        // All of the script's, as the set over stock's files has none of the workspace's.
-        missing = lacks(&ws.base);
+        if whole { missing = lacks(&ws.base); }
         let mut plan = match ws.plan_imports(&missing, true, cfg, &mut false) {
             Ok(plan) => plan,
             Err(missing) => return ws.unknown_import(&missing, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),
