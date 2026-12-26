@@ -7790,10 +7790,35 @@ thread_local! {
     static WORKSPACE_IMPORTS: std::cell::RefCell<Option<crate::build::workspace_imports::WorkspaceImportResolver>> = const {
         std::cell::RefCell::new(None)
     };
+    static OLEAN_SEARCH_PATH: std::cell::RefCell<Option<Vec<String>>> = const {
+        std::cell::RefCell::new(None)
+    };
 }
 
 pub(crate) fn set_workspace_import_resolver(resolver: Option<crate::build::workspace_imports::WorkspaceImportResolver>) {
     WORKSPACE_IMPORTS.with(|r| *r.borrow_mut() = resolver);
+}
+
+pub(crate) fn set_olean_search_path(path: Option<Vec<String>>) {
+    OLEAN_SEARCH_PATH.with(|p| *p.borrow_mut() = path);
+}
+
+pub(crate) fn olean_search_path() -> Vec<String> {
+    if let Some(path) = OLEAN_SEARCH_PATH.with(|p| p.borrow().clone()) {
+        return path;
+    }
+    crate::cli::plan_olean_search_path(None, None)
+}
+
+pub(crate) fn format_missing_import_in_resolver(module: &str, current: Option<&str>) -> String {
+    let from_resolver = WORKSPACE_IMPORTS.with(|r| {
+        r.borrow_mut()
+            .as_mut()
+            .map(|resolver| resolver.format_missing_module(module, current))
+    });
+    from_resolver.unwrap_or_else(|| {
+        crate::build::lsp_env::format_import_not_found(module, &olean_search_path(), &[])
+    })
 }
 
 pub(crate) fn with_workspace_import_resolver(

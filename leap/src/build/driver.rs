@@ -385,6 +385,8 @@ fn build_with(
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
     let mut search_path = Vec::new();
+    let mut olean_search_path = Vec::new();
+    let mut ws_layout: Option<super::plan::WorkspaceLayout> = None;
     let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys, run_workspace_catalog, run_native_files, run_verified_natives, run_kept_dir) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
@@ -400,6 +402,7 @@ fn build_with(
                 .filter(|(_, row)| serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
                 .map(|(m, _)| m.clone())
                 .collect();
+            olean_search_path = crate::cli::plan_olean_search_path(None, None);
             (settings, plan_precompiled, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new(), None, Vec::new(), rustc_hash::FxHashSet::default(), None)
         }
         super::Inputs::Plan { plan, .. } => {
@@ -413,6 +416,8 @@ fn build_with(
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             search_path = rows.search_path();
+            olean_search_path = crate::cli::plan_olean_search_path(Some(&rows), None);
+            ws_layout = Some(rows.workspace.clone());
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
             (
                 rows.settings_for(&buildable),
@@ -868,7 +873,7 @@ fn build_with(
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
     crate::elab::lean_meta::set_program_roots(program_roots);
     crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
-    let need_workspace_resolver = matches!(inputs, super::Inputs::Plan { .. }) && !toolchain;
+    let need_workspace_resolver = !toolchain;
     if lanes.is_none() && !need_workspace_resolver {
         set_digests.clear();
         set_digests.shrink_to_fit();
@@ -1088,12 +1093,18 @@ fn build_with(
     impl Drop for ClearWorkspaceImportResolver {
         fn drop(&mut self) {
             crate::elab::lean_meta::set_workspace_import_resolver(None);
+            crate::elab::lean_meta::set_olean_search_path(None);
         }
     }
     let _clear_workspace_import_resolver = ClearWorkspaceImportResolver;
+    crate::elab::lean_meta::set_olean_search_path(Some(olean_search_path.clone()));
     if need_workspace_resolver {
-        let resolver_cache = super::user_cache::UserCache::open();
+        let resolver_cache = cache.as_ref().map(|_| super::user_cache::UserCache::open());
         let resolver_digests = if lanes.is_none() { std::mem::take(&mut set_digests) } else { set_digests.clone() };
+        let resolver_workspace = match inputs {
+            super::Inputs::Stock { project, .. } => project.clone(),
+            super::Inputs::Plan { .. } => workspace.clone(),
+        };
         crate::elab::lean_meta::set_workspace_import_resolver(Some(
             super::workspace_imports::WorkspaceImportResolver::new(
                 resolver_cache,
@@ -1109,8 +1120,10 @@ fn build_with(
                 run_verified_natives,
                 leap_only,
                 preferred_stand_ins.clone(),
-                workspace.clone(),
+                resolver_workspace,
                 cx.artifacts.dir.clone(),
+                olean_search_path,
+                ws_layout,
                 run_workspace_catalog,
                 run_kept_dir.clone(),
                 true,
@@ -1807,6 +1820,23 @@ fn build_with(
         }
         held.on_stand_ins[k] = upstream || matches!(stood_in, Some(None)) || from_olean_module;
         held.stand_in[k] = matches!(stood_in, Some(None)) || from_olean_module;
+        if !recovery::in_lane()
+            && held.present[k]
+            && let Some(artifact) = cx.artifacts.artifact(k)
+        {
+            crate::elab::lean_meta::with_workspace_import_resolver(|resolver| {
+                resolver.record_published(
+                    k as u32,
+                    super::workspace_imports::PublishedWorkspaceEntry {
+                        artifact,
+                        store: cx.artifacts.dir.clone(),
+                        digests: None,
+                        from_iface: cx.artifacts.on_baseline_override(k),
+                        from_user_cache: from_cache,
+                    },
+                );
+            });
+        }
         if let Some(r) = stood_in {
             line["standIn"] = match r {
                 None => json!(true),

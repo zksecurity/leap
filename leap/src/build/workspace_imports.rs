@@ -26,7 +26,7 @@ use crate::build::deps::{DependencySet, Layers, import_flags_str};
 use crate::build::interface::{ImportEdge, ModuleDigests, SelfDigests, TransDigests, compute_import_and_trans};
 use crate::build::layout::Layout;
 use crate::build::module_data::ModuleData;
-use crate::build::plan::{NativeFile, WorkspaceCatalog, resolve_modules_from_catalog};
+use crate::build::plan::{NativeFile, WorkspaceCatalog, WorkspaceLayout, resolve_modules_from_catalog};
 use crate::build::user_cache::{UserCache, canonical_path, normalize_source};
 use crate::core::Core;
 use crate::elab::lean_meta::{MetaHost, OLeanLevel};
@@ -34,32 +34,6 @@ use crate::elab::lean_meta::lend::Lend as _;
 use crate::kernel::worker::{BuildKernel, NativeModule, Provenance, RecheckModule, SectionAt, wire_name};
 use crate::meta::OnDemandSync;
 use crate::name::Name;
-
-/// Unified error wording for static `importModules` cycles (where a requested module reaches the module currently
-/// being built, or names it directly).
-pub(crate) fn format_static_cycle_error(target: &str, current: &str) -> String {
-    if target == current {
-        format!("cannot load `{target}` via `importModules` while building `{current}`")
-    } else {
-        format!(
-            "cannot load `{target}` via `importModules` while building `{current}`: `{target}` depends on `{current}` \
-             (cyclic dependency)"
-        )
-    }
-}
-
-fn format_dynamic_cycle_error(target: &str, current: &str) -> String {
-    format!(
-        "cannot load `{target}` via `importModules` while building `{current}`: `{target}` and `{current}` form an \
-         `importModules` cycle"
-    )
-}
-
-fn format_out_of_date_error(target: &str) -> String {
-    format!(
-        "`{target}` changed since its last build or has not been built yet; build it first (`leap build {target}`)"
-    )
-}
 
 fn format_in_run_no_wait_error(target: &str) -> String {
     format!(
@@ -142,7 +116,7 @@ struct PendingCatalogModule {
 }
 
 pub(crate) struct WorkspaceImportResolver {
-    cache: UserCache,
+    cache: Option<UserCache>,
     base: Hash,
     set_hashes: Vec<Hash>,
     set_digests: Vec<ModuleDigests>,
@@ -160,7 +134,11 @@ pub(crate) struct WorkspaceImportResolver {
     preferred_stand_ins: FxHashMap<String, Hash>,
     workspace: PathBuf,
     canon_ws: PathBuf,
+    set_dir: PathBuf,
+    last_built_path: PathBuf,
     build_store: PathBuf,
+    search_path: Vec<String>,
+    ws_layout: Option<WorkspaceLayout>,
     catalog: Option<WorkspaceCatalog>,
     kept_dir: Option<PathBuf>,
     /// Lane-specific state updated by the zygote immediately before forking each lane.
@@ -173,9 +151,12 @@ pub(crate) struct WorkspaceImportResolver {
     /// True during batch `leap build` (matching stock Lake deleting the target module's `.olean` before compiling it);
     /// false in LSP / `leap lean` where the current file's previously built artifact remains on disk.
     current_removed_on_disk: bool,
+    /// True in interactive editor sessions (`for_lsp`), where the resolver carries no build-plan settings or native
+    /// keys and therefore routes all missing workspace roots through Mode B (re-reading `last-built.json` on each call).
+    editor_session: bool,
     /// Memoized resolved artifacts for workspace modules in this process.
     resolved: FxHashMap<u32, ResolvedWorkspaceArtifact>,
-    /// Lazily loaded workspace prior-built artifacts from `.lake/leap/set` and `.lake/leap/last-built.json`.
+    /// Lazily loaded workspace prior-built artifacts from `set_dir` and `last_built_path`.
     prior_artifacts: Option<FxHashMap<String, (Hash, PathBuf)>>,
     /// Side module indices already installed for prior-built workspace artifacts, keyed by
     /// `(module_name, artifact_hash, direct_imports)` so repeated `importModules` calls reuse them.
@@ -185,7 +166,7 @@ pub(crate) struct WorkspaceImportResolver {
 impl WorkspaceImportResolver {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        cache: UserCache,
+        cache: Option<UserCache>,
         base: Hash,
         set_hashes: Vec<Hash>,
         set_digests: Vec<ModuleDigests>,
@@ -200,6 +181,8 @@ impl WorkspaceImportResolver {
         preferred_stand_ins: FxHashMap<String, Hash>,
         workspace: PathBuf,
         build_store: PathBuf,
+        search_path: Vec<String>,
+        ws_layout: Option<WorkspaceLayout>,
         catalog: Option<WorkspaceCatalog>,
         kept_dir: Option<PathBuf>,
         current_removed_on_disk: bool,
@@ -229,6 +212,8 @@ impl WorkspaceImportResolver {
             });
         }
         let canon_ws = canonical_path(&workspace);
+        let set_dir = workspace.join(".lake/leap/set");
+        let last_built_path = workspace.join(".lake/leap/last-built.json");
         Self {
             cache,
             base,
@@ -248,7 +233,11 @@ impl WorkspaceImportResolver {
             preferred_stand_ins,
             workspace,
             canon_ws,
+            set_dir,
+            last_built_path,
             build_store,
+            search_path,
+            ws_layout,
             catalog,
             kept_dir,
             published_artifacts: FxHashMap::default(),
@@ -258,10 +247,141 @@ impl WorkspaceImportResolver {
             refused_unresolvable: FxHashMap::default(),
             wait_file: None,
             current_removed_on_disk,
+            editor_session: false,
             resolved: FxHashMap::default(),
             prior_artifacts: None,
             prior_side_modules: FxHashMap::default(),
         }
+    }
+
+    /// Construct a workspace resolver for an LSP session, loading previously built workspace artifacts from
+    /// `ws_set_dir` and `last_built_path` with `current_removed_on_disk = false` (matching stock `lake serve`,
+    /// where the open file's own previous `.olean` stays on disk).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_lsp(
+        cache: UserCache,
+        base: Hash,
+        set_hashes: Vec<Hash>,
+        dep_kernel_hashes: Vec<Hash>,
+        layout: &Layout,
+        ws_set_dir: PathBuf,
+        last_built_path: PathBuf,
+        search_path: Vec<String>,
+        ws_layout: Option<WorkspaceLayout>,
+    ) -> Self {
+        let deps = layout.deps as u32;
+        let dep_end = layout.dep_end as u32;
+        let dep_names: Vec<String> = layout.names[..layout.deps].to_vec();
+        let dep_by_name: FxHashMap<String, u32> = dep_names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.clone(), i as u32))
+            .collect();
+        let mut modules = FxHashMap::default();
+        let mut by_name = FxHashMap::default();
+        for k in layout.deps..layout.names.len() {
+            let u = k as u32;
+            let name = layout.names[k].clone();
+            by_name.insert(name.clone(), u);
+            modules.insert(u, WorkspaceModule {
+                name,
+                file: layout.files[k].clone(),
+                is_module: layout.module[k],
+                imports: layout.imports[k].iter().map(|&(j, f)| (j as u32, f)).collect(),
+                olean: None,
+                settings: String::new(),
+            });
+        }
+        let build_store = ws_set_dir.join("artifacts");
+        Self {
+            cache: Some(cache),
+            base,
+            set_hashes,
+            set_digests: Vec::new(),
+            dep_kernel_hashes,
+            dep_names,
+            dep_by_name,
+            deps,
+            dep_end,
+            modules,
+            by_name,
+            native_keys: HashMap::new(),
+            native_files: Vec::new(),
+            verified_natives: FxHashSet::default(),
+            leap_only: false,
+            preferred_stand_ins: FxHashMap::default(),
+            workspace: PathBuf::new(),
+            canon_ws: PathBuf::new(),
+            set_dir: ws_set_dir,
+            last_built_path,
+            build_store,
+            search_path,
+            ws_layout,
+            catalog: None,
+            kept_dir: None,
+            published_artifacts: FxHashMap::default(),
+            selected: Vec::new(),
+            refused_cycle: FxHashMap::default(),
+            refused_failed: FxHashMap::default(),
+            refused_unresolvable: FxHashMap::default(),
+            wait_file: None,
+            current_removed_on_disk: false,
+            editor_session: true,
+            resolved: FxHashMap::default(),
+            prior_artifacts: None,
+            prior_side_modules: FxHashMap::default(),
+        }
+    }
+
+    /// Record a module finished in a single-process (`lanes.is_none()`) build so later modules in the same run
+    /// can load it on demand via `Lean.importModules`.
+    pub(crate) fn record_published(&mut self, u: u32, entry: PublishedWorkspaceEntry) {
+        self.resolved.remove(&u);
+        self.published_artifacts.insert(u, entry);
+    }
+
+    /// Format a missing/unbuilt module refusal matching stock Lean's `findOLean` / `readModuleDataPartsOfMod`.
+    /// Accounts for leap-built roots (which write no `.olean` files on disk) so a missing submodule under an
+    /// already-built root reports `object file '...' of module <M> does not exist`, while an unbuilt root reports
+    /// `unknown module prefix '<Root>'`.
+    pub(crate) fn format_missing_module(&mut self, module: &str, exclude_current: Option<&str>) -> String {
+        self.ensure_prior_artifacts();
+        let root = crate::name::module_parts(module).next().unwrap_or(module);
+        let matches_root = |m: &str| {
+            m == root || m.strip_prefix(root).is_some_and(|rest| rest.starts_with('.'))
+        };
+        let excluded = if self.current_removed_on_disk { exclude_current } else { None };
+        let fallback_ws_dir = (self.search_path.len() > 1).then(|| self.search_path[0].clone());
+        let mut built_dirs: Vec<String> = Vec::new();
+        let mut push_dir = |dir: String| {
+            if !built_dirs.iter().any(|d| d == &dir) {
+                built_dirs.push(dir);
+            }
+        };
+        for m in &self.dep_names {
+            if matches_root(m)
+                && let Some(dir) = self.ws_layout.as_ref().and_then(|l| l.module_lean_lib_dir(m))
+            {
+                push_dir(dir.to_owned());
+            }
+        }
+        let ws_built_names: Vec<String> = self
+            .prior_artifacts
+            .iter()
+            .flat_map(|map| map.keys().cloned())
+            .chain(self.published_artifacts.keys().map(|&u| self.module_name(u).to_owned()))
+            .collect();
+        for m in ws_built_names {
+            if excluded == Some(m.as_str()) || !matches_root(&m) {
+                continue;
+            }
+            if let Some(dir) = self.ws_layout.as_ref().and_then(|l| l.module_lean_lib_dir(&m)) {
+                push_dir(dir.to_owned());
+            } else if let Some(dir) = &fallback_ws_dir {
+                push_dir(dir.clone());
+            }
+        }
+        crate::build::lsp_env::format_import_not_found(module, &self.search_path, &built_dirs)
     }
 
     /// Update per-lane scheduling and published-artifact state right before `fork()` (or in-process single run).
@@ -328,6 +448,7 @@ impl WorkspaceImportResolver {
         olean: Option<&PathBuf>,
         imports: &[CachedImportEdge<'_>],
     ) -> Option<ResolvedWorkspaceArtifact> {
+        let cache = self.cache.as_ref()?;
         let source = std::fs::read(file).ok()?;
         let module_key = UserCache::module_key_with_natives(&self.base, name, &source, settings_str, native_key);
         let norm_src = normalize_source(file);
@@ -335,7 +456,7 @@ impl WorkspaceImportResolver {
         let reject_stand_in = native_key.is_some_and(|nk| nk.starts_with("u:")) && olean.is_none();
         let pref = (!reject_stand_in).then(|| self.preferred_stand_ins.get(name)).flatten();
         let hit = lookup_cached_module_entry(
-            &self.cache,
+            cache,
             &module_key,
             is_module,
             is_dep_package,
@@ -347,7 +468,7 @@ impl WorkspaceImportResolver {
             pref,
             imports,
         )?;
-        let art_path = crate::artifact::path(self.cache.store(), &hit.entry.artifact);
+        let art_path = crate::artifact::path(cache.store(), &hit.entry.artifact);
         let (header, dir) = Artifact::header(&art_path, &hit.entry.artifact).ok()?;
         if header.module != *name {
             return None;
@@ -356,7 +477,7 @@ impl WorkspaceImportResolver {
         Some(ResolvedWorkspaceArtifact {
             artifact: hit.entry.artifact,
             kernel_hash,
-            store: self.cache.store().to_path_buf(),
+            store: cache.store().to_path_buf(),
             digests: hit.digests,
             from_iface: hit.from_iface,
             from_user_cache: true,
@@ -475,7 +596,11 @@ impl WorkspaceImportResolver {
                 .iter()
                 .map(|(m, f, _, d, _)| (m.as_str(), *f, *d))
                 .collect();
-            for (store, from_uc) in [(self.build_store.as_path(), false), (self.cache.store(), true)] {
+            let mut stores: Vec<(&Path, bool)> = vec![(self.build_store.as_path(), false)];
+            if let Some(cache) = &self.cache {
+                stores.push((cache.store(), true));
+            }
+            for (store, from_uc) in stores {
                 let entry = PublishedWorkspaceEntry {
                     artifact: existing_hash,
                     store: store.to_path_buf(),
@@ -524,8 +649,24 @@ impl WorkspaceImportResolver {
         ) else {
             return Err(u);
         };
+        if !self.selected.get(u as usize).copied().unwrap_or(false)
+            && self.conflicts_with_last_built(&name, res.artifact)
+        {
+            return Err(u);
+        }
         self.resolved.insert(u, res.clone());
         Ok(res)
+    }
+
+    /// Whether a cache-key hit `artifact` for an unselected module conflicts with its last build on disk
+    /// (`last-built.json`): e.g. built at A, built at B, then edited back to A without rebuilding.
+    /// Stock loads B's `.olean`, so Mode A yields to Mode B (`try_prior_root`) to load B.
+    fn conflicts_with_last_built(&mut self, mod_name: &str, artifact: Hash) -> bool {
+        self.ensure_prior_artifacts();
+        self.prior_artifacts
+            .as_ref()
+            .and_then(|m| m.get(mod_name))
+            .is_some_and(|(last_hash, _)| *last_hash != artifact)
     }
 
     fn kernel_hash_of(&self, meta: &crate::meta::Meta, u: u32) -> Option<Hash> {
@@ -558,13 +699,15 @@ impl WorkspaceImportResolver {
     }
 
     fn find_prior_store(&self, hash: &Hash) -> Option<PathBuf> {
-        let set_store = self.workspace.join(".lake/leap/set/artifacts");
+        let set_store = self.set_dir.join("artifacts");
         if crate::artifact::path(&set_store, hash).is_file() {
             return Some(set_store);
         }
-        let user_store = self.cache.store();
-        if crate::artifact::path(user_store, hash).is_file() {
-            return Some(user_store.to_path_buf());
+        if let Some(cache) = &self.cache {
+            let user_store = cache.store();
+            if crate::artifact::path(user_store, hash).is_file() {
+                return Some(user_store.to_path_buf());
+            }
         }
         None
     }
@@ -582,9 +725,9 @@ impl WorkspaceImportResolver {
             return;
         }
         let mut map: FxHashMap<String, (Hash, PathBuf)> = FxHashMap::default();
-        let set_dir = self.workspace.join(".lake/leap/set");
-        if DependencySet::is_complete(&set_dir)
-            && let Some(layers) = Layers::read(&set_dir)
+        let set_dir = &self.set_dir;
+        if DependencySet::is_complete(set_dir)
+            && let Some(layers) = Layers::read(set_dir)
             && let Ok(manifest) = std::fs::read_to_string(set_dir.join("modules.txt"))
         {
             let lines: Vec<(&str, Hash)> = manifest
@@ -605,9 +748,8 @@ impl WorkspaceImportResolver {
                 }
             }
         }
-        let last_built = self.workspace.join(".lake/leap/last-built.json");
         let base_hex = crate::artifact::hex(&self.base);
-        if let Ok(bytes) = std::fs::read(&last_built)
+        if let Ok(bytes) = std::fs::read(&self.last_built_path)
             && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
             && v.get("base").and_then(|b| b.as_str()) == Some(base_hex.as_str())
             && let Some(obj) = v.get("modules").and_then(|m| m.as_object())
@@ -670,7 +812,7 @@ impl WorkspaceImportResolver {
                 store: store.to_path_buf(),
                 digests,
                 from_iface: false,
-                from_user_cache: store == self.cache.store(),
+                from_user_cache: self.cache.as_ref().is_some_and(|c| store == c.store()),
                 from_prior: true,
             },
             header.direct,
@@ -847,6 +989,10 @@ impl WorkspaceImportResolver {
         imports: &[(Name, bool, bool, bool)],
         level: OLeanLevel,
     ) -> Result<Option<Vec<(u32, bool, bool, bool)>>, String> {
+        if self.editor_session {
+            // In interactive LSP sessions, pick up sibling modules built while the worker was open.
+            self.prior_artifacts = None;
+        }
         let private_level = level == OLeanLevel::Private;
         let above_exported = level != OLeanLevel::Exported;
         let (
@@ -904,7 +1050,6 @@ impl WorkspaceImportResolver {
             )
         };
 
-        let cur_name = current_name.as_deref().unwrap_or("<current>");
         let mut any_unimported_ws = false;
         let mut fresh_plan: Vec<(u32, ResolvedWorkspaceArtifact)> = Vec::new();
         let mut fresh_plan_seen: FxHashSet<u32> = FxHashSet::default();
@@ -987,8 +1132,8 @@ impl WorkspaceImportResolver {
                             root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
                             continue;
                         }
-                        Err(PriorErr::RemovedCurrent(_)) | Err(PriorErr::Missing(_)) => {
-                            return Err(format_static_cycle_error(&root_name, cur_name));
+                        Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                            return Err(self.format_missing_module(&missing, current_name.as_deref()));
                         }
                     }
                 }
@@ -1005,7 +1150,7 @@ impl WorkspaceImportResolver {
                         cycle_target = Some(u);
                     }
                 }
-                if let Some(cyc_u) = cycle_target {
+                if cycle_target.is_some() {
                     match try_prior_root(
                         self,
                         &root_name,
@@ -1022,8 +1167,34 @@ impl WorkspaceImportResolver {
                             root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
                             continue;
                         }
-                        Err(_) => {
-                            return Err(format_dynamic_cycle_error(self.module_name(cyc_u), cur_name));
+                        Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                            return Err(self.format_missing_module(&missing, current_name.as_deref()));
+                        }
+                    }
+                }
+
+                if self.editor_session {
+                    // Editor sessions (`for_lsp`) carry no build-plan settings or native keys, so skip Mode A
+                    // key lookups and route every missing workspace root through Mode B (prior-built artifact
+                    // on disk, rechecked in a root kernel session).
+                    match try_prior_root(
+                        self,
+                        &root_name,
+                        public,
+                        all,
+                        is_meta,
+                        &fresh_plan_seen,
+                        &mut prior_nodes,
+                        &mut prior_visited,
+                        &mut prior_visiting,
+                    ) {
+                        Ok(node) => {
+                            used_prior = true;
+                            root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
+                            continue;
+                        }
+                        Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                            return Err(self.format_missing_module(&missing, current_name.as_deref()));
                         }
                     }
                 }
@@ -1050,7 +1221,7 @@ impl WorkspaceImportResolver {
                         }
                     }
                 }
-                if let Some(cyc_u) = root_cycle {
+                if root_cycle.is_some() {
                     match try_prior_root(
                         self,
                         &root_name,
@@ -1067,12 +1238,12 @@ impl WorkspaceImportResolver {
                             root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
                             continue;
                         }
-                        Err(_) => {
-                            return Err(format_dynamic_cycle_error(self.module_name(cyc_u), cur_name));
+                        Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                            return Err(self.format_missing_module(&missing, current_name.as_deref()));
                         }
                     }
                 }
-                if let Some(stale_name) = root_out_of_date {
+                if root_out_of_date.is_some() {
                     // An unselected workspace module is edited / un-rebuilt: fall back to the previously built
                     // artifact on disk, matching stock Lean loading the last built `.olean`.
                     match try_prior_root(
@@ -1091,8 +1262,8 @@ impl WorkspaceImportResolver {
                             root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
                             continue;
                         }
-                        Err(_) => {
-                            return Err(format_out_of_date_error(&stale_name));
+                        Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                            return Err(self.format_missing_module(&missing, current_name.as_deref()));
                         }
                     }
                 }
@@ -1316,6 +1487,10 @@ impl WorkspaceImportResolver {
                                 cat_out_of_date = Some(pm.name.clone());
                                 break;
                             };
+                            if self.conflicts_with_last_built(&pm.name, res.artifact) {
+                                cat_out_of_date = Some(pm.name.clone());
+                                break;
+                            }
                             local_resolved.push(res);
                         }
                         if cat_cycle.is_none()
@@ -1369,15 +1544,9 @@ impl WorkspaceImportResolver {
                     used_prior = true;
                     root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
                 }
-                Err(_) => {
-                    if cat_static_cycle {
-                        return Err(format_static_cycle_error(&root_name, cur_name));
-                    }
-                    if let Some(cyc_u) = cat_cycle {
-                        return Err(format_dynamic_cycle_error(self.module_name(cyc_u), cur_name));
-                    }
-                    if let Some(stale_name) = cat_out_of_date {
-                        return Err(format_out_of_date_error(&stale_name));
+                Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                    if cat_static_cycle || cat_cycle.is_some() || cat_out_of_date.is_some() {
+                        return Err(self.format_missing_module(&missing, current_name.as_deref()));
                     }
                     root_outcomes.push((RootOutcome::Unknown, public, all, is_meta));
                 }
@@ -1603,8 +1772,11 @@ impl WorkspaceImportResolver {
                     current_by_name.insert(self.module_name(j).to_owned(), h);
                 }
             }
-            let set_store = self.workspace.join(".lake/leap/set/artifacts");
-            let stores = [self.build_store.as_path(), self.cache.store(), set_store.as_path()];
+            let set_store = self.set_dir.join("artifacts");
+            let mut stores: Vec<&Path> = vec![self.build_store.as_path(), set_store.as_path()];
+            if let Some(cache) = &self.cache {
+                stores.push(cache.store());
+            }
             for imp in &was_manifest {
                 if let Some(&cur_h) = current_by_name.get(&imp.module)
                     && cur_h != imp.hash

@@ -1494,7 +1494,7 @@ fn import_modules_loads_unimported_built_workspace_module() {
         std::fs::write(ws_stock.join(rel), src).unwrap();
     }
     let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
-    // 0. Before `Extra` is built, stock `lake build Reader` also fails.
+    // 0. Before `Extra` is built, stock `lake build Reader` also fails with `unknown module prefix 'Extra'`.
     let stock_cold = run_fixture_command(
         Command::new(&lake)
             .current_dir(&ws_stock)
@@ -1507,6 +1507,15 @@ fn import_modules_loads_unimported_built_workspace_module() {
     assert!(
         !stock_cold.status.success(),
         "import_ws_unimported: stock lake build Reader unexpectedly succeeded before Extra was built"
+    );
+    let stock_cold_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&stock_cold.stdout),
+        String::from_utf8_lossy(&stock_cold.stderr)
+    );
+    assert!(
+        stock_cold_combined.contains("unknown module prefix 'Extra'"),
+        "expected stock unknown module prefix error, got:\n{stock_cold_combined}"
     );
     for args in [&["build", "Extra"][..], &["build", "Reader"][..]] {
         let mut cmd = Command::new(&lake);
@@ -1553,7 +1562,7 @@ fn import_modules_loads_unimported_built_workspace_module() {
         run_fixture_command(&mut cmd)
     };
 
-    // 1. Before `Extra` is built, `leap build Reader` fails cleanly naming `Extra` and how to build it.
+    // 1. Before `Extra` is built, `leap build Reader` fails with stock's `unknown module prefix 'Extra'` wording (#719).
     let out = run_leap("1", &["build", "Reader"]);
     assert!(
         !out.status.success(),
@@ -1563,8 +1572,10 @@ fn import_modules_loads_unimported_built_workspace_module() {
     );
     let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(
-        combined.contains("Extra") && combined.contains("leap build Extra"),
-        "expected actionable error naming Extra, got:\n{combined}"
+        combined.contains("unknown module prefix 'Extra'")
+            && combined.contains("No directory 'Extra' or file 'Extra.olean' in the search path entries:")
+            && !combined.contains("importModules: "),
+        "expected stock unknown module prefix error, got:\n{combined}"
     );
 
     // 2. Build `Extra` (and its import `ExtraBase`), then `leap build Reader` succeeds and sees `secret = 111`.
@@ -2117,12 +2128,9 @@ fn import_modules_cycles_static_and_dynamic() {
     assert!(!out.status.success(), "leap static-cycle build must fail cleanly");
     let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(
-        combined.contains("Root") && combined.contains("Tool") && combined.contains("cyclic dependency"),
-        "expected unified static-cycle refusal, got:\n{combined}"
-    );
-    assert!(
-        !combined.contains("leap build Root"),
-        "static-cycle error must not suggest `leap build Root`, got:\n{combined}"
+        combined.contains("unknown module prefix 'Tool'")
+            && !combined.contains("importModules: "),
+        "expected stock unknown module prefix 'Tool' refusal on static cycle, got:\n{combined}"
     );
 
     // --- 2. Dynamic cycle: CycleA and CycleB load each other without static imports ---
@@ -2180,8 +2188,10 @@ fn import_modules_cycles_static_and_dynamic() {
         assert!(!out.status.success(), "dynamic cycle (-j {lanes}) must fail cleanly");
         let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(
-            combined.contains("CycleA") && combined.contains("CycleB") && combined.contains("form an `importModules` cycle"),
-            "expected symmetric dynamic-cycle refusal (-j {lanes}), got:\n{combined}"
+            combined.contains("unknown module prefix 'CycleA'")
+                && combined.contains("unknown module prefix 'CycleB'")
+                && !combined.contains("importModules: "),
+            "expected stock unknown module prefix refusal on both sides of dynamic cycle (-j {lanes}), got:\n{combined}"
         );
         let status = std::fs::read_to_string(ws_dyn.join(".lake/leap/build/status.jsonl")).unwrap();
         let failed_mods: Vec<String> = status
@@ -2706,5 +2716,64 @@ fn import_modules_prior_diamond_and_corruption_guards() {
     assert!(
         !combined.contains("panicked"),
         "deleted prior artifact must refuse cleanly without panicking:\n{combined}"
+    );
+}
+
+/// Differential LSP test for `Lean.importModules` on unimported workspace modules (#719):
+/// - Cold missing module reports stock's `unknown module prefix 'Extra'`.
+/// - Missing submodule under a leap-built root (`--no-olean`, no `.olean` on disk) reports stock's
+///   `object file '.../Extra/Missing.olean' of module Extra.Missing does not exist`.
+/// - After `leap build --no-olean Extra`, `leap serve` loads `Extra` on demand matching `lake serve`,
+///   continues loading prior `Extra` after editing `Extra.lean` without rebuilding it, and loads
+///   `Reader`'s own previously built artifact when `Reader.lean` calls `importModules #[Reader]`.
+#[test]
+fn import_modules_lsp_parity_match_stock() {
+    let fixture = Project::temporary("import_ws_lsp_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let stock_proj = root.join("stock");
+    let leap_proj = root.join("leap");
+
+    let lakefile = concat!(
+        "name = \"implsp\"\n",
+        "defaultTargets = [\"ExtraBase\", \"Extra\", \"Reader\"]\n\n",
+        "[[lean_lib]]\nname = \"ExtraBase\"\n",
+        "[[lean_lib]]\nname = \"Extra\"\n",
+        "[[lean_lib]]\nname = \"Reader\"\n",
+    );
+    for dir in [&stock_proj, &leap_proj] {
+        std::fs::create_dir_all(dir.join("Extra")).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(dir.join("lakefile.toml"), lakefile).unwrap();
+        std::fs::write(dir.join("ExtraBase.lean"), "def baseSecret : Nat := 100\n").unwrap();
+        std::fs::write(dir.join("Extra/Present.lean"), "def present : Nat := 1\n").unwrap();
+        std::fs::write(dir.join("Extra.lean"), "import ExtraBase\ndef secret : Nat := baseSecret + 11\n").unwrap();
+        std::fs::write(dir.join("Reader.lean"), "def readerVal : Nat := 55\n").unwrap();
+    }
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lsp_import_modules_parity.py");
+    let mut py = Command::new("python3");
+    py.arg(&script)
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&stock_proj)
+        .arg(&leap_proj)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_BUILD_LANES", "1")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut py);
+    assert!(
+        out.status.success(),
+        "lsp_import_modules_parity.py failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
     );
 }

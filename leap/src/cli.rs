@@ -4874,40 +4874,53 @@ impl Workspace {
         };
         let base = base_dir;
         let mut built_raw = if update_set || cfg.output == OutputMode::LakeLean { built_modules(&run_out) } else { Vec::new() };
+        let mut last_built_raw = if update_set || cfg.output == OutputMode::LakeLean {
+            built_modules_including_iface_hits(&run_out)
+        } else {
+            Vec::new()
+        };
         if !update_set {
             // `leap lean`: the imports it built stay, as the `.olean` files of `lake lean` do, and the file, which it checked and
             // did not build, goes. A dependency's own overrides are in no shared set.
             built_raw.retain(|(m, _)| !modules.contains(m));
-            if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) { built_raw.clear(); }
+            last_built_raw.retain(|(m, _)| !modules.contains(m));
+            if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) {
+                built_raw.clear();
+                last_built_raw.clear();
+            }
         }
-        if update_set || !built_raw.is_empty() {
+        if update_set || !built_raw.is_empty() || !last_built_raw.is_empty() {
             let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                 .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
-            let set_dir = self.built_set();
-            let run_store = run_out.join("artifacts");
-            let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
-            let head = base.join("head.jsonl");
-            // The set over stock's build starts from the workspace's.
-            if set_dir != self.set() || !crate::build::deps::DependencySet::try_update_incremental(
-                &set_dir,
-                &base,
-                &[run_store.as_path(), user_store.as_path()],
-                &built_raw,
-                &head,
-            ) {
-                let base_set = load_set(&base);
-                let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
-                let built: Vec<_> = built_raw.iter().filter(|(m, _)| !in_base.contains(m.as_str())).cloned().collect();
-                let made = self.with_earlier(&base_set, built);
-                crate::build::deps::DependencySet::update(
+            if update_set || !built_raw.is_empty() {
+                let set_dir = self.built_set();
+                let run_store = run_out.join("artifacts");
+                let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
+                let head = base.join("head.jsonl");
+                // The set over stock's build starts from the workspace's.
+                if set_dir != self.set() || !crate::build::deps::DependencySet::try_update_incremental(
                     &set_dir,
-                    &base_set,
+                    &base,
                     &[run_store.as_path(), user_store.as_path()],
-                    &made,
+                    &built_raw,
                     &head,
-                );
+                ) {
+                    let base_set = load_set(&base);
+                    let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
+                    let built: Vec<_> = built_raw.iter().filter(|(m, _)| !in_base.contains(m.as_str())).cloned().collect();
+                    let made = self.with_earlier(&base_set, built);
+                    crate::build::deps::DependencySet::update(
+                        &set_dir,
+                        &base_set,
+                        &[run_store.as_path(), user_store.as_path()],
+                        &made,
+                        &head,
+                    );
+                }
             }
-            self.update_last_built(&base, &built_raw);
+            if update_set || !last_built_raw.is_empty() {
+                self.update_last_built(&base, &last_built_raw);
+            }
         }
         // The modules converted from stock's `.olean` files, in this build's own output directory.
         let from_oleans: usize = std::fs::read_to_string(run_out.join("status.jsonl"))
@@ -11939,9 +11952,17 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
 /// The modules the build in `out` built, in build order, with their artifacts: those with an artifact, whose imports
 /// have one too.
 fn built_modules(out: &Path) -> Vec<(String, crate::artifact::Hash)> {
+    built_modules_filtered(out, false)
+}
+
+fn built_modules_including_iface_hits(out: &Path) -> Vec<(String, crate::artifact::Hash)> {
+    built_modules_filtered(out, true)
+}
+
+fn built_modules_filtered(out: &Path, include_iface_hits: bool) -> Vec<(String, crate::artifact::Hash)> {
     std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines().filter_map(|l| {
         let row: serde_json::Value = serde_json::from_str(l).expect("a status row");
-        if row["ifaceHit"] == true {
+        if !include_iface_hits && row["ifaceHit"] == true {
             return None;
         }
         let hash = crate::artifact::of_hex(row["artifact"].as_str()?).expect("an artifact hash");
@@ -12614,7 +12635,7 @@ fn plan_src_search_path(plan: Option<&Plan>) -> String {
 /// Compute Lean's `.olean` search path (`Lean.initSearchPath`, `Lean/Util/Path.lean:105-119`):
 /// raw `LEAN_PATH` entries (`SearchPath.parse`, preserving empty entries) from `Plan::env` when in
 /// a Lake workspace (or the process environment otherwise), followed by `<toolchain>/lib/lean`.
-fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<String> {
+pub(crate) fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<String> {
     let mut dirs = Vec::new();
     let lean_path = match plan {
         Some(p) => p
