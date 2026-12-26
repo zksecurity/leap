@@ -690,6 +690,22 @@ impl<C: Core> TaskContext<C> {
     }
 }
 
+/// The environment Lean's interpreter runs function `f` in: an `evalConst`'s, else the current module's; none when no module
+/// is being elaborated (the runtime's initializers), or no one environment has `f`.
+fn interpreter_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp::R<Option<env::State>> {
+    if let Some(env) = rt.host.eval_envs.last() { return Ok(Some(env.clone())); }
+    if !rt.host.has_elab() { return Ok(None); }
+    let module = rt.elab().module;
+    if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) { return Ok(None); }
+    env::resolve_environment(rt, module).map(Some)
+}
+
+/// The message of `trap`, raised by Lean code that ran for the elaborator.
+fn trap_message<C: Core>(rt: &mut Rt<MetaHost<C>>, trap: Trap) -> String {
+    let frames = rt.trap_frames();
+    if trap.is_missing_extern() { trap.0 } else { format!("meta layer: {} (in {frames})", trap.0) }
+}
+
 impl<C: Core> Host for MetaHost<C> {
     fn readers_interrupted(rt: &mut Rt<Self>) -> lean_rt::interp::R<()> {
         proof_worker::Owners::resume(rt)
@@ -816,6 +832,21 @@ impl<C: Core> Host for MetaHost<C> {
         e.aux_name_idx = idx + 1;
         e.aux_name_parents = parents;
     }
+    fn missing_extern(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<Option<Trap>> {
+        let Some(env) = interpreter_environment(rt, f)? else { return Ok(None) };
+        if !rt.host.has_elab() { return Ok(None); }
+        let name = rt.fns[f as usize].name().to_owned();
+        let (module, native) = (rt.elab().module, syntax::native_name_ref(&mut rt.host, name.borrow().erase()));
+        if let Some(definer) = env::ir_definer(rt, module, native)?
+            && in_toolchain(&rt.elab().m.st_ref().names.module_text(definer))
+        {
+            return Ok(None);
+        }
+        if rt.arity(f) == Some(0) { return Ok(Some(Trap::missing_constant(&name.borrow().to_string()))); }
+        let symbol = lean_rt::calls::get_symbol_stem(rt, env.into_obj(), name.clone())?;
+        let boxed = lean_rt::calls::mk_mangled_boxed_name(rt, symbol.clone())?;
+        Ok(Some(Trap::missing_extern(&name.borrow().to_string(), boxed.borrow().as_str(), symbol.borrow().as_str())))
+    }
     /// Lean's interpreter finds a function's IR in the environment it runs in: an `evalConst`'s, else the current
     /// module's.
     fn resolve(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<bool> {
@@ -854,18 +885,7 @@ impl<C: Core> Host for MetaHost<C> {
                 }
                 return Ok(true);
             }
-            let env = match rt.host.eval_envs.last() {
-                Some(env) => env.clone(),
-                // No module is being elaborated (the runtime's initializers).
-                None if !rt.host.has_elab() => return Ok(false),
-                None => {
-                    let module = rt.elab().module;
-                    if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) {
-                        return Ok(false);
-                    }
-                    env::resolve_environment(rt, module)?
-                }
-            };
+            let Some(env) = interpreter_environment(rt, f)? else { return Ok(false) };
             let resolve_one = |rt: &mut Rt<Self>, id: u32, env: &env::State, for_pending_direct: bool| -> lean_rt::interp::R<bool> {
                 // Pending intra-module direct callees of a precompiled module resolve directly
                 // from the owning precompiled module's already-mapped `Section::Ir` when
@@ -3768,7 +3788,10 @@ impl<C: Core> Meta<C> {
         let ctx = self.macro_context(stx.clone(), current);
         let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
         let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())])
-            .map_err(|Trap(t)| MacroError { message: format!("meta layer: {t}"), at: None })?;
+            .map_err(|t| {
+                let message = if t.is_missing_extern() { t.0 } else { format!("meta layer: {}", t.0) };
+                MacroError { message, at: None }
+            })?;
         let r: Obj<MacroResult> = r.downcast().map_err(|t| MacroError { message: format!("meta layer: {t}"), at: None })?;
         let (value, state) = match r.borrow().view() {
             StateResultView::Ok(v) => (Ok(v.field0()), v.field1()),
@@ -3921,7 +3944,7 @@ impl<C: Core> Meta<C> {
                 mod_obs.extend_from(cmd_obs);
             }
         }
-        let r = r.map_err(|Trap(t)| format!("meta layer: {t} (in {})", rt.trap_frames()));
+        let r = r.map_err(|t| trap_message(rt, t));
         if rt.elab().reset_generation == generation {
             state::restore_base(rt);
             rt.elab().m.set_lctx(lctx);
@@ -4035,7 +4058,7 @@ impl<C: Core> Meta<C> {
         let roots = rt.host.term_states.roots();
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased));
         boundary::end_term_state_roots(rt, roots);
-        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
+        let r = r.map_err(|t| crate::meta::Ex::error(trap_message(rt, t)))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
@@ -4082,7 +4105,7 @@ impl<C: Core> Meta<C> {
             (r, deferred)
         });
         boundary::end_term_state_roots(rt, roots);
-        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
+        let r = r.map_err(|t| crate::meta::Ex::error(trap_message(rt, t)))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         let gs = match ran.check() {
             Ok(()) => ran.value(),
@@ -6041,6 +6064,17 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     Ok((stock, ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }, StockImages { olean, parts: n, ir_view }, consumed))
 }
 
+/// The header of the module whose `.olean` of stock's build is `olean`, as its build had it: whether it is a `module`, and its imports.
+pub fn stock_header(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
+    let files = StockFiles::of(olean)?;
+    let (path, hash) = &files.olean[0];
+    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &STOCK_TOOLCHAIN).map_err(|r| r.0)?;
+    let data = image.module_data(0)?;
+    let imports = data.imports().iter().map(|i| crate::build::plan::Import {
+        module: crate::name::lean_module_text(i.module()), import_all: i.import_all(), is_exported: i.is_exported(), is_meta: i.is_meta() }).collect();
+    Ok((data.is_module(), imports))
+}
+
 /// The `.olean` image of a module of stock's build, kept for the process as [`stock_module`]'s are: names and terms
 /// converted from its objects are cached by their addresses.
 #[derive(Clone, Copy)]
@@ -6222,14 +6256,15 @@ fn compact_entries<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, root: Ref<'_
         .map_err(|e| format!("meta layer: compacting the module's entries: {e}"))
 }
 
-/// Map `section` of the artifact of `module` at `path`, open as `file`, with the directory `directory`: the
-/// region and its content hash.
-fn map_region(module: &str, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> Result<(lean_rt::region::Region, [u8; 32]), String> {
-    let (offset, len, hash) = directory.place(section).map_err(|e| format!("{module}: {e}"))?;
+/// Map `section` of the artifact `artifact` of `module` at `path`, open as `file`, with the directory `directory`: the
+/// region and its content hash. An artifact whose section cannot be mapped is given up (`build::partial::refused`).
+fn map_region(module: &str, artifact: &crate::artifact::Hash, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> (lean_rt::region::Region, [u8; 32]) {
+    let refused = |cause: String| -> ! { crate::build::partial::refused(artifact, Some(module), &cause) };
+    let (offset, len, hash) = directory.place(section).unwrap_or_else(|e| refused(e));
     let cached = cached_region_header(&hash).map(|c| lean_rt::region::CachedHeader { base: c.base, root_rel: c.root_rel });
     let region = lean_rt::region::map_section_cached(path, file, offset, len, &hash, cached)
-        .map_err(|e| format!("{module}: mapping its {section:?}: {e}"))?;
-    Ok((region, hash))
+        .unwrap_or_else(|e| refused(format!("mapping its {section:?}: {e}")));
+    (region, hash)
 }
 
 fn pending_ir_of(
@@ -6297,7 +6332,7 @@ pub(crate) fn install_module_entries<C: Core>(
         return Ok(());
     }
     // Without a separate IR section the entries contain the IR declarations.
-    let (region, content) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
+    let (region, content) = map_region(module, &artifact.hash, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory());
     let immutable = entries_immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
     env::install_module_entries(&mut meta.rt, module, region, content, immutable, pending_cold, has_cold_split, None);
     Ok(())
@@ -6337,6 +6372,15 @@ fn core_module(name: &str) -> bool {
 /// environment's library compiles ahead.
 pub(crate) fn toolchain_module(name: &str) -> bool {
     core_module(name) || name.split('.').next() == Some("LeapMeta")
+}
+
+/// Whether the toolchain leap runs has the module `name`. A project's module can begin with the name of a toolchain's
+/// library too ([`toolchain_module`]), `Lake.Extra` for example.
+fn in_toolchain(name: &str) -> bool {
+    match toolchain_set() {
+        Some(set) if set.contains_key("LeapMeta") => set.contains_key(name),
+        _ => toolchain_module(name),
+    }
 }
 
 /// This machine's cache of what leap prepares from content: native libraries (`native/`), the interpreter's
@@ -7158,7 +7202,7 @@ pub(crate) fn install_stand_in_entries<C: Core>(
     ir_immutable: Option<bool>, ir_exts: Option<Vec<String>>, ir_decls: Option<Vec<String>>,
 ) -> Result<(), String> {
     let mut meta = Meta::enter(e).ok_or("a file build without the meta layer")?;
-    let (region, entries_hash) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
+    let (region, entries_hash) = map_region(module, &artifact.hash, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory());
     let has_cold_split = cold_entries_exts.is_some() || artifact.has_section(crate::artifact::Section::ColdEntries);
     let pending_cold = pending_cold_of(artifact, cold_entries_immutable, cold_entries_exts);
     let pending_ir = pending_ir_of(artifact, ir_immutable, ir_exts, ir_decls);
@@ -7526,7 +7570,8 @@ fn artifact_image_with(
         };
         let has_artifact_ir = complete || built.is_some() || (!toolchain_module(module) && dep.is_some());
         let mut file_slot: Option<std::fs::File> = None;
-        fn open_file<'a>(slot: &'a mut Option<std::fs::File>, module: &str, path: &std::path::Path) -> &'a std::fs::File {
+        fn open_file<'a>(slot: &'a mut Option<std::fs::File>, module: &str, d: &DependencyImage) -> &'a std::fs::File {
+            let path = &d.path;
             slot.get_or_insert_with(|| std::fs::File::open(path).unwrap_or_else(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound
                     && let Some(root) = std::env::var_os("LEAP_TOOLCHAIN")
@@ -7535,14 +7580,14 @@ fn artifact_image_with(
                     eprintln!("error: {module}: {}: {e}\nthe active toolchain is incomplete or was removed during the build; retry with an installed toolchain", path.display());
                     std::process::exit(1);
                 }
-                panic!("{module}: {}: {e}", path.display())
+                crate::build::partial::refused(&d.hash, Some(module), &format!("{}: {e}", path.display()))
             }))
         }
         let (_, _, entries_hash) = d.directory.place(crate::artifact::Section::Entries).unwrap_or_else(|e| panic!("{module}: {e}"));
         let (region, mut parts_rel, entries_packed) = if let Some((reg, prels)) = lookup_startup_pack(&entries_hash) {
             (reg, prels, true)
         } else {
-            let (reg, _) = map_region(module, crate::artifact::Section::Entries, &d.path, open_file(&mut file_slot, module, &d.path), &d.directory).unwrap_or_else(|e| panic!("{e}"));
+            let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Entries, &d.path, open_file(&mut file_slot, module, d), &d.directory);
             let cached_entries = cached_region_header(&entries_hash);
             (reg, cached_entries.map_or([0; 4], |c| c.parts_rel), false)
         };
@@ -7562,11 +7607,10 @@ fn artifact_image_with(
             // A partial artifact lacks its cold entries until it is completed (`build::partial`): they are mapped on first
             // use, the artifact completed first.
             // The length of the very file mapped: a completion meanwhile renames the whole over the path, not over it.
-            let file = open_file(&mut file_slot, module, &d.path);
+            let file = open_file(&mut file_slot, module, d);
             let readable = file.metadata().map(|m| m.len() as usize).unwrap_or_else(|e| panic!("{module}: {}: {e}", d.path.display()));
             if d.directory.within(crate::artifact::Section::ColdEntries, readable) {
-                let (reg, _) = map_region(module, crate::artifact::Section::ColdEntries, &d.path, file, &d.directory)
-                    .unwrap_or_else(|e| panic!("{e}"));
+                let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::ColdEntries, &d.path, file, &d.directory);
                 let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
                 return lean_rt::images::ProvidedCold::Mapped(cold_parts(reg, rels, false, cold_hash, imports, empty, is_module));
             }
@@ -7593,7 +7637,7 @@ fn artifact_image_with(
                     if !directory.within(crate::artifact::Section::ColdEntries, len) {
                         fail(format!("{}: {len} bytes, without its cold entries, and no record admits it as a prefix", path.display()));
                     }
-                    let (reg, _) = map_region(&name, crate::artifact::Section::ColdEntries, &path, &file, &directory).unwrap_or_else(|e| fail(e));
+                    let (reg, _) = map_region(&name, &hash, crate::artifact::Section::ColdEntries, &path, &file, &directory);
                     let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
                     cold_parts(reg, rels, false, cold_hash, imports, empty, is_module)
                 }),
@@ -7605,8 +7649,7 @@ fn artifact_image_with(
                 let (ir_region, ir_packed) = if let Some((reg, _)) = lookup_startup_pack(&ir_hash) {
                     (reg, true)
                 } else {
-                    let (reg, _) = map_region(module, crate::artifact::Section::Ir, &d.path, open_file(&mut file_slot, module, &d.path), &d.directory)
-                        .unwrap_or_else(|e| panic!("{e}"));
+                    let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Ir, &d.path, open_file(&mut file_slot, module, d), &d.directory);
                     (reg, false)
                 };
                 if !ir_packed && ir_region.begin == ir_region.base
@@ -7778,7 +7821,7 @@ pub(self) fn artifact_ir(module: &str) -> bool {
 /// The hash of the artifact whose IR is `module`'s image's.
 fn artifact_ir_hash(module: &str) -> Option<[u8; 32]> {
     if let Some(hash) = toolchain_set().and_then(|t| t.get(module).map(|d| d.hash)) { return Some(hash); }
-    if toolchain_module(module) { return None; }
+    if in_toolchain(module) { return None; }
     DEPENDENCY_IMAGES.with(|d| d.borrow().get(module).map(|d| d.hash))
 }
 
