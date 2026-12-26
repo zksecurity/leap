@@ -119,13 +119,14 @@ pub(super) fn all<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope>>
 /// A native scope stack: the current scope and those around it.
 type Stack = (Shared<Scope>, Shared<Vec<OuterScope>>);
 
-/// Make `stack` the native one, with the local entries the native one holds now at each depth: they are the
-/// environment's (`crate::elab::local_entries`), and leave with the layers Lean code drops.
+/// Make `stack` the native one, with the local entries that the native one holds now in the scopes both have: they are
+/// the environment's (`crate::elab::local_entries`), and leave with the layers Lean code drops. A scope that only
+/// `stack` has keeps the entries it had.
 fn install<C: Core>(elab: &mut Elab<C>, stack: Stack) {
     let (mut current, mut outer) = stack;
     let now = &elab.command;
-    let at = |d: usize| now.scopes.get(d).map(|o| &o.saved)
-        .or_else(|| (d == now.scopes.len()).then_some(&now.scope));
+    let common = outer.iter().zip(now.scopes.iter()).take_while(|(a, b)| a.opening == b.opening).count();
+    let at = |d: usize| if d > common { None } else { now.scopes.get(d).map(|o| &o.saved).or(Some(&now.scope)) };
     if !Shared::ptr_eq(&outer, &now.scopes) {
         for d in 0..outer.len() {
             if let Some(now) = at(d) && !Shared::ptr_eq(&outer[d].saved, now) {
@@ -201,6 +202,10 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
     }
     let separate = own && !stack.1.is_empty();
     if separate { rt.elab().command.scopes = Vec::new().into(); }
+    // Lean code that has the state's first list can go back to it.
+    let e = rt.elab();
+    let first = (e.command.scope.clone(), e.command.scopes.clone());
+    remember(rt, state, made.borrow().scopes().to_owned(), first, separate);
     Caller { stack, lists, separate, on_own_state }
 }
 
@@ -221,12 +226,17 @@ pub(super) fn leave_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
     }
     rt.host.outer_scopes = lists;
     let Some(list) = list else { return };
+    remember(rt, state, list.clone(), left, separate);
+}
+
+/// Keep `stack` as the native one of the list `list` of `state`.
+fn remember<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>, list: Obj<List<lean::CommandScope>>, stack: Stack, separate: bool) {
     let states = &mut rt.host.state_scopes;
     let at = states.iter().position(|s| s.state.borrow().same(state)).unwrap_or_else(|| {
         states.push(StateScopes { state: state.to_owned(), stacks: Vec::new(), separate });
         states.len() - 1
     });
-    states[at].stacks.push((list.clone(), left));
+    states[at].stacks.push((list, stack));
 }
 
 /// Drop the scopes of the states that no Lean code has any more.
@@ -429,7 +439,11 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
     for (header, scope, next_id) in stack {
         let id = current_id.unwrap_or_else(|| e.alloc_scope_id());
         let local_attrs_from = e.command.scopes.iter().find(|o| o.id == id).and_then(|o| o.local_attrs_from);
-        outer.push(OuterScope { id, header, saved: std::mem::replace(&mut current, scope), local_attrs_from });
+        let opening = match old_outer.get(outer.len()) {
+            Some(old) => old.opening,
+            None => e.alloc_scope_id(),
+        };
+        outer.push(OuterScope { id, opening, header, saved: std::mem::replace(&mut current, scope), local_attrs_from });
         current_id = next_id;
     }
     (e.command.scope, e.command.scopes) = (current, outer.into());

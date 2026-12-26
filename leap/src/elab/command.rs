@@ -251,6 +251,9 @@ pub struct HandlerScope {
 #[derive(Clone)]
 pub struct OuterScope {
     pub id: u64,
+    /// The opening of the scope inside this one: stacks that share it have that scope in common, whatever Lean code
+    /// changed in it since, and other stacks have another scope at its depth.
+    pub opening: u64,
     pub header: Name,
     pub saved: crate::shared::Shared<Scope>,
     /// When `end_local_scope` cleared `delimitsLocal` on this scope, the `local_attrs_len()` mark
@@ -3767,7 +3770,7 @@ impl<C: Core> Elab<C> {
         self.register_namespace(ns)?;
         let saved = self.command.scope.clone();
         let id = self.alloc_scope_id();
-        self.command.scopes.push(OuterScope { id, header, saved, local_attrs_from: None });
+        self.command.scopes.push(OuterScope { id, opening: id, header, saved, local_attrs_from: None });
         self.command.scope.simp_depth = self.command.scopes.len();
         self.command.scope.ns = ns;
         let layer = self.m.local_entry_layer();
