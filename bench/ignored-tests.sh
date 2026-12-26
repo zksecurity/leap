@@ -33,7 +33,7 @@ jq -r 'select(.executable != null and .profile.test) | (.manifest_path | rtrimst
 while read -r dir exe; do
   "$exe" --list --ignored > "$tmp/list" 2>> "$out/ignored-build.log" || fail "$exe does not list its tests; see $out/ignored-build.log"
   while read -r t; do
-    if [ -z "${1:-}" ] || printf '%s\n' "$@" | grep -qxF -- "$t"; then echo "$dir $exe $t"; fi
+    if [ -z "${1:-}" ] || [[ " $* " == *" $t "* ]]; then echo "$dir $exe $t"; fi
   done < <(sed -n 's/: test$//p' "$tmp/list")
 done < "$tmp/executables" > "$tmp/ignored.txt"
 snap=$s/snap/comppoly

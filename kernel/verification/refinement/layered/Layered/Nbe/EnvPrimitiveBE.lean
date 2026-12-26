@@ -717,27 +717,24 @@ theorem dense_word_clear_mask {fs : U32} (hge : DENSE_FRAME_MASK.val ≤ fs.val)
   rw [UScalar.val_and, hnot, Nat.and_two_pow_sub_one_eq_mod]
   omega
 
-theorem frame_id_spec {n : Usize} {r : U32} (h : nbe.frame_id n = ok r) :
+theorem frame_id_spec {n : Usize} {r : U32} (h : nbe.frame_id n = ok (some r)) :
     r.val = n.val ∧ r.val < 2 ^ 30 := by
   unfold nbe.frame_id at h
-  obtain ⟨o, ho, h⟩ := bind_eq_ok h
-  cases o with
-  | Err _ => simp at h
-  | Ok i =>
-    dsimp only at h
-    rw [env_link_limit_val, bind_ok] at h
-    simp only [massert] at h
-    split at h
-    · rename_i hlt
-      simp only [bind_ok] at h
-      cases Result.ok_injective h
-      have hr : r.val = n.val := by
-        unfold core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from core.num.tryFromUScalar at ho
-        split at ho
-        · cases Result.ok_injective ho; scalar_tac
-        · cases Result.ok_injective ho
-      exact ⟨hr, hlt⟩
-    · simp at h
+  rw [env_link_limit_val, bind_ok] at h
+  simp only [lift, bind_ok] at h
+  split at h
+  · rename_i hlt
+    change n.val < (UScalar.cast .Usize 1073741824#u32).val at hlt
+    rw [cast_u32_usize_val] at hlt
+    change n.val < 2 ^ 30 at hlt
+    cases Option.some.inj (Result.ok_injective h)
+    have eq : (UScalar.cast .U32 n).val = n.val := by
+      change (n.bv.setWidth 32).toNat = n.bv.toNat
+      rw [BitVec.toNat_setWidth]
+      change n.bv.toNat < 2 ^ 30 at hlt
+      exact Nat.mod_eq_of_lt (by omega)
+    exact ⟨eq, eq.symm ▸ hlt⟩
+  · cases Result.ok_injective h
 
 private theorem range_next_u32_ge {iter : core.ops.range.Range U32}
     (hge : iter.«end».val ≤ iter.start.val) :
@@ -782,7 +779,7 @@ private abbrev copyChain (e : nbe.Engine) (scratch : Bool)
     e.depth_limit e.budget e.admission e.in_whnf e.first_trial_env e.trial_evals
     e.region_at e.region e.dropped_whnf_fps e.region_subst_keys e.closures e.probe
     e.aborted e.failure scratch parent value hash slot slot p len base bn run id
-    start cur (toStr "environment length overflow") limit
+    start cur (toStr "environment length overflow") limit (toStr "dense frame fits")
 
 /-- `extend_inner_loop` walks `k` steps along a `cons`-chain from `cur` to `baseId`,
 appending the `k` encountered `n.value` handles to `s.frame_values`.
@@ -1918,7 +1915,8 @@ private noncomputable def buildDense (self : nbe.Engine) (ei : ExtIndex)
   if i6 < i8
   then
     let i9 := alloc.vec.Vec.len self.s.frame_values
-    let start ← nbe.frame_id i9
+    let start? ← nbe.frame_id i9
+    let start ← core.option.Option.expect start? (toStr "dense frame fits")
     let i10 ← lift (UScalar.cast .Usize p.len)
     let i11 ← lift (Usize.wrapping_add i10 1#usize)
     let v ←
@@ -2106,7 +2104,13 @@ private theorem extend_dense_branch {e e' : nbe.Engine}
           simp only [UScalar.max, UScalarTy.numBits, bits] <;> omega
       omega
     simp only [Aeneas.Std.bind_assoc] at h
-    obtain ⟨start, hstart, h⟩ := bind_eq_ok h
+    obtain ⟨start?, hstart, h⟩ := bind_eq_ok h
+    obtain ⟨start, hexpect, h⟩ := bind_eq_ok h
+    have hs : start? = some start := by
+      cases start? with
+      | none => simp [core.option.Option.expect] at hexpect
+      | some x => exact congrArg some (Result.ok_injective hexpect)
+    rw [hs] at hstart
     obtain ⟨hstartVal, _⟩ := frame_id_spec hstart
     have hstartLen : start.val = e.s.frame_values.val.length := by
       simpa [alloc.vec.Vec.len] using hstartVal
