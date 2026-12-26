@@ -696,6 +696,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
     super::boundary::decl_ngen_from_core(&mut rt.host, csref)?;
     super::frame::take_macro_scope(csref)?;
+    let names = super::scopes::enter_names(rt, ctx.to_cold());
     // In the environment of the caller's Core state.
     let env = super::boundary::state_env(csref);
     let exporting = {
@@ -737,6 +738,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     rt.elab().set_exporting(exporting);
     let ngen = super::boundary::decl_ngen_to_core(rt, csref);
     let scope = ngen.and_then(|()| super::frame::give_macro_scope(rt, csref));
+    super::scopes::set_names(rt, names);
     rt.host.replace_core_state(outer);
     adopted?;
     left?;

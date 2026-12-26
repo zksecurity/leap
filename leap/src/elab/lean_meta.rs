@@ -438,7 +438,9 @@ pub struct MetaHost<C: Core> {
     /// The current scope's `openDecls`, cached by `Rc` identity (`scopes::open_decls_cached`).
     open_decls_cache: Option<(std::sync::Arc<Vec<crate::elab::OpenDecl>>, Obj<lean_rt::view::List<lean_rt::views::OpenDecl>>)>,
     /// Cached enclosing scopes, outermost first: `(OuterScope::id, header, Lean CommandScope, Lean List CommandScope ending at this scope)`.
-    outer_scopes: Vec<(u64, crate::name::Name, Obj<lean_rt::views::CommandScope>, Obj<lean_rt::view::List<lean_rt::views::CommandScope>>)>,
+    outer_scopes: Vec<scopes::OuterList>,
+    /// The native scopes of the command states that Lean code has run commands on.
+    state_scopes: Vec<scopes::StateScopes>,
     /// The last top-level command syntax converted to Lean, reused between a builtin command and its frontend linters.
     last_cmd_stx: Option<(crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
     scope_frame: Option<scopes::CommandFrame>,
@@ -3054,6 +3056,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         section_vars: None,
         open_decls_cache: None,
         outer_scopes: Vec::new(),
+        state_scopes: Vec::new(),
         last_cmd_stx: None,
         scope_frame: None,
         macro_methods: Obj::scalar(0),
@@ -3954,6 +3957,7 @@ impl<C: Core> Meta<C> {
         match scopes.get() {
             None => scope_frame.restore(rt.elab()),
             Some(scopes) => {
+                scopes::enter_final(rt, scopes);
                 let applied = scopes::set_native(rt, scopes).map_err(tr).and_then(|r| r.map_err(|e| format!("{e:?}")));
                 if let Err(error) = applied {
                     return failed(rt, scope_frame, error);
@@ -3965,6 +3969,7 @@ impl<C: Core> Meta<C> {
                 }
             }
         }
+        scopes::drop_ended_states(rt);
         // The info trees the command recorded, the native elaborator's where it ran the code.
         let trees = info::lean_trees(trees);
         rt.elab().push_lean_info_trees(trees);

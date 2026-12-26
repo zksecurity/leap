@@ -1,8 +1,9 @@
 //! Command scopes between the native elaborator and Lean code. A command Lean code runs sees the scopes of the code that
 //! runs it and leaves its changes there (`Command.State.scopes`, innermost first): the native scope stack goes to
-//! Lean's list in a command's frame, and Lean's list replaces the native stack when a command Lean code runs starts and
-//! when a Lean command returns. The fields Lean's scopes do not hold (active namespaces, local instances and attribute
-//! entries, local macros) stay the native scope's of the same depth, or are the enclosing scope's for a new one.
+//! Lean's list in a command's frame, and Lean's list replaces the native stack while a command Lean code runs is
+//! elaborated (`enter_state`, `leave_state`) and when a Lean command returns. The fields Lean's scopes do not hold
+//! (active namespaces, local instances and attribute entries, local macros) are the environment's: they stay the native
+//! scope's of the same depth, or are the enclosing scope's for a new one.
 #![forbid(unsafe_code)]
 use crate::elab::lean_meta::lend::Lend as _;
 use super::{syntax, MetaHost};
@@ -10,9 +11,12 @@ use crate::core::Core;
 use crate::elab::{Elab, OpenDecl, Scope, command::OuterScope};
 use crate::shared::Shared;
 use crate::name::Name;
-use lean_rt::{interp::{R, Rt}, obj::{Obj, Ref}, view::{Array, List, Str}, views::{self as lean, OpenDeclView}};
+use lean_rt::{interp::{R, Rt}, obj::{Obj, Ref}, view::{Array, List, StRef, Str}, views::{self as lean, OpenDeclView}};
 
 type H<C> = MetaHost<C>;
+
+/// A scope around the current one with Lean's object of it and the list that starts there: its identity and header.
+pub(super) type OuterList = (u64, Name, Obj<lean::CommandScope>, Obj<List<lean::CommandScope>>);
 
 fn name_list<C: Core>(h: &mut H<C>, ns: &[Name]) -> Obj<List<lean::Name>> {
     ns.iter().rev().fold(Obj::list_of(std::iter::empty()), |l, &n| Obj::<List<lean::Name>>::cons(syntax::lean_name_owned(h, n), l))
@@ -112,11 +116,169 @@ pub(super) fn all<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope>>
     Ok(Obj::<List<lean::CommandScope>>::cons(current, rest))
 }
 
-/// The native scope stack at a command frame's entry. A forwarded command may replace it
-/// temporarily, for example when a Verso code block uses its own `Command.State`.
+/// A native scope stack: the current scope and those around it.
+type Stack = (Shared<Scope>, Shared<Vec<OuterScope>>);
+
+/// Make `stack` the native one, with the local entries the native one holds now at each depth: they are the
+/// environment's (`crate::elab::local_entries`), and leave with the layers Lean code drops.
+fn install<C: Core>(elab: &mut Elab<C>, stack: Stack) {
+    let (mut current, mut outer) = stack;
+    let now = &elab.command;
+    let at = |d: usize| now.scopes.get(d).map(|o| &o.saved)
+        .or_else(|| (d == now.scopes.len()).then_some(&now.scope));
+    if !Shared::ptr_eq(&outer, &now.scopes) {
+        for d in 0..outer.len() {
+            if let Some(now) = at(d) && !Shared::ptr_eq(&outer[d].saved, now) {
+                outer[d].saved.take_local_entries(now);
+            }
+        }
+    }
+    if let Some(now) = at(outer.len()) && !Shared::ptr_eq(&current, now) {
+        current.take_local_entries(now);
+    }
+    elab.command.scope = current;
+    elab.command.scopes = outer;
+}
+
+/// The native scopes of a command state that Lean code has.
+pub(super) struct StateScopes {
+    state: Obj<StRef<lean::CommandState>>,
+    /// The native stack of each of its lists that Lean code still has, the last one left at the end: code that goes back
+    /// to an earlier state goes back to that state's list.
+    stacks: Vec<(Obj<List<lean::CommandScope>>, Stack)>,
+    /// Whether the state has scopes of its own, not those of the command the Lean code runs in: `liftCommandElabM` makes
+    /// one with a single scope, in the environment of the code that calls it.
+    separate: bool,
+}
+
+impl StateScopes {
+    /// The stack of the state's list `list`, or, for one that Lean code has made since, the last one.
+    fn stack_of(&self, list: Ref<'_, List<lean::CommandScope>>) -> Option<Stack> {
+        self.stacks.iter().rev().find(|(l, _)| l.borrow().same(list)).or(self.stacks.last()).map(|(_, stack)| stack.clone())
+    }
+}
+
+/// The native scopes around a command that Lean code runs (`enter_state`).
+pub(super) struct Caller {
+    stack: Stack,
+    /// Lean's lists of them (`MetaHost::outer_scopes`).
+    lists: Vec<OuterList>,
+    separate: bool,
+}
+
+/// The outermost cell of Lean's `scopes`.
+fn outermost(list: Ref<'_, List<lean::CommandScope>>) -> Option<Ref<'_, List<lean::CommandScope>>> {
+    let mut last = None;
+    let mut cur = list;
+    while let Some((_, tail)) = cur.uncons() {
+        last = Some(cur);
+        cur = tail;
+    }
+    last
+}
+
+/// Go over to the scopes of the command state `state` for a command that Lean code runs on it. `set_native` then takes
+/// what the state has of them.
+pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>) -> Caller {
+    let lists = rt.host.outer_scopes.clone();
+    let e = rt.elab();
+    let stack = (e.command.scope.clone(), e.command.scopes.clone());
+    if let Some(frame) = &mut rt.host.scope_frame {
+        frame.original.get_or_insert_with(|| stack.clone());
+    }
+    let made = state.get_owned();
+    let known = rt.host.state_scopes.iter().find(|s| s.state.borrow().same(state))
+        .and_then(|s| Some((s.stack_of(made.borrow().scopes())?, s.separate)));
+    if let Some((known, separate)) = known {
+        let e = rt.elab();
+        if separate {
+            let entries = e.command.scope.clone();
+            let (mut current, mut outer) = known;
+            match outer.first_mut() {
+                Some(scope) => scope.saved.take_local_entries(&entries),
+                None => current.take_local_entries(&entries),
+            }
+            (e.command.scope, e.command.scopes) = (current, outer);
+        } else {
+            install(e, known);
+        }
+        return Caller { stack, lists, separate };
+    }
+    // The state of the command that the Lean code runs in was made with the lists of the scopes around the current one.
+    let own = stack.1.first().zip(lists.first()).is_some_and(|(outer, list)| outer.id == list.0
+        && outermost(made.borrow().scopes()).is_some_and(|cell| cell.same(list.3.borrow())));
+    let separate = !stack.1.is_empty() && !own;
+    if separate { rt.elab().command.scopes = Vec::new().into(); }
+    Caller { stack, lists, separate }
+}
+
+/// Return to the scopes around the command from those that it left, `list` in `state`.
+pub(super) fn leave_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>, caller: Caller, list: Option<&Obj<List<lean::CommandScope>>>) {
+    let Caller { stack, lists, separate } = caller;
+    drop_ended_states(rt);
+    let e = rt.elab();
+    let left = (e.command.scope.clone(), e.command.scopes.clone());
+    if separate {
+        // What the command changed in the environment is in force where the state's code runs.
+        let (mut current, outer) = stack;
+        current.take_local_entries(left.1.first().map_or(&left.0, |outermost| &outermost.saved));
+        (e.command.scope, e.command.scopes) = (current, outer);
+    } else {
+        install(e, stack);
+    }
+    rt.host.outer_scopes = lists;
+    let Some(list) = list else { return };
+    let states = &mut rt.host.state_scopes;
+    let at = states.iter().position(|s| s.state.borrow().same(state)).unwrap_or_else(|| {
+        states.push(StateScopes { state: state.to_owned(), stacks: Vec::new(), separate });
+        states.len() - 1
+    });
+    states[at].stacks.push((list.clone(), left));
+}
+
+/// Drop the scopes of the states that no Lean code has any more.
+pub(super) fn drop_ended_states<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.host.state_scopes.retain_mut(|s| {
+        s.stacks.retain(|(list, _)| !list.is_exclusive());
+        !s.state.is_exclusive()
+    });
+}
+
+/// Go over to the native scopes of the state that has Lean's `scopes`, which a Lean command left.
+pub(super) fn enter_final<C: Core>(rt: &mut Rt<H<C>>, scopes: Ref<'_, List<lean::CommandScope>>) {
+    let known = rt.host.state_scopes.iter()
+        .find(|s| !s.separate && s.state.borrow().get_owned().borrow().scopes().same(scopes))
+        .and_then(|s| s.stack_of(scopes));
+    if let Some(stack) = known { install(rt.elab(), stack); }
+}
+
+/// The namespace and `open`s in which names resolve.
+pub(super) type Names = (Name, std::sync::Arc<Vec<OpenDecl>>);
+
+/// Resolve names as the Core reader `ctx` does: what they resolved in before, for `set_names` after.
+pub(super) fn enter_names<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::CoreColdContext>) -> Names {
+    let ns = syntax::native_name_ref(&mut rt.host, ctx.curr_namespace());
+    let opens = match &rt.host.open_decls_cache {
+        Some((native, lean)) if lean.borrow().same(ctx.open_decls()) => native.clone(),
+        _ => std::sync::Arc::new(super::term_reader::open_decls(&mut rt.host, ctx.open_decls())),
+    };
+    set_names(rt, (ns, opens))
+}
+
+/// Resolve names in `names`: the ones before.
+pub(super) fn set_names<C: Core>(rt: &mut Rt<H<C>>, (ns, opens): Names) -> Names {
+    let e = rt.elab();
+    let outer = (e.command.scope.ns, e.command.scope.opens.clone());
+    // A scope that others share is copied when it is written.
+    if ns != outer.0 { e.command.scope.ns = ns; }
+    if !std::sync::Arc::ptr_eq(&opens, &outer.1) { e.command.scope.opens = opens; }
+    outer
+}
+
+/// The native scope stack at a command frame's entry, once a command that Lean code runs has gone over to another.
 #[derive(Default)]
 pub(super) struct CommandFrame {
-    original: Option<(Shared<Scope>, Shared<Vec<OuterScope>>)>,
+    original: Option<Stack>,
 }
 
 impl CommandFrame {
@@ -124,26 +286,9 @@ impl CommandFrame {
         self.original.is_none()
     }
 
-    /// The stack at the frame's entry, with the local entries the stack holds now at each depth: they are the
-    /// environment's (`crate::elab::local_entries`), and leave with the layers Lean code drops.
+    /// Return to the stack at the frame's entry.
     pub(super) fn restore<C: Core>(self, elab: &mut Elab<C>) {
-        if let Some((mut current, mut outer)) = self.original {
-            let saved = &elab.command;
-            let at = |d: usize| saved.scopes.get(d).map(|o| &o.saved)
-                .or_else(|| (d == saved.scopes.len()).then_some(&saved.scope));
-            if !Shared::ptr_eq(&outer, &saved.scopes) {
-                for d in 0..outer.len() {
-                    if let Some(now) = at(d) && !Shared::ptr_eq(&outer[d].saved, now) {
-                        outer[d].saved.take_local_entries(now);
-                    }
-                }
-            }
-            if let Some(now) = at(outer.len()) && !Shared::ptr_eq(&current, now) {
-                current.take_local_entries(now);
-            }
-            elab.command.scope = current;
-            elab.command.scopes = outer;
-        }
+        if let Some(stack) = self.original { install(elab, stack); }
     }
 }
 
@@ -166,7 +311,7 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
         if d < old_outer.len() { Some(&old_outer[d].saved) } else if d == old_outer.len() { Some(&old_current) } else { None }
     };
     let mut stack: Vec<(Name, Shared<Scope>, Option<u64>)> = Vec::with_capacity(lean.len());
-    let mut new_outer_cache: Vec<(u64, Name, Obj<lean::CommandScope>, Obj<List<lean::CommandScope>>)> = Vec::with_capacity(outer_count);
+    let mut new_outer_cache: Vec<OuterList> = Vec::with_capacity(outer_count);
     for (d, &(s, cell)) in lean.iter().enumerate() {
         if d < outer_count
             && let Some((cid, cheader, cscope, clist)) = rt.host.outer_scopes.get(d)
@@ -268,9 +413,6 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
         outer.push(OuterScope { id, header, saved: std::mem::replace(&mut current, scope), local_attrs_from });
         current_id = next_id;
     }
-    let previous = (std::mem::replace(&mut e.command.scope, current), std::mem::replace(&mut e.command.scopes, outer.into()));
-    if let Some(frame) = &mut rt.host.scope_frame {
-        frame.original.get_or_insert(previous);
-    }
+    (e.command.scope, e.command.scopes) = (current, outer.into());
     Ok(Ok(()))
 }
