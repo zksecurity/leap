@@ -3904,15 +3904,18 @@ fn embeds_source_path(
     workspace: &Path,
     module_name: &str,
 ) -> Result<bool, String> {
-    let mut owned: Vec<String> = Vec::with_capacity(6);
+    let mut needles: Vec<String> = Vec::with_capacity(6);
     let mut push_path = |p: &Path, min_components: usize| {
         if p.components().count() < min_components {
             return;
         }
         let s = p.to_string_lossy();
-        if !s.is_empty() && !owned.iter().any(|e| e == s.as_ref()) {
-            owned.push(s.into_owned());
+        // Any match for a path also matches every shorter needle it contains.
+        if s.is_empty() || needles.iter().any(|n| s.contains(n)) {
+            return;
         }
+        needles.retain(|n| !n.contains(s.as_ref()));
+        needles.push(s.into_owned());
     };
     let canon = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     push_path(&canon, 1);
@@ -3925,13 +3928,12 @@ fn embeds_source_path(
         push_path(&canon_root, 3);
         push_path(&mod_root, 3);
     }
-    let needles: Vec<&[u8]> = owned.iter().map(|s| s.as_bytes()).collect();
-    if needles.iter().any(|n| messages.as_bytes().windows(n.len()).any(|w| w == *n)) {
+    if needles.iter().any(|n| messages.contains(n)) {
         return Ok(true);
     }
     let artifact = crate::artifact::Artifact::open(store, hash)?;
     for n in &needles {
-        if artifact.contains_bytes(n)? { return Ok(true); }
+        if artifact.contains_bytes(n.as_bytes())? { return Ok(true); }
     }
     Ok(false)
 }

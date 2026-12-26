@@ -1005,20 +1005,9 @@ impl Artifact {
         if needle.is_empty() {
             return Ok(false);
         }
-        Ok(self.directory.entries.iter().any(|e| contains_bytes(&self.map[e.offset..e.offset + e.len], needle)))
+        let finder = memchr::memmem::Finder::new(needle);
+        Ok(self.directory.entries.iter().any(|e| finder.find(&self.map[e.offset..e.offset + e.len]).is_some()))
     }
-}
-
-fn contains_bytes(mut haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else { return false };
-    while let Some(i) = haystack.iter().position(|&b| b == first) {
-        let after = &haystack[i + 1..];
-        if after.starts_with(rest) {
-            return true;
-        }
-        haystack = after;
-    }
-    false
 }
 
 impl Directory {
@@ -1364,12 +1353,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let sections: [(Section, &[u8]); 2] = [
             (Section::Module, b"{\"module\":\"A.B\"}"),
-            (Section::Constants, b"prefix /checkout-a/Src/Foo.lean suffix"),
+            (Section::Constants, b"\xffprefix /checkout-a/Src/Foo.lean suffix\x00"),
         ];
         let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
         let a = Artifact::open(&dir, &hash).unwrap();
         assert!(a.contains_bytes(b"/checkout-a/Src/Foo.lean").unwrap());
         assert!(!a.contains_bytes(b"/checkout-b/Src/Foo.lean").unwrap());
+        assert!(a.contains_bytes(b"\xffprefix").unwrap());
+        assert!(a.contains_bytes(b"suffix\x00").unwrap());
+        assert!(!a.contains_bytes(b"}\xffprefix").unwrap());
         assert!(!a.contains_bytes(b"").unwrap());
         assert!(!a.contains_bytes(b"leapmod\0").unwrap(), "must scan section bodies, not container header");
         std::fs::remove_dir_all(&dir).unwrap();
