@@ -762,6 +762,8 @@ pub struct Elab<C: Core> {
     /// The quotation context of the command's last declaration as it ended (`withInitQuotContext`'s), in which its
     /// compilation and `afterCompilation` attributes run.
     decl_quotation: Option<hygiene::HandlerQuotation>,
+    /// How many `simp` arguments have been given an identifier (`simp_arg_id`).
+    simp_arg_ids: u64,
     /// Declarations whose class reducibility is checked after compilation-time attributes.
     class_def_checks: Vec<(Name, Syntax)>,
     /// The declarations given an inline attribute (the kind as `InlineAttributeKind` numbers them), set before the
@@ -1168,6 +1170,7 @@ impl<C: Core> Elab<C> {
             after_compile: Vec::new(),
             after_compile_ranges: Default::default(),
             decl_quotation: None,
+            simp_arg_ids: 0,
             class_def_checks: Vec::new(),
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),

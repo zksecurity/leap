@@ -1324,17 +1324,16 @@ impl<C: Core> Elab<C> {
             return err("omega: disjunction expected");
         }
         let lctx = self.m.lctx();
-        let branch = |me: &mut Self, ty: Expr| -> R<(Expr, u32, Expr)> {
-            let n = me.m.n("h");
-            let n = me.inaccessible(n);
+        let branch = |me: &mut Self, name: &str, ty: Expr| -> R<(Expr, u32, Expr)> {
+            let n = me.m.n(name);
             let x = me.m.push_local(n, ty, None, BI::Default, false);
             let m = me.m.new_mvar(target, MKind::SyntheticOpaque);
             let l = me.m.mk_lambda(&[x], m)?;
             me.m.set_lctx(lctx);
             Ok((l, me.mvar_id(m), x))
         };
-        let (l1, g1, x1) = branch(self, a[0])?;
-        let (l2, g2, x2) = branch(self, a[1])?;
+        let (l1, g1, x1) = branch(self, "h₁", a[0])?;
+        let (l2, g2, x2) = branch(self, "h₂", a[1])?;
         let v = self.mk_const_app("Or.elim", &[], &[a[0], a[1], target, h, l1, l2]);
         self.m.assign(g, v);
         Ok((g1, x1, g2, x2))

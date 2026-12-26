@@ -1523,7 +1523,8 @@ impl<C: Core> Elab<C> {
 
     /// `let_mvar% ?m := c; wait_if_type_mvar% ?m; body ?m`, the expansion of a `do` block's `let` pattern.
     fn let_mvar_wait(&mut self, c: Syntax, body: impl FnOnce(&mut Self, Syntax) -> Syntax) -> Syntax {
-        let m = self.fresh_user_name("m");
+        let m = self.m.n("m");
+        let m = self.add_scope(m, self.command_scope);
         let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(m)]);
         // `Lean.withRef c `(?m)`: the metavariable the body mentions is at `c`.
         let b = body(self, hole.with_ref_info(c.synth_info()));
