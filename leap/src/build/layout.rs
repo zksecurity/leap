@@ -337,6 +337,7 @@ impl Layout {
         self.module = module;
         self.sourceless = sourceless;
         self.oleans = oleans;
+        self.missing = std::mem::take(&mut self.missing).into_iter().filter_map(|(k, import)| Some((old_to_new[k]?, import))).collect();
         *selected = new_selected;
         Some(old_to_new)
     }
@@ -506,9 +507,11 @@ mod tests {
         // Sibling build has [A, B, Target] at indices [2, 3, 4].
         let mut layout = test_layout(2, &[("A", &[0]), ("B", &[2]), ("Target", &[3])]);
         let mut selected = layout.closure(&["Target".into()]);
+        layout.missing.insert(4, "Gone".into());
         let ws_entries: Vec<(u32, String)> = [(2, "Extra"), (3, "A"), (4, "B")]
             .into_iter().map(|(i, s)| (i, String::from(s))).collect();
         let remap = layout.align_to_ws_kernel(&ws_entries, &mut selected).expect("superset alignment");
+        assert_eq!(layout.missing, [(5, "Gone".into())].into_iter().collect(), "Target's");
         assert_eq!(layout.names, vec!["Dep0", "Dep1", "Extra", "A", "B", "Target"]);
         assert_eq!(selected, vec![false, false, false, true, true, true]);
         assert_eq!(layout.imports[2], vec![]);
