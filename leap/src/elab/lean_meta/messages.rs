@@ -675,7 +675,14 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let reported = (|| {
-            let messages = reporting_frame(rt, |rt| lean_rt::calls::snapshot_messages(rt, tasks.0, Erased))?;
+            // The command has ended. The tasks that run only now, its linters', leave nothing in its environment, nor
+            // do the commands that they elaborate natively.
+            let module = rt.elab().module;
+            let ended = env::environment(rt, module)?;
+            let forwarded = env::forwarded_mark(rt);
+            let messages = reporting_frame(rt, |rt| lean_rt::calls::snapshot_messages(rt, tasks.0, Erased));
+            env::end_forwarded(rt, forwarded, env::Env::of(ended.ref_handle())?);
+            let messages = messages?;
             if messages.borrow().len() == 0 { return Ok(()); }
             let mut log = current(rt)?;
             for message in messages.borrow().iter() {

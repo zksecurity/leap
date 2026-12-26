@@ -2195,6 +2195,43 @@ fn manifest_matches_root_deps(
     true
 }
 
+/// Compute `Lake.Env.vars` outside a Lake workspace (`Lake/Config/Env.lean:160-321`).
+pub(crate) fn base_lake_env(
+    prefix: &Path,
+    githash: &str,
+    no_cache_override: Option<bool>,
+    default_toolchain: &str,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut obs = super::plan_cache::ObservedRecorder::new();
+    let pkg_url_map_json = match get_env(&mut obs, "LAKE_PKG_URL_MAP") {
+        None => String::from("{}"),
+        Some(raw) => {
+            let val: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("'LAKE_PKG_URL_MAP' has invalid JSON: {e}"))?;
+            let obj = val
+                .as_object()
+                .ok_or_else(|| String::from("'LAKE_PKG_URL_MAP' has invalid JSON: expected object"))?;
+            let mut entries: Vec<(LeanName, String)> = Vec::with_capacity(obj.len());
+            for (k, v) in obj {
+                let name = LeanName::parse(k)
+                    .ok_or_else(|| format!("'LAKE_PKG_URL_MAP' has invalid JSON: invalid package name `{k}`"))?;
+                let url = v
+                    .as_str()
+                    .ok_or_else(|| format!("'LAKE_PKG_URL_MAP' has invalid JSON: expected string URL for `{k}`"))?
+                    .to_owned();
+                entries.push((name, url));
+            }
+            entries.sort_by(|(a, _), (b, _)| a.quick_cmp(b));
+            let mut out = serde_json::Map::new();
+            for (k, v) in entries {
+                out.insert(k.to_string_escaped(), serde_json::Value::String(v));
+            }
+            serde_json::to_string(&serde_json::Value::Object(out)).expect("serialize pkg url map")
+        }
+    };
+    Ok(build_lake_env_vars(&mut obs, &[], prefix, githash, pkg_url_map_json, no_cache_override, default_toolchain))
+}
+
 /// Compute `ws.augmentedEnvVars` matching `Lake/Config/Workspace.lean:417-431` and `Lake/Config/Env.lean`.
 fn build_augmented_env(
     obs: &mut super::plan_cache::ObservedRecorder,
@@ -2203,7 +2240,23 @@ fn build_augmented_env(
     githash: &str,
     pkg_url_map_json: String,
 ) -> Option<Vec<(String, Option<String>)>> {
-    let root = pkgs.first()?;
+    if pkgs.is_empty() {
+        return None;
+    }
+    // `Lean.version.getIsRelease` is false in lean-rt, so `Lean.toolchain` defaults to `""`.
+    Some(build_lake_env_vars(obs, pkgs, prefix, githash, pkg_url_map_json, None, ""))
+}
+
+fn build_lake_env_vars(
+    obs: &mut super::plan_cache::ObservedRecorder,
+    pkgs: &[ParsedPkgCfg],
+    prefix: &Path,
+    githash: &str,
+    pkg_url_map_json: String,
+    no_cache_override: Option<bool>,
+    default_toolchain: &str,
+) -> Vec<(String, Option<String>)> {
+    let root = pkgs.first();
     // `findElanInstall?`
     let elan: Option<(String, PathBuf)> = if let Some(home) = get_env(obs, "ELAN_HOME") {
         let elan_bin = get_env(obs, "ELAN").unwrap_or_else(|| String::from("elan"));
@@ -2216,14 +2269,12 @@ fn build_augmented_env(
         None
     };
 
-    // `Lean.version.getIsRelease` is false in lean-rt, so `Lean.toolchain` defaults to `""`.
-    let toolchain = get_env(obs, "ELAN_TOOLCHAIN").unwrap_or_default();
+    let toolchain = get_env(obs, "ELAN_TOOLCHAIN").unwrap_or_else(|| default_toolchain.to_owned());
     let user_home = get_env(obs, "HOME").map(PathBuf::from);
     let xdg_cache = get_env(obs, "XDG_CACHE_HOME").map(PathBuf::from);
     let lake_cache_env = get_env(obs, "LAKE_CACHE_DIR");
-    let no_cache = get_env(obs, "LAKE_NO_CACHE")
-        .as_deref()
-        .and_then(env_to_bool)
+    let no_cache = no_cache_override
+        .or_else(|| get_env(obs, "LAKE_NO_CACHE").as_deref().and_then(env_to_bool))
         .unwrap_or(false);
     let env_enable_artifact_cache = get_env(obs, "LAKE_ARTIFACT_CACHE")
         .as_deref()
@@ -2288,14 +2339,19 @@ fn build_augmented_env(
             }
         }
     };
-    let ws_lake_cache = if root.bootstrap {
-        lake_system_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+    let lake_cache_dir = if let Some(root) = root {
+        let dir = if root.bootstrap {
+            lake_system_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+        } else {
+            lake_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+        };
+        dir.to_string_lossy().into_owned()
     } else {
-        lake_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+        lake_cache.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
     };
 
-    let enable_artifact_cache = env_enable_artifact_cache.or(root.enable_artifact_cache);
-    let restore_all_artifacts = env_restore_all_artifacts.or(root.restore_all_artifacts);
+    let enable_artifact_cache = env_enable_artifact_cache.or_else(|| root.and_then(|r| r.enable_artifact_cache));
+    let restore_all_artifacts = env_restore_all_artifacts.or_else(|| root.and_then(|r| r.restore_all_artifacts));
 
     let parse_search_path = |obs: &mut super::plan_cache::ObservedRecorder, var: &str| -> Vec<String> {
         match get_env(obs, var) {
@@ -2365,7 +2421,7 @@ fn build_augmented_env(
         (String::from("LEAN_SYSROOT"), Some(prefix.to_string_lossy().into_owned())),
         (String::from("LEAN_AR"), Some(lean_ar)),
         (String::from("LEAN_CC"), lean_cc),
-        (String::from("LAKE_CACHE_DIR"), Some(ws_lake_cache.to_string_lossy().into_owned())),
+        (String::from("LAKE_CACHE_DIR"), Some(lake_cache_dir)),
         (
             String::from("LAKE_ARTIFACT_CACHE"),
             Some(enable_artifact_cache.map_or_else(String::new, |b| b.to_string())),
@@ -2378,12 +2434,12 @@ fn build_augmented_env(
         (String::from("LEAN_SRC_PATH"), Some(lean_src_path.join(":"))),
         (
             String::from("LEAN_GITHASH"),
-            if root.bootstrap { None } else { Some(githash.to_owned()) },
+            if root.is_some_and(|r| r.bootstrap) { None } else { Some(githash.to_owned()) },
         ),
         (String::from("PATH"), Some(path_dirs.join(":"))),
         (String::from(shared_lib_var), Some(shared_lib_path.join(":"))),
     ];
-    Some(vars)
+    vars
 }
 
 enum Packages {
