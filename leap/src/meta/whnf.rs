@@ -1871,15 +1871,19 @@ impl Meta {
         })
     }
 
+    pub(crate) fn is_byte_array_nat_op(&self, c: Name) -> bool {
+        let pre = self.st.names.prefix(c);
+        !pre.is_anon()
+            && self.st.names.prefix(pre).is_anon()
+            && self.st.names.last_str(pre) == Some("ByteArray")
+            && matches!(self.st.names.last_str(c), Some("size" | "getAsNat!"))
+    }
+
     pub fn reduce_nat(&mut self, e: Expr) -> R<Option<Expr>> {
         let c = crate::or_none!(self.st.head_const(e));
         if self.st.names.prefix(c) != self.k.nat {
             // Lean 4.38: `ByteArray.size` and `ByteArray.getAsNat!` on byte array literals.
-            if self.st.names.prefix(c).is_anon() {
-                return Ok(None);
-            }
-            let pre = self.st.names.prefix(c);
-            if self.st.names.prefix(pre).is_anon() && self.st.names.last_str(pre) == Some("ByteArray") {
+            if self.is_byte_array_nat_op(c) {
                 let (_, args) = self.st.app_args(e);
                 match (self.st.names.last_str(c), args.as_slice()) {
                     (Some("size"), &[a]) => {

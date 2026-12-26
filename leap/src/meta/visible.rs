@@ -363,7 +363,9 @@ impl Meta {
         self.clear_kernel_report();
         let mut names = rustc_hash::FxHashSet::default();
         for c in block {
-            if !names.insert(c.name) || self.find(c.name).is_some() {
+            if !names.insert(c.name)
+                || (matches!(c.kind, Kind::Induct { .. }) && self.find(c.name).is_some())
+            {
                 return Err(format!("(kernel) constant has already been declared '{}'", self.st.names.display(c.name)));
             }
         }

@@ -158,7 +158,11 @@ impl<C: Core> Elab<C> {
         let name = c.name;
         // A realization already committed on the current module's main branch keeps its main-branch
         // export view (`asyncConstsMap.public` shadows `allRealizations` in Lean).
-        let existing_main_export = if self.async_proof.is_some() && !self.command.dropped_realized.contains(&name) && !self.command.async_realized.contains(&name) {
+        let existing_main_export = if self.async_proof.is_some()
+            && !self.command.dropped_realized.contains(&name)
+            && !self.command.async_realized.contains(&name)
+            && self.command.main_realized.contains(&name)
+        {
             self.m.loaded_copy(name).and_then(|i| {
                 let modules = self.m.engine().modules.as_ref()?;
                 modules.exported_form(modules.current?, i)
@@ -302,56 +306,57 @@ impl<C: Core> Elab<C> {
         let mut export = None;
         let mut proof_only = false;
         let mut added_projection = false;
+        let mut added_main = false;
         self.branch_realized.insert(n);
         if self.async_proof.is_some() {
             let on_main = !self.command.dropped_realized.contains(&n)
                 && !self.command.async_realized.contains(&n)
-                && self.m.loaded_copy(n).and_then(|i| {
-                    let modules = self.m.engine().modules.as_ref()?;
-                    modules.exported_form(modules.current?, i)
-                }).is_some();
+                && self.command.main_realized.contains(&n);
             if !on_main {
                 self.command.async_realized.insert(n);
             }
             self.unlinted_realizations.insert(n);
         } else if !self.in_example && self.projected_realization(n) {
             added_projection = self.command.main_projections.insert(n).is_none();
-        } else if !self.in_example && self.command.async_realized.remove(&n).is_some() {
-            proof_only = self.command.branch_only_realized.remove(&n).is_some();
-            // Realized again on the main branch: its public view is now present on the main branch
-            // (`asyncConstsMap.public`), whereas Lean 4.38 `mkModuleData` (`skipRealize := true`)
-            // withheld proof-only realizations (`Exported::Absent`). Not in an `example`, whose
-            // environment is discarded.
-            if self.in_file
-                && self.module_file
-                && !self.m.st_ref().names.is_private(n)
-                && let Some(c) = self.m.env_get(n).cloned()
-            {
-                let action = self.reserved_name(n);
-                let wf_induct = action.is_none() && self.wf_fun_ind_name(n);
-                let fun_principle = matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct;
-                let owner = self.m.st_ref().names.prefix(n);
-                let new_export = if fun_principle && !self.has_exposed_body(owner) {
-                    None
-                } else if matches!(c.kind, Kind::Thm { .. }) {
-                    Some(Exported::Axiom)
-                } else if matches!(c.kind, Kind::Def { .. } | Kind::Opaque { .. }) {
-                    if self.m.module_of(owner).is_some() { Some(Exported::Axiom) } else { Some(Exported::AsIs) }
-                } else {
-                    Some(Exported::AsIs)
-                };
-                if let Some(new_export) = new_export {
-                    export = self.m.loaded_copy(n).and_then(|i| {
-                        let modules = self.m.engine().modules.as_ref()?;
-                        modules.exported_form(modules.current?, i)
-                    });
-                    self.m.set_const_export(n, new_export);
+        } else if !self.in_example {
+            added_main = self.command.main_realized.insert(n).is_none();
+            if self.command.async_realized.remove(&n).is_some() {
+                proof_only = self.command.branch_only_realized.remove(&n).is_some();
+                // Realized again on the main branch: its public view is now present on the main branch
+                // (`asyncConstsMap.public`), whereas Lean 4.38 `mkModuleData` (`skipRealize := true`)
+                // withheld proof-only realizations (`Exported::Absent`). Not in an `example`, whose
+                // environment is discarded.
+                if self.in_file
+                    && self.module_file
+                    && !self.m.st_ref().names.is_private(n)
+                    && let Some(c) = self.m.env_get(n).cloned()
+                {
+                    let action = self.reserved_name(n);
+                    let wf_induct = action.is_none() && self.wf_fun_ind_name(n);
+                    let fun_principle = matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct;
+                    let owner = self.m.st_ref().names.prefix(n);
+                    let new_export = if fun_principle && !self.has_exposed_body(owner) {
+                        None
+                    } else if matches!(c.kind, Kind::Thm { .. }) {
+                        Some(Exported::Axiom)
+                    } else if matches!(c.kind, Kind::Def { .. } | Kind::Opaque { .. }) {
+                        if self.m.module_of(owner).is_some() { Some(Exported::Axiom) } else { Some(Exported::AsIs) }
+                    } else {
+                        Some(Exported::AsIs)
+                    };
+                    if let Some(new_export) = new_export {
+                        export = self.m.loaded_copy(n).and_then(|i| {
+                            let modules = self.m.engine().modules.as_ref()?;
+                            modules.exported_form(modules.current?, i)
+                        });
+                        self.m.set_const_export(n, new_export);
+                    }
                 }
             }
         }
-        if added_projection || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
+        if added_projection || added_main || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
             self.realized_undo.push(super::RealizationUndo {
-                name: n, branch: old.0, asynchronous: old.1, added_projection, proof_only, export,
+                name: n, branch: old.0, asynchronous: old.1, added_projection, added_main, proof_only, export,
             });
         }
     }
@@ -365,6 +370,7 @@ impl<C: Core> Elab<C> {
             // earlier command. Only the request that created its public
             // view can withdraw that view.
             if undo.added_projection { self.command.main_projections.remove(&n); }
+            if undo.added_main { self.command.main_realized.remove(&n); }
             if !undo.branch && (undo.added_projection || self.command.main_projections.contains(&n)) {
                 self.branch_realized.remove(&n);
             }

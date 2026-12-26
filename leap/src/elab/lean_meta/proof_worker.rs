@@ -303,9 +303,13 @@ impl Realized {
                 // makes it visible on that proof's branch alone.
                 let dropped = command.dropped_realized.remove(&n).is_some();
                 let held = command.held_realizations.remove(&n).is_some();
-                let on_main = command.main_projections.remove(&n).is_some() || (!dropped && !held
+                if command.main_projections.remove(&n).is_some() {
+                    command.main_realized.insert(n);
+                    continue;
+                }
+                let on_main = !dropped && !held
                     && !command.async_realized.contains(&n)
-                    && (command.realized_by.contains_key(&n) || command.realized_consts.contains(&n)));
+                    && command.main_realized.contains(&n);
                 if on_main { continue; }
                 command.async_realized.insert(n);
                 if branch { command.branch_only_realized.insert(n); }

@@ -190,6 +190,10 @@ pub struct CommandRoots {
     /// The module's realizations made on an asynchronous proof's branch only: a later declaration's branch lacks them,
     /// and its `realizeConst` realizes them again.
     pub(super) async_realized: PersistentSet<Name>,
+    /// The module's realizations committed on the main branch (outside `async_proof` and `example`): kept separate
+    /// from `modules.exported_form`, which also holds `Exported::Axiom` for proof-local realizations until
+    /// `finalize_module_exports`.
+    pub(super) main_realized: PersistentSet<Name>,
     /// Realizations requested on the main branch after reading a proof
     /// but before its declarations reached the module's ordered journal.
     pub(super) main_projections: PersistentSet<Name>,
@@ -527,7 +531,7 @@ mod tests {
         elab.unlinted_realizations.insert(inner);
         elab.realizations_off.insert(inner, vec![inner].into());
         elab.realized_undo.push(crate::elab::RealizationUndo {
-            name: inner, branch: false, asynchronous: true, added_projection: false, proof_only: false, export: None,
+            name: inner, branch: false, asynchronous: true, added_projection: false, added_main: false, proof_only: false, export: None,
         });
         elab.restore_command_snapshot(&restart);
         let resumed = &elab.command;

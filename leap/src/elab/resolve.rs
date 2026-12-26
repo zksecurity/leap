@@ -393,7 +393,7 @@ impl<C: Core> Elab<C> {
             if !self.exists(c) {
                 continue;
             }
-            if self.m.contains(c) && self.contains_on_branch(c) {
+            if self.has_constant(c) && self.contains_on_branch(c) {
                 self.replay_realization_of(c);
                 out.push((c, fs));
                 continue;
@@ -405,7 +405,7 @@ impl<C: Core> Elab<C> {
             }
             match self.realize_reserved(c) {
                 Ok(()) => {
-                    if self.m.contains(c) {
+                    if self.has_constant(c) {
                         out.push((c, fs));
                     }
                 }

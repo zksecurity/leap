@@ -324,6 +324,96 @@ fn run_main_concurrent_as_task_native_calls() {
     assert_eq!(stdout.trim(), "err,err", "stdout={stdout:?}\nstderr={stderr}");
 }
 
+/// Process operations inside a `Std.Internal.UV.Timer` synchronous callback (`IO.mapTask (sync := true)`):
+/// waiting on a running child and calling `IO.Process.output` both fail with the event-loop error instead of
+/// blocking or panicking (including while concurrent tasks spawn and pipe processes), while waiting on a child
+/// already known to have exited succeeds. Mirrors Lean 4.38's `ProcessSpawn` / `ProcessSpawnOutputOnLoopThread`
+/// event-loop coverage without requiring a distinct OS thread ID for the cooperative libuv loop.
+#[test]
+fn run_main_process_wait_and_output_in_timer_callback() {
+    use std::{fs, os::unix::fs::symlink};
+    let source = r#"import Std.Internal.UV
+
+open IO.Process
+
+def check (cond : Bool) (msg : String) : IO Unit :=
+  unless cond do throw <| IO.userError msg
+
+def onTimerCallback (act : IO α) : IO (Except IO.Error α) := do
+  let timer ← Std.Internal.UV.Timer.mk 50 false
+  let task ← IO.mapTask (sync := true) (t := (← timer.next).result!) fun _ => do
+    act.toBaseIO
+  for _ in [0:1000] do
+    if ← IO.hasFinished task then break
+    IO.sleep 10
+  unless ← IO.hasFinished task do
+    throw <| IO.userError "the event loop thread is blocked"
+  IO.ofExcept task.get
+
+def main : IO UInt32 := do
+  let child ← spawn { cmd := "cat", stdin := .piped }
+  match ← onTimerCallback child.wait with
+  | .ok code => throw <| IO.userError s!"`wait` returned {code}"
+  | .error e => IO.println s!"wait-running: {e}"
+  child.kill
+  let code ← child.wait
+  check (code == 137) s!"killed child exited with {code}"
+
+  let child2 ← spawn { cmd := "sh", args := #["-c", "exit 3"] }
+  check ((← child2.wait) == 3) "`wait`"
+  match ← onTimerCallback child2.wait with
+  | .ok code => check (code == 3) s!"exited wait returned {code}"
+  | .error e => throw e
+  IO.println "wait-exited: ok"
+
+  match ← onTimerCallback (output { cmd := "sh", args := #["-c", "exit 0"] }) with
+  | .ok out => throw <| IO.userError s!"`output` returned {out.exitCode}"
+  | .error e => IO.println s!"output-cb: {e}"
+
+  let tasks ← (List.range 16).mapM fun i => IO.asTask (prio := .dedicated) do
+    let out ← output { cmd := "cat" } (input? := some s!"line {i}\n")
+    check (out.exitCode == 0 && out.stdout == s!"line {i}\n") s!"task {i} got {repr out.stdout}"
+  let child3 ← spawn { cmd := "cat", stdin := .piped }
+  match ← onTimerCallback child3.wait with
+  | .ok code => throw <| IO.userError s!"under load `wait` returned {code}"
+  | .error e => IO.println s!"wait-load: {e}"
+  child3.kill
+  let _ ← child3.wait
+  for t in tasks do
+    IO.ofExcept t.get
+  IO.println "load: ok"
+  return 0
+"#;
+    let fixture = Project::temporary("proc-timer-cb");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let lean = root.join("bin/lean");
+    symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    fs::write(root.join("Main.lean"), source).unwrap();
+    let mut command = Command::new(&lean);
+    command
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .current_dir(root)
+        .args(["--run", "Main.lean"]);
+    let output = run_fixture_command(&mut command);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "lean --run failed: status={:?}\nstdout={stdout}\nstderr={stderr}", output.status);
+    let expected = "\
+wait-running: cannot wait for a child process on the event loop thread
+wait-exited: ok
+output-cb: cannot wait for a child process on the event loop thread
+wait-load: cannot wait for a child process on the event loop thread
+load: ok";
+    assert_eq!(stdout.trim(), expected, "stdout={stdout:?}\nstderr={stderr}");
+}
+
 /// Non-reducing `whnf` on stuck projections charges stock's light cost rather than a reducing step's, so `isDefEq` on
 /// deep `PProdN.proj` chains stays within stock's heartbeat budget.
 #[test]

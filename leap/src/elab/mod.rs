@@ -3367,6 +3367,7 @@ pub(in crate::elab) struct RealizationUndo {
     branch: bool,
     asynchronous: bool,
     added_projection: bool,
+    added_main: bool,
     proof_only: bool,
     export: Option<crate::modules::Exported>,
 }
@@ -3480,6 +3481,7 @@ impl<C: Core> Elab<C> {
 
     /// Realization `n`, made on a branch the module's environment left, leaves the module's lists and stays held.
     fn hold_realization(&mut self, n: Name) {
+        self.command.main_realized.remove(&n);
         if self.branch_realized.remove(&n) {
             self.unlinted_realizations.remove(&n);
             self.realized_undo.push(RealizationUndo {
@@ -3487,6 +3489,7 @@ impl<C: Core> Elab<C> {
                 branch: true,
                 asynchronous: self.command.async_realized.contains(&n),
                 added_projection: false,
+                added_main: false,
                 proof_only: false,
                 export: None,
             });

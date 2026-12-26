@@ -676,7 +676,7 @@ impl Meta {
                         let Some(steps) = smart_steps.as_deref_mut() else {
                             break;
                         };
-                        if !spine.is_empty() && self.st.names.prefix(c) == self.k.nat {
+                        if !spine.is_empty() && (self.st.names.prefix(c) == self.k.nat || self.is_byte_array_nat_op(c)) {
                             let cur_e = self.quote_val_spine(val, &spine, orig);
                             if let Some(v) = self.reduce_nat(cur_e)? {
                                 return Ok(EvalOut { val: Val::closed(v), spine: Spine::new(), orig: Some(v), kind: WhnfKind::Nat });

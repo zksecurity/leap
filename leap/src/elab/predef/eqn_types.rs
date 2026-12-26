@@ -725,7 +725,7 @@ impl<C: Core> Elab<C> {
                     if !self.has_local(t, y) {
                         match self.simp_overlap_hyp(yt)? {
                             None => continue,
-                            Some(yt2) if yt2 != yt => {
+                            Some(yt2) if !self.m.st_ref().expr_eqv(yt2, yt) => {
                                 t = self.mk_arrow(yt2, t)?;
                                 continue;
                             }

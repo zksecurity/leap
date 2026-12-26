@@ -25,7 +25,6 @@ Aeneas/Do/Elab.lean
 Aeneas/Do/Tests.lean
 Aeneas/Std.lean
 Aeneas/Std/Alloc/String.lean
-Aeneas/Std/Alloc/Sync.lean
 Aeneas/Std/Array/Array.lean
 Aeneas/Std/Array/ArraySlice.lean
 Aeneas/Std/Array/Core.lean
@@ -37,7 +36,6 @@ Aeneas/Std/Core/Discriminant.lean
 Aeneas/Std/Core/Error.lean
 Aeneas/Std/Core/Fmt.lean
 Aeneas/Std/Core/FmtWithSlice.lean
-Aeneas/Std/Core/FnMono.lean
 Aeneas/Std/Core/Iter.lean
 Aeneas/Std/Core/Ops.lean
 Aeneas/Std/Core/Panic.lean

@@ -580,11 +580,64 @@ fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, finger
     }
     let base = usize::from_le_bytes(hdr[80..88].try_into().unwrap());
     let data_size = usize::from_le_bytes(hdr[HEADER..DATA_OFFSET].try_into().unwrap());
-    if data_size < 8 || DATA_OFFSET.checked_add(data_size).is_none_or(|end| end > size) {
+    let Some(trailer_off) = DATA_OFFSET.checked_add(data_size) else {
+        return Err(Error::Format(format!("{}: invalid olean data size {data_size} for file of {size} bytes", path.display())));
+    };
+    if data_size < 8 || trailer_off > size {
         return Err(Error::Format(format!("{}: invalid olean data size {data_size} for file of {size} bytes", path.display())));
     }
+    validate_trailer(f, offset + trailer_off, size - trailer_off, data_size)?;
     let root = std::ptr::with_exposed_provenance_mut(usize::from_le_bytes(hdr[DATA_OFFSET..FIRST_OBJ].try_into().unwrap()));
     map_region_bytes(path, f, offset, size, base, root, fingerprint, deps)
+}
+
+/// Validate the v4/v5 `.olean` trailer (`num_closure_offsets`, data-relative closure `m_fun` offsets, and the
+/// library relocation table framing), matching `src/library/module.cpp`.
+fn validate_trailer(f: &File, trailer_off: usize, trailer_len: usize, data_size: usize) -> Result<(), Error> {
+    if trailer_len < 8 {
+        return Err(Error::Format("unexpected end of file".into()));
+    }
+    let mut n_buf = [0u8; 8];
+    f.read_exact_at(&mut n_buf, trailer_off as u64)?;
+    let num_closure_offsets = u32::from_le_bytes(n_buf[0..4].try_into().unwrap()) as usize;
+    if num_closure_offsets == 0 && u32::from_le_bytes(n_buf[4..8].try_into().unwrap()) == 0 {
+        return Ok(());
+    }
+    let rest_len = trailer_len - 4;
+    let Some(offsets_bytes) = num_closure_offsets.checked_mul(8) else {
+        return Err(Error::Format("unexpected end of file".into()));
+    };
+    if rest_len < offsets_bytes {
+        return Err(Error::Format("unexpected end of file".into()));
+    }
+    let mut rest = vec![0u8; rest_len];
+    f.read_exact_at(&mut rest, (trailer_off + 4) as u64)?;
+    let mut p = 0usize;
+    for _ in 0..num_closure_offsets {
+        let off = u64::from_le_bytes(rest[p..p + 8].try_into().unwrap());
+        p += 8;
+        if data_size < 8 || off > (data_size - 8) as u64 {
+            return Err(Error::Format("closure offset out of bounds".into()));
+        }
+    }
+    if rest_len - p < 4 {
+        return Err(Error::Format("unexpected end of file".into()));
+    }
+    let num_libs = u32::from_le_bytes(rest[p..p + 4].try_into().unwrap()) as usize;
+    p += 4;
+    for _ in 0..num_libs {
+        if rest_len - p < 12 {
+            return Err(Error::Format("unexpected end of file".into()));
+        }
+        p += 8;
+        let id_len = u32::from_le_bytes(rest[p..p + 4].try_into().unwrap()) as usize;
+        p += 4;
+        if rest_len - p < id_len {
+            return Err(Error::Format("unexpected end of file".into()));
+        }
+        p += id_len;
+    }
+    Ok(())
 }
 
 /// Identity of the open file supplying a mapping and the regions its pointers may reference.
@@ -1054,6 +1107,7 @@ impl Compactor {
         let mut out = Vec::with_capacity(16384);
         out.resize(FIRST_OBJ, 0);
         let mut has_closures = false;
+        let mut closure_offsets: Vec<u64> = Vec::new();
         let mut has_mutable_cells = false;
         let mut frames: Vec<Frame> = Vec::with_capacity(64);
         let mut vals: Vec<u64> = Vec::with_capacity(256);
@@ -1423,7 +1477,11 @@ impl Compactor {
                             words[2] = (arity as u64) | ((fixed as u64) << 16);
                             words[3..3 + fixed].copy_from_slice(&child_vals[1..1 + fixed]);
                             let bytes = std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), wlen * 8);
+                            let before = out.len();
                             let off = shared.intern(&mut out, words, bytes)?;
+                            if out.len() > before {
+                                closure_offsets.push((off + 8 - DATA_OFFSET) as u64);
+                            }
                             let addr = part_base + off;
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
                             addr as u64
@@ -1448,8 +1506,14 @@ impl Compactor {
         out[80..88].copy_from_slice(&part_base.to_le_bytes());
         out[HEADER..DATA_OFFSET].copy_from_slice(&data_size.to_le_bytes());
         out[DATA_OFFSET..FIRST_OBJ].copy_from_slice(&root_ptr.to_le_bytes());
-        // v4 trailer: `num_closure_offsets: u32 = 0`, `num_libs: u32 = 0`.
-        out.extend_from_slice(&[0u8; 8]);
+        // v4/v5 trailer: `num_closure_offsets: u32`, data-relative closure `m_fun` offsets, `num_libs: u32 = 0`.
+        let num_closure_offsets = u32::try_from(closure_offsets.len())
+            .map_err(|_| Error::Format("too many closures in compacted region".into()))?;
+        out.extend_from_slice(&num_closure_offsets.to_le_bytes());
+        for off in closure_offsets {
+            out.extend_from_slice(&off.to_le_bytes());
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
         let end = out.len();
         self.replacements.extend(replaced);
         self.replacements.extend(ref_values);
@@ -2212,6 +2276,56 @@ mod tests {
         unmap(r3);
         unmap(r2);
         unmap(r1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn truncated_region_and_out_of_bounds_closure_offset_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("leap-region-trunc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("closure.olean");
+        let name = Obj::<crate::views::Name>::of_str("Test.truncClosure");
+        let closure = Obj::closure_of(7, 2, vec![Obj::string("hello")]);
+        let mut names = |f: usize| {
+            assert_eq!(f, 7);
+            name.borrow().erase()
+        };
+        Compactor::new(0x5a64_0000_0000, Vec::new())
+            .save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut names))
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+
+        let probe = dir.join("probe.olean");
+        for len in 0..bytes.len() {
+            std::fs::write(&probe, &bytes[..len]).unwrap();
+            assert!(
+                CompactedMapping::read(&probe, &[], |_| 7).is_err(),
+                "truncated length {len} of {} must be rejected",
+                bytes.len()
+            );
+        }
+
+        let data_size = usize::from_le_bytes(bytes[HEADER..DATA_OFFSET].try_into().unwrap());
+        let first_offset_pos = DATA_OFFSET + data_size + 4;
+        for (label, off, expect_err) in [
+            ("last word", (data_size - 8) as u64, false),
+            ("straddles end", (data_size - 4) as u64, true),
+            ("at end", data_size as u64, true),
+            ("max", u64::MAX, true),
+        ] {
+            let mut mutated = bytes.clone();
+            mutated[first_offset_pos..first_offset_pos + 8].copy_from_slice(&off.to_le_bytes());
+            std::fs::write(&probe, &mutated).unwrap();
+            let res = CompactedMapping::read(&probe, &[], |_| 7);
+            if expect_err {
+                let err = res.err().unwrap_or_else(|| panic!("{label} must fail"));
+                assert_eq!(err.to_string(), "closure offset out of bounds", "{label}");
+            } else {
+                let mapping = res.unwrap_or_else(|e| panic!("{label} must succeed: {e}"));
+                unmap(mapping.0);
+            }
+        }
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -104,6 +104,7 @@ pub(super) struct EnvSaved {
     realized: usize,
     replayed: usize,
     eqn_thm_owner: super::PersistentMap<Name, Name>,
+    main_realized: super::PersistentSet<Name>,
     main_projections: super::PersistentSet<Name>,
     mod_uses: super::command_state::ModUses,
     file_namespaces: super::command_state::LayeredNameSet,
@@ -302,6 +303,7 @@ impl<C: Core> Elab<C> {
             realized: self.realized_undo.len(),
             replayed: self.replayed.len(),
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
+            main_realized: self.command.main_realized.clone(),
             main_projections: self.command.main_projections.clone(),
             mod_uses: self.command.mod_uses.clone(),
             file_namespaces: self.command.file_namespaces.clone(),
@@ -389,6 +391,7 @@ impl<C: Core> Elab<C> {
         }
         self.branch_decls.extend(f.branch_decls.iter().copied());
         self.command.eqn_thm_owner = f.after.eqn_thm_owner.clone();
+        self.command.main_realized = f.after.main_realized.clone();
         self.command.main_projections = f.after.main_projections.clone();
         self.command.mod_uses = f.after.mod_uses.clone();
         self.command.file_namespaces = f.after.file_namespaces.clone();
@@ -446,6 +449,7 @@ impl<C: Core> Elab<C> {
         self.restore_hint_scopes(s);
         self.restore_environment_storage(s);
         self.command.eqn_thm_owner = s.eqn_thm_owner.clone();
+        self.command.main_realized = s.main_realized.clone();
         self.command.main_projections = s.main_projections.clone();
         self.command.mod_uses = s.mod_uses.clone();
         self.command.file_namespaces = s.file_namespaces.clone();
@@ -464,6 +468,7 @@ impl<C: Core> Elab<C> {
         for n in undone {
             if self.m.find(n).is_none() {
                 self.command.dropped_realized.insert(n);
+                self.command.main_realized.remove(&n);
             }
         }
     }
