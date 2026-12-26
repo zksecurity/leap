@@ -1977,7 +1977,7 @@ impl LspSession {
         // yet and the refusals that no command has reported. The messages of those, and the diagnostics at `$at` of
         // what failed.
         macro_rules! finish_kernel {
-            ($at:expr) => {{
+            ($at:expr, $heap_start:expr) => {{
                 let mut msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut diags: Vec<LeanDiagnostic> = Vec::new();
                 if let Some(kernel) = self.cx.e.m.kernel.as_mut()
@@ -2006,7 +2006,7 @@ impl LspSession {
                         diags.push(fatal_header_diagnostic(file_map, $at, reason));
                     } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
                         let last_snap = self.snapshots.len().saturating_sub(1);
-                        pending_kernel.push(Some(kernel), heap_start, PendingKernel {
+                        pending_kernel.push(Some(kernel), $heap_start, PendingKernel {
                             snap_idx: last_snap,
                             cmd_start: $at,
                             env_len: self.cx.e.m.env.len(),
@@ -2226,7 +2226,7 @@ impl LspSession {
                         interrupted_request: None,
                     };
                 }
-                let (kernel_msgs, kernel_diags) = finish_kernel!(cmd_start);
+                let (kernel_msgs, kernel_diags) = finish_kernel!(cmd_start, heap_start);
                 cmd_msgs.extend(kernel_msgs);
                 extra_diags.extend(kernel_diags);
                 check_internal_failure!();
@@ -2649,7 +2649,7 @@ impl LspSession {
             if terminal {
                 flush_import_lints!(true);
                 drain_pending_kernel!();
-                let (msgs, extra) = finish_kernel!(cmd_start);
+                let (msgs, extra) = finish_kernel!(cmd_start, heap_start);
                 check_internal_failure!();
                 let mut diags = messages_to_diagnostics(&msgs, file_map, self.silent_diagnostic_support);
                 diags.extend(extra);
