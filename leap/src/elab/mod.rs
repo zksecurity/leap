@@ -617,9 +617,12 @@ pub struct Elab<C: Core> {
     pub command_aux_name_idx: usize,
     /// Monotonic identifier for newly created enclosing scopes (`OuterScope::id`).
     pub next_scope_id: u64,
-    /// The scopes open in the parser view: `scopes`' depth, except while Lean code elaborates commands on scopes of
-    /// its own (`liftCommandElabM`'s), which the file's parser does not see.
+    /// The scopes open in the environment, which the parser and Lean's scoped extensions see.
     pub parser_scopes: usize,
+    /// How many of them no scope of the command's corresponds to: a command run on a state of its own
+    /// (`liftCommandElabM`'s) that leaves a scope open leaves it in the environment alone. Negative when it closed
+    /// more than it opened.
+    pub lifted_scopes: isize,
     /// The effects of the commands since `take_effects`.
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
@@ -1100,6 +1103,7 @@ impl<C: Core> Elab<C> {
             end_of_input: false,
             next_scope_id: 1,
             parser_scopes: 0,
+            lifted_scopes: 0,
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,

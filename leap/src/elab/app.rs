@@ -58,6 +58,7 @@ pub(crate) struct CommandElabSnapshot {
     command: super::CommandState,
     env: EnvSaved,
     parser_scopes: usize,
+    lifted_scopes: isize,
     command_aux_name_idx: usize,
     module_records_len: usize,
     refused_consts: Vec<Name>,
@@ -515,6 +516,7 @@ impl<C: Core> Elab<C> {
             command: self.command.clone(),
             env: self.save_env(),
             parser_scopes: self.parser_scopes,
+            lifted_scopes: self.lifted_scopes,
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
             refused_consts: self.refused_consts.clone(),
@@ -523,6 +525,7 @@ impl<C: Core> Elab<C> {
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
         self.parser_scopes = s.parser_scopes;
+        self.lifted_scopes = s.lifted_scopes;
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();

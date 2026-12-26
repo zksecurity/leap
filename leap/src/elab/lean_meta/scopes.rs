@@ -164,6 +164,9 @@ pub(super) struct Caller {
     /// Lean's lists of them (`MetaHost::outer_scopes`).
     lists: Vec<OuterList>,
     separate: bool,
+    /// The scopes open in the environment (`Elab::parser_scopes`) and those of them no command has, when the state is
+    /// of Lean code's own: the ones the command leaves open are none of the caller's.
+    lifted: Option<(usize, isize)>,
 }
 
 /// Go over to the scopes of the command state `state` for a command that Lean code runs on it in the context `ctx`.
@@ -175,6 +178,11 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::Command
     if let Some(frame) = &mut rt.host.scope_frame {
         frame.original.get_or_insert_with(|| stack.clone());
     }
+    // A command of the file runs at its position (`FrameSpec.command`), after the commands that made Lean code to run
+    // it available. A context that Lean code makes for a state of its own has none.
+    let own = ctx.cmd_pos().small() == Some(0);
+    let e = rt.elab();
+    let lifted = own.then_some((e.parser_scopes, e.lifted_scopes));
     let made = state.get_owned();
     let known = rt.host.state_scopes.iter().find(|s| s.state.borrow().same(state))
         .and_then(|s| Some((s.stack_of(made.borrow().scopes())?, s.separate)));
@@ -191,20 +199,21 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::Command
         } else {
             install(e, known);
         }
-        return Caller { stack, lists, separate };
+        return Caller { stack, lists, separate, lifted };
     }
-    // A command of the file runs at its position (`FrameSpec.command`), which is not the file's start when a scope is
-    // open. A context that Lean code makes for a state of its own has none.
-    let separate = !stack.1.is_empty() && ctx.cmd_pos().small() == Some(0);
+    let separate = own && !stack.1.is_empty();
     if separate { rt.elab().command.scopes = Vec::new().into(); }
-    Caller { stack, lists, separate }
+    Caller { stack, lists, separate, lifted }
 }
 
 /// Return to the scopes around the command from those that it left, `list` in `state`.
 pub(super) fn leave_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>, caller: Caller, list: Option<&Obj<List<lean::CommandScope>>>) {
-    let Caller { stack, lists, separate } = caller;
+    let Caller { stack, lists, separate, lifted } = caller;
     drop_ended_states(rt);
     let e = rt.elab();
+    if let Some((open, lifted)) = lifted {
+        e.lifted_scopes = lifted + e.parser_scopes as isize - open as isize;
+    }
     let left = (e.command.scope.clone(), e.command.scopes.clone());
     if separate {
         // What the command changed in the environment is in force where the state's code runs.

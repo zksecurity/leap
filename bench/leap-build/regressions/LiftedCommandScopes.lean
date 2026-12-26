@@ -368,3 +368,212 @@ info: [anonymous], 1 scopes, 0 variables, [], false
 -/
 #guard_msgs in
 where_am_i
+-- A scope left open in a proof ends with the environment of the proof, and one left open elsewhere stays.
+section
+local notation "before_it" => 5
+theorem th : True := by
+  run_tac liftCommandElabM (elabCommand (← `(namespace $(mkIdent `Other))))
+  trivial
+theorem th' : True := by
+  run_tac liftCommandElabM do
+    elabCommand (← `(section))
+    elabCommand (← `(section))
+  trivial
+/--
+info: 5
+-/
+#guard_msgs in
+#eval before_it
+local notation "after_it" => 6
+/--
+info: 6
+-/
+#guard_msgs in
+#eval after_it
+end
+/--
+error: Unknown identifier `before_it`
+-/
+#guard_msgs in
+#check before_it
+/--
+error: Unknown identifier `after_it`
+-/
+#guard_msgs in
+#check after_it
+section
+/--
+error: no
+⊢ True
+-/
+#guard_msgs in
+theorem bad : True := by
+  run_tac liftCommandElabM (elabCommand (← `(section)))
+  fail "no"
+local notation "past_error" => 8
+end
+/--
+error: Unknown identifier `past_error`
+-/
+#guard_msgs in
+#check past_error
+section
+local notation "first_mutual" => 1
+mutual
+theorem m1 : True := by
+  run_tac liftCommandElabM (elabCommand (← `(section)))
+  trivial
+theorem m2 : True := by
+  run_tac liftCommandElabM (elabCommand (← `(section)))
+  trivial
+end
+local notation "past_mutual" => 8
+end
+/--
+error: Unknown identifier `past_mutual`
+-/
+#guard_msgs in
+#check past_mutual
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check first_mutual
+section
+local notation "first_where" => 1
+theorem outer : True := inner
+where
+  inner : True := by
+    run_tac liftCommandElabM (elabCommand (← `(section)))
+    trivial
+local notation "past_where" => 8
+end
+/--
+error: Unknown identifier `past_where`
+-/
+#guard_msgs in
+#check past_where
+/--
+error: Unknown identifier `first_where`
+-/
+#guard_msgs in
+#check first_where
+section
+local notation "first_example" => 1
+example : True := by
+  run_tac liftCommandElabM (elabCommand (← `(section)))
+  trivial
+local notation "past_example" => 8
+end
+/--
+error: Unknown identifier `past_example`
+-/
+#guard_msgs in
+#check past_example
+/--
+error: Unknown identifier `first_example`
+-/
+#guard_msgs in
+#check first_example
+section
+instance inst : Inhabited Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(section)))
+  exact ⟨1⟩
+local notation "past_instance" => 8
+end
+/--
+error: Unknown identifier `past_instance`
+-/
+#guard_msgs in
+#check past_instance
+-- A scope that a command leaves in the environment alone stays the one that the next `end` closes.
+def d0 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(section)))
+  exact 1
+local notation "at_top" => 1
+run_cmd pure ()
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check at_top
+section
+end
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check at_top
+section
+end
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check at_top
+section
+local notation "kept" => 2
+run_meta liftCommandElabM (elabCommand (← `(section)))
+local notation "gone" => 3
+run_cmd elabCommand (← `(section))
+local notation "inner" => 4
+/--
+info: 2 : Nat
+-/
+#guard_msgs in
+#check kept
+run_cmd elabCommand (← `(end))
+/--
+error: Unknown identifier `inner`
+-/
+#guard_msgs in
+#check inner
+/--
+info: 3 : Nat
+-/
+#guard_msgs in
+#check gone
+end
+/--
+info: 2 : Nat
+-/
+#guard_msgs in
+#check kept
+/--
+error: Unknown identifier `gone`
+-/
+#guard_msgs in
+#check gone
+section
+example : True := by
+  run_tac liftCommandElabM do
+    liftTermElabM (liftCommandElabM (elabCommand (← `(section))))
+    elabCommand (← `(section))
+  trivial
+local notation "after_example" => 5
+end
+/--
+error: Unknown identifier `after_example`
+-/
+#guard_msgs in
+#check after_example
+-- An `end` of a scope that only the list has closes nothing else.
+elab "extra_end" : command => do
+  modify fun s => { s with scopes := s.scopes ++ s.scopes }
+  elabCommand (← `(end))
+extra_end
+section
+variable (n : Nat)
+extra_end
+end
+/--
+info: [anonymous], 2 scopes, 1 variables, [], false
+-/
+#guard_msgs in
+where_am_i
+notation "after_all" => 7
+/--
+info: 7
+-/
+#guard_msgs in
+#eval after_all
