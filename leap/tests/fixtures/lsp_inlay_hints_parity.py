@@ -75,6 +75,12 @@ section
 set_option autoImplicit false
 def noAuto (x : Nat) : Nat := x
 end
+
+inductive NoBinders : β → Prop where
+  | mk : NoBinders b
+
+macro "mk_auto_def" : command => `(def macroAutoDef (x : α) : α := x)
+mk_auto_def
 """
 
 
