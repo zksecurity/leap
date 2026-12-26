@@ -27,6 +27,7 @@ pub mod conv;
 pub mod decl;
 mod command_worker;
 mod environment_scopes;
+mod suspended;
 pub mod deriving;
 mod deprecated_syntax;
 mod deriving_stx;
