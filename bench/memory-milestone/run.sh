@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# bench/memory-milestone/run.sh leap|stock root|user|slice|cached OUT: the memory milestone's measurement (WORKER-RULES:
+# bench/memory-milestone/run.sh leap|stock root|user|slice|cached|bare OUT: the memory milestone's measurement (WORKER-RULES:
 # peak memory below stock's), on a whole xlarge: a cold build of all of Mathlib at the shared Mathlib pin (ml-check's),
 # from empty caches and a dropped page cache, on 8 cores, by leap (this checkout's measured build, REMOTE_BUILD=measure,
 # in as many lanes as it picks itself, or BENCH_LANES=N forced as `-j N` for diagnostics, over the artifact toolchain set its LeapMeta reads, with the helper programs a release bundles) or by stock's `lake build`. Shape root builds Mathlib
 # as the workspace (a fresh checkout of it with its packages); shape user builds it as a user does, as a dependency of a
 # fresh project whose one module imports Mathlib (`lake new NAME math`, Mathlib required at the pin, its manifest as
-# `lake update` writes it); shape slice builds as user does the closure of a few Mathlib modules instead (below); shape cached is user with each tool's own published cache, from an empty home: `lake exe cache get` then `lake build` against `leap cache get` then `leap build`, by the extracted release this is run in (its archives are a published release's, over the network). The packages come from the shared pinned checkouts, not the network. Sampled: the build cgroup's anonymous memory (bench/cgroup-anon-peak.py: its peak and that peak's parts),
+# `lake update` writes it); shape slice builds as user does the closure of a few Mathlib modules instead (below); shape cached is user with each tool's own published cache, from an empty home: `lake exe cache get` then `lake build` against `leap cache get` then `leap build`, by the extracted release this is run in (its archives are a published release's, over the network). The packages come from the shared pinned checkouts, not the network; shape bare is cached without them: the project has only its own files, as a fresh clone of it has, and the tool's cache command first gets the packages' sources from where the manifest says, within the time. Sampled: the build cgroup's anonymous memory (bench/cgroup-anon-peak.py: its peak and that peak's parts),
 # the process tree's total Pss (bench/memory-census/peak.py) and the wall time. With BENCH_TIMED=1, for a build whose time is what counts, Pss is not sampled: walking every
 # mapped page of the tree twice a second takes about 2% of a build's CPU time, on its cores; and after the build of
 # shape user (or slice) comes the wait after a small edit: a short theorem in the project's one module is replaced, three times, and the same
@@ -19,7 +19,7 @@
 set -euo pipefail
 "$(dirname "$(readlink -f "$0")")/../vm-only.sh" memory-milestone/run.sh || exit 2
 side=$1 shape=$2 out=$(realpath -m "$3")
-case $shape in root|user|slice|cached) ;; *) echo "run.sh leap|stock root|user|slice|cached OUT" >&2; exit 2 ;; esac
+case $shape in root|user|slice|cached|bare) ;; *) echo "run.sh leap|stock root|user|slice|cached|bare OUT" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 cpus=${BENCH_CPUS:-0-7}
 width=$(python3 -B "$here/bench/window.py" --width "$cpus")
@@ -65,7 +65,7 @@ else
   # Shape slice imports, instead of all of Mathlib, the base every Mathlib build starts with and a little mathematics
   # (bench/mathlib-slices.md's 550-module union).
   case $shape in
-    user|cached) imports='import Mathlib' ;;
+    user|cached|bare) imports='import Mathlib' ;;
     slice) imports=$(printf 'import Mathlib.%s\n' Algebra.Group.Basic Order.Basic Data.Nat.Basic Data.List.Basic Data.Finset.Basic \
       Order.Filter.Basic Tactic.Ring Data.Rat.Defs GroupTheory.Perm.Basic) ;;
   esac
@@ -135,12 +135,16 @@ while read -r ws package path; do
   mkdir -p "$(dirname "$packages/$package/$path")"
   cp -a "$shared/projects/CompPoly/.lake/packages/$package/$path" "$packages/$package/$path"
 done < "$here/bench/file-build/mathlib-cold/native-inputs.txt"
+if [ "$shape" = bare ]; then
+  rm -rf -- "$project/.lake"
+  unset GIT_ALLOW_PROTOCOL
+fi
 
-# Shape cached's two phases: when the cache's download started, and when it had ended and the build started; a line each in
+# Shape cached's (and bare's) two phases: when the cache's download started, and when it had ended and the build started; a line each in
 # the output too, by which bench/qualified/build.py tells what the build itself fetched or built.
 phases="phase() { date +%s.%N >> '$work/phases'; echo 'run.sh: phase'; }; phase"
 case $side-$shape in
-  leap-cached)
+  leap-cached|leap-bare)
     revision=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' "$repo/metadata.json")
     mkdir -p "$work/home/.cache/leap/toolchains" "$work/tmp"
     ln -s "$repo/toolchain" "$work/home/.cache/leap/toolchains/leanprover--lean4---v$(sed 's/.*:v//' "$project/lean-toolchain")"
@@ -149,7 +153,7 @@ case $side-$shape in
       LAKE_NO_CACHE=1 LAKE_ARTIFACT_CACHE=false LAKE_CACHE_DIR= TMPDIR="$work/tmp" PATH=/usr/local/bin:/usr/bin:/bin
       bash -c "$phases"'; "$0" cache get && phase && exec "$0" build' "$repo/bin/leap")
     ;;
-  stock-cached)
+  stock-cached|stock-bare)
     revision=$(cat "$project/lean-toolchain")
     mkdir -p "$work/home/.cache" "$work/tmp"
     build=(env -u LEAN_PATH LEAN_NUM_THREADS="$width" LAKE_ARTIFACT_CACHE=false LAKE_RESTORE_ARTIFACTS=false LAKE_NO_CACHE=true
@@ -182,7 +186,7 @@ case $side-$shape in
       PATH="$HOME/.elan/bin:/usr/local/bin:/usr/bin:/bin" "$HOME/.elan/bin/lake" --old --no-cache build)
     rebuild=("${build[@]:0:${#build[@]}-3}" --no-cache build)
     ;;
-  *) echo "run.sh leap|stock root|user|slice|cached OUT" >&2; exit 2 ;;
+  *) echo "run.sh leap|stock root|user|slice|cached|bare OUT" >&2; exit 2 ;;
 esac
 
 counters() { grep -E '^(pgsteal_kswapd|pgsteal_direct|workingset_refault_file) ' /proc/vmstat; }
@@ -267,12 +271,12 @@ out = Path(out)
 peak = [int(x) for x in (out / 'peak').read_text().split()]
 read = lambda p: {k: int(v) for k, v in (l.split() for l in Path(p).read_text().splitlines())}
 a, b = read(before), read(after)
-marks = [float(x) for x in Path(phases).read_text().split()] if shape == 'cached' else []
+marks = [float(x) for x in Path(phases).read_text().split()] if shape in ('cached', 'bare') else []
 (out / 'result.json').write_text(json.dumps({
     'side': side, 'shape': shape, 'width': int(width), 'cpus': cpus,
     'forcedLanes': int(lanes) if lanes else None, 'effectiveLanes': int(effective_lanes or 0), 'startupList': startup_list,
     'revision': revision, 'mathlib': mathlib, 'exit': int(status), 'wallSeconds': float(wall), 'window': json.loads((out / 'window.json').read_text()),
-    # Shape cached: the seconds of the cache's download; the rest of wallSeconds is the build.
+    # Shapes cached and bare: the seconds of the cache's download, bare's with the packages' sources; the rest of wallSeconds is the build.
     'downloadSeconds': marks[1] - marks[0] if len(marks) == 2 else None,
     'peakCgroup': peak[0], 'peakCgroupPrivate': peak[6], 'peakCgroupShmem': peak[7], 'peakCgroupMapped': peak[8],
     'peakPss': json.loads((out / 'pss.json').read_text())['peakPss'],

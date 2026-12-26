@@ -1,0 +1,13 @@
+name: Lean
+description: elan and the checkout's stock Lean toolchain (bench/ci/elan.sh), from the cache that lean-cache.yml keeps where it has them.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.elan
+        key: elan-${{ runner.arch }}-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
+    - shell: bash
+      run: |
+        bash bench/ci/elan.sh
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"

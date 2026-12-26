@@ -281,6 +281,9 @@ pub struct Observed {
     /// `IO.Process.setCurrentDir`): the checkout path itself, outside any file it read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cwd: bool,
+    /// Whether Lean code read a clock (`IO.monoNanosNow`, `Std.Time.Timestamp.now`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clock: bool,
     /// Exact values captured at the moment each observation occurred (populated only when value capture is active,
     /// cleared before persisting `observed.json` to disk).
     #[serde(default, skip_serializing_if = "CapturedValues::is_empty")]
@@ -312,6 +315,12 @@ pub struct CapturedValues {
     pub listed: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
     pub stat: std::collections::BTreeMap<std::path::PathBuf, u8>,
     pub lstat: std::collections::BTreeMap<std::path::PathBuf, u8>,
+    /// The size and modification time (nanoseconds since the epoch) that a `stat` or `lstat` of a file or link gave, or
+    /// `None` when repeated ones in the same run differed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stat_meta: std::collections::BTreeMap<std::path::PathBuf, Option<(u64, i64)>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lstat_meta: std::collections::BTreeMap<std::path::PathBuf, Option<(u64, i64)>>,
     pub real: std::collections::BTreeMap<std::path::PathBuf, Option<std::path::PathBuf>>,
     pub env: std::collections::BTreeMap<String, Option<String>>,
     /// Captured `(exit_code, blake3_hex(stdout))` for each entry in `Observed::spawned`, in order (`None` if incomplete).
@@ -330,6 +339,8 @@ impl CapturedValues {
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
+            && self.stat_meta.is_empty()
+            && self.lstat_meta.is_empty()
             && self.real.is_empty()
             && self.env.is_empty()
             && self.spawned.is_empty()
@@ -381,6 +392,8 @@ impl CapturedValues {
                 self.lstat.insert(p, v);
             }
         }
+        for (p, v) in other.stat_meta { Self::record_meta(&mut self.stat_meta, p, v); }
+        for (p, v) in other.lstat_meta { Self::record_meta(&mut self.lstat_meta, p, v); }
         for (p, v) in other.real {
             if let Some(prev) = self.real.get(&p) {
                 if prev != &v {
@@ -442,6 +455,14 @@ impl CapturedValues {
         } else {
             self.lstat.insert(abs, kind);
         }
+    }
+
+    fn record_meta(
+        metas: &mut std::collections::BTreeMap<std::path::PathBuf, Option<(u64, i64)>>,
+        abs: std::path::PathBuf,
+        meta: Option<(u64, i64)>,
+    ) {
+        metas.entry(abs).and_modify(|prev| if *prev != meta { *prev = None; }).or_insert(meta);
     }
 
     fn record_real(&mut self, abs: std::path::PathBuf, real: Option<std::path::PathBuf>) {
@@ -531,7 +552,7 @@ fn lexical_abs(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Record with `f` what Lean code observes, while recording.
-fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
+pub(super) fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
     rt.io.record(f);
 }
 
@@ -551,6 +572,7 @@ impl Observed {
         self.created_temp_dirs.extend(other.created_temp_dirs);
         self.wrote_non_temp |= other.wrote_non_temp;
         self.cwd |= other.cwd;
+        self.clock |= other.clock;
         self.captured.extend_from(other.captured);
     }
 
@@ -573,6 +595,7 @@ impl Observed {
             && self.created_temps.is_empty()
             && self.created_temp_dirs.is_empty()
             && !self.wrote_non_temp
+            && !self.clock
             && !self.cwd
     }
 
@@ -719,6 +742,10 @@ impl Io {
         self.source_relative_read = false;
         self.capture_values = false;
         obs
+    }
+    /// Forget that a clock was read: by the build itself, not by the module's code.
+    pub fn forget_clock(&mut self) {
+        if let Some(o) = &mut self.observed { o.clock = false; }
     }
     /// Return the completed post-`after_rename` observation segments flushed by `after_sep`.
     pub fn take_observed_after_segments(&mut self) -> Vec<Observed> {
@@ -1786,6 +1813,13 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                 o.captured.record_lstat(abs_cap, k);
             }
         });
+        if let Ok(st) = &st_res && !st.is_dir() {
+            let (abs_cap, meta) = (abs.clone(), Some((st.len(), st.mtime() * 1_000_000_000 + st.mtime_nsec())));
+            observe(rt, |o| {
+                let metas = if follow { &mut o.captured.stat_meta } else { &mut o.captured.lstat_meta };
+                CapturedValues::record_meta(metas, abs_cap, meta);
+            });
+        }
     }
     let st = match st_res {
         Ok(st) => {
@@ -2500,6 +2534,7 @@ crate::prim! {
 crate::prim! {
     /// `Std.Time.Timestamp.now`: { second, nano : Int } since the epoch.
     pub(crate) fn current_time(rt, _w: Erased) -> Obj {
+        observe(rt, |o| o.clock = true);
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let int = |x: i64| Obj::<crate::containers::Int>::of_i64(x).erase();
         ok(Obj::ctor(0, [int(d.as_secs() as i64), int(d.subsec_nanos() as i64)], 0))
