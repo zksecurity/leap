@@ -3525,22 +3525,34 @@ pub fn register_namespace<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, n: Obj<Name>) 
     rt.call_stub(585, (env, n, ))
 }
 
+/// `Lean.getSymbolStem : Lean.Environment → Lean.Name → String`
+#[inline(always)]
+pub fn get_symbol_stem<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, decl_name: Obj<Name>) -> R<Obj<Str>> {
+    rt.call_stub(586, (env, decl_name, ))
+}
+
+/// `Lean.mkMangledBoxedName : String → String`
+#[inline(always)]
+pub fn mk_mangled_boxed_name<H: Host>(rt: &mut Rt<H>, s: Obj<Str>) -> R<Obj<Str>> {
+    rt.call_stub(587, (s, ))
+}
+
 /// `Leap.attributeForwardedAttrs : Lean.Environment → Lean.Name → Lean.Syntax → Array Lean.Syntax`
 #[inline(always)]
 pub fn attribute_forwarded_attrs<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, name: Obj<Name>, stx: Obj<Syntax>) -> R<Obj<Array<Syntax>>> {
-    rt.call_stub(586, (env, name, stx, ))
+    rt.call_stub(588, (env, name, stx, ))
 }
 
 /// `Leap.computedFieldsInfo : Array (Prod Lean.Name (Array Lean.Name)) → Lean.Core.CoreM (Prod (Array (Prod Lean.Name Lean.Compiler.InlineAttributeKind)) (Prod (Array Lean.Name) (Array Lean.Name)))`
 #[inline(always)]
 pub fn computed_fields_info<H: Host>(rt: &mut Rt<H>, blocks: Ref<'_, Array<Prod<Name, Array<Name>>>>, a: Ref<'_, CoreContext>, a2: Ref<'_, StRef<CoreState>>, field3: Erased) -> R<Obj<EstOut<Any, Any, Prod<Array<Prod<Name, LcnfInlineAttributeKind>>, Prod<Array<Name>, Array<Name>>>>>> {
-    rt.call_stub(587, (blocks, a, a2, field3, ))
+    rt.call_stub(589, (blocks, a, a2, field3, ))
 }
 
 /// `Leap.tagNospecialize : Array Lean.Name → Lean.Core.CoreM Unit`
 #[inline(always)]
 pub fn tag_nospecialize<H: Host>(rt: &mut Rt<H>, names: Ref<'_, Array<Name>>, a: Ref<'_, CoreContext>, a2: Ref<'_, StRef<CoreState>>, field3: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
-    rt.call_stub(588, (names, a, a2, field3, ))
+    rt.call_stub(590, (names, a, a2, field3, ))
 }
 
 /// Each function's name and signature, by its index.
@@ -4131,6 +4143,8 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Linter.isDeprecated", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Meta.LazyDiscrTree.PreDiscrTree.push", Sig { params: &[<Erased as Param>::PASS, <Obj<LazyPreDiscrTree<Any>> as Param>::PASS, <Obj<LazyDiscrKey> as Param>::PASS, <Obj<Prod<Array<Expr>, Prod<Prod<LocalContext, Array<LocalInstance>>, Any>>> as Param>::PASS], result: <Obj<LazyPreDiscrTree<Any>> as Param>::PASS }),
     ("Lean.Environment.registerNamespace", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
+    ("Lean.getSymbolStem", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
+    ("Lean.mkMangledBoxedName", Sig { params: &[<Obj<Str> as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
     ("Leap.attributeForwardedAttrs", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS], result: <Obj<Array<Syntax>> as Param>::PASS }),
     ("Leap.computedFieldsInfo", Sig { params: &[<Ref<'static, Array<Prod<Name, Array<Name>>>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Prod<Array<Prod<Name, LcnfInlineAttributeKind>>, Prod<Array<Name>, Array<Name>>>>> as Param>::PASS }),
     ("Leap.tagNospecialize", Sig { params: &[<Ref<'static, Array<Name>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),

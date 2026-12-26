@@ -2549,6 +2549,11 @@ fn spine_args<'a, C: Core>(rt: &mut Rt<H<C>>, mut h: E<'a>) -> R<smallvec::Small
 /// object, as Lean's own operations return the very objects they were given (an assignment's value, a subterm of the
 /// body `mkLambdaFVars` closes); the nodes above them are Lean's, and every other subterm is a handle.
 pub(super) fn lean_term<C: Core>(rt: &mut Rt<H<C>>, e: crate::expr::Expr) -> R<Obj<lean::Expr>> {
+    // The walk only rebuilds paths to recovered objects. If no lookup can
+    // succeed, every node would return None and the root keeps its handle.
+    if !rt.host.hs.has_reverse_exprs() {
+        return Ok(expr(&mut rt.host, e));
+    }
     let mut memo = FxHashMap::default();
     Ok(match lean_term_go(rt, e, &mut memo)? {
         Some(o) => o,
@@ -6072,6 +6077,38 @@ pub(super) mod testing {
 mod tests {
     use super::*;
     use lean_rt::interp::{Kind, Own};
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn lean_term_recovers_a_shared_child_only_in_unambiguous_bindings() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                rt.host.hs.release_conversions();
+                let child = rt.elab().m.st().bvar(0);
+                let root = rt.elab().m.st().app(child, child);
+                let handle = expr(&mut rt.host, root);
+                assert!(lean_term(rt, root).unwrap().borrow().same(handle.borrow()));
+
+                let original = mk_bvar(rt, 0).unwrap();
+                let shared = original.clone();
+                assert_eq!(super::super::handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), child);
+                let result = lean_term(rt, root).unwrap();
+                let ExprView::App(app) = result.borrow().view(rt).unwrap() else { panic!("expected application") };
+                assert!(app.fn_(rt).unwrap().same(original.borrow()));
+                assert!(app.arg(rt).unwrap().same(original.borrow()));
+
+                let id = lean_rt::name::NameKey::from_owned(Obj::<lean::Name>::of_str("x"));
+                rt.host.hs.add_fvar_alt(id, 1, 2);
+                assert!(lean_term(rt, root).unwrap().borrow().same(handle.borrow()));
+            });
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]

@@ -1916,3 +1916,14 @@ fn do_bind_batch_matches_stock() {
 fn erase_instance_matches_stock() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/erase_instance_compat.lean"))]);
 }
+
+/// Non-exporting `Environment.find?` and `Kernel.Environment.constants.find?` must still see a
+/// non-exposed definition's body when called from Lean code inside a `module` file's `public section`
+/// (e.g. `compileDecl` inside a deriving handler), while exporting `Environment.find?` still masks it.
+#[test]
+fn public_section_deriving_compile_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/public_section_deriving_compile_handler.lean")),
+        ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
+    ]);
+}

@@ -363,7 +363,7 @@ impl<C: Core> Elab<C> {
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(tag)])
                 } else {
                     let name = self.macro_scoped("rhs");
-                    cases.push((name, rhs.clone()));
+                    cases.push((name, [alt.arg(0), alt.arg(2)], rhs.clone()));
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(name)])
                 };
                 let mut args = alt.args().to_vec();
@@ -379,9 +379,16 @@ impl<C: Core> Elab<C> {
         let refine = Syntax::node(self.k.tactic_refine, vec![Syntax::atom("refine"), term]);
         self.eval_tactic(&refine, goals)?;
         let (case_arg, binder_ident) = (self.m.st().names.of("Lean.Parser.Tactic.caseArg"), self.m.st().names.of("Lean.binderIdent"));
-        for (name, tac) in cases {
+        let info = stx.synth_info();
+        for (name, tokens, tac) in cases {
+            // `case rhs => with_annotate_state $[| =>] skip; tac`, its body quoted under the tactic's syntax.
+            let arrow = tokens[1].clone();
+            let skip = Syntax::node(self.k.tactic_skip, vec![Syntax::atom("skip").quoted_at(info)]).quoted_at(info);
+            let state = Syntax::node(self.k.tactic_with_annotate_state, vec![
+                Syntax::atom("with_annotate_state").quoted_at(info), Syntax::node(self.k.null, tokens.to_vec()), skip]).quoted_at(info);
+            let tac = self.ds_tactic_seq(vec![state, tac]).quoted_at(info);
             let arg = Syntax::node(case_arg, vec![Syntax::node(binder_ident, vec![Syntax::ident(name)]), Syntax::node(Name::ANON, vec![])]);
-            let case = Syntax::node(self.k.tactic_case, vec![Syntax::atom("case"), Syntax::node(Name::ANON, vec![arg]), Syntax::atom("=>"), tac]);
+            let case = Syntax::node(self.k.tactic_case, vec![Syntax::atom("case"), Syntax::node(Name::ANON, vec![arg]), arrow, tac]);
             self.tac_case(&case, goals, true)?;
         }
         Ok(())
@@ -856,7 +863,7 @@ impl<C: Core> Elab<C> {
         let mut cases = Vec::new();
         let mut holes = Vec::new();
         let scope = self.fresh_macro_scope();
-        for (branch, tag) in [(stx.arg(a + 2), "pos"), (stx.arg(a + 4), "neg")] {
+        for (token, branch, tag) in [(stx.arg(a + 1), stx.arg(a + 2), "pos"), (stx.arg(a + 3), stx.arg(a + 4), "neg")] {
             if branch.kind() == self.k.synthetic_hole {
                 holes.push(branch);
             } else if branch.kind() == self.k.hole {
@@ -864,23 +871,23 @@ impl<C: Core> Elab<C> {
             } else {
                 let fresh = self.fresh_macro_scope();
                 let hole = self.scoped_hole(tag, fresh);
-                cases.push((hole.arg(1).ident_name().expect("a hole's name"), branch));
+                cases.push((hole.arg(1).ident_name().expect("a hole's name"), token, branch));
                 holes.push(hole);
             }
         }
         let neg = holes.pop().unwrap();
         let pos = holes.pop().unwrap();
         let mut new = self.classical_cases(g, &stx.arg(a), h, pos, neg)?;
-        for (tag, branch) in cases {
+        for (tag, token, branch) in cases {
             let Some(i) = new.iter().position(|&x| self.m.mdecl(x).user_name == tag) else {
                 return err("Case tag not found");
             };
-            let mut gs: Goals = vec![new.remove(i)];
-            self.eval_tactic(&branch, &mut gs)?;
-            self.prune(&mut gs);
-            if !gs.is_empty() {
-                return self.throw_msg(crate::md!["unsolved goals\n", crate::meta::msg_data::MsgData::goals(&gs)]);
-            }
+            // `case tag => branch`, the `=>` at `then` or `else`.
+            let g = new.remove(i);
+            self.m.set_mvar_user_name(g, Name::ANON);
+            let mut gs: Goals = vec![g];
+            let r = Syntax::node(self.k.null, vec![token, branch.clone()]);
+            self.with_ref(&r, |me| me.close_using_or_admit(&mut gs, |me, gs| me.eval_tactic(&branch, gs)))?;
         }
         goals.splice(0..1, new);
         Ok(())
