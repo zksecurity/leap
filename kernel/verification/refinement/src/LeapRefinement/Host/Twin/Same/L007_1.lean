@@ -16,6 +16,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.restore_recursor.closure_5.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.source_error_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.source_error_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.check_ctor_loop
@@ -27,5 +28,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.dependencies.check
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.find_nested_key_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.may_have_nested_loop0_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_1
