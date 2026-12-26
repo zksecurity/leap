@@ -1896,21 +1896,31 @@ mod fork_thread_tests {
 
     #[test]
     fn joined_scoped_threads_finish_before_fork_check() {
-        for _ in 0..20 {
-            std::thread::scope(|s| {
-                let handles: Vec<_> = (0..8)
-                    .map(|_| {
-                        s.spawn(|| {
-                            let buf = vec![0u8; 4096];
-                            std::hint::black_box(&buf);
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    h.join().unwrap();
+        // Run in an isolated forked child so sibling libtest threads cannot race with `assert_no_extra_threads`.
+        match fork_process().unwrap() {
+            None => {
+                for _ in 0..20 {
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = (0..8)
+                            .map(|_| {
+                                s.spawn(|| {
+                                    let buf = vec![0u8; 4096];
+                                    std::hint::black_box(&buf);
+                                })
+                            })
+                            .collect();
+                        for h in handles {
+                            h.join().unwrap();
+                        }
+                    });
+                    assert_no_extra_threads("test-fork");
                 }
-            });
-            assert_no_extra_threads("test-fork");
+                exit_now(0);
+            }
+            Some(pid) => {
+                let status = wait(pid).unwrap();
+                assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "{status:#x}");
+            }
         }
     }
 }
