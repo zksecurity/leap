@@ -458,9 +458,10 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
                 if (ev.fflags & libc::NOTE_EXIT) != 0 || libc::getppid() != ppid {
                     exit_now(1);
                 }
+                let (filter, flags, fflags, data) = (ev.filter, ev.flags, ev.fflags, ev.data);
                 let msg = format!(
-                    "[leap-parent-watch] unexpected event filter={} flags={:#x} fflags={:#x} data={} ppid={ppid} cur={}\n",
-                    ev.filter, ev.flags, ev.fflags, ev.data, libc::getppid()
+                    "[leap-parent-watch] unexpected event filter={filter} flags={flags:#x} fflags={fflags:#x} data={data} ppid={ppid} cur={}\n",
+                    libc::getppid()
                 );
                 let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
             }
