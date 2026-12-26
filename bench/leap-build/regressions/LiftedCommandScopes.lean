@@ -290,3 +290,81 @@ info: [anonymous], 1 scopes, 0 variables, [], false
 -/
 #guard_msgs in
 where_am_i
+
+/-! ## With a scope list that Lean code made itself -/
+
+/-- Makes every scope anew before it runs `c`. -/
+elab "rebuilt " c:command : command => do
+  modify fun s => { s with scopes := s.scopes.map fun scope => { scope with opts := scope.opts.setBool `pp.universes true } }
+  elabCommand c
+elab "closes_rebuilt" : command => do
+  elabCommand (← `(rebuilt end))
+  elabCommand (← `(#synth Mark))
+section
+attribute [local instance] one
+section
+attribute [local instance] two
+/--
+info: two
+-/
+#guard_msgs in
+rebuilt #synth Mark
+/--
+info: one
+-/
+#guard_msgs in
+closes_rebuilt
+/--
+info: one
+-/
+#guard_msgs in
+#synth Mark
+section
+attribute [local instance] two
+run_meta liftCommandElabM do
+  modify fun s => { s with scopes := s.scopes.map fun scope => { scope with currNamespace := `Elsewhere } }
+  elabCommand (← `(section))
+  elabCommand (← `(rebuilt end))
+/--
+info: two
+-/
+#guard_msgs in
+#synth Mark
+/--
+info: [anonymous], 3 scopes, 0 variables, [], false
+-/
+#guard_msgs in
+where_am_i
+end
+/--
+info: one
+-/
+#guard_msgs in
+#synth Mark
+end
+/--
+error: failed to synthesize
+  Mark
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+-/
+#guard_msgs in
+#synth Mark
+elab "flattens" : command => do
+  modify fun s => { s with scopes := s.scopes.take 1 }
+  elabCommand (← `(where_am_i))
+  modify fun s => { s with scopes := s.scopes ++ s.scopes }
+  elabCommand (← `(where_am_i))
+  elabCommand (← `(end))
+/--
+info: [anonymous], 1 scopes, 0 variables, [], false
+---
+info: [anonymous], 2 scopes, 0 variables, [], false
+-/
+#guard_msgs in
+flattens
+/--
+info: [anonymous], 1 scopes, 0 variables, [], false
+-/
+#guard_msgs in
+where_am_i

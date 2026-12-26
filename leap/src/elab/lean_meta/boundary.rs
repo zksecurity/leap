@@ -3123,7 +3123,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let enabled = rt.elab().info.enabled;
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
-    let caller_scopes = super::scopes::enter_state(rt, csref);
+    let caller_scopes = super::scopes::enter_state(rt, cctx, csref);
     // The universe names of the declaration whose tactic or term runs the command.
     let e = rt.elab();
     let outer_levels = (std::mem::take(&mut e.level_names), std::mem::take(&mut e.scope_level_names), std::mem::take(&mut e.extra_level_names));

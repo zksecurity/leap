@@ -166,20 +166,9 @@ pub(super) struct Caller {
     separate: bool,
 }
 
-/// The outermost cell of Lean's `scopes`.
-fn outermost(list: Ref<'_, List<lean::CommandScope>>) -> Option<Ref<'_, List<lean::CommandScope>>> {
-    let mut last = None;
-    let mut cur = list;
-    while let Some((_, tail)) = cur.uncons() {
-        last = Some(cur);
-        cur = tail;
-    }
-    last
-}
-
-/// Go over to the scopes of the command state `state` for a command that Lean code runs on it. `set_native` then takes
-/// what the state has of them.
-pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>) -> Caller {
+/// Go over to the scopes of the command state `state` for a command that Lean code runs on it in the context `ctx`.
+/// `set_native` then takes what the state has of them.
+pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::CommandContext>, state: Ref<'_, StRef<lean::CommandState>>) -> Caller {
     let lists = rt.host.outer_scopes.clone();
     let e = rt.elab();
     let stack = (e.command.scope.clone(), e.command.scopes.clone());
@@ -204,10 +193,9 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
         }
         return Caller { stack, lists, separate };
     }
-    // The state of the command that the Lean code runs in was made with the lists of the scopes around the current one.
-    let own = stack.1.first().zip(lists.first()).is_some_and(|(outer, list)| outer.id == list.0
-        && outermost(made.borrow().scopes()).is_some_and(|cell| cell.same(list.3.borrow())));
-    let separate = !stack.1.is_empty() && !own;
+    // A command of the file runs at its position (`FrameSpec.command`), which is not the file's start when a scope is
+    // open. A context that Lean code makes for a state of its own has none.
+    let separate = !stack.1.is_empty() && ctx.cmd_pos().small() == Some(0);
     if separate { rt.elab().command.scopes = Vec::new().into(); }
     Caller { stack, lists, separate }
 }
