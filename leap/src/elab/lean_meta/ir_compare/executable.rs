@@ -3,14 +3,15 @@
 //! has no callers outside its function, but a lifted lambda does, so its capture
 //! slots must stay in order even when their representations agree.
 #![forbid(unsafe_code)]
-use super::super::{Meta, core_module, env::SPEC_CACHE_EXT, runtime_search_path, set_imports, toolchain_images};
+use super::super::{META_EXT, Meta, core_module, env::SPEC_CACHE_EXT, runtime_search_path, set_imports, toolchain_images};
 use super::{Role, Sym, decl_name, objects, same};
 use lean_rt::images::Images;
 use lean_rt::obj::{Obj, Ref};
 use lean_rt::region::{Region, module_data};
-use lean_rt::views::LcnfSignature;
+use lean_rt::views::{LcnfSignature, Name as LeanName, NameView};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 
 type Entries = FxHashMap<String, Vec<Ref<'static>>>;
 
@@ -38,15 +39,295 @@ fn by_name(entries: &Entries, ext: &str, field: usize) -> FxHashMap<Sym<'static>
     result
 }
 
+/// Owned `Lean.Name` key compared and hashed structurally like [`Sym`], so maps can be queried
+/// with names borrowed from freshly canonicalized declarations.
+#[derive(Clone)]
+struct OwnedSym(Obj<LeanName>);
+
+impl OwnedSym {
+    fn from_sym(s: Sym<'_>) -> Self {
+        Self(s.0.to_owned())
+    }
+    fn of(n: Ref<'_>) -> Self {
+        Self::from_sym(Sym::of(n))
+    }
+    fn sym(&self) -> Sym<'_> {
+        Sym(self.0.borrow())
+    }
+}
+
+impl Hash for OwnedSym {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.sym().hash(h);
+    }
+}
+impl PartialEq for OwnedSym {
+    fn eq(&self, other: &Self) -> bool {
+        self.sym() == other.sym()
+    }
+}
+impl Eq for OwnedSym {}
+
+/// Matches `Lean.isPrivateName`: root component is `_private`.
+fn is_private_name(mut name: Sym<'_>) -> bool {
+    loop {
+        match name.view() {
+            NameView::Str(x) => {
+                let pre = Sym(x.pre());
+                if matches!(pre.view(), NameView::Anonymous) {
+                    return x.str().as_str() == "_private";
+                }
+                name = pre;
+            }
+            NameView::Num(x) => name = Sym(x.pre()),
+            NameView::Anonymous => return false,
+        }
+    }
+}
+
+fn by_owned_name(entries: &Entries, ext: &str, field: usize) -> FxHashMap<OwnedSym, Ref<'static>> {
+    by_name(entries, ext, field)
+        .into_iter()
+        .map(|(k, v)| (OwnedSym::from_sym(k), v))
+        .collect()
+}
+
+fn tagged_names(entries: &Entries, ext: &str) -> FxHashSet<OwnedSym> {
+    let mut out = FxHashSet::default();
+    for &xs in entries.get(ext).into_iter().flatten() {
+        for i in 0..xs.array_size() {
+            out.insert(OwnedSym::of(xs.array_get(i)));
+        }
+    }
+    out
+}
+
+/// Declarations initialized into C globals (`initFn != Name.anonymous`) by `Lean.regularInitAttr`
+/// or `Lean.builtinInitAttr` (`EmitC.emitDeclInit`).
+fn init_globals(entries: &Entries) -> FxHashSet<OwnedSym> {
+    let mut out = FxHashSet::default();
+    for ext in ["Lean.regularInitAttr", "Lean.builtinInitAttr"] {
+        for &xs in entries.get(ext).into_iter().flatten() {
+            for i in 0..xs.array_size() {
+                let item = xs.array_get(i);
+                if !item.is_scalar()
+                    && item.obj_tag() == 0
+                    && item.num_objs() == 2
+                    && !matches!(Sym::of(item.field(1)).view(), NameView::Anonymous)
+                {
+                    out.insert(OwnedSym::of(item.field(0)));
+                }
+            }
+        }
+    }
+    out
+}
+
+struct InitChecker<'a> {
+    ours_decls: FxHashMap<OwnedSym, Ref<'a>>,
+    stock_decls: FxHashMap<OwnedSym, Ref<'a>>,
+    ours_meta: FxHashSet<OwnedSym>,
+    stock_meta: FxHashSet<OwnedSym>,
+    ours_exports: FxHashMap<OwnedSym, Ref<'a>>,
+    stock_exports: FxHashMap<OwnedSym, Ref<'a>>,
+    ours_externs: FxHashMap<OwnedSym, Ref<'a>>,
+    stock_externs: FxHashMap<OwnedSym, Ref<'a>>,
+    ours_init_globals: FxHashSet<OwnedSym>,
+    stock_init_globals: FxHashSet<OwnedSym>,
+}
+
+impl InitChecker<'static> {
+    fn from_entries(ours: &Entries, stock: &Entries) -> Self {
+        Self {
+            ours_decls: by_owned_name(ours, "Lean.IR.declMapExt", 0),
+            stock_decls: by_owned_name(stock, "Lean.IR.declMapExt", 0),
+            ours_meta: tagged_names(ours, META_EXT),
+            stock_meta: tagged_names(stock, META_EXT),
+            ours_exports: by_owned_name(ours, "Lean.exportAttr", 0),
+            stock_exports: by_owned_name(stock, "Lean.exportAttr", 0),
+            ours_externs: by_owned_name(ours, "Lean.externAttr", 0),
+            stock_externs: by_owned_name(stock, "Lean.externAttr", 0),
+            ours_init_globals: init_globals(ours),
+            stock_init_globals: init_globals(stock),
+        }
+    }
+}
+
+impl<'a> InitChecker<'a> {
+    fn can_rename_local(&self, oa: &OwnedSym, ob: &OwnedSym) -> bool {
+        is_private_name(oa.sym())
+            && is_private_name(ob.sym())
+            && !self.ours_exports.contains_key(oa)
+            && !self.stock_exports.contains_key(ob)
+            && !self.ours_externs.contains_key(oa)
+            && !self.stock_externs.contains_key(ob)
+            && !self.ours_init_globals.contains(oa)
+            && !self.stock_init_globals.contains(ob)
+            && self.ours_meta.contains(oa) == self.stock_meta.contains(ob)
+    }
+
+    fn match_decls(&self, a: Ref<'_>, b: Ref<'_>, step_pairs: &mut Vec<(OwnedSym, OwnedSym)>) -> bool {
+        step_pairs.clear();
+        objects(a, b, Role::Decl, false, &mut FxHashSet::default(), &mut |role, sa, sb| {
+            if matches!(role, Role::DefName) {
+                return true;
+            }
+            let oa = OwnedSym::from_sym(sa);
+            let ob = OwnedSym::from_sym(sb);
+            let in_ours = self.ours_decls.contains_key(&oa);
+            let in_stock = self.stock_decls.contains_key(&ob);
+            if !in_ours && !in_stock {
+                return sa == sb;
+            }
+            if in_ours != in_stock {
+                return false;
+            }
+            if sa == sb {
+                let same_opt = |x: Option<&Ref<'a>>, y: Option<&Ref<'a>>| match (x, y) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => same(*x, *y),
+                    _ => false,
+                };
+                if !same_opt(self.ours_exports.get(&oa), self.stock_exports.get(&ob))
+                    || !same_opt(self.ours_externs.get(&oa), self.stock_externs.get(&ob))
+                    || self.ours_init_globals.contains(&oa) != self.stock_init_globals.contains(&ob)
+                    || self.ours_meta.contains(&oa) != self.stock_meta.contains(&ob)
+                {
+                    return false;
+                }
+                let du = self.ours_decls[&oa];
+                let dv = self.stock_decls[&ob];
+                if du.obj_tag() != 0
+                    || dv.obj_tag() != 0
+                    || self.ours_init_globals.contains(&oa)
+                    || self.ours_externs.contains_key(&oa)
+                {
+                    return same(du, dv);
+                }
+                step_pairs.push((oa, ob));
+                true
+            } else if self.can_rename_local(&oa, &ob) {
+                step_pairs.push((oa, ob));
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Two private `IO Unit` initializer entries (`initFn == Name.anonymous`, e.g. `declareBuiltin`
+    /// with a shifted hygiene index) have the same effect in `initialize_<Module>` when they share
+    /// their `meta` phase and their reachable module-local IR graphs are isomorphic. The entries'
+    /// own symbols stay in `abi.tsv` so any direct reference from outside still fails the check.
+    fn same_io_unit_entry(
+        &self,
+        a: Ref<'_>,
+        b: Ref<'_>,
+        canon: &mut impl FnMut(Ref<'_>) -> Obj,
+    ) -> bool {
+        if a.is_scalar()
+            || b.is_scalar()
+            || a.obj_tag() != 0
+            || b.obj_tag() != 0
+            || a.num_objs() != 2
+            || b.num_objs() != 2
+        {
+            return false;
+        }
+        if !matches!(Sym::of(a.field(1)).view(), NameView::Anonymous)
+            || !matches!(Sym::of(b.field(1)).view(), NameView::Anonymous)
+        {
+            return false;
+        }
+        let decl_a = OwnedSym::of(a.field(0));
+        let decl_b = OwnedSym::of(b.field(0));
+        if !self.ours_decls.contains_key(&decl_a)
+            || !self.stock_decls.contains_key(&decl_b)
+            || !self.can_rename_local(&decl_a, &decl_b)
+        {
+            return false;
+        }
+        let mut fwd: FxHashMap<OwnedSym, OwnedSym> = FxHashMap::default();
+        let mut rev: FxHashMap<OwnedSym, OwnedSym> = FxHashMap::default();
+        let mut pending = vec![(decl_a.clone(), decl_b.clone())];
+        fwd.insert(decl_a.clone(), decl_b.clone());
+        rev.insert(decl_b, decl_a);
+        let mut step_pairs = Vec::new();
+        while let Some((u, v)) = pending.pop() {
+            let (Some(&du), Some(&dv)) = (self.ours_decls.get(&u), self.stock_decls.get(&v)) else {
+                return false;
+            };
+            if du.obj_tag() != 0 || dv.obj_tag() != 0 {
+                return false;
+            }
+            let commit = |pairs: &[(OwnedSym, OwnedSym)],
+                          fwd: &mut FxHashMap<OwnedSym, OwnedSym>,
+                          rev: &mut FxHashMap<OwnedSym, OwnedSym>,
+                          pending: &mut Vec<(OwnedSym, OwnedSym)>|
+             -> bool {
+                let mut added = Vec::new();
+                for (oa, ob) in pairs {
+                    if let Some(prev) = fwd.get(oa) {
+                        if prev != ob {
+                            for (a, b) in added {
+                                fwd.remove(&a);
+                                rev.remove(&b);
+                            }
+                            return false;
+                        }
+                        continue;
+                    }
+                    if rev.contains_key(ob) {
+                        for (a, b) in added {
+                            fwd.remove(&a);
+                            rev.remove(&b);
+                        }
+                        return false;
+                    }
+                    fwd.insert(oa.clone(), ob.clone());
+                    rev.insert(ob.clone(), oa.clone());
+                    added.push((oa.clone(), ob.clone()));
+                }
+                pending.extend(added);
+                true
+            };
+            let matched = (self.match_decls(du, dv, &mut step_pairs)
+                && commit(&step_pairs, &mut fwd, &mut rev, &mut pending))
+                || ({
+                    let ca = canon(du);
+                    let cb = canon(dv);
+                    self.match_decls(ca.borrow(), cb.borrow(), &mut step_pairs)
+                        && commit(&step_pairs, &mut fwd, &mut rev, &mut pending)
+                });
+            if !matched {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 // InitAttr preserves declaration order. The private and IR entries may
 // overlap, so compare each exported sequence without sorting or deduplication.
-fn same_initializers(left: &[Ref<'_>], right: &[Ref<'_>]) -> bool {
+fn same_initializers(
+    left: &[Ref<'_>],
+    right: &[Ref<'_>],
+    mut same_entry: impl FnMut(Ref<'_>, Ref<'_>) -> bool,
+) -> bool {
     let mut a = left.iter().filter(|xs| xs.array_size() != 0);
     let mut b = right.iter().filter(|xs| xs.array_size() != 0);
     loop {
         match (a.next(), b.next()) {
             (None, None) => return true,
             (Some(x), Some(y)) if same(*x, *y) => {}
+            (Some(x), Some(y)) if x.array_size() == y.array_size() => {
+                for i in 0..x.array_size() {
+                    let (xi, yi) = (x.array_get(i), y.array_get(i));
+                    if !same(xi, yi) && !same_entry(xi, yi) {
+                        return false;
+                    }
+                }
+            }
             _ => return false,
         }
     }
@@ -135,7 +416,116 @@ fn same_signature(a: Ref<'_>, b: Ref<'_>) -> bool {
             .all(|(x, y)| x.borrow() == y.borrow() && same(x.type_().erase(), y.type_().erase()))
 }
 
-pub fn compare(stock: &std::path::Path) {
+const RUNTIME_LOADER_ROOTS: &[&str] = &[
+    "Lean.Dynlib.load",
+    "Lean.Dynlib.get?",
+    "Lean.Dynlib.Symbol.runAsInit",
+    "Lean.loadDynlib",
+    "Lean.loadPlugin",
+    "Lean.importModules",
+    "Lean.importModulesCore",
+    "Lean.findOLean",
+];
+
+/// Reverse call graph over all stock core IR declarations used to identify every core
+/// symbol that can transitively invoke runtime module or dynamic library loading.
+/// Bridges `@[extern "sym"]` declarations to matching `@[export sym]` definitions.
+#[derive(Default)]
+struct LoaderGraph<'a> {
+    callers: FxHashMap<Sym<'a>, Vec<Sym<'a>>>,
+    origins: FxHashMap<Sym<'a>, (usize, Option<&'a str>)>,
+    exports_by_c_name: FxHashMap<&'a str, Vec<Sym<'a>>>,
+    extern_targets: Vec<(Sym<'a>, &'a str)>,
+    roots: Vec<Sym<'a>>,
+    found_roots: FxHashSet<&'static str>,
+}
+
+impl<'a> LoaderGraph<'a> {
+    fn module(
+        &mut self,
+        owner: usize,
+        decls: impl Iterator<Item = Ref<'a>>,
+        export_alias: impl Fn(Sym<'a>) -> Option<&'a str>,
+    ) {
+        for d in decls {
+            let caller = decl_name(d);
+            let alias = export_alias(caller);
+            self.origins.insert(caller, (owner, alias));
+            if let Some(c_name) = alias {
+                self.exports_by_c_name.entry(c_name).or_default().push(caller);
+            }
+            let full = lean_rt::name::to_string(caller.0);
+            if let Some(&root_name) = RUNTIME_LOADER_ROOTS.iter().find(|&&r| r == full) {
+                self.roots.push(caller);
+                self.found_roots.insert(root_name);
+            }
+            // Decl.extern (tag 1): field 3 is ExternAttrData (unboxed List ExternEntry).
+            if matches!(d.object_kind(), lean_rt::obj::ObjKind::Ctor(1)) {
+                let mut cur = d.field(3);
+                while !cur.is_scalar() && matches!(cur.object_kind(), lean_rt::obj::ObjKind::Ctor(1)) {
+                    let entry = cur.field(0);
+                    // ExternEntry.standard (tag 2): (backend : Name) (fn : String).
+                    if !entry.is_scalar() && matches!(entry.object_kind(), lean_rt::obj::ObjKind::Ctor(2)) {
+                        self.extern_targets.push((caller, entry.field(1).str()));
+                    }
+                    cur = cur.field(1);
+                }
+            }
+            objects(
+                d,
+                d,
+                Role::Decl,
+                false,
+                &mut FxHashSet::default(),
+                &mut |role, name, _| {
+                    if matches!(role, Role::DirectCall | Role::Symbol) {
+                        self.callers.entry(name).or_default().push(caller);
+                    }
+                    true
+                },
+            );
+        }
+    }
+
+    fn missing_roots(&self) -> Vec<&'static str> {
+        RUNTIME_LOADER_ROOTS
+            .iter()
+            .copied()
+            .filter(|r| !self.found_roots.contains(r))
+            .collect()
+    }
+
+    fn reached(&mut self, mut record: impl FnMut(Sym<'a>, usize, Option<&'a str>)) {
+        for &(caller, c_name) in &self.extern_targets {
+            if let Some(callees) = self.exports_by_c_name.get(c_name) {
+                for &callee in callees {
+                    self.callers.entry(callee).or_default().push(caller);
+                }
+            }
+        }
+        let mut seen = FxHashSet::default();
+        let mut todo = Vec::new();
+        for &root in &self.roots {
+            if seen.insert(root) {
+                todo.push(root);
+            }
+        }
+        while let Some(name) = todo.pop() {
+            for &caller in self.callers.get(&name).into_iter().flatten() {
+                if seen.insert(caller) {
+                    todo.push(caller);
+                }
+            }
+        }
+        for name in seen {
+            if let Some(&(owner, alias)) = self.origins.get(&name) {
+                record(name, owner, alias);
+            }
+        }
+    }
+}
+
+pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
     let path = runtime_search_path().expect("LEAP_TOOLCHAIN");
     let names: Vec<_> = toolchain_images(&path).into_iter().map(|(name, _)| name).collect();
     set_imports(&names);
@@ -154,6 +544,8 @@ pub fn compare(stock: &std::path::Path) {
     let mut mismatches = BTreeSet::new();
     let mut checked = 0;
     let mut graph = Forwarders::default();
+    let mut loader_graph = LoaderGraph::default();
+    let mut stock_inits: FxHashSet<Sym<'static>> = FxHashSet::default();
     let mut changed = FxHashSet::default();
     for (i, module) in images.modules().iter().enumerate() {
         let owner = lean_rt::name::to_string(module.name);
@@ -168,10 +560,27 @@ pub fn compare(stock: &std::path::Path) {
             .unwrap_or_else(|| panic!("no stock module {owner}"))[2];
         let stock = entries(private, None, kit.find_ir(&owner).unwrap().unwrap_or(private));
         let exports = [&ours, &stock].map(|es| by_name(es, "Lean.exportAttr", 0));
+        let mut init_checker = None;
         for ext in ["Lean.regularInitAttr", "Lean.builtinInitAttr"] {
+            for &xs in stock.get(ext).into_iter().flatten() {
+                for j in 0..xs.array_size() {
+                    let item = xs.array_get(j);
+                    stock_inits.insert(Sym::of(item.field(0)));
+                    let init_fn = Sym::of(item.field(1));
+                    if !matches!(init_fn.view(), lean_rt::views::NameView::Anonymous) {
+                        stock_inits.insert(init_fn);
+                    }
+                }
+            }
             if !same_initializers(
                 ours.get(ext).map_or(&[], Vec::as_slice),
                 stock.get(ext).map_or(&[], Vec::as_slice),
+                |a, b| {
+                    let checker = init_checker.get_or_insert_with(|| InitChecker::from_entries(&ours, &stock));
+                    checker.same_io_unit_entry(a, b, &mut |d| {
+                        rt.call_objs(canon, vec![d.to_owned()]).expect("canonical IR")
+                    })
+                },
             ) {
                 let stem = rt
                     .call_objs(mangle, vec![module.name.erase().to_owned(), Obj::string("")])
@@ -260,6 +669,12 @@ pub fn compare(stock: &std::path::Path) {
                     left.values().copied(),
                     aliases,
                 );
+                let stock_alias = |name: Sym<'static>| {
+                    exports[1]
+                        .get(&name)
+                        .map(|p| Sym::of(p.field(1)).last_str().expect("exported C identifier"))
+                };
+                loader_graph.module(i, right.values().copied(), stock_alias);
             }
         }
     }
@@ -273,7 +688,49 @@ pub fn compare(stock: &std::path::Path) {
         }
     });
     assert!(checked > 0, "no core signatures");
-    eprintln!("checked {checked} signatures");
+    let missing_roots = loader_graph.missing_roots();
+    assert!(
+        missing_roots.is_empty(),
+        "missing runtime-loader roots in stock IR: {missing_roots:?}"
+    );
+    let mut loaders = BTreeSet::new();
+    let mut reached_inits = Vec::new();
+    let mut reached_exports = BTreeSet::new();
+    loader_graph.reached(|name, i, alias| {
+        let owner = lean_rt::name::to_string(images.modules()[i].name);
+        if stock_inits.contains(&name) {
+            reached_inits.push(format!("{owner}: {}", lean_rt::name::to_string(name.0)));
+        }
+        if let Some(exp) = alias {
+            reached_exports.insert(format!("{owner}\t{exp}\t{}", lean_rt::name::to_string(name.0)));
+        }
+        let stem = rt
+            .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
+            .expect("symbol");
+        for symbol in symbols(stem.borrow().str(), [alias, None]) {
+            loaders.insert(format!("{owner}\t{symbol}\truntime-loader"));
+        }
+    });
+    assert!(
+        reached_inits.is_empty(),
+        "runtime-loader call graph reaches core initializers (refuse these modules by import): {reached_inits:?}"
+    );
+    assert!(!loaders.is_empty(), "no runtime loader symbols found in stock IR");
+    let mut loaders_text = String::new();
+    for row in &loaders {
+        loaders_text.push_str(row);
+        loaders_text.push('\n');
+    }
+    std::fs::write(loaders_out, loaders_text)
+        .unwrap_or_else(|e| panic!("writing {}: {e}", loaders_out.display()));
+    eprintln!(
+        "checked {checked} signatures, {} runtime-loader symbols ({} exported)",
+        loaders.len(),
+        reached_exports.len()
+    );
+    for exp in &reached_exports {
+        eprintln!("  runtime-loader export: {exp}");
+    }
     for row in mismatches {
         println!("{row}");
     }
@@ -291,13 +748,157 @@ mod tests {
             |names: [&str; 2]| Obj::<Array<Name>>::array_of(names.into_iter().map(Obj::<Name>::of_str)).erase();
         let a = sequence(["first", "second"]);
         let b = sequence(["second", "first"]);
-        assert!(same_initializers(&[a.borrow()], &[a.borrow()]));
-        assert!(!same_initializers(&[a.borrow()], &[b.borrow()]));
-        assert!(!same_initializers(&[a.borrow()], &[]));
+        assert!(same_initializers(&[a.borrow()], &[a.borrow()], |_, _| false));
+        assert!(!same_initializers(&[a.borrow()], &[b.borrow()], |_, _| false));
+        assert!(!same_initializers(&[a.borrow()], &[], |_, _| false));
         assert_eq!(
             symbols("l_f", [Some("new_f"), Some("old_f")]).collect::<Vec<_>>(),
             ["l_f", "new_f", "old_f"]
         );
+    }
+
+    #[test]
+    fn io_unit_init_isomorphism_handles_private_renames_and_rejects_mismatches() {
+        let mk_name = |s: &str| {
+            if s.is_empty() {
+                Obj::<Name>::anonymous_impl().erase()
+            } else {
+                Obj::<Name>::of_str(s).erase()
+            }
+        };
+        let mk_pair = |a: &str, b: &str| Obj::ctor(0, [mk_name(a), mk_name(b)], 0);
+        // Decl.fdecl (tag 0): name, params, type, body, declInfo
+        // FnBody.vdecl (tag 0): var, type, Expr.fap (tag 6: fn, args), FnBody.ret (tag 10: Arg.var (tag 0: var))
+        let mk_call_decl = |name: &str, callee: &str, str_lit: &str| {
+            let empty_arr = Obj::array(std::iter::empty::<Obj>());
+            let lit = Obj::ctor(1, [Obj::string(str_lit)], 0); // LitVal.str
+            let expr_lit = Obj::ctor(11, [lit], 0); // Expr.lit
+            let expr_fap = Obj::ctor(6, [mk_name(callee), empty_arr.clone()], 0); // Expr.fap
+            let ret = Obj::ctor(10, [Obj::ctor(0, [Obj::scalar(1)], 0)], 0); // FnBody.ret
+            let vdecl2 = Obj::ctor(0, [Obj::scalar(1), Obj::scalar(0), expr_fap, ret], 0);
+            let vdecl1 = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0), expr_lit, vdecl2], 0);
+            let decl_info = Obj::ctor(0, [Obj::scalar(0)], 0);
+            Obj::ctor(0, [mk_name(name), empty_arr, Obj::scalar(0), vdecl1, decl_info], 0)
+        };
+        let mk_two_call_decl = |name: &str, callee1: &str, callee2: &str| {
+            let empty_arr = Obj::array(std::iter::empty::<Obj>());
+            let fap1 = Obj::ctor(6, [mk_name(callee1), empty_arr.clone()], 0);
+            let fap2 = Obj::ctor(6, [mk_name(callee2), empty_arr.clone()], 0);
+            let ret = Obj::ctor(10, [Obj::ctor(0, [Obj::scalar(1)], 0)], 0);
+            let vdecl2 = Obj::ctor(0, [Obj::scalar(1), Obj::scalar(0), fap2, ret], 0);
+            let vdecl1 = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0), fap1, vdecl2], 0);
+            let decl_info = Obj::ctor(0, [Obj::scalar(0)], 0);
+            Obj::ctor(0, [mk_name(name), empty_arr, Obj::scalar(0), vdecl1, decl_info], 0)
+        };
+        let priv_a = "_private.M.0._regBuiltin.hyg_30";
+        let priv_b = "_private.M.0._regBuiltin.hyg_33";
+        let helper_a = "_private.M.0._regBuiltin.hyg_30._closed_0";
+        let helper_a2 = "_private.M.0._regBuiltin.hyg_30._closed_1";
+        let helper_b = "_private.M.0._regBuiltin.hyg_33._closed_0";
+        let nonbij_a = "_private.M.0._regBuiltin.nonbij_a";
+        let nonbij_b = "_private.M.0._regBuiltin.nonbij_b";
+        let shared_local = "M.sharedLocal";
+        let calls_shared_a = "_private.M.0._regBuiltin.shared_a";
+        let calls_shared_b = "_private.M.0._regBuiltin.shared_b";
+        let pub_a = "M.initA";
+        let pub_b = "M.initB";
+
+        let da = mk_call_decl(priv_a, helper_a, "k");
+        let db = mk_call_decl(priv_b, helper_b, "k");
+        let ha = mk_call_decl(helper_a, "Lean.registerBuiltinDSimproc", "BitVec.reduceGetElem");
+        let ha2 = mk_call_decl(helper_a2, "Lean.registerBuiltinDSimproc", "BitVec.reduceGetElem");
+        let hb = mk_call_decl(helper_b, "Lean.registerBuiltinDSimproc", "BitVec.reduceGetElem");
+        let hb_diff = mk_call_decl(helper_b, "Lean.registerBuiltinDSimproc", "BitVec.other");
+        let d_nonbij_a = mk_two_call_decl(nonbij_a, helper_a, helper_a2);
+        let d_nonbij_b = mk_two_call_decl(nonbij_b, helper_b, helper_b);
+        let d_shared_call_a = mk_call_decl(calls_shared_a, shared_local, "k");
+        let d_shared_call_b = mk_call_decl(calls_shared_b, shared_local, "k");
+        let d_shared_ours = mk_call_decl(shared_local, "Lean.registerBuiltinDSimproc", "v1");
+        let d_shared_stock_same = mk_call_decl(shared_local, "Lean.registerBuiltinDSimproc", "v1");
+        let d_shared_stock_diff = mk_call_decl(shared_local, "Lean.registerBuiltinDSimproc", "v2");
+        let pa = mk_call_decl(pub_a, "Lean.registerBuiltinDSimproc", "x");
+        let pb = mk_call_decl(pub_b, "Lean.registerBuiltinDSimproc", "x");
+
+        let make_checker = |use_diff: bool, stock_meta_extra: Option<&str>| {
+            let mut ours_decls = FxHashMap::default();
+            ours_decls.insert(OwnedSym::of(mk_name(priv_a).borrow()), da.borrow());
+            ours_decls.insert(OwnedSym::of(mk_name(helper_a).borrow()), ha.borrow());
+            ours_decls.insert(OwnedSym::of(mk_name(helper_a2).borrow()), ha2.borrow());
+            ours_decls.insert(OwnedSym::of(mk_name(nonbij_a).borrow()), d_nonbij_a.borrow());
+            ours_decls.insert(OwnedSym::of(mk_name(calls_shared_a).borrow()), d_shared_call_a.borrow());
+            ours_decls.insert(OwnedSym::of(mk_name(shared_local).borrow()), d_shared_ours.borrow());
+            ours_decls.insert(OwnedSym::of(mk_name(pub_a).borrow()), pa.borrow());
+            let mut stock_decls = FxHashMap::default();
+            stock_decls.insert(OwnedSym::of(mk_name(priv_b).borrow()), db.borrow());
+            stock_decls.insert(
+                OwnedSym::of(mk_name(helper_b).borrow()),
+                if use_diff { hb_diff.borrow() } else { hb.borrow() },
+            );
+            stock_decls.insert(OwnedSym::of(mk_name(nonbij_b).borrow()), d_nonbij_b.borrow());
+            stock_decls.insert(OwnedSym::of(mk_name(calls_shared_b).borrow()), d_shared_call_b.borrow());
+            stock_decls.insert(
+                OwnedSym::of(mk_name(shared_local).borrow()),
+                if use_diff {
+                    d_shared_stock_diff.borrow()
+                } else {
+                    d_shared_stock_same.borrow()
+                },
+            );
+            stock_decls.insert(OwnedSym::of(mk_name(pub_b).borrow()), pb.borrow());
+            let mut stock_meta = FxHashSet::default();
+            if let Some(m) = stock_meta_extra {
+                stock_meta.insert(OwnedSym::of(mk_name(m).borrow()));
+            }
+            InitChecker {
+                ours_decls,
+                stock_decls,
+                ours_meta: FxHashSet::default(),
+                stock_meta,
+                ours_exports: FxHashMap::default(),
+                stock_exports: FxHashMap::default(),
+                ours_externs: FxHashMap::default(),
+                stock_externs: FxHashMap::default(),
+                ours_init_globals: FxHashSet::default(),
+                stock_init_globals: FxHashSet::default(),
+            }
+        };
+
+        let entry_a = mk_pair(priv_a, "");
+        let entry_b = mk_pair(priv_b, "");
+        let mut id = |d: Ref<'_>| d.to_owned();
+
+        // 1. Isomorphic private IO Unit initializers with renamed private helper match.
+        let checker = make_checker(false, None);
+        assert!(checker.same_io_unit_entry(entry_a.borrow(), entry_b.borrow(), &mut id));
+
+        // 2. Different literal inside reachable helper is rejected.
+        let checker_diff = make_checker(true, None);
+        assert!(!checker_diff.same_io_unit_entry(entry_a.borrow(), entry_b.borrow(), &mut id));
+
+        // 3. Phase mismatch (meta vs runtime) is rejected.
+        let checker_meta = make_checker(false, Some(priv_b));
+        assert!(!checker_meta.same_io_unit_entry(entry_a.borrow(), entry_b.borrow(), &mut id));
+
+        // 4. Value-initializing global (initFn != Name.anonymous) is rejected.
+        let val_a = mk_pair(priv_a, "M.initFn");
+        let val_b = mk_pair(priv_b, "M.initFn");
+        assert!(!checker.same_io_unit_entry(val_a.borrow(), val_b.borrow(), &mut id));
+
+        // 5. Non-private renamed initializer is rejected.
+        let pub_entry_a = mk_pair(pub_a, "");
+        let pub_entry_b = mk_pair(pub_b, "");
+        assert!(!checker.same_io_unit_entry(pub_entry_a.borrow(), pub_entry_b.borrow(), &mut id));
+
+        // 6. Non-bijective pairing (two distinct ours helpers onto one stock helper) is rejected.
+        let nb_entry_a = mk_pair(nonbij_a, "");
+        let nb_entry_b = mk_pair(nonbij_b, "");
+        assert!(!checker.same_io_unit_entry(nb_entry_a.borrow(), nb_entry_b.borrow(), &mut id));
+
+        // 7. Same-named local helper is followed: passes when bodies match, fails when they differ.
+        let sh_entry_a = mk_pair(calls_shared_a, "");
+        let sh_entry_b = mk_pair(calls_shared_b, "");
+        assert!(checker.same_io_unit_entry(sh_entry_a.borrow(), sh_entry_b.borrow(), &mut id));
+        assert!(!checker_diff.same_io_unit_entry(sh_entry_a.borrow(), sh_entry_b.borrow(), &mut id));
     }
 
     #[test]

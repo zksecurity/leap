@@ -17,18 +17,4 @@ An executable built with the kit contains parts of some of these libraries, or l
 
 ## Source code of the GNU libraries
 
-leap changes none of them. Their source code can be downloaded, at no charge, from:
-
-- GNU MP: <https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz>
-- The GNU C Library: <https://ftp.gnu.org/gnu/glibc/glibc-2.26.tar.xz> (x86-64), <https://ftp.gnu.org/gnu/glibc/glibc-2.27.tar.xz> (aarch64)
-- GCC: <https://ftp.gnu.org/gnu/gcc/gcc-7.3.0/gcc-7.3.0.tar.xz> (x86-64), <https://ftp.gnu.org/gnu/gcc/gcc-7.4.0/gcc-7.4.0.tar.xz> (aarch64)
-
-Lean's own release has built them from these, with patches, by recipes that its repository pins. In the tag of the kit's Lean version (`patch` in `../identity.json`, `X.Y.Z` here) these are:
-
-- `https://github.com/leanprover/lean4/blob/vX.Y.Z/flake.nix`, with the versions and changes for each library, GNU MP's among them, and `https://github.com/leanprover/lean4/blob/vX.Y.Z/flake.lock`, with the exact Nixpkgs releases
-- `https://github.com/leanprover/lean4/blob/vX.Y.Z/script/prepare-llvm-linux.sh`, which takes the libraries over into Lean's toolchain
-
-The Nixpkgs releases have the patches and build instructions, or the addresses from which they fetch patches:
-
-- For the GNU C Library, GCC and the build of GNU MP: Nixpkgs 18.03 on x86-64 (<https://releases.nixos.org/nixos/18.03/nixos-18.03.133402.cb0e20d6db9/nixexprs.tar.xz>) and 19.03 on aarch64 (<https://releases.nixos.org/nixos/19.03/nixos-19.03.173691.34c7eb7545d/nixexprs.tar.xz>)
-- For GNU MP's source: Nixpkgs unstable of commit 88d3861acdd3 (<https://releases.nixos.org/nixos/unstable/nixos-26.05pre931542.88d3861acdd3/nixexprs.tar.xz>)
+leap changes none of them. Their complete source is beside the kit, in the same release on <https://github.com/zksecurity/leap/releases>, as `leap-kit-sources-TAG-PLATFORM.tar`: the original source archives, the patches, and the recipes and scripts with which Lean's own release built and installed them. Its `README.md` says which is for what.

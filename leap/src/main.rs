@@ -82,7 +82,10 @@ fn command() {
         Some("native-env") => elab::lean_meta::native_env(&args[2..]),
         Some("executable-abi") => {
             lean_rt::patches::set_active_version(&args[2]).unwrap_or_else(|e| cli::fail(&e));
-            elab::lean_meta::compare_executable_abi(std::path::Path::new(&args[3]));
+            elab::lean_meta::compare_executable_abi(
+                std::path::Path::new(&args[3]),
+                std::path::Path::new(&args[4]),
+            );
         }
         Some("executable-inputs") => cli::executable::check_inputs(std::path::Path::new(&args[2])),
         Some("tactic-dump") => {

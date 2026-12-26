@@ -11,7 +11,8 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
    names another commit; the CHANGELOG has a section whose heading lists each TAG; and the lists of releases (step 5) can be made.
 2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.zst, whose directory and metadata.json now carry TAG;
-   leap-unpack-TAG-PLATFORM, leap-TAG-PLATFORM.debug and leap-kit-TAG-PATCH-PLATFORM.tar.zst per patch, with SHA256SUMS for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+   leap-unpack-TAG-PLATFORM, leap-TAG-PLATFORM.debug and leap-kit-TAG-PATCH-PLATFORM.tar.zst per patch,
+   leap-kit-sources-TAG-PLATFORM.tar, the source of the kits' GNU libraries (kit_sources.py, which refuses a kit of others), with SHA256SUMS for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
 3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
 4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
@@ -19,7 +20,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
    request through main's merge queue, whose events go to the T3 thread T3CODE_THREAD_ID names. install.sh and
    `leap update` read the lists: they offer VERSION for every Lean version at once. This is what publishes VERSION: GitHub
    has no step that makes two releases public at once.
-6. The files are left in OUT/TAG.
+6. The files are left in OUT/TAG, and the originals of the kits' sources, by SHA-256, in OUT/.kit-sources.
 
 Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
 the same, by the SHA-256 GitHub records; a draft is made again. Run again with the builds of a platform that the public TAGs
@@ -41,6 +42,7 @@ import tarfile
 import tempfile
 import time
 
+import kit_sources
 import licenses
 
 REPO = "zksecurity/leap"
@@ -78,9 +80,13 @@ class Release:
     def kits(self, name: str, platform: str) -> list[str]:
         return [f"leap-kit-{name}-{patch}-{platform}.tar.zst" for patch in self.patches]
 
+    def sources(self, platform: str) -> str:
+        return f"leap-kit-sources-{self.tag}-{platform}.tar"
+
     def downloads(self, platform: str) -> list[str]:
+        """In the order they are added to a public release: a kit is never there without its source."""
         name = f"{self.tag}-{platform}"
-        return [f"leap-{name}.tar.zst", f"leap-unpack-{name}", f"leap-{name}.debug", *self.kits(self.tag, platform)]
+        return [f"leap-{name}.tar.zst", f"leap-unpack-{name}", f"leap-{name}.debug", self.sources(platform), *self.kits(self.tag, platform)]
 
     def files(self, platform: str) -> list[str]:
         return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), *self.downloads(platform)]
@@ -191,10 +197,17 @@ def check(release: Release) -> None:
             return {place: hashlib.sha256(subprocess.run(["git", "-C", str(HERE), "cat-file", "blob", f"{release.revision}:{f}"], stdout=subprocess.PIPE,
                                                          check=True).stdout).hexdigest() for place, f in texts.items()}
         for patch, kit in zip(release.patches, names, strict=True):
-            if sha256(build / kit) != kits[patch].get("sha256") or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", "")):
+            if (
+                sha256(build / kit) != kits[patch].get("sha256")
+                or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", ""))
+                or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("loaders", ""))
+            ):
                 raise Refused(f"{build}'s metadata.json does not match {kit}")
             if lacks := licenses.kit_wrong(build / kit, digests(licenses.kit_pinned(listed))):
                 raise Refused(f"{build / kit} lacks license texts, or has others than its commit: {', '.join(lacks)}")
+            if others := kit_sources.wrong(build / kit, platform):
+                raise Refused(f"{build / kit} has GNU libraries whose source release/kit-sources does not have: {', '.join(others)}")
+        kit_sources.rows(platform, release.patches)
         with tarfile.open(archive) as tar:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
@@ -245,6 +258,7 @@ def make(release: Release, out: Path) -> None:
             suffix = release.suffix(platform)
             for src, dst in zip(release.kits(release.revision[:10], platform), release.kits(release.tag, platform), strict=True):
                 shutil.copy(build / src, out / dst)
+            kit_sources.pack(kit_sources.rows(platform, release.patches), out.parent.parent / ".kit-sources", out / release.sources(platform), int(epoch))
             shutil.copy(metadata, out / f"metadata{suffix}.json")
             shutil.copy(build / "build.json", out / f"build{suffix}.json")
             shutil.rmtree(Path(tmp) / name)
@@ -438,7 +452,7 @@ def main(args: list[str]) -> int:
     except BlockingIOError:
         print(f"release/publish.py: another run works in {out}", file=sys.stderr)
         return 1
-    except (Refused, subprocess.CalledProcessError, OSError, KeyError) as e:
+    except (Refused, kit_sources.Refused, subprocess.CalledProcessError, OSError, KeyError) as e:
         print(f"release/publish.py: {e}", file=sys.stderr)
         return 1
     print(f"release/publish.py: {' and '.join(r.tag for r in releases)} published")

@@ -13,7 +13,8 @@ import tempfile
 from typing import Any
 import unittest
 
-from test_licenses import IM, KIT_PINNED, PINNED, kit_files, license_files, pack_kit
+from kit_sources import COMPONENTS, RECIPES
+from test_licenses import GMP, IM, KIT_PINNED, PINNED, kit_files, license_files, pack_kit
 
 HERE = Path(__file__).resolve().parent
 
@@ -80,7 +81,7 @@ class Publish(unittest.TestCase):
         (self.t / "bin/gh").chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.t}/bin:{os.environ['PATH']}", STATE=str(self.state), OUT=str(self.out), ORIGIN=str(self.t / "origin.git"),
                         T3CODE_THREAD_ID="the-thread", **{f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "t"), ("EMAIL", "t@t"))})
-        for name in ("publish.py", "licenses.py", "check-pgo.py", "index.sh"):
+        for name in ("publish.py", "licenses.py", "kit_sources.py", "check-pgo.py", "index.sh"):
             shutil.copy(HERE / name, self.repo / "release")
         self.write("release/old-branches.txt", "lean-4.36\n")
         self.write("release/tags.txt", "4.36-0.14 4.36.0\n4.37-0.14 4.37.0\n")
@@ -88,6 +89,7 @@ class Publish(unittest.TestCase):
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
         self.write("leap/lean-meta/lean-patches.tsv", "4.37.0\t" + "a" * 40 + "\t0x40100000\n")
         self.write("CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n## 4.37-0.15, 4.36-0.15\n\n- Fast.\n\n## 4.37-0.14\n\n- Old.\n")
+        self.originals()
         for f in {*PINNED, *KIT_PINNED}:
             (self.repo / f).parent.mkdir(parents=True, exist_ok=True)
             self.write(f, f"the text of {f}\n")
@@ -108,6 +110,20 @@ class Publish(unittest.TestCase):
 
     def write(self, name: str, text: str) -> None:
         (self.repo / name).write_text(text)
+
+    def originals(self) -> None:
+        """release/kit-sources of the kits that `build` makes."""
+        there = self.t / "there"
+        there.mkdir()
+        rows: list[str] = []
+        for place in sorted({place for places in COMPONENTS.values() for place in places} | {f"lean-{v}/{f}" for v in ("4.36.0", "4.37.0", "4.37.1") for f in RECIPES}):
+            f = there / str(len(rows))
+            f.write_text(f"the original {place}\n")
+            rows.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}\t{place}\t{f.as_uri()}\n")
+        (self.repo / "release/kit-sources").mkdir()
+        self.write("release/kit-sources/README.md", "Sources.\n")
+        self.write("release/kit-sources/sources.tsv", "# columns\n" + "".join(rows))
+        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\n" for p in COMPONENTS))
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True, env=self.env).stdout.strip()
@@ -136,7 +152,7 @@ class Publish(unittest.TestCase):
             names.append(kit.name)
             kit_files(d / "kit", f"{revision} {patch} {platform}")
             pack_kit(d / "kit", kit)
-            kits[patch] = {"sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "abi": "a" * 64}
+            kits[patch] = {"sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "abi": "a" * 64, "loaders": "b" * 64}
         meta_obj: dict[str, Any] = {"revision": revision, "toolchain": f"leanprover/lean4:v{lean}",
                                     "platform": platform, "executableKits": kits}
         if patches is not None:
@@ -185,6 +201,22 @@ class Publish(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("lacks license texts, or has others than its commit: third-party/GPL-3.0.txt", err)
 
+    def test_a_kit_without_its_source_is_refused(self) -> None:
+        for name, gone, why in (("libraries.tsv", "linux-x86_64\tlib/libgmp.a", "has GNU libraries whose source release/kit-sources does not have: lib/libgmp.a"),
+                                ("sources.tsv", "lean-4.36.0/flake.nix", "sources.tsv lacks lean-4.36.0/flake.nix"),
+                                ("sources.tsv", "gmp-6.3.0.tar.bz2", "sources.tsv lacks gmp-6.3.0.tar.bz2")):
+            with self.subTest(gone):
+                whole = (self.repo / "release/kit-sources" / name).read_text()
+                self.write(f"release/kit-sources/{name}", "".join(row for row in whole.splitlines(True) if gone not in row))
+                self.pushed("one less")
+                self.refused(why, self.b36, self.b37)
+                self.write(f"release/kit-sources/{name}", whole)
+                self.pushed("all again")
+
+    def test_a_changed_original_is_refused(self) -> None:
+        (self.t / "there/0").write_text("another file at the address\n")
+        self.refused("has other bytes", self.b36, self.b37)
+
     def test_swapped_kit(self) -> None:
         kit = next(self.b37.glob("*.tar.zst"))
         kit.write_bytes(next(self.b36.glob("*.tar.zst")).read_bytes())
@@ -214,7 +246,7 @@ class Publish(unittest.TestCase):
         self.assertEqual((self.releases(), (self.state / "pr").exists(), self.left()), ({}, False, []))
 
     def left(self) -> list[str]:
-        return sorted(p.name for p in self.out.iterdir() if p.name != ".lock")
+        return sorted(p.name for p in self.out.iterdir() if p.name not in (".lock", ".kit-sources"))
 
     def pushed(self, message: str) -> None:
         """The checkout's changes on origin's main."""
@@ -253,11 +285,12 @@ class Publish(unittest.TestCase):
                                         "leap-4.37-0.15-linux-aarch64.debug", "leap-4.37-0.15-linux-aarch64.tar.zst",
                                         "leap-4.37-0.15-linux-x86_64.debug", "leap-4.37-0.15-linux-x86_64.tar.zst",
                                         "leap-kit-4.37-0.15-4.37.0-linux-aarch64.tar.zst", "leap-kit-4.37-0.15-4.37.0-linux-x86_64.tar.zst",
+                                        "leap-kit-sources-4.37-0.15-linux-aarch64.tar", "leap-kit-sources-4.37-0.15-linux-x86_64.tar",
                                         "leap-unpack-4.37-0.15-linux-aarch64", "leap-unpack-4.37-0.15-linux-x86_64",
                                         "metadata-linux-aarch64.json", "metadata.json"])
         for tag in ("4.36-0.15", "4.37-0.15"):
             folder = self.state / "assets" / tag
-            self.assertEqual(len((folder / "SHA256SUMS").read_text().splitlines()), 4 if tag.startswith("4.36") else 8)
+            self.assertEqual(len((folder / "SHA256SUMS").read_text().splitlines()), 5 if tag.startswith("4.36") else 10)
             subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=folder, check=True)
             for archive in folder.glob("leap-[0-9]*.tar.zst"):
                 name = archive.name.removesuffix(".tar.zst")
@@ -462,7 +495,8 @@ class Publish(unittest.TestCase):
         return (self.state / "uploads").read_text().splitlines() if (self.state / "uploads").exists() else []
 
     ARM = ["metadata-linux-aarch64.json", "build-linux-aarch64.json", "leap-4.37-0.15-linux-aarch64.tar.zst",
-           "leap-unpack-4.37-0.15-linux-aarch64", "leap-4.37-0.15-linux-aarch64.debug", "leap-kit-4.37-0.15-4.37.0-linux-aarch64.tar.zst"]
+           "leap-unpack-4.37-0.15-linux-aarch64", "leap-4.37-0.15-linux-aarch64.debug", "leap-kit-sources-4.37-0.15-linux-aarch64.tar",
+           "leap-kit-4.37-0.15-4.37.0-linux-aarch64.tar.zst"]
 
     def test_a_platform_that_came_later_is_added(self) -> None:
         self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
@@ -496,12 +530,14 @@ class Publish(unittest.TestCase):
             self.assertEqual(self.again(self.b36, self.b37, arm)[0], 1)
             self.assertEqual(self.uploads(), [f"4.37-0.15 {n}" for n in wanted[max(i - 1, 0):i]])
             self.assertEqual({n: (store / n).read_bytes() for n in x86}, x86)
+            there = {f.name for f in store.iterdir()}
+            self.assertTrue(self.ARM[-2] in there or self.ARM[-1] not in there)  # no kit without its source
         self.assertFalse((store / "SHA256SUMS").exists())
         (self.state / "fail-upload").unlink()
         self.assertEqual(self.again(self.b36, self.b37, arm), (0, ""))
         self.assertEqual(self.uploads(), ["4.37-0.15 SHA256SUMS"])
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
-        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 8)
+        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 10)
 
     def test_a_public_release_that_lost_a_file_is_refused_and_not_filled_again(self) -> None:
         self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
@@ -595,7 +631,10 @@ class Publish(unittest.TestCase):
             kit = store / f"leap-kit-4.37-0.15-{patch}-linux-aarch64.tar.zst"
             self.assertEqual(hashlib.sha256(kit.read_bytes()).hexdigest(), entry["sha256"])
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
-        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 10)
+        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 12)
+        for platform, components in COMPONENTS.items():
+            packed = subprocess.check_output(["tar", "-tf", store / f"leap-kit-sources-4.37-0.15-{platform}.tar"], text=True).splitlines()
+            self.assertEqual({p.split("/")[1] for p in packed}, {"README.md", "libraries.tsv", "sources.tsv", *(c.split("/")[0] for c in components), "lean-4.37.0", "lean-4.37.1"})
 
 
 if __name__ == "__main__":

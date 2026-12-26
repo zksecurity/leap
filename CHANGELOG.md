@@ -8,7 +8,7 @@
 - A module whose own long kernel check panics, as when the kernel reaches a size limit of its own, fails at once with the declaration's name and the reason. It is no longer checked a second time from the start. When a kernel process ends in any other way, its modules still build again once, and the terminal now says so and names the check that was running (#931).
 - `leap build` names a declaration that the kernel has been checking for over a minute, with the time and the kernel's memory. An interrupted build keeps its log in `.lake/leap/build.log`, with the checks that were running (#931).
 - Releases include `leantar`, as stock Lean's toolchain does, so that Mathlib's `lake exe cache get` works with leap. Before, it ended with "leantar not found in Lean sysroot" (#1052).
-- Releases include the license texts of all software they contain: `LICENSE`, `NOTICE`, stock Lean's `LICENSES`, and `third-party/`. The kits for native executables have theirs too, with the addresses of the GNU libraries' source code.
+- Releases include the license texts of all software they contain: `LICENSE`, `NOTICE`, stock Lean's `LICENSES`, and `third-party/`. The kits for native executables have theirs too, and `leap-kit-sources-TAG-PLATFORM.tar` has the source code of their GNU libraries.
 
 ## 4.37-0.15, 4.36-0.15
 

@@ -238,7 +238,175 @@ LEAN
   build foreign >external.log 2>&1 || { cat external.log; exit 1; }
   grep -F 'external code requires Lean' external.log
   launcher
+  # Also verify an @[export] alias from loaders.tsv (not in the raw C LOADERS list).
+  echo 'extern void lean_shell_main(void); void run_shell(void) { lean_shell_main(); }' >shell_ref.c
+  PATH=/nonexistent "$kit/bin/clang" -c shell_ref.c -o extra.o
+  build foreign >shell_alias.log 2>&1 || { cat shell_alias.log; exit 1; }
+  grep -F 'may load modules at run time' shell_alias.log
+  launcher
 )
+
+# A module root with a workspace meta import (even one calling Lean.importModules)
+# compiles and links natively even with -rdynamic (which retains comptime/legacy
+# initializers as GC roots, requiring MetaHelper.o to be linked while skipping its
+# runtime-loader refusal because runtime_initialize skips meta imports).
+mkdir "$work/meta_ws"
+cp lean-toolchain "$work/meta_ws/"
+(
+  cd "$work/meta_ws"
+  cat >lakefile.toml <<'TOML'
+name = "meta_ws"
+[[lean_lib]]
+name = "MetaHelper"
+[[lean_exe]]
+name = "meta_ws_exe"
+root = "Main"
+moreLinkArgs = ["-rdynamic"]
+TOML
+  file=.lake/build/bin/meta_ws_exe
+  cat >MetaHelper.lean <<'LEAN'
+module
+public meta import Lean
+public meta def loadNothing : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+elab "meta_ws_hello" : term => return Lean.mkStrLit "meta-ws-ok"
+LEAN
+  cat >Main.lean <<'LEAN'
+module
+public meta import MetaHelper
+public def main : IO Unit := IO.println meta_ws_hello
+LEAN
+  build meta_ws_exe
+  if launcher; then echo 'expected native code for module root with workspace meta import' >&2; exit 1; fi
+  test "$("$file")" = meta-ws-ok
+)
+
+# A legacy (non-module) root importing a workspace module file with a workspace meta import
+# initializes that meta import via emitLegacyInitFn at run time: link it when plain, and
+# refuse it when the meta import reaches a runtime loader.
+mkdir "$work/legacy_to_module"
+cp lean-toolchain "$work/legacy_to_module/"
+(
+  cd "$work/legacy_to_module"
+  cat >lakefile.toml <<'TOML'
+name = "legacy_to_module"
+[[lean_lib]]
+name = "MetaLeaf"
+[[lean_lib]]
+name = "Mid"
+[[lean_exe]]
+name = "legacy_exe"
+root = "Main"
+TOML
+  file=.lake/build/bin/legacy_exe
+  cat >MetaLeaf.lean <<'LEAN'
+module
+public meta def leafVal : Nat := 1
+LEAN
+  cat >Mid.lean <<'LEAN'
+module
+public meta import MetaLeaf
+public def midMsg : String := "legacy-ok"
+LEAN
+  cat >Main.lean <<'LEAN'
+import Mid
+def main : IO Unit := IO.println midMsg
+LEAN
+  build legacy_exe
+  if launcher; then echo 'expected native code for legacy root importing module with plain meta import' >&2; exit 1; fi
+  test "$("$file")" = legacy-ok
+
+  cat >MetaLeaf.lean <<'LEAN'
+module
+public meta import Lean.Environment
+public meta def loadNothing : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+LEAN
+  cat >Mid.lean <<'LEAN'
+module
+public meta import MetaLeaf
+public def midMsg : String := "legacy-loader"
+LEAN
+  build legacy_exe >legacy_loader.log 2>&1 || { cat legacy_loader.log; exit 1; }
+  grep -F 'may load modules at run time' legacy_loader.log
+  launcher
+  test "$("$file")" = legacy-loader
+)
+
+# A module file with `meta import Lean` compiles natively without runtime Lean imports.
+printf '%s\n' 'module' 'public meta import Lean' 'elab "mk_str" : term => return Lean.mkStrLit "meta-ok"' 'public def main : IO Unit := IO.println mk_str' > Main.lean
+build
+if launcher; then echo 'expected native code for meta import Lean' >&2; exit 1; fi
+test "$("$file")" = meta-ok
+
+# Direct CompactedRegion file serialization compiles natively.
+cat > Main.lean <<'LEAN'
+import Lean.CompactedRegion
+unsafe def main : IO Unit := do
+  let tmp : System.FilePath := "./_tmp_test_compact.olean"
+  let f : Nat → Nat := fun n => n + 40
+  let _ ← Lean.CompactedRegion.save tmp `t f #[] none true
+  let (g, _r) ← Lean.CompactedRegion.read (α := Nat → Nat) tmp #[]
+  IO.println (g 2)
+  IO.FS.removeFile tmp
+LEAN
+build
+if launcher; then echo 'expected native code for CompactedRegion save/read' >&2; exit 1; fi
+test "$("$file")" = 42
+
+# Actually calling Lean.importModules falls back to the launcher.
+cat > Main.lean <<'LEAN'
+import Lean.Environment
+def main : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+  IO.println "loader"
+LEAN
+build >loader.log 2>&1 || { cat loader.log; exit 1; }
+grep -F 'may load modules at run time' loader.log
+launcher
+test "$("$file")" = loader
+
+# Transitive core wrapper (Lean.withImportModules, specialized/inlined into a project library)
+# falls back to the launcher.
+cat > Greetings.lean <<'LEAN'
+import Lean.Environment
+unsafe def runViaWrapper : IO String :=
+  Lean.withImportModules #[] {} fun _ => pure "wrapped-loader"
+LEAN
+cat > Main.lean <<'LEAN'
+import Greetings
+unsafe def main : IO Unit := do
+  IO.println (← runViaWrapper)
+LEAN
+build >wrapper.log 2>&1 || { cat wrapper.log; exit 1; }
+grep -F 'may load modules at run time' wrapper.log
+launcher
+test "$("$file")" = wrapped-loader
+
+# Unapplied closure referencing Lean.importModules (PAP / Symbol edge, no direct call) falls back to the launcher.
+echo 'def greeting := "hi"' > Greetings.lean
+cat > Main.lean <<'LEAN'
+import Lean.Environment
+@[noinline] def maybeRun (run : Bool)
+    (f : Array Lean.Import → Lean.Options → IO Lean.Environment) : IO Unit := do
+  if run then
+    let _ ← f #[] {}
+  IO.println "pap-loader"
+def main (args : List String) : IO Unit :=
+  maybeRun (!args.isEmpty) (fun imports opts => Lean.importModules imports opts)
+LEAN
+build >pap.log 2>&1 || { cat pap.log; exit 1; }
+grep -F 'may load modules at run time' pap.log
+launcher
+test "$("$file")" = pap-loader
+
+# Restore hello for the ABI injection checks below.
+cat > Main.lean <<'LEAN'
+import Greetings
+
+def main (args : List String) : IO Unit := do
+  IO.println (greeting ++ " " ++ String.intercalate " " args)
+LEAN
 
 # A target with `moreLinkObjs` must fall back to the Lake helper path (request.json, no stamp.json).
 mkdir "$work/helper_link"
@@ -333,10 +501,3 @@ inject Init.Prelude initialize_Init_Prelude module-init
 build hello >init.log 2>&1 || { cat init.log; exit 1; }
 grep -F 'Init.Prelude has different initializers from stock Lean' init.log
 launcher
-
-leap=$root/bin/leap
-printf '%s\n' 'import Lean' 'def main : IO Unit := IO.println "loader"' > Main.lean
-build >loader.log 2>&1 || { cat loader.log; exit 1; }
-grep -F 'using the launcher because' loader.log
-launcher
-test "$("$file")" = loader

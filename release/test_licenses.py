@@ -29,6 +29,7 @@ def license_files(root: Path) -> dict[str, str]:
     return {f: hashlib.sha256(text.encode()).hexdigest() for f, text in texts.items()}
 
 
+GMP = "GNU MP\n"
 KIT_PINNED = ("release/kit-licenses/README.md", "release/kit-licenses/GPL-3.0.txt", "release/third-party/libuv/LICENSE", "release/third-party/libuv/LICENSE-tree.h")
 
 
@@ -40,7 +41,7 @@ def pack_kit(kit: Path, to: Path) -> None:
 def kit_files(kit: Path, mark: str) -> dict[str, str]:
     """What executable-kit.sh puts in the kit's directory KIT, in small, with MARK for its own; the texts of its commit by place, as SHA-256."""
     texts = {place: f"the text of {f}\n" for place, f in licenses.kit_pinned(list(KIT_PINNED)).items()}
-    for f, text in {**texts, "LICENSE": "Lean's\n", "LICENSES": "others'\n", "lib/libgmp.a": mark}.items():
+    for f, text in {**texts, "LICENSE": "Lean's\n", "LICENSES": "others'\n", "lib/libgmp.a": GMP, "lib/libz.so": mark}.items():
         (kit / f).parent.mkdir(parents=True, exist_ok=True)
         (kit / f).write_text(text)
     return {place: hashlib.sha256(text.encode()).hexdigest() for place, text in texts.items()}

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""The source code of the GNU libraries in the kits of native executables, which their licenses want offered beside them: publish.py puts
+an archive of it into each release that has kits, one for each platform.
+
+kit-sources/libraries.tsv has the GNU files of a kit by SHA-256, and kit-sources/sources.tsv their source: public originals, by address and
+SHA-256, of which COMPONENTS says what each platform's libraries are made from. A kit with any other GNU file is refused (`wrong`), and so is
+a Lean version without its recipes (`rows`): find the source of what stock Lean has then, and add it to all three."""
+from __future__ import annotations
+
+import hashlib
+import io
+from pathlib import Path
+import posixpath
+import re
+import subprocess
+import tarfile
+from typing import NamedTuple
+import urllib.request
+
+TABLES = Path(__file__).resolve().parent / "kit-sources"
+GNU = re.compile(r"lib/(glibc/.*|[^/]*crt[^/]*|lib(gmp|gcc|atomic)[^/]*)")
+COMPONENTS = {
+    "linux-x86_64": ("glibc-2.26.tar.xz", "gcc-7.3.0.tar.xz", "gmp-6.3.0.tar.bz2", "nixpkgs-18.03/nixexprs.tar.xz"),
+    "linux-aarch64": ("glibc-2.27.tar.xz", "gcc-7.4.0.tar.xz", "gmp-6.3.0.tar.bz2", "nixpkgs-19.03/nixexprs.tar.xz", "nixpkgs-19.03/locale-C.diff",
+                      "nixpkgs-19.03/config.guess", "nixpkgs-19.03/config.sub"),
+}
+RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-linux.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
+
+
+class Refused(Exception):
+    pass
+
+
+class Source(NamedTuple):
+    sha256: str
+    place: str
+    address: str
+
+
+def table(name: str) -> list[list[str]]:
+    return [line.split("\t") for line in (TABLES / name).read_text().splitlines() if not line.startswith("#")]
+
+
+def rows(platform: str, patches: list[str]) -> list[Source]:
+    """The originals of the archive for the kits of PLATFORM and of the Lean versions PATCHES."""
+    listed = [Source(*row) for row in table("sources.tsv")]
+    known = {s.place: s for s in listed}
+    if len(known) != len(listed):
+        raise Refused("release/kit-sources/sources.tsv has a place twice")
+    places = [*COMPONENTS[platform], *(f"lean-{patch}/{f}" for patch in patches for f in RECIPES)]
+    if lacks := [place for place in places if place not in known]:
+        raise Refused(f"release/kit-sources/sources.tsv lacks {', '.join(lacks)}")
+    return [known[place] for place in places]
+
+
+def wrong(kit: Path, platform: str) -> list[str]:
+    """The GNU files and links of the archive KIT that are not those whose source we have, those it has twice, and those it lacks, by the
+    places that extracting gives them."""
+    known = {place: what for what, of, place in table("libraries.tsv") if of == platform}
+    above = {posixpath.dirname(place) for place in known}
+    found: dict[str, str] = {}
+    with subprocess.Popen(["zstd", "-dcq", str(kit)], stdout=subprocess.PIPE) as unpacked:
+        assert unpacked.stdout is not None
+        with tarfile.open(fileobj=unpacked.stdout, mode="r|") as archive:
+            for member in archive:
+                path = posixpath.normpath(member.name)
+                place = path.removeprefix("kit/")
+                if place != path and (GNU.fullmatch(place) or place in known or place in above and not member.isdir()):
+                    packed = archive.extractfile(member) if member.isfile() else None
+                    what = hashlib.sha256(packed.read()).hexdigest() if packed is not None else f"-> {member.linkname}" if member.issym() else ""
+                    found[place] = what if place not in found else ""
+        unpacked.stdout.read()
+    return sorted(f for f in found.keys() | known.keys() if found.get(f) != known.get(f))
+
+
+def original(source: Source, store: Path) -> bytes:
+    """SOURCE's file, from the directory STORE, which keeps it under its SHA-256, or else from its address."""
+    kept = store / source.sha256
+    data = kept.read_bytes() if kept.exists() else b""
+    if hashlib.sha256(data).hexdigest() != source.sha256:
+        with urllib.request.urlopen(source.address, timeout=60) as remote:
+            data = remote.read()
+        if (digest := hashlib.sha256(data).hexdigest()) != source.sha256:
+            raise Refused(f"{source.address} has other bytes ({digest}) than release/kit-sources/sources.tsv says")
+        store.mkdir(parents=True, exist_ok=True)
+        part = store / f"{source.sha256}.part"
+        part.write_bytes(data)
+        part.rename(kept)
+    return data
+
+
+def pack(sources: list[Source], store: Path, to: Path, epoch: int) -> None:
+    """The archive TO of SOURCES, with the README.md and the tables, all under its own name and of the time EPOCH: the same bytes each time."""
+    by_place = {s.place: s for s in sources}
+    ours = {name: TABLES / name for name in ("README.md", "sources.tsv", "libraries.tsv")}
+    with tarfile.open(to, "w", format=tarfile.USTAR_FORMAT) as archive:
+        for place in sorted([*by_place, *ours]):
+            data = original(by_place[place], store) if place in by_place else ours[place].read_bytes()
+            member = tarfile.TarInfo(f"{to.name.removesuffix('.tar')}/{place}")
+            member.size, member.mtime = len(data), epoch
+            archive.addfile(member, io.BytesIO(data))
