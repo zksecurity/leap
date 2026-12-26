@@ -63,6 +63,8 @@ enum Status {
     Incompatible { first_difference: String },
     Failed { stage: &'static str, command: Option<usize>, line: Option<usize>, kind: Option<String>, reason: String },
     Blocked { by: String },
+    /// Elaborated, without declarations, and committed to no kernel yet ([`super::checkpoint::waiting_roots`]).
+    Waiting,
 }
 
 /// How a built module compares with stock's build of it.
@@ -1715,6 +1717,7 @@ fn build_with(
                 json!({"module": m, "status": "built", "compatible": compatible, "firstDifference": first_difference, "irCompatible": ir_compatible, "irDifference": ir_difference,
                     "artifact": crate::artifact::hex(&cx.artifacts.hash(k))})
             }
+            Status::Waiting => json!({"module": m, "status": "built", "waiting": true}),
             Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": cx.artifacts.artifact(k).map(|h| crate::artifact::hex(&h))}),
             Status::Incompatible { first_difference } => {
                 json!({"module": m, "status": "built", "compatible": false, "firstDifference": first_difference, "irCompatible": null, "irDifference": null})
@@ -4059,7 +4062,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         return Status::Built { compared: None };
     }
     let i0 = crate::instr::count_with_workers();
-    if let Some(kernel) = &mut cx.e.m.kernel {
+    let waiting = cx.artifacts.waiting[k];
+    if let Some(kernel) = &mut cx.e.m.kernel && !waiting {
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
         if let Err(error) = kernel.begin_module_start(cx.e.m.root_kernels.sources.image_module(cx.artifacts.native(k, modules))) {
             let reason = match error {
@@ -4144,6 +4148,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     stages.parse += delta(crate::instr::raw(), i0);
     let i0 = crate::instr::count_with_workers();
     if let Some(kernel) = &mut cx.e.m.kernel
+        && !waiting
         && let Err(error) = kernel.begin_module_finish()
     {
         let reason = match error {
@@ -6707,6 +6712,14 @@ fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[
 #[allow(clippy::too_many_arguments)]
 fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate::env::Const], records: &[crate::record::Record], parser: &crate::parse::state::Module,
     our_parser: &serde_json::Value, our_visibility: &serde_json::Value, region: Option<crate::elab::lean_meta::ExportedRegions>, terminal_single: bool, stages: &mut Stages) -> Result<(), Status> {
+    if cx.artifacts.waiting[k] {
+        // Its file has no command. An importer's hook at the end of the file could still have declared something.
+        return Err(if consts.is_empty() {
+            Status::Waiting
+        } else {
+            Status::Failed { stage: "check", command: None, line: None, kind: None, reason: format!("{m} only imports, but declares {} constants", consts.len()) }
+        });
+    }
     let i0 = crate::instr::count_with_workers();
     let section = match cx.e.m.kernel.as_mut().map(|kernel| kernel.commit_module(crate::kernel::worker::Provenance::Source)) {
         Some(Ok(section)) => section,

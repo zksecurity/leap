@@ -1437,6 +1437,9 @@ pub(super) struct Zygote<'a> {
     /// Per-module downward-closed mask of modules that must end the build with exact (non-`ifaceHit`) manifests
     /// (all selected targets under `LEAP_EXACT_SET=1`, or executable target closures under `LEAP_EXACT_TARGETS`).
     exact_required: Vec<bool>,
+    /// The modules whose kernel sections nothing in the build needs so far: only modules that wait import them
+    /// ([`waiting_roots`]). Their sections wait in `kernel_deferred`.
+    unneeded: Vec<bool>,
     /// Per-module kernel-equivalent baseline artifact substitutes (`V_0` for exact-hit `V_1`) used only for
     /// restoring into the zygote/kernel when all downstream unpublished modules are `module` files without
     /// `import all`, keeping `status.jsonl` at `V_1`.
@@ -1851,6 +1854,7 @@ impl<'a> Zygote<'a> {
             }
         }
         let (exact_all, exact_required) = exact_required_mask(layout, selected);
+        cx.artifacts.waiting = waiting_roots(layout, selected, exact_all, &exact_required);
         let last_frozen_replayed = cx.e.m.kernel_replayed.len();
         Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], repack_settled: vec![None; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
@@ -1866,7 +1870,7 @@ impl<'a> Zygote<'a> {
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
             in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(),
-            deferred_multi_lane_warm: None,
+            deferred_multi_lane_warm: None, unneeded: vec![false; n],
             published_on_stand_ins: vec![None; n] }
     }
 
@@ -1996,17 +2000,18 @@ impl<'a> Zygote<'a> {
         if self.lane.imports[only_k].iter().any(|&j| j >= self.layout.deps && !self.held.present[j]) {
             return None;
         }
-        self.flush_deferred_workspace_kernel();
+        // This process builds it with the kernel it has: nothing waits.
+        self.commit_waiting(only_k);
         Some(only_k)
     }
 
-    /// Collect the closed topological prefix of published workspace modules needed by at least one unpublished
-    /// or repack-required selected module, in ascending build index order.
+    /// Collect the closed topological prefix of published workspace modules that the kernel needs for at least one
+    /// unpublished or repack-required selected module, in ascending build index order. A root that waits needs none.
     fn cached_workspace_prefix(&mut self) -> Vec<(usize, crate::artifact::Hash, bool)> {
         let n = self.layout.names.len();
         let mut needed = vec![false; n];
         for d in (self.layout.deps..n).rev() {
-            let to_build = !self.lane.is_published(d)
+            let to_build = !self.lane.is_published(d) && !self.cx.artifacts.waiting[d]
                 || (self.exact_required[d] && self.lane.is_published(d) && self.iface_hit[d]);
             if self.lane.selected[d] && (needed[d] || to_build) {
                 for &j in &self.lane.imports[d] {
@@ -2405,6 +2410,11 @@ impl<'a> Zygote<'a> {
             }).expect("fallback non-prefix imports use the kernel")
                 .unwrap_or_else(|e| panic!("{name}: fallback non-prefix kernel import: {e}"));
             self.cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
+            self.cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
+        }
+        // The sections that wait stay sources: a program's import takes them, and a kernel that starts again.
+        for (index, at, from_user_cache) in self.cx.e.m.kernel_deferred.iter().cloned().collect::<Vec<_>>() {
+            let native = self.cx.artifacts.native(index as usize, self.cx.e.m.modules.as_ref().expect("the build's modules"));
             self.cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         }
     }
@@ -3406,7 +3416,7 @@ impl<'a> Zygote<'a> {
                     debug_assert_eq!(stored_k_hash, new_kernel_hash);
 
                     let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-                    let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
+                    let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end || self.unneeded[k];
                     let all_imports_held = self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]);
                     match item.prefetched.rewritten(new_artifact, false) {
                         PrefetchedForRepack::Full(pf) if all_imports_held => {
@@ -3631,7 +3641,7 @@ impl<'a> Zygote<'a> {
                     self.settled[k] = true;
                     return false;
                 };
-                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
+                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end || self.unneeded[k];
                 let Some(pf) = prefetched else {
                     self.withdraw_stale_install(k);
                     return false;
@@ -3684,7 +3694,7 @@ impl<'a> Zygote<'a> {
                     return false;
                 }
                 let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
+                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end || self.unneeded[k];
                 if self.iface_hit[k] && self.baseline_overrides[k].is_none() && self.cx.e.m.kernel.is_some()
                     && let Some(hash) = item.hash
                 {
@@ -3840,6 +3850,7 @@ impl<'a> Zygote<'a> {
         let remaining_source = (self.layout.deps..n)
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && self.layout.oleans[k].is_none())
             .count();
+        self.find_unneeded(&needed_repack);
         let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
         let installed_before = self.installed_count;
         let mut installed_elab = false;
@@ -4487,6 +4498,49 @@ impl<'a> Zygote<'a> {
             }
             eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized", modules.len());
         }
+    }
+
+    /// Which modules' kernel sections nothing needs now: only what a module imports that the kernel commits or checks
+    /// again goes to the kernel.
+    fn find_unneeded(&mut self, repacks: &[bool]) {
+        if !self.cx.artifacts.waiting.contains(&true) { return; }
+        let mut needed = vec![false; self.layout.names.len()];
+        for d in (self.layout.deps..needed.len()).rev() {
+            let committed = !self.lane.is_published(d) && !self.cx.artifacts.waiting[d];
+            if self.lane.selected[d] && (needed[d] || repacks[d] || committed) {
+                for &j in &self.lane.imports[d] { needed[j] = true; }
+            }
+        }
+        self.unneeded = needed.into_iter().map(|n| !n).collect();
+        // A module withdrawn meanwhile can need one that waits, and so can an import of its that goes to the kernel now.
+        if self.cx.e.m.kernel_deferred.iter().any(|&(index, _, _)| !self.unneeded[index as usize]) {
+            self.flush_deferred_workspace_kernel();
+        }
+    }
+
+    /// Whether `k`, whose imports are all published, waits for the kernel after all: not if their names could make the kernel
+    /// refuse them. The kernel then takes it now, over the sections that waited.
+    fn settle_waiting(&mut self, k: usize) {
+        if !self.cx.artifacts.waiting[k] { return; }
+        let dir = PathBuf::from(std::env::var_os(DEFER_ROOTS).expect("the indexes of names"));
+        let index = dir.join(crate::artifact::hex(blake3::hash(self.layout.names[k].as_bytes()).as_bytes()));
+        let (artifacts, stores) = (&self.cx.artifacts, self.cx.artifacts.stores());
+        let may_wait = fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+            .and_then(|()| artifacts.closure_artifacts(k).ok_or_else(|| "an import without an artifact".to_owned()))
+            .and_then(|closure| super::closure_names::may_wait(&index, &closure, |hash| super::artifacts::open_in(&stores, hash)));
+        match may_wait {
+            Ok(true) => return,
+            Ok(false) => eprintln!("{}: committed now, as its imports repeat names", self.layout.names[k]),
+            Err(why) => eprintln!("{}: committed now: {why}", self.layout.names[k]),
+        }
+        self.commit_waiting(k);
+    }
+
+    /// Have the kernel take `k` in this build, over the sections that waited.
+    fn commit_waiting(&mut self, k: usize) {
+        self.cx.artifacts.waiting[k] = false;
+        self.unneeded.fill(false);
+        self.flush_deferred_workspace_kernel();
     }
 
     fn defer_workspace_kernel(&self) -> bool {
@@ -5424,6 +5478,7 @@ impl<'a> Zygote<'a> {
     }
 
     pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
+        for k in self.lane_modules[lane].clone() { self.settle_waiting(k); }
         // Each checker owns a separate term store. On short source files the batches
         // are small, so budget one store per 32 KiB of input, up to the idle cores.
         // Converting an olean checks whole batches independently of its source size.
@@ -5443,7 +5498,8 @@ impl<'a> Zygote<'a> {
         let name = format!("leap-kernel-{}-{lane}-{}", std::process::id(), self.kernels);
         let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };
         let (session, frozen_count) = forked.map_err(|e| format!("open a kernel session for lane {lane}: {e}"))?;
-        self.cx.e.m.kernel_lane_extra = self.extra_imports_for(&self.lane_modules[lane], frozen_count);
+        let committed: Vec<usize> = self.lane_modules[lane].iter().copied().filter(|&k| !self.cx.artifacts.waiting[k]).collect();
+        self.cx.e.m.kernel_lane_extra = self.extra_imports_for(&committed, frozen_count);
         Ok(Some((name, session)))
     }
 
@@ -6595,6 +6651,27 @@ fn exact_required_mask_from(
         }
     }
     (false, mask)
+}
+
+/// Set for a build of a workspace's libraries, after which nothing in the same command needs its roots' artifacts: those
+/// that only import may wait for the kernel ([`waiting_roots`]). It is the directory of the indexes of their imports' names
+/// ([`super::closure_names`]).
+pub(crate) const DEFER_ROOTS: &str = "LEAP_DEFER_ROOTS";
+
+/// The roots that wait for the kernel, where the build may defer them ([`DEFER_ROOTS`]): a module that only imports, that
+/// no module of the workspace imports, and whose artifact nothing in the build needs. The build elaborates it, and
+/// commits it to no kernel. A build that something needs it for does that, as for any module it lacks.
+fn waiting_roots(layout: &Layout, selected: &[bool], exact_all: bool, exact_required: &[bool]) -> Vec<bool> {
+    let n = layout.names.len();
+    let mut waiting = vec![false; n];
+    if exact_all || std::env::var_os(DEFER_ROOTS).is_none() { return waiting; }
+    let mut imported = vec![false; n];
+    for imports in &layout.imports { for &(j, _) in imports { imported[j] = true; } }
+    for k in layout.dep_end..n {
+        waiting[k] = selected[k] && !imported[k] && !exact_required[k] && layout.oleans[k].is_none()
+            && fs::read_to_string(&layout.files[k]).is_ok_and(|text| super::plan::only_imports(&text));
+    }
+    waiting
 }
 
 fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baseline_override: bool) -> Value {

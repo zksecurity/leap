@@ -1301,18 +1301,19 @@ pub(crate) fn same_header_input(a: &[u8], b: &[u8], examined: usize) -> bool {
 pub(crate) fn parse_header<'a, I>(
     input: &'a str, import: impl FnMut(&[&'a str], bool, bool, bool) -> I,
 ) -> Result<(bool, Vec<I>, usize), (usize, &'static str)> {
-    let mut s = HeaderState {
-        input, import, pos: 0, examined: 0, imports: Vec::new(), prefix: "", parts: smallvec::SmallVec::new(),
-        bad_modifier: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
-    };
-    s.whitespace();
-    if s.error.is_none() { s.header(); }
+    let s = HeaderState::read(input, import);
     let bytes = s.examined.max(s.pos.saturating_add(1)).min(input.len());
     crate::units::blocks(crate::units::Path::Scan, bytes);
     match s.error {
         Some(e) => Err((s.pos, e)),
         None => Ok((s.is_module, s.imports, bytes)),
     }
+}
+
+/// Whether `input` is a header that imports a module other than Init, with comments, and nothing else.
+pub(crate) fn only_imports(input: &str) -> bool {
+    let s = HeaderState::read(input, |parts, _, _, _| parts != ["Init"]);
+    s.error.is_none() && s.at_end(s.pos) && s.imports.contains(&true)
 }
 
 /// `ParseImports.State`.
@@ -1337,6 +1338,17 @@ struct HeaderState<'a, F, I> {
 }
 
 impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
+    /// The state after the header of `input`.
+    fn read(input: &'a str, import: F) -> Self {
+        let mut s = HeaderState {
+            input, import, pos: 0, examined: 0, imports: Vec::new(), prefix: "", parts: smallvec::SmallVec::new(),
+            bad_modifier: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
+        };
+        s.whitespace();
+        if s.error.is_none() { s.header(); }
+        s
+    }
+
     /// The character at byte position `i` (Lean's `String.Pos.Raw.get`: `default`, `'A'`, at the end).
     fn at(&self, i: usize) -> char {
         self.input[i..].chars().next().unwrap_or('A')
@@ -3234,11 +3246,21 @@ fn canonical(deps: Vec<&Module>) -> Vec<&Module> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lake_imports, line_col, parse_imports};
+    use super::{lake_imports, line_col, only_imports, parse_imports};
 
     fn imports(input: &str) -> (bool, Vec<(String, &'static str)>) {
         let (module, is) = parse_imports(input).unwrap_or_else(|e| panic!("{e:?}"));
         (module, is.iter().map(|i| (i.module.clone(), i.flags())).collect())
+    }
+
+    #[test]
+    fn a_file_of_imports_and_comments_only_imports() {
+        for text in ["import A", "-- one\nimport A.B\nimport «C d».E -- two\n", "/- a /- nested -/ comment -/ module\npublic import A\npublic meta import all B\n\n"] {
+            assert!(only_imports(text), "{text}");
+        }
+        for text in ["", "-- nothing\n", "import A\n#eval 1", "import A\n/-! A page. -/", "import A\n/-- doc -/", "import A\nopen A", "import", "public", "import A /- open", "import 1"] {
+            assert!(!only_imports(text), "{text}");
+        }
     }
 
     /// A build whose trace names no source is of the source there is only in a pinned checkout, and when it is newer.

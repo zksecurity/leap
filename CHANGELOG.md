@@ -7,6 +7,7 @@
 - `leap env lean FILE`, with or without `--run`, runs no job of the project, as `lake env lean` runs none: no target, nothing that a library `needs`, no build of C code. C code that a file calls while it is checked runs as the last `leap build` or `leap lean` linked it, and stock's `.olean` files are read as they are (#850).
 - A module whose own long kernel check panics, as when the kernel reaches a size limit of its own, fails at once with the declaration's name and the reason. It is no longer checked a second time from the start. When a kernel process ends in any other way, its modules still build again once, and the terminal now says so and names the check that was running (#931).
 - `leap build` names a declaration that the kernel has been checking for over a minute, with the time and the kernel's memory. An interrupted build keeps its log in `.lake/leap/build.log`, with the checks that were running (#931).
+- After an edit, `leap build` no longer loads the whole project into the kernel for a root file that only imports. The kernel checks such a file when something first needs it: a file that imports it, an executable or an export. That first use takes longer. Imports that clash still fail in the build itself (#987).
 
 ## 4.37-0.15
 

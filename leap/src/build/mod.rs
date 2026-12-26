@@ -7,6 +7,8 @@ pub(crate) mod dependency_cache;
 pub(crate) mod cache;
 mod census;
 mod checkpoint;
+mod closure_names;
+pub(crate) use checkpoint::DEFER_ROOTS;
 pub(crate) use checkpoint::covers_workspace_hits;
 pub(crate) mod compare_artifacts;
 pub(crate) mod const_section;
