@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import comparison
 import count
@@ -48,6 +50,13 @@ class ComparisonTest(unittest.TestCase):
                 made = comparison.part(binary, here, results)
                 self.assertEqual(made.pop('build') is not None, known)
                 self.assertNotIn(None, made.values())
+            # The cores it was measured on, by the scripts' default too.
+            on = {}
+            for cpus in ('', '0-7', '8-15'):
+                with mock.patch.dict(os.environ, BENCH_CPUS=cpus):
+                    on[cpus] = comparison.part(binary, here, results) | {'build': 'known'}
+            self.assertIsNone(comparison.unlike(on[''], on['0-7']))
+            self.assertEqual(comparison.unlike(on['0-7'], on['8-15']), 'CPUs differs: 0-7 before, 8-15 after')
 
     def test_a_difference_comes_with_the_noise_of_one_binary(self):
         self.assertEqual(count.judged({'base': [1000, 1000], 'candidate': [1010, 1010]}), (1.0, 0.0))
