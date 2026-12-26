@@ -57,8 +57,7 @@ enum LRes {
 pub(crate) struct CommandElabSnapshot {
     command: super::CommandState,
     env: EnvSaved,
-    parser_scopes: usize,
-    lifted_scopes: isize,
+    environment_scopes: super::environment_scopes::EnvironmentScopes,
     command_aux_name_idx: usize,
     module_records_len: usize,
     refused_consts: Vec<Name>,
@@ -102,6 +101,7 @@ pub(super) struct EnvSaved {
     implemented_by: usize,
     marked_meta: usize,
     effects: (usize, usize, usize, usize),
+    syntax: super::local_entries::SyntaxMark,
     realized: usize,
     replayed: usize,
     eqn_thm_owner: super::PersistentMap<Name, Name>,
@@ -187,6 +187,7 @@ pub(super) struct EnvForward {
     implemented_by: Vec<(Name, Name)>,
     marked_meta: super::local_entries::LocalEntries<Name>,
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
+    syntax: (Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
     replayed: Vec<Name>,
@@ -300,6 +301,7 @@ impl<C: Core> Elab<C> {
             implemented_by: self.implemented_by.len(),
             marked_meta: self.command.marked_meta.len(),
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
+            syntax: self.syntax_mark(),
             realized: self.realized_undo.len(),
             replayed: self.replayed.len(),
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
@@ -350,6 +352,7 @@ impl<C: Core> Elab<C> {
                 self.effects.parser[base.effects.2.min(self.effects.parser.len())..].to_vec(),
                 self.effects.commands[base.effects.3..].to_vec(),
             ),
+            syntax: self.syntax_since(base.syntax),
             realized,
             realized_now,
             replayed: self.replayed[base.replayed.min(self.replayed.len())..].to_vec(),
@@ -380,6 +383,7 @@ impl<C: Core> Elab<C> {
         self.effects.consts.extend(f.effects.0.iter().cloned());
         self.effects.entries.extend_tagged(&f.effects.1);
         self.effects.parser.extend(f.effects.2.iter().cloned());
+        self.resume_syntax(&f.syntax);
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
         self.replayed.extend(f.replayed.iter().copied());
@@ -497,6 +501,7 @@ impl<C: Core> Elab<C> {
         self.effects.consts.truncate(s.effects.0);
         self.effects.entries.truncate(s.effects.1);
         self.effects.parser.truncate(s.effects.2);
+        self.restore_syntax(s.syntax);
         self.effects.commands.truncate(s.effects.3);
         self.replayed.truncate(s.replayed);
         let aux = self.m.aux_len();
@@ -515,8 +520,7 @@ impl<C: Core> Elab<C> {
         CommandElabSnapshot {
             command: self.command.clone(),
             env: self.save_env(),
-            parser_scopes: self.parser_scopes,
-            lifted_scopes: self.lifted_scopes,
+            environment_scopes: self.environment_scopes.clone(),
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
             refused_consts: self.refused_consts.clone(),
@@ -524,8 +528,7 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
-        self.parser_scopes = s.parser_scopes;
-        self.lifted_scopes = s.lifted_scopes;
+        self.environment_scopes.clone_from(&s.environment_scopes);
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();

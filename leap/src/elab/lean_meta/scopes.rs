@@ -146,8 +146,8 @@ pub(super) struct StateScopes {
     /// The native stack of each of its lists that Lean code still has, the last one left at the end: code that goes back
     /// to an earlier state goes back to that state's list.
     stacks: Vec<(Obj<List<lean::CommandScope>>, Stack)>,
-    /// Whether the state has scopes of its own, not those of the command the Lean code runs in: `liftCommandElabM` makes
-    /// one with a single scope, in the environment of the code that calls it.
+    /// Whether the state has scopes of its own, not those of the command the Lean code runs in (`CommandFrame::state`):
+    /// `liftCommandElabM` makes one with a single scope, in the environment of the code that calls it.
     separate: bool,
 }
 
@@ -164,25 +164,23 @@ pub(super) struct Caller {
     /// Lean's lists of them (`MetaHost::outer_scopes`).
     lists: Vec<OuterList>,
     separate: bool,
-    /// The scopes open in the environment (`Elab::parser_scopes`) and those of them no command has, when the state is
-    /// of Lean code's own: the ones the command leaves open are none of the caller's.
-    lifted: Option<(usize, isize)>,
+    /// `EnvironmentScopes::on_own_state` around the command.
+    on_own_state: bool,
 }
 
-/// Go over to the scopes of the command state `state` for a command that Lean code runs on it in the context `ctx`.
+/// Go over to the scopes of the command state `state` for a command that Lean code runs on it.
 /// `set_native` then takes what the state has of them.
-pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::CommandContext>, state: Ref<'_, StRef<lean::CommandState>>) -> Caller {
+pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>) -> Caller {
     let lists = rt.host.outer_scopes.clone();
     let e = rt.elab();
     let stack = (e.command.scope.clone(), e.command.scopes.clone());
     if let Some(frame) = &mut rt.host.scope_frame {
         frame.original.get_or_insert_with(|| stack.clone());
     }
-    // A command of the file runs at its position (`FrameSpec.command`), after the commands that made Lean code to run
-    // it available. A context that Lean code makes for a state of its own has none.
-    let own = ctx.cmd_pos().small() == Some(0);
-    let e = rt.elab();
-    let lifted = own.then_some((e.parser_scopes, e.lifted_scopes));
+    let own = !rt.host.scope_frame.as_ref().is_some_and(|frame| frame.state.as_ref().is_some_and(|s| s.borrow().same(state)));
+    let scopes = &mut rt.elab().environment_scopes;
+    let on_own_state = scopes.on_own_state;
+    scopes.on_own_state |= own;
     let made = state.get_owned();
     let known = rt.host.state_scopes.iter().find(|s| s.state.borrow().same(state))
         .and_then(|s| Some((s.stack_of(made.borrow().scopes())?, s.separate)));
@@ -199,21 +197,19 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::Command
         } else {
             install(e, known);
         }
-        return Caller { stack, lists, separate, lifted };
+        return Caller { stack, lists, separate, on_own_state };
     }
     let separate = own && !stack.1.is_empty();
     if separate { rt.elab().command.scopes = Vec::new().into(); }
-    Caller { stack, lists, separate, lifted }
+    Caller { stack, lists, separate, on_own_state }
 }
 
 /// Return to the scopes around the command from those that it left, `list` in `state`.
 pub(super) fn leave_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>, caller: Caller, list: Option<&Obj<List<lean::CommandScope>>>) {
-    let Caller { stack, lists, separate, lifted } = caller;
+    let Caller { stack, lists, separate, on_own_state } = caller;
     drop_ended_states(rt);
     let e = rt.elab();
-    if let Some((open, lifted)) = lifted {
-        e.lifted_scopes = lifted + e.parser_scopes as isize - open as isize;
-    }
+    e.environment_scopes.on_own_state = on_own_state;
     let left = (e.command.scope.clone(), e.command.scopes.clone());
     if separate {
         // What the command changed in the environment is in force where the state's code runs.
@@ -276,11 +272,37 @@ pub(super) fn set_names<C: Core>(rt: &mut Rt<H<C>>, (ns, opens): Names) -> Names
 #[derive(Default)]
 pub(super) struct CommandFrame {
     original: Option<Stack>,
+    /// The elaborator the frame starts with, until it has the command's state (`start_elaborator`).
+    elaborator: Option<Obj>,
+    /// The state of the command, whose scopes are the native ones.
+    state: Option<Obj<StRef<lean::CommandState>>>,
+}
+
+/// The command elaborator `elaborator` for the command frame about to run: a closure that finds the state the frame
+/// makes. It is `Command.elabCommand`, whose native replacement starts the frame's elaborator when it is called first
+/// (`start_elaborator`).
+pub(super) fn frame_elaborator<C: Core>(rt: &mut Rt<H<C>>, elaborator: Obj) -> R<Obj> {
+    rt.host.scope_frame.as_mut().expect("a command frame").elaborator = Some(elaborator);
+    let start = super::fun(rt, "Lean.Elab.Command.elabCommand");
+    super::closure(rt, start)
+}
+
+/// The elaborator a command frame starts with, when this call is that start: `state` is the command's from now on.
+pub(super) fn start_elaborator<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CommandState>>) -> Option<Obj> {
+    let frame = rt.host.scope_frame.as_mut()?;
+    let elaborator = frame.elaborator.take()?;
+    frame.state = Some(state.to_owned());
+    Some(elaborator)
 }
 
 impl CommandFrame {
     pub(super) fn is_unchanged(&self) -> bool {
         self.original.is_none()
+    }
+
+    /// The command ran: its state is Lean code's to drop.
+    pub(super) fn end_state(&mut self) {
+        self.state = None;
     }
 
     /// Return to the stack at the frame's entry.

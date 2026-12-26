@@ -221,7 +221,7 @@ impl<C: Core> Elab<C> {
         let aux_restore = self.aux_restore.len();
         let marked_meta = self.command.marked_meta.len();
         let scope = self.command.scope.clone();
-        let scopes = self.environment_scopes();
+        let syntax = self.syntax_mark();
         scope.sync(&mut self.m);
         // An example's constants, metadata and native caches live in a discarded environment branch.
         let env = self.m.realization_environment(false);
@@ -257,7 +257,7 @@ impl<C: Core> Elab<C> {
         self.command.file_namespaces = file_namespaces;
         self.command.extern_decls = extern_decls;
         self.effects = effects;
-        self.close_environment_scopes(scopes, false);
+        self.restore_syntax(syntax);
         self.command.async_realized = realized;
         self.command.mod_uses = mod_uses;
         self.branch_realized = branch_realized;

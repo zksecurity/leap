@@ -3123,7 +3123,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let enabled = rt.elab().info.enabled;
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
-    let caller_scopes = super::scopes::enter_state(rt, cctx, csref);
+    let caller_scopes = super::scopes::enter_state(rt, csref);
     // The universe names of the declaration whose tactic or term runs the command.
     let e = rt.elab();
     let outer_levels = (std::mem::take(&mut e.level_names), std::mem::take(&mut e.scope_level_names), std::mem::take(&mut e.extra_level_names));
@@ -4511,6 +4511,9 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Command.elabCommand (stx)` in `CommandElabM`.
     fn elab_command[C: Core](rt: H<C>) for lean_rt::overrides::CommandElabCommand => (stx, cctx, csref, w) -> Obj<IoResult<Any>> {
+        if let Some(elaborator) = super::scopes::start_elaborator(rt, csref) {
+            return rt.apply_obj(elaborator, [stx.erase(), cctx.to_owned().erase(), csref.to_owned().erase(), Obj::scalar(0)]);
+        }
         if !elaborates_command_in(rt, csref) { return rt.fallback_fn((stx, cctx, csref, w)); }
         elab_command_of(rt, stx.borrow(), cctx, csref, CommandEntry::Command)
     }
