@@ -357,7 +357,12 @@ impl Meta {
             added.truncate(n);
         }
         if !crate::shared::Shared::ptr_eq(&self.open_overlays, &saved.open_overlays) {
-            self.open_overlays = saved.open_overlays.clone();
+            if saved.open_overlays.is_empty() && !self.open_overlays.is_empty() && self.simp_only_overlay.is_none() {
+                // Depth-1 `SimpOnly` was promoted into `open_overlays[0]` after this checkpoint: keep it.
+                self.open_overlays.truncate(1);
+            } else {
+                self.open_overlays = saved.open_overlays.clone();
+            }
         }
         if !crate::shared::Shared::ptr_eq(&self.entry_journals, &saved.journals) {
             self.entry_journals = saved.journals.clone();

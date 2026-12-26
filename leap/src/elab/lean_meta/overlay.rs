@@ -248,6 +248,7 @@ pub(super) fn leave<C: Core>(rt: &mut Rt<H<C>>, entered: Entered) {
         let made = e.aux_registrations(aux);
         e.m.exit_entries(saved);
         e.restore_aux_registrations(made);
+        e.lower_aux_overlay_depth(e.m.overlay_depth());
     }
 }
 

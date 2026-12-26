@@ -1949,6 +1949,131 @@ run_meta do
     let (res, _) ← Simp.main target ctx (methods := methods)
     logInfo m!"nested: {res.expr}"
 
+def canSplitConst (declName : Name) : TermElabM Bool := do
+  let some _ := (← getEnv).find? declName | return false
+  let optNat := mkApp (mkConst ``Option [levelZero]) (mkConst ``Nat)
+  let goalTy ← withLocalDeclD `x optNat fun x => do
+    let lhs := mkApp (mkConst declName) x
+    mkForallFVars #[x] (← mkEq lhs lhs)
+  let m ← mkFreshExprMVar goalTy
+  try
+    let rem ← Tactic.run m.mvarId! do
+      evalTactic (← `(tactic| intro x))
+      evalTactic (← `(tactic| unfold $(mkIdent declName)))
+      evalTactic (← `(tactic| split))
+    return rem.length == 2
+  catch _ =>
+    return false
+
+def elabCmdInMeta (stx : TSyntax `command) : MetaM Unit := do
+  let ctx : Command.Context := { fileName := "<test>", fileMap := FileMap.ofString "" }
+  let st := Command.mkState (← getEnv) {} (← getOptions)
+  let ((), st') ← ((Elab.Command.elabCommand stx).run ctx).run st
+  setEnv st'.env
+
+-- 3. Auxiliary matcher elaborated in a depth-0 layer, hidden and restored from inside an overlay, checked after exit.
+elab "test_aux_matcher_outer" : command => do
+  let envBefore ← getEnv
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
+  Elab.Command.elabCommand (← `(command|
+    def auxM1 (x : Option Nat) : Nat := match x with | some n => n + 1 | none => 0))
+  let envWithM1 ← getEnv
+  liftTermElabM do
+    let s0 ← canSplitConst `OuterLayerTest.auxM1
+    addInstance ``tagBool .global 1000
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methodsHide : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envBefore
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsHide)
+    let sAfterHide ← canSplitConst `OuterLayerTest.auxM1
+    addInstance ``tagBool .global 1000
+    let methodsRestore : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envWithM1
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsRestore)
+    let sAfterRestore ← canSplitConst `OuterLayerTest.auxM1
+    logInfo m!"aux_outer: before={s0}, afterHide={sAfterHide}, afterRestore={sAfterRestore}"
+
+test_aux_matcher_outer
+
+-- 4. Matcher registered inside overlay A outlives A, then survives a depth-0 replay inside overlay B and B's exit.
+elab "test_aux_outlives_overlay" : command => do
+  let env0 ← getEnv
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
+  liftTermElabM do
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methodsA : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          elabCmdInMeta (← `(command|
+            def auxOutlive (x : Option Nat) : Nat := match x with | some n => n + 2 | none => 1))
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsA)
+    let sAfterA ← canSplitConst `auxOutlive
+    let methodsB : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          let _ ← withEnv env0 <| Term.TermElabM.run' canSimpG
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsB)
+    let sAfterB ← canSplitConst `auxOutlive
+    logInfo m!"aux_outlive: afterA={sAfterA}, afterB={sAfterB}"
+
+test_aux_outlives_overlay
+
+-- 5. Registration-only layer (matcher, no instance/simp records) hidden and restored from inside an overlay.
+elab "test_aux_reg_only" : command => do
+  let envBefore ← getEnv
+  Elab.Command.elabCommand (← `(command|
+    def auxRegOnly (x : Option Nat) : Nat := match x with | some n => n + 3 | none => 2))
+  let envWithM ← getEnv
+  liftTermElabM do
+    let s0 ← canSplitConst `OuterLayerTest.auxRegOnly
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methodsHide : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envBefore
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsHide)
+    let sAfterHide ← canSplitConst `OuterLayerTest.auxRegOnly
+    let methodsRestore : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envWithM
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsRestore)
+    let sAfterRestore ← canSplitConst `OuterLayerTest.auxRegOnly
+    logInfo m!"aux_reg_only: before={s0}, afterHide={sAfterHide}, afterRestore={sAfterRestore}"
+
+test_aux_reg_only
+
 end OuterLayerTest
 "#;
     std::fs::write(&file, src).unwrap();
@@ -1992,12 +2117,16 @@ end OuterLayerTest
     let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
     let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
     assert_eq!(leap_stdout, stock_stdout, "leap output differed from stock");
-    assert!(
-        stock_stdout.contains("outer: before=true, afterHide=false, afterRestore=true"),
-        "unexpected stock output:\n{stock_stdout}"
-    );
-    assert!(
-        stock_stdout.contains("nested: \"hi\""),
-        "unexpected stock output:\n{stock_stdout}"
-    );
+    for expected in [
+        "outer: before=true, afterHide=false, afterRestore=true",
+        "nested: \"hi\"",
+        "aux_outer: before=true, afterHide=false, afterRestore=true",
+        "aux_outlive: afterA=true, afterB=true",
+        "aux_reg_only: before=true, afterHide=false, afterRestore=true",
+    ] {
+        assert!(
+            stock_stdout.contains(expected),
+            "missing `{expected}` in stock output:\n{stock_stdout}"
+        );
+    }
 }

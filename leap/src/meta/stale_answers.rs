@@ -595,3 +595,88 @@ fn select_record_layers_replays_outer_journal_under_active_overlays() {
     Core::exit_entries(&mut w.m, saved3);
     assert_eq!(w.search(goal_class), "first");
 }
+
+/// Reducibility scope changes made between an outer journal's base and an overlay's entry are preserved
+/// across outer-journal replay and survive overlay exit.
+#[test]
+fn select_record_layers_preserves_red_scope_across_outer_replay() {
+    use crate::info::{RedScopeChange, RedScopeEvent};
+    use std::sync::Arc;
+
+    let mut w = World::new();
+    let empty_r: Rc<[Record]> = Rc::from([]);
+    let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+    let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+    let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+    let target = w.m.n("redTarget");
+
+    // Depth 0: layer 1 creates an EntryJournal with the initial (empty) RedScope in `J0.base`.
+    let first = w.instance(0, 0, None).unwrap();
+    let outer0 = w.m.enter_record_layer(1);
+    w.m.add_held_entry(&first);
+    w.m.leave_record_layer(outer0);
+
+    // Change RedScope at depth 0 AFTER `J0.base` was saved.
+    let scope0 = Arc::new(vec![RedScopeEvent {
+        after: 0,
+        change: RedScopeChange::Local(target, Red::Reducible),
+    }]);
+    w.m.info.red.set_scope(&scope0);
+    assert_eq!(w.m.info.red(target), Red::Reducible);
+
+    // Enter depth 1 overlay, then change RedScope inside depth 1 as well.
+    let saved1 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+    let scope1 = Arc::new(vec![
+        RedScopeEvent { after: 0, change: RedScopeChange::Local(target, Red::Reducible) },
+        RedScopeEvent { after: 0, change: RedScopeChange::Local(target, Red::Irreducible) },
+    ]);
+    w.m.info.red.set_scope(&scope1);
+    assert_eq!(w.m.info.red(target), Red::Irreducible);
+
+    // Hide depth-0 layer 1 from inside depth 1: both depth-1 and depth-0 RedScopes must survive.
+    assert!(w.m.select_record_layers(&|l| (l == 1).then_some(false)));
+    assert_eq!(w.m.info.red(target), Red::Irreducible);
+
+    Core::exit_entries(&mut w.m, saved1);
+    assert_eq!(w.m.info.red(target), Red::Reducible);
+}
+
+/// Rolling back a `Checkpoint` taken inside a promoted `SimpOnly` overlay rolls back its promoted pre-overlay
+/// snapshot in `open_overlays[0]` together with `entry_journals`.
+#[test]
+fn promoted_simp_only_snapshot_rolls_back_with_checkpoint() {
+    let mut w = World::new();
+    let empty_r: Rc<[Record]> = Rc::from([]);
+    let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+    let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+    let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+
+    // Enter top-level `SimpOnly` overlay (no journals, empty `other`, no `instances`).
+    let saved_simp = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+    assert!(w.m.simp_only_overlay.is_some());
+    assert!(w.m.open_overlays.is_empty());
+
+    // Take checkpoint BEFORE promotion, promote via a layer take, then roll back: overlay stays open cleanly.
+    let cp_before_promote = w.m.environment_checkpoint();
+    let first = w.instance(0, 0, None).unwrap();
+    let outer = w.m.enter_record_layer(1);
+    w.m.add_held_entry(&first);
+    w.m.leave_record_layer(outer);
+    assert!(w.m.simp_only_overlay.is_none());
+    assert_eq!(w.m.open_overlays.len(), 1);
+    w.m.restore_environment(&cp_before_promote);
+    assert_eq!(w.m.open_overlays.len(), 1);
+
+    // Take checkpoint AFTER promotion, mutate `open_overlays[0]` via `patch_outer_aux`, then roll back.
+    let cp_after_promote = w.m.environment_checkpoint();
+    let probe = w.m.n("probeRed");
+    w.m.patch_outer_aux(0, 1, false, Some(probe), &mut |info| {
+        info.red.insert(probe, Red::Irreducible);
+    }, &mut |_| {});
+    assert_eq!(w.m.open_overlays[0].saved.entries.info().red.get(&probe).copied(), Some(Red::Irreducible));
+    w.m.restore_environment(&cp_after_promote);
+    assert_eq!(w.m.open_overlays[0].saved.entries.info().red.get(&probe).copied(), None);
+
+    Core::exit_entries(&mut w.m, saved_simp);
+    assert_eq!(w.m.info.red.get(&probe).copied(), None);
+}

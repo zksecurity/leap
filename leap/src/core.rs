@@ -354,13 +354,28 @@ pub trait Core: 'static {
     fn leave_record_layer(&mut self, outer: (crate::record::RecordLayer, bool)) -> bool;
     /// Select the layers whose records the caller's environment sees.
     fn would_select_record_layers(&self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) -> bool;
+    fn earliest_changed_record_layer_depth(&self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) -> Option<usize>;
     fn select_record_layers(&mut self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) -> bool;
     fn select_record_layers_at(
         &mut self,
         visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>,
-        min_aux_depth: Option<usize>,
         reconcile_aux: &mut dyn FnMut(&mut crate::info::Info, usize),
     ) -> (bool, bool);
+    fn exchange_outer_aux_if_shadowed(
+        &mut self,
+        from_depth: usize,
+        name: Name,
+        exchange_red: &mut dyn FnMut(&mut crate::info::Reducibility),
+    ) -> bool;
+    fn patch_outer_aux(
+        &mut self,
+        from_depth: usize,
+        stop_depth: usize,
+        skip_from_depth: bool,
+        red_name: Option<Name>,
+        patch_info: &mut dyn FnMut(&mut crate::info::Info),
+        patch_red: &mut dyn FnMut(&mut crate::info::Reducibility),
+    ) -> bool;
     fn overlay_depth(&self) -> usize;
     /// The records taken so far are the module's.
     fn settle_record_layers(&mut self);
@@ -1509,16 +1524,37 @@ impl Core for Meta {
     fn would_select_record_layers(&self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) -> bool {
         Meta::would_select_record_layers(self, visibility)
     }
+    fn earliest_changed_record_layer_depth(&self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) -> Option<usize> {
+        Meta::earliest_changed_record_layer_depth(self, visibility)
+    }
     fn select_record_layers(&mut self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) -> bool {
         Meta::select_record_layers(self, visibility)
     }
     fn select_record_layers_at(
         &mut self,
         visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>,
-        min_aux_depth: Option<usize>,
         reconcile_aux: &mut dyn FnMut(&mut crate::info::Info, usize),
     ) -> (bool, bool) {
-        Meta::select_record_layers_at(self, visibility, min_aux_depth, reconcile_aux)
+        Meta::select_record_layers_at(self, visibility, reconcile_aux)
+    }
+    fn exchange_outer_aux_if_shadowed(
+        &mut self,
+        from_depth: usize,
+        name: Name,
+        exchange_red: &mut dyn FnMut(&mut crate::info::Reducibility),
+    ) -> bool {
+        Meta::exchange_outer_aux_if_shadowed(self, from_depth, name, exchange_red)
+    }
+    fn patch_outer_aux(
+        &mut self,
+        from_depth: usize,
+        stop_depth: usize,
+        skip_from_depth: bool,
+        red_name: Option<Name>,
+        patch_info: &mut dyn FnMut(&mut crate::info::Info),
+        patch_red: &mut dyn FnMut(&mut crate::info::Reducibility),
+    ) -> bool {
+        Meta::patch_outer_aux(self, from_depth, stop_depth, skip_from_depth, red_name, patch_info, patch_red)
     }
     fn overlay_depth(&self) -> usize {
         self.overlay_entries.len()
@@ -1601,15 +1637,6 @@ impl Core for Meta {
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&std::sync::Arc<crate::info::UnificationHintView>>, reducibility: &std::rc::Rc<[(Name, crate::info::Red)]>,
     ) -> EntriesSaved {
-        let payload = crate::meta::layers::OverlayPayload {
-            simp: simp.clone(),
-            defeq_tags: defeq_tags.clone(),
-            simp_erased: simp_erased.clone(),
-            other: other.clone(),
-            instances: instances.cloned(),
-            hints: hints.cloned(),
-            reducibility: reducibility.clone(),
-        };
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()
             && other.is_empty() && instances.is_none()
         {
@@ -1624,11 +1651,10 @@ impl Core for Meta {
                 (self.info.red.clone(), self.synth.view, self.overlay_red_changes.clone(), self.overlay_red_hash)
             });
             let saved_hints = hints.is_some().then(|| self.hint_overlay.clone());
-            self.simp_only_overlay = Some(crate::meta::localinst::SimpOnlyOverlay::Saved(
-                crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints, xcache: None },
-            ));
+            self.simp_only_overlay = Some(crate::meta::localinst::LightSaved {
+                simp: saved_simp, red: saved_red, hints: saved_hints, xcache: None,
+            });
             self.overlay_entries.push(Vec::new());
-            self.open_overlays.push(crate::meta::layers::OpenOverlay { saved: None, payload });
             self.overlay_touched.push(false);
             if has_simp {
                 self.apply_entered_records(simp, defeq_tags, simp_erased, &[]);
@@ -1653,11 +1679,20 @@ impl Core for Meta {
             overlay_red_changes: self.overlay_red_changes.clone(),
             overlay_red_hash: self.overlay_red_hash,
         };
+        let payload = (!self.entry_journals.is_empty()).then(|| crate::meta::layers::OverlayPayload {
+            simp: simp.clone(),
+            defeq_tags: defeq_tags.clone(),
+            simp_erased: simp_erased.clone(),
+            other: other.clone(),
+            instances: instances.cloned(),
+            hints: hints.cloned(),
+            reducibility: reducibility.clone(),
+        });
         self.overlay_entries.push(Vec::new());
-        self.open_overlays.push(crate::meta::layers::OpenOverlay { saved: Some(saved), payload: payload.clone() });
+        self.open_overlays.push(crate::meta::layers::OpenOverlay { saved, payload });
         self.overlay_touched.push(false);
         // The caller's records are its environment's, in force for the native run only.
-        self.apply_overlay_payload(&payload);
+        self.apply_overlay_parts(simp, defeq_tags, simp_erased, other, instances, hints.map(std::sync::Arc::as_ref), reducibility);
         EntriesSaved::Full
     }
     fn overlay_stamp(&self) -> (u64, u64, u64, usize, usize) {
@@ -1670,10 +1705,9 @@ impl Core for Meta {
         )
     }
     fn exit_entries(&mut self, saved: EntriesSaved) {
-        let open = self.open_overlays.pop().expect("exit_entries without enter_entries");
         let (entries, hints, overlay_red_changes, overlay_red_hash, xcache) = match saved {
-            EntriesSaved::SimpOnly => match self.simp_only_overlay.take().expect("exit_entries SimpOnly without enter_entries") {
-                crate::meta::localinst::SimpOnlyOverlay::Saved(saved) => {
+            EntriesSaved::SimpOnly => {
+                if let Some(saved) = self.simp_only_overlay.take() {
                     let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
                     debug_assert!(added.is_empty());
                     let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
@@ -1698,11 +1732,14 @@ impl Core for Meta {
                     }
                     return;
                 }
-                crate::meta::localinst::SimpOnlyOverlay::Promoted(entries, hints, rc, rh, xcache) => (entries, hints, rc, rh, xcache),
-            },
+                let s = self.open_overlays.pop().expect("promoted SimpOnly overlay without open_overlays entry").saved;
+                let entries = std::rc::Rc::try_unwrap(s.entries).unwrap_or_else(|rc| (*rc).clone());
+                (entries, s.hints, s.overlay_red_changes, s.overlay_red_hash, None)
+            }
             EntriesSaved::Full => {
-                let s = open.saved.expect("Full overlay without saved state");
-                ((*s.entries).clone(), s.hints, s.overlay_red_changes, s.overlay_red_hash, None)
+                let s = self.open_overlays.pop().expect("exit_entries without enter_entries").saved;
+                let entries = std::rc::Rc::try_unwrap(s.entries).unwrap_or_else(|rc| (*rc).clone());
+                (entries, s.hints, s.overlay_red_changes, s.overlay_red_hash, None)
             }
         };
         let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
