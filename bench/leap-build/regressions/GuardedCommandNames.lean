@@ -449,7 +449,7 @@ elab_rules : command | `(decline_scopes $c) => do
   takeScopes 20
   elabCommand c
   throwUnsupportedSyntax
-elab_rules : command | `(decline_scopes $c) => do
+elab_rules : command | `(decline_scopes $_) => do
   withInitQuotContext (some 606) do takeScopes 30
   takeScopes 30
   throwUnsupportedSyntax

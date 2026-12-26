@@ -3837,8 +3837,8 @@ impl<C: Core> Meta<C> {
         let e = rt.elab();
         e.command.scope.sync(&mut e.m);
         let spec = frame(rt).map_err(tr)?;
-        // The command's state has the module's quotation contexts, and what they and its macro scopes are after it is the
-        // state's it ends in. One that declines the syntax or fails leaves those before it.
+        // The command's state starts with the module's quotation contexts. After the command, those and the next macro scope
+        // are the ones in the state it ends in; one that declines the syntax or fails leaves them as they are here.
         let mut spec = spec.into_mut();
         spec.set_used_quot_ctxts(used_quot_ctxts(rt).map_err(tr)?);
         let spec = spec.into_obj();
