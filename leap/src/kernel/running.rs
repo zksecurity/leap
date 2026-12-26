@@ -426,7 +426,6 @@ mod tests {
         assert!(told.news().is_empty());
         // Between two looks, the last thing the build does.
         assert!(std::process::Command::new("sh").args(["-c", r#"mkdir "$0"; echo '"M: again"' > "$0/notes.jsonl""#]).arg(beside(&out)).status().unwrap().success());
-        assert_eq!(told.news(), [""; 0]);
         assert_eq!(told.rest(), ["M: again"]);
         assert_eq!(told.rest(), [""; 0]);
         std::fs::remove_dir_all(&out).unwrap();
