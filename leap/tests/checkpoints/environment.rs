@@ -7698,3 +7698,9 @@ def d12 : Nat := by
         "leap tactic-lifted local entries on failing declaration differ from stock\nstock:\n{stock_err_stdout}\nleap:\n{leap_err_stdout}"
     );
 }
+
+/// A background task that ends while a later definition is elaborated drops none of that definition's helpers.
+#[test]
+fn a_task_that_ends_in_a_later_definition_leaves_its_helpers() {
+    check_project(&[("CompPoly", include_str!("../fixtures/task_ends_in_later_definition.lean"))]);
+}
