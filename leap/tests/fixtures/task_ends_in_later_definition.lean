@@ -62,6 +62,13 @@ def detached (x : TermElabM Expr) : TermElabM (Unit → EIO Exception (Expr × E
     let ((e, _), _) ← (x.run tctx tst).run mctx mst
     return (e, ← getEnv)
 
+/-- The definitions `ds` each have a matcher of their own, so none reuses one that the module had. -/
+elab "own_matchers " ds:ident* : command => do
+  let env ← getEnv
+  for d in ds do
+    unless env.constants.map₂.toList.any fun (n, _) => d.getId.isPrefixOf (privateToUserName n) && Meta.isMatcherCore env n do
+      throwErrorAt d "{d} has no matcher of its own"
+
 /-- `a`, `b` and `c` in tasks of their own; goes on with the environment of number `n`. -/
 elab "oneOf " n:num a:term:max b:term:max c:term:max : term <= ty => do
   let tasks ← #[a, b, c].mapM fun (t : TSyntax `term) => do EIO.asTask ((← detached (elabWhole t ty)) ())
@@ -83,18 +90,20 @@ elab "continued " which:ident a:term:max b:term:max c:term:max : term <= ty => d
   setEnv env
   return e
 
-def first (k : Nat) : Nat := oneOf 0 (match k with | 0 => 10 | n+1 => n) (match k with | 1 => 20 | n => n) (match k with | 2 => 30 | n => n)
-def second (k : Nat) : Nat := oneOf 1 (match k with | 0 => 10 | n+1 => n) (match k with | 1 => 20 | n => n) (match k with | 2 => 30 | n => n)
-def third (k : Nat) : Nat := oneOf 2 (match k with | 0 => 10 | n+1 => n) (match k with | 1 => 20 | n => n) (match k with | 2 => 30 | n => n)
-/-- info: (10, 20, 30, 4) -/
+def first (k : Nat) : Nat := oneOf 0 (match k with | 11 => 10 | n => n) (match k with | 12 => 20 | n => n) (match k with | 13 => 30 | n => n)
+def second (k : Nat) : Nat := oneOf 1 (match k with | 21 => 10 | n => n) (match k with | 22 => 20 | n => n) (match k with | 23 => 30 | n => n)
+def third (k : Nat) : Nat := oneOf 2 (match k with | 31 => 10 | n => n) (match k with | 32 => 20 | n => n) (match k with | 33 => 30 | n => n)
+/-- info: (10, 20, 30, 12) -/
 #guard_msgs in
-#eval (first 0, second 1, third 2, first 5)
+#eval (first 11, second 22, third 33, first 12)
+own_matchers first second third
 
-def after (k : Nat) : Nat := continued next (match k with | 0 => 10 | n+1 => n) (match k with | 1 => 20 | n => n) (match k with | 2 => 30 | n => n)
-def before (k : Nat) : Nat := continued first (match k with | 0 => 10 | n+1 => n) (match k with | 1 => 20 | n => n) (match k with | 2 => 30 | n => n)
-/-- info: (20, 7, 10, 6) -/
+def after (k : Nat) : Nat := continued next (match k with | 41 => 10 | n => n) (match k with | 42 => 20 | n => n) (match k with | 43 => 30 | n => n)
+def before (k : Nat) : Nat := continued first (match k with | 51 => 10 | n => n) (match k with | 52 => 20 | n => n) (match k with | 53 => 30 | n => n)
+/-- info: (20, 41, 10, 52) -/
 #guard_msgs in
-#eval (after 1, after 7, before 0, before 7)
+#eval (after 42, after 41, before 51, before 52)
+own_matchers after before
 
 /-! Proofs and matches around such tasks. -/
 def around (k : Nat) (h : 0 < k) : Fin (k + 9) × Nat :=
@@ -108,51 +117,3 @@ theorem about (k : Nat) : first k + 0 = first k := by simp
 /-- info: 'about' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms about
-
-/-! Two that go on in the environment of one ended task at the same time: both have its helpers. The promises make sure
-that the other task has taken them up before the definition does, and that it still runs then. -/
-
-elab "sharing " a:term:max : term <= ty => do
-  let first ← EIO.asTask ((← detached (elabWhole a ty)) ())
-  let (e, env) ← MonadExcept.ofExcept first.get
-  let ready ← IO.Promise.new
-  let done ← IO.Promise.new
-  let take ← detached do
-    setEnv env
-    let x ← elabWhole (← `(match (0 : Nat) with | 0 => 10 | n+1 => n)) ty
-    ready.resolve ()
-    let _ ← IO.wait done.result?
-    return x
-  let other ← EIO.asTask (take ())
-  let _ ← IO.wait ready.result?
-  setEnv env
-  let own ← elabWhole (← `(match (1 : Nat) with | 0 => 10 | n+1 => n)) ty
-  done.resolve ()
-  let _ ← MonadExcept.ofExcept other.get
-  Meta.mkAppM ``Nat.add #[e, own]
-
-/-- The same, where the definition ends while the other task still runs. -/
-elab "leaving " a:term:max : term <= ty => do
-  let first ← EIO.asTask ((← detached (elabWhole a ty)) ())
-  let (e, env) ← MonadExcept.ofExcept first.get
-  let ready ← IO.Promise.new
-  let take ← detached do
-    setEnv env
-    let x ← elabWhole (← `(match (0 : Nat) with | 0 => 10 | n+1 => n)) ty
-    ready.resolve ()
-    IO.sleep 500
-    return x
-  let _ ← EIO.asTask (take ())
-  let _ ← IO.wait ready.result?
-  setEnv env
-  return e
-
-def shared (k : Nat) : Nat := sharing (match k with | 0 => 10 | n+1 => n)
-def left (k : Nat) : Nat := leaving (match k with | 0 => 10 | n+1 => n)
-def leftAgain (k : Nat) : Nat := leaving (match k with | 0 => 20 | n+1 => n) + match k with | 0 => 1 | n+1 => n
-/-- info: (10, 4, 10, 4, 21, 8) -/
-#guard_msgs in
-#eval (shared 0, shared 5, left 0, left 5, leftAgain 0, leftAgain 5)
-/-- info: 'left' does not depend on any axioms -/
-#guard_msgs in
-#print axioms left

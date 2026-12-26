@@ -198,17 +198,27 @@ pub(crate) struct TaskMade {
     decls: Vec<super::decl::AuxDecl>,
     lemmas: Vec<super::AuxLemma>,
     matchers: Vec<super::matcher::ModuleMatcher>,
+    /// Which installation of its name each of their constants is, none for a realization that no environment of Lean's
+    /// has. A name can be declared again once an environment that had it is gone.
+    installations: rustc_hash::FxHashMap<Name, Option<Installation>>,
     /// Those of the declarations that are the module's constants now.
     published: rustc_hash::FxHashSet<Name>,
 }
+
+/// The identity of a constant's installation (`env::installation`).
+pub(crate) type Installation = std::sync::Arc<()>;
 
 impl TaskMade {
     pub(crate) fn is_empty(&self) -> bool { self.decls.is_empty() && self.lemmas.is_empty() && self.matchers.is_empty() }
 
     pub(crate) fn clear(&mut self) { *self = Self::default(); }
 
-    pub(crate) fn names(&self) -> rustc_hash::FxHashSet<Name> {
-        self.decls.iter().map(|d| d.name).chain(self.lemmas.iter().map(|l| l.name)).chain(self.matchers.iter().map(|m| m.name)).collect()
+    pub(crate) fn installations(&self) -> impl Iterator<Item = (Name, &Option<Installation>)> { self.installations.iter().map(|(&n, i)| (n, i)) }
+
+    /// The constants `names` left the module's environment: one of them that comes back is published again.
+    pub(crate) fn unpublish(&mut self, names: &[Name]) {
+        if self.published.is_empty() { return; }
+        for n in names { self.published.remove(n); }
     }
 
     /// Drop what the constant `n` is, which left the module.
@@ -216,6 +226,7 @@ impl TaskMade {
         self.decls.retain(|d| d.name != n);
         self.lemmas.retain(|l| l.name != n);
         self.matchers.retain(|m| m.name != n);
+        self.installations.remove(&n);
         self.published.remove(&n);
     }
 }
@@ -537,6 +548,7 @@ impl<C: Core> Elab<C> {
         let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
         let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
         self.note_code_left(&left);
+        self.task_made.unpublish(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -920,10 +932,19 @@ impl<C: Core> Elab<C> {
     }
 
     /// Put what a task made since its mark `mark`, now that an environment of Lean's has all of it, where the native work
-    /// that goes on in such an environment finds it, on whichever fibers that is.
-    pub(crate) fn leave_task_made(&mut self, mark: [usize; 3]) {
+    /// that goes on in such an environment finds it, on whichever fibers that is. `made` are their constants.
+    pub(crate) fn leave_task_made(&mut self, mark: [usize; 3], made: Vec<(Name, Option<Installation>)>) {
         let [decls, lemmas, matchers] = mark;
-        let known = self.task_made.names();
+        let mut known = rustc_hash::FxHashSet::default();
+        for (n, installation) in made {
+            let same = self.task_made.installations.get(&n).is_some_and(|i| match (i, &installation) {
+                (Some(i), Some(j)) => std::sync::Arc::ptr_eq(i, j),
+                (i, j) => i.is_none() && j.is_none(),
+            });
+            if same { known.insert(n); continue; }
+            self.task_made.forget(n);
+            self.task_made.installations.insert(n, installation);
+        }
         self.task_made.decls.extend(self.aux_decls.drain_from(decls).filter(|d| !known.contains(&d.name)));
         self.task_made.lemmas.extend(self.module_aux_lemmas.extract_from(lemmas, |_| true).filter(|l| !known.contains(&l.name)));
         self.task_made.matchers.extend(self.module_matchers.extract_from(matchers, |_| true).filter(|m| !known.contains(&m.name)));

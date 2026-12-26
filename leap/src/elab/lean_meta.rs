@@ -848,7 +848,11 @@ impl<C: Core> Host for MetaHost<C> {
         e.command.realized_consts = realized;
         e.module_aux_lemmas.extract_from(lemmas, |l| !lean.contains(&l.name)).for_each(drop);
         e.module_matchers.extract_from(matchers, |m| !lean.contains(&m.name)).for_each(drop);
-        e.leave_task_made([decls, lemmas, matchers]);
+        let left: Vec<crate::name::Name> = e.aux_decls[decls..].iter().map(|d| d.name)
+            .chain(e.module_aux_lemmas.iter().skip(lemmas).map(|l| l.name))
+            .chain(e.module_matchers.iter().skip(matchers).map(|m| m.name)).collect();
+        let left = left.into_iter().map(|n| (n, env::installation(rt, n))).collect();
+        rt.elab().leave_task_made([decls, lemmas, matchers], left);
     }
     fn missing_extern(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<Option<Trap>> {
         let Some(env) = interpreter_environment(rt, f)? else { return Ok(None) };
@@ -4721,7 +4725,12 @@ pub(super) fn forget_unseen<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0: usize, en
 /// ended tasks that `env` has: Lean code can go on with the environment of any of them, or with none.
 fn take_task_made<C: Core>(rt: &mut Rt<MetaHost<C>>, env: env::Env<'_>) {
     if rt.elab().task_made.is_empty() || !env.engine() { return; }
-    let sees = rt.elab().task_made.names().into_iter().filter(|&n| !env::hidden_at_env(rt, env.constants(), n)).collect();
+    let made: Vec<_> = rt.elab().task_made.installations().map(|(n, i)| (n, i.clone())).collect();
+    let sees = made.into_iter().filter(|(n, installation)| match installation {
+        Some(i) => env::installation_in(rt, env.constants(), *n).is_some_and(|j| std::sync::Arc::ptr_eq(i, &j)),
+        // A realization is every environment's that has the constant it is for.
+        None => !env::hidden_at_env(rt, env.constants(), *n),
+    }).map(|(n, _)| n).collect();
     rt.elab().take_task_made(sees);
 }
 
