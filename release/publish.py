@@ -10,8 +10,8 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 1. Checked: this checkout's release scripts, lists and CHANGELOG are origin/main's; exactly the maintained Lean versions
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
    names another commit; the CHANGELOG has a section of each TAG; and the lists of releases (step 5) can be made.
-2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
-   each compiler kit leap-kit-TAG-PATCH-PLATFORM.tar.zst; SHA256SUMS of the archives; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.zst, whose directory and metadata.json now carry TAG;
+   leap-unpack-TAG-PLATFORM, leap-TAG-PLATFORM.debug and leap-kit-TAG-PATCH-PLATFORM.tar.zst per patch, with SHA256SUMS for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
 3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
 4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
@@ -23,7 +23,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 
 Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
 the same, by the SHA-256 GitHub records; a draft is made again. Run again with the builds of a platform that the public TAGs
-lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and its line to their SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
+lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and their checksums to SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -73,11 +73,15 @@ class Release:
     def suffix(self, platform: str) -> str:
         return "" if platform == "linux-x86_64" else f"-{platform}"
 
-    def archives(self, name: str, platform: str) -> list[str]:
-        return [f"leap-{name}-{platform}.tar.gz", *(f"leap-kit-{name}-{patch}-{platform}.tar.zst" for patch in self.patches)]
+    def kits(self, name: str, platform: str) -> list[str]:
+        return [f"leap-kit-{name}-{patch}-{platform}.tar.zst" for patch in self.patches]
+
+    def downloads(self, platform: str) -> list[str]:
+        name = f"{self.tag}-{platform}"
+        return [f"leap-{name}.tar.zst", f"leap-unpack-{name}", f"leap-{name}.debug", *self.kits(self.tag, platform)]
 
     def files(self, platform: str) -> list[str]:
-        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), *self.archives(self.tag, platform)]
+        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), *self.downloads(platform)]
 
 
 def sha256(path: Path) -> str:
@@ -167,24 +171,37 @@ def check(release: Release) -> None:
     notes(release)
     for platform, build in release.builds.items():
         name = f"leap-{release.revision[:10]}-{platform}"
-        archives = release.archives(release.revision[:10], platform)
-        if (build / "SHA256SUMS").read_text() != "".join(f"{sha256(build / f)}  {f}\n" for f in archives):
-            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz and compiler kits")
+        archive, debug = build / f"{name}.tar.gz", build / f"{name}.debug"
+        if not debug.is_file():
+            raise Refused(f"{build} lacks {debug.name}")
+        digest = sha256(debug)
+        names = release.kits(release.revision[:10], platform)
+        paths = [archive, debug, *(build / kit for kit in names)]
+        if (build / "SHA256SUMS").read_text() != "".join(f"{sha256(path)}  {path.name}\n" for path in paths):
+            raise Refused(f"{build}'s SHA256SUMS is not of its {archive.name}, {debug.name} and compiler kits")
         kits = json.loads((build / "metadata.json").read_text()).get("executableKits", {})
         if set(kits) != set(release.patches):
             raise Refused(f"{build}'s compiler kits do not match {release.patches}")
-        for patch, kit in zip(release.patches, archives[1:], strict=True):
+        for patch, kit in zip(release.patches, names, strict=True):
             if sha256(build / kit) != kits[patch].get("sha256") or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", "")):
                 raise Refused(f"{build}'s metadata.json does not match {kit}")
-        with tarfile.open(build / f"{name}.tar.gz") as tar:
+        with tarfile.open(archive) as tar:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
-            recorded = json.loads((build / "build.json").read_text())["binaries"]
-            for binary in ("leap-elab", "leap-launch"):
-                packed = tar.extractfile(f"{name}/bin/{binary}")
+            record = json.loads((build / "build.json").read_text())
+            recorded = record["binaries"]
+            for binary in ("leap-elab", "leap-launch", "leap-unpack"):
+                member = tar.getmember(f"{name}/bin/{binary}")
+                if not member.isfile() or not member.mode & 0o100:
+                    raise Refused(f"{build}'s {binary} is not a regular executable")
+                packed = tar.extractfile(member)
                 if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
                     raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
+        info = record.get("debug", {})
+        if (info.get("sha256") != digest or info.get("size") != debug.stat().st_size or
+                not info.get("buildId") or info["buildId"] != recorded["leap-elab"].get("buildId")):
+            raise Refused(f"{build}'s build.json does not match {debug.name} to leap-elab")
     profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if profile.returncode:
@@ -201,16 +218,20 @@ def make(release: Release, out: Path) -> None:
             (Path(tmp) / source).rename(Path(tmp) / name)
             metadata = Path(tmp) / name / "metadata.json"
             metadata.write_text(json.dumps({"tag": release.tag, **json.loads(metadata.read_text())}, indent=1) + "\n")
-            # Its entries sorted, owned by root, at the commit's time (the build's SOURCE_DATE_EPOCH), and gzip's header without one.
+            # Publish the same executable we checked inside the build. Keep it in the tar as well.
+            shutil.copyfile(Path(tmp) / name / "bin/leap-unpack", out / f"leap-unpack-{release.tag}-{platform}")
+            # One sorted tar stream, owned by root, at the commit's time.
             epoch = json.loads((build / "build.json").read_text())["environment"]["SOURCE_DATE_EPOCH"]
-            with open(out / f"{name}.tar.gz", "wb") as f:
-                tar = subprocess.Popen(["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
-                                        "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE)
-                subprocess.run(["gzip", "-n"], stdin=tar.stdout, stdout=f, check=True)
-                if tar.wait():
-                    raise Refused(f"packing {name} failed")
+            with open(out / f"{name}.tar.zst", "wb") as f, subprocess.Popen(
+                ["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
+                 "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE,
+            ) as tar:
+                subprocess.run(["zstd", "-q", "-T4", "-15", "--long=27", "-c"], stdin=tar.stdout, stdout=f, check=True)
+            if tar.returncode:
+                raise Refused(f"packing {name} failed")
+            shutil.copyfile(build / f"{source}.debug", out / f"{name}.debug")
             suffix = release.suffix(platform)
-            for src, dst in zip(release.archives(release.revision[:10], platform)[1:], release.archives(release.tag, platform)[1:], strict=True):
+            for src, dst in zip(release.kits(release.revision[:10], platform), release.kits(release.tag, platform), strict=True):
                 shutil.copy(build / src, out / dst)
             shutil.copy(metadata, out / f"metadata{suffix}.json")
             shutil.copy(build / "build.json", out / f"build{suffix}.json")
@@ -219,8 +240,8 @@ def make(release: Release, out: Path) -> None:
 
 
 def sums(release: Release, out: Path, platforms: list[str]) -> str:
-    """The SHA256SUMS of RELEASE's tarballs of PLATFORMS in OUT."""
-    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.archives(release.tag, p))
+    """The SHA256SUMS of RELEASE's downloads of PLATFORMS in OUT."""
+    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.downloads(p))
 
 
 def state(tag: str) -> str:
