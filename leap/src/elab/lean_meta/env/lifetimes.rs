@@ -96,9 +96,7 @@ pub(in crate::elab::lean_meta) fn plan<C: Core>(rt: &mut Rt<H<C>>, e: &crate::el
     let names = &e.m.st.names;
     // Resolve each image name once. Every import occurrence then uses its interned native name.
     let images: FxHashMap<_, _> = module_indices(rt).iter().filter_map(|(text, &image)| {
-        let mut native = Name::ANON;
-        for component in text.split('.') { native = names.find_str(native, component)?; }
-        Some((native, image))
+        Some((names.find_module(text)?, image))
     }).collect();
     let modules = e.m.modules.as_ref().expect("the build's modules");
     // Each target's scoped import chain as `ensure_import_layers` makes it when the target is entered: its imports in
@@ -108,9 +106,9 @@ pub(in crate::elab::lean_meta) fn plan<C: Core>(rt: &mut Rt<H<C>>, e: &crate::el
         let chain = modules.import_order(target, &visible).into_iter().filter(|&(module, _)| module != modules.name(target))
             .map(|(module, private)| match images.get(&module) {
                 Some(&image) => ImportSource::Image(image, private),
-                None => ImportSource::Entries(rt.host.exts.intern_module(&names.display(module)), private),
+                None => ImportSource::Entries(rt.host.exts.intern_module(&names.module_text(module)), private),
             }).collect();
-        (names.display(modules.name(target)), chain)
+        (names.module_text(modules.name(target)), chain)
     }).collect();
     rt.host.exts.import_plan = plan_views(&mut rt.host.exts.imports, views);
     if rt.host.exts.import_plan.modules.len() > 1 { rt.host.exts.imported_paths = Some(Default::default()); }
@@ -149,9 +147,7 @@ pub(in crate::elab::lean_meta) fn scoped_prefixes<C: Core>(rt: &mut Rt<H<C>>, e:
     if targets.is_empty() { return Ok(Vec::new()); }
     let names = &e.m.st.names;
     let images: FxHashMap<_, _> = module_indices(rt).iter().filter_map(|(text, &image)| {
-        let mut native = Name::ANON;
-        for component in text.split('.') { native = names.find_str(native, component)?; }
-        Some((native, image))
+        Some((names.find_module(text)?, image))
     }).collect();
     let modules = e.m.modules.as_ref().expect("the build's modules");
     // Only keyed declarations depend on constant evaluation. Stop before images whose decode
@@ -386,9 +382,7 @@ pub(in crate::elab::lean_meta) fn shared_image_cover_targets<C: Core>(
     let names = &e.m.st.names;
     let images: FxHashMap<Name, usize> = module_indices(rt).iter().filter_map(|(text, &image)| {
         if !present.contains(&image) { return None; }
-        let mut native = Name::ANON;
-        for component in text.split('.') { native = names.find_str(native, component)?; }
-        Some((native, image))
+        Some((names.find_module(text)?, image))
     }).collect();
     let modules = e.m.modules.as_ref().expect("the build's modules");
     let mut present_mods: Vec<(u32, usize)> = images.iter()

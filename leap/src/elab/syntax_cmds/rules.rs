@@ -197,6 +197,7 @@ fn rule_patterns<H: Host>(q: &mut Q<'_, H>, alt: &Stx, expected: Name, cmd: &str
     if !q.is_quot(first) {
         return Err("unsupported syntax".into());
     }
+    q.quot_kind_pub(first)?;
     let mut quoted = q.quot_content_pub(first);
     let actual = quoted_kind(q.h, &quoted);
     if !check_rule_kind(q.h, actual, expected) {

@@ -3637,7 +3637,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
             let ctx = rt.elab().m.mdecl(j).lctx;
             rt.host.hs.lean_assigned_values |= !v.is_external();
             let v = to_expr_moved(rt, ctx, v.erase(), &moved)?;
-            rt.elab().m.set_assignment(j, v);
+            rt.elab().m.assign(j, v);
             if rt.elab().m.delayed(j).is_some() {
                 rt.elab().m.clear_delayed(j);
             }

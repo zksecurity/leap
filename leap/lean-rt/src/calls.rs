@@ -3465,6 +3465,12 @@ pub fn record_simp_uses<H: Host>(rt: &mut Rt<H>, s: Ref<'_, MetaSimpState>, a: R
     rt.call_stub(575, (s, a, a2, a3, a4, field5, ))
 }
 
+/// `Lean.Environment.registerNamespace : Lean.Environment → Lean.Name → Lean.Environment`
+#[inline(always)]
+pub fn register_namespace<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, n: Obj<Name>) -> R<Obj<Any>> {
+    rt.call_stub(576, (env, n, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4043,4 +4049,5 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Std.DTreeMap.Internal.Impl.Const.get?._at_.Lean.NameMap.find?.spec_0._redArg", Sig { params: &[<Ref<'static, TreeImpl<Name, Any>> as Param>::PASS, <Ref<'static, Name> as Param>::PASS], result: <Obj<Opt<Any>> as Param>::PASS }),
     ("_private.Lean.Environment.0.Lean.EnvExtension.getStateImpl._redArg", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, EnvExtension<Any>> as Param>::PASS, <Ref<'static, Array<Any>> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
     ("_private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses", Sig { params: &[<Ref<'static, MetaSimpState> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
+    ("Lean.Environment.registerNamespace", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
 ];

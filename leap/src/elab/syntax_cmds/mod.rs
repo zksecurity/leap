@@ -151,6 +151,10 @@ pub trait Host {
     fn has_cdot(&self, stx: &Stx) -> bool;
     /// `Term.expandCDot? e info`: `e`'s `·`s of the hygiene info `info` as a function, `None` when it has none.
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
+    /// Record a `TermInfo` referencing `decl` at `stx` when `decl` is in the environment (`addCategoryInfo`,
+    /// `addAliasInfo`, `elabParserName?`, `with_annotate_term`), wrapped in `ParentDeclCtx(parent)` when the
+    /// annotation lives in a generated declaration's body (`with_annotate_term` in `ParserDescr`).
+    fn add_const_term_info(&mut self, _stx: &Stx, _decl: Name, _parent: Option<Name>) {}
 }
 
 /// What a command adds: constants in order, parser entries with how they are in force, and for the
@@ -179,6 +183,10 @@ pub struct Out {
     pub metas: Vec<Name>,
     /// A generated declaration whose range is determined by its group of alternatives.
     pub ranges: Vec<(Name, Syntax, Syntax)>,
+    /// Binder `TermInfo`s (`addPreDefInfo`) for parser declaration names (explicit `syntax (name := ...)` /
+    /// `syntax foo := ...` identifiers and synthetic keyword/command spans for unnamed `syntax`, `macro`, `notation`,
+    /// `mixfix`, `elab`, and `declare_syntax_cat` commands).
+    pub binder_infos: Vec<(Name, Stx)>,
 }
 
 impl Out {

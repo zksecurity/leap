@@ -691,7 +691,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `constructorApp?`: `e`, after `litToCtor`, an application of a constructor to all its parameters and
     /// fields.
-    fn constructor_app(&mut self, e: Expr) -> R<Option<(Name, Vec<Expr>)>> {
+    pub(in crate::elab) fn constructor_app(&mut self, e: Expr) -> R<Option<(Name, Vec<Expr>)>> {
         let e = self.lit_to_ctor(e)?;
         let (f, args) = self.m.st_ref().app_args(e);
         let c = crate::or_none!(self.m.st_ref().const_name(f));

@@ -20,6 +20,35 @@ struct SiblingBuildResult {
     messages: std::collections::BTreeMap<String, String>,
 }
 
+/// A HOME of its own for some of a test's builds, sharing only the toolchain and the native libraries with the test's
+/// installation (both linked, read alone). It goes with its last build, not with the test: its caches take over a
+/// gigabyte, and a test makes up to six, while a dozen tests run at once.
+struct SiblingHome(PathBuf);
+
+impl SiblingHome {
+    fn fresh(root: &std::path::Path, base_home: &std::path::Path, tag: &str) -> Self {
+        let home = root.join(format!("home-{tag}"));
+        let cache = home.join(".cache/leap");
+        let shared = base_home.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        for link in [std::path::Path::new("toolchains").join(env!("LEAN_ELAN")), "native".into()] {
+            std::os::unix::fs::symlink(shared.join(&link), cache.join(&link)).unwrap();
+        }
+        Self(home)
+    }
+}
+
+impl std::ops::Deref for SiblingHome {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path { &self.0 }
+}
+
+impl Drop for SiblingHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn run_sibling_leap_build(
     leap: &std::path::Path,
     leap_home: &std::path::Path,
@@ -102,21 +131,7 @@ fn check_sibling_isolation(case: &SiblingCase) {
     let (leap, base_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-    // Helper: fresh isolated HOME sharing only the read-only toolchain & native symlinks.
-    let fresh_home = |tag: &str| {
-        let h = root.join(format!("home-{tag}"));
-        let cache = h.join(".cache/leap");
-        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/toolchains").join(toolchain),
-            cache.join("toolchains").join(toolchain),
-        ).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/native"),
-            cache.join("native"),
-        ).unwrap();
-        h
-    };
+    let fresh_home = |tag: &str| SiblingHome::fresh(root, &base_home, tag);
 
     // 1. Verify stock Lean accepts the combined workspace.
     let mut combined: Vec<(&str, &str)> = Vec::with_capacity(case.files_a.len() + case.files_b.len());
@@ -542,20 +557,7 @@ fn sibling_isolation_dep_runtime() {
     let (leap, base_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-    let fresh_home = |tag: &str| {
-        let h = root.join(format!("home-{tag}"));
-        let cache = h.join(".cache/leap");
-        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/toolchains").join(toolchain),
-            cache.join("toolchains").join(toolchain),
-        ).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/native"),
-            cache.join("native"),
-        ).unwrap();
-        h
-    };
+    let fresh_home = |tag: &str| SiblingHome::fresh(root, &base_home, tag);
 
     let dep_lakefile = "name = \"dep_pkg\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\nprecompileModules = true\n\n[[lean_lib]]\nname = \"DepB\"\nprecompileModules = true\n";
     let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_pkg\"\npath = \"packages/dep_pkg\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
@@ -630,11 +632,10 @@ fn sibling_isolation_dep_runtime() {
 }
 
 // =========================================================================
-// Layer 3: Env::tables and Info (structures, classes, instances, recursion)
+// Layer 3: Env::tables, DefinitionMetadata, and Info
 // =========================================================================
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_def() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_def",
@@ -653,7 +654,6 @@ fn sibling_isolation_def() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_structure() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_structure",
@@ -672,7 +672,6 @@ fn sibling_isolation_structure() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_class_instance() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_class_inst",
@@ -691,7 +690,6 @@ fn sibling_isolation_class_instance() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_wf_rec() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_wf_rec",
@@ -716,7 +714,6 @@ fn sibling_isolation_wf_rec() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_struct_rec() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_struct_rec",
@@ -735,7 +732,6 @@ fn sibling_isolation_struct_rec() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_matcher() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_matcher",
@@ -751,6 +747,135 @@ fn sibling_isolation_matcher() {
         ],
         precompile: false,
     });
+}
+
+/// Two sibling modules inside a dependency package declare colliding `structure`, `class` + `instance`,
+/// well-founded recursion, and structural recursion. Exercises multi-owner `elab.bin`, `lazy_deps.bin`,
+/// and `set-data.bin` (`BaseRecEqnIndex`) across `-j 1`, `-j 4`, and warm snapshot reuse.
+#[test]
+fn sibling_isolation_dep_info() {
+    let fixture = Project::temporary("sib_dep_info");
+    let root = &fixture.0;
+    let (leap, base_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let fresh_home = |tag: &str| SiblingHome::fresh(root, &base_home, tag);
+
+    let dep_lakefile = "name = \"dep_info\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\n\n[[lean_lib]]\nname = \"DepB\"\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_info\"\npath = \"packages/dep_info\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_a = concat!(
+        "structure DepFoo where x : Nat\n",
+        "class DepCls (α : Type) where v : Nat\n",
+        "instance : DepCls Nat := ⟨11⟩\n",
+        "def depWf (n : Nat) : Nat := if h : n = 0 then 1 else 1 + depWf (n / 2)\ntermination_by n\n",
+        "def depSr : Nat → Nat | 0 => 1 | n + 1 => 1 + depSr n\n",
+    );
+    let dep_b = concat!(
+        "structure DepFoo where y : String\n",
+        "class DepCls (α : Type) where v : Nat\n",
+        "instance : DepCls Nat := ⟨22⟩\n",
+        "def depWf (n : Nat) : Nat := if h : n = 0 then 10 else 2 + depWf (n / 2)\ntermination_by n\n",
+        "def depSr : Nat → Nat | 0 => 10 | n + 1 => 2 + depSr n\n",
+    );
+    let app_files = [
+        (
+            "App/UseA.lean",
+            concat!(
+                "import DepA\n",
+                "def fooA : DepFoo := { x := 7 }\n",
+                "example : fooA.x = 7 := rfl\n",
+                "example : DepCls.v Nat = 11 := rfl\n",
+                "theorem wfA : depWf 2 = 3 := by simp [depWf]\n",
+                "theorem srA (n : Nat) : depSr (n + 1) = 1 + depSr n := by simp [depSr]\n",
+                "theorem indA (n : Nat) : depWf n ≥ 1 := by fun_induction depWf n with | case1 => omega | case2 n h ih => omega\n",
+            ),
+        ),
+        (
+            "App/UseB.lean",
+            concat!(
+                "import DepB\n",
+                "def fooB : DepFoo := { y := \"ok\" }\n",
+                "example : fooB.y = \"ok\" := rfl\n",
+                "example : DepCls.v Nat = 22 := rfl\n",
+                "theorem wfB : depWf 2 = 14 := by simp [depWf]\n",
+                "theorem srB (n : Nat) : depSr (n + 1) = 2 + depSr n := by simp [depSr]\n",
+                "theorem indB (n : Nat) : depWf n ≥ 10 := by fun_induction depWf n with | case1 => omega | case2 n h ih => omega\n",
+            ),
+        ),
+    ];
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_info")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_info/lakefile.toml", dep_lakefile),
+            ("packages/dep_info/DepA.lean", dep_a),
+            ("packages/dep_info/DepB.lean", dep_b),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+        for &(rel, body) in &app_files {
+            std::fs::write(dir.join(rel), body).unwrap();
+        }
+    };
+
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_dep_info: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_j1 = root.join("leap-j1");
+    write_ws(&ws_j1);
+    let r_j1 = run_sibling_leap_build(&leap, &fresh_home("j1"), &elan, &ws_j1, "1", "sib_dep_info/j1");
+    assert!(r_j1.artifacts.contains_key("App.UseA") && r_j1.artifacts.contains_key("App.UseB"));
+
+    let ws_j4 = root.join("leap-j4");
+    write_ws(&ws_j4);
+    let home_j4 = fresh_home("j4");
+    let r_j4 = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_info/j4");
+    assert_eq!(r_j1.artifacts, r_j4.artifacts, "sib_dep_info: -j 1 and -j 4 artifact hashes must match");
+    assert_eq!(r_j1.messages, r_j4.messages, "sib_dep_info: -j 1 and -j 4 messages must match");
+
+    // Warm incremental build over cached elab.bin / lazy_deps.bin / set-data.bin.
+    let warm_a = "import DepA\ndef warmFooA : DepFoo := { x := 9 }\nexample : warmFooA.x = 9 := rfl\ntheorem warmWfA : depWf 0 = 1 := by simp [depWf]\n";
+    let warm_b = "import DepB\ndef warmFooB : DepFoo := { y := \"w\" }\nexample : warmFooB.y = \"w\" := rfl\ntheorem warmWfB : depWf 0 = 10 := by simp [depWf]\n";
+    std::fs::write(ws_j4.join("App/WarmA.lean"), warm_a).unwrap();
+    std::fs::write(ws_j4.join("App/WarmB.lean"), warm_b).unwrap();
+    let warm = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_info/warm-j4");
+    assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
+
+    // Compare the warm build's artifacts and messages for all four App modules against a fresh cold build.
+    let ws_final_cold = root.join("leap-final-cold");
+    write_ws(&ws_final_cold);
+    std::fs::write(ws_final_cold.join("App/WarmA.lean"), warm_a).unwrap();
+    std::fs::write(ws_final_cold.join("App/WarmB.lean"), warm_b).unwrap();
+    let cold_final = run_sibling_leap_build(&leap, &fresh_home("final-cold"), &elan, &ws_final_cold, "4", "sib_dep_info/final-cold");
+    for m in ["App.UseA", "App.UseB", "App.WarmA", "App.WarmB"] {
+        assert_eq!(
+            warm.artifacts.get(m),
+            cold_final.artifacts.get(m),
+            "sib_dep_info: warm vs cold artifact hash mismatch for {m}"
+        );
+        assert_eq!(
+            warm.messages.get(m),
+            cold_final.messages.get(m),
+            "sib_dep_info: warm vs cold messages mismatch for {m}"
+        );
+    }
 }
 
 // =========================================================================
@@ -886,6 +1011,183 @@ fn sibling_isolation_env_ext_isolated_scope() {
 }
 
 #[test]
+fn sibling_isolation_env_ext_isolated_scope_precompiled() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_env_ext_iso_pre",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "module\npublic import Lean\n@[export sib_iso_c_sym] public def expIso (n : Nat) : Nat := n + 10\n",
+            ),
+            (
+                "S/WrapA.lean",
+                "module\npublic import S.DefA\npublic import Lean\n@[extern \"sib_iso_c_sym\"] public opaque callExpIso (n : Nat) : Nat\npublic initialize sharedIsoExt : Lean.EnvExtension Nat ← Lean.registerEnvExtension (pure (callExpIso 1))\n",
+            ),
+            (
+                "S/BridgeA.lean",
+                "module\npublic meta import S.WrapA\npublic meta def runIsoExt (f : Nat → Nat) : Lean.CoreM Nat := do\n  let e ← Lean.mkEmptyEnvironment\n  let e := sharedIsoExt.modifyState e f\n  return sharedIsoExt.getState e\n",
+            ),
+            (
+                "S/UseA.lean",
+                "module\npublic meta import S.BridgeA\npublic meta import Lean\nopen Lean Elab Term\npublic meta def localIsoHelper : Nat := 7\nelab \"read_iso_ext%\" : term => do\n  let n ← runIsoExt (· + localIsoHelper)\n  return mkNatLit n\n@[expose] public def useA : Nat := read_iso_ext%\nexample : useA = 18 := rfl\n",
+            ),
+            ("S/LateA.lean", "module\nimport S.UseA\ndef lateA : Nat := read_iso_ext%\nexample : useA = 18 ∧ lateA = 18 := ⟨rfl, rfl⟩\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "module\npublic import Lean\n@[export sib_iso_c_sym] public def expIso (n : Nat) : Nat := n + 20\n",
+            ),
+            (
+                "S/WrapB.lean",
+                "module\npublic import S.DefB\npublic import Lean\n@[extern \"sib_iso_c_sym\"] public opaque callExpIso (n : Nat) : Nat\npublic initialize sharedIsoExt : Lean.EnvExtension Nat ← Lean.registerEnvExtension (pure (callExpIso 2))\n",
+            ),
+            (
+                "S/BridgeB.lean",
+                "module\npublic meta import S.WrapB\npublic meta def runIsoExt (f : Nat → Nat) : Lean.CoreM Nat := do\n  let e ← Lean.mkEmptyEnvironment\n  let e := sharedIsoExt.modifyState e f\n  return sharedIsoExt.getState e\n",
+            ),
+            (
+                "S/UseB.lean",
+                "module\npublic meta import S.BridgeB\npublic meta import Lean\nopen Lean Elab Term\npublic meta def localIsoHelper : Nat := 9\nelab \"read_iso_ext%\" : term => do\n  let n ← runIsoExt (· + localIsoHelper)\n  return mkNatLit n\n@[expose] public def useB : Nat := read_iso_ext%\nexample : useB = 31 := rfl\n",
+            ),
+            ("S/LateB.lean", "module\nimport S.UseB\ndef lateB : Nat := read_iso_ext%\nexample : useB = 31 ∧ lateB = 31 := ⟨rfl, rfl⟩\n"),
+        ],
+        precompile: true,
+    });
+}
+
+/// Closures created inside an isolated `importModules` scope (e.g. `loadExts := true`
+/// initializers storing a closure into a shared `IO.Ref`, including nested closures, uncalled
+/// helpers, `[init]` refs, and workspace build modules) must keep their creation scope's callees
+/// after leaving the isolated scope, even when those callees collide across unrelated sibling
+/// dependencies and are not imported by the caller (#635).
+#[test]
+fn sibling_isolation_escaping_closure() {
+    let fixture = Project::temporary("sib_escape_closure");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let dep_lakefile = "name = \"dep_esc\"\ndefaultTargets = [\"Dep\"]\n\n[[lean_lib]]\nname = \"Dep\"\nglobs = [\"Dep.+\"]\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_esc\"\npath = \"packages/dep_esc\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_shared = concat!(
+        "import Lean\n",
+        "initialize hookRef : IO.Ref (Nat → Nat) ← IO.mkRef id\n",
+        "initialize nestedRef : IO.Ref (Nat → Nat → Nat) ← IO.mkRef (fun x y => x + y)\n",
+    );
+    let dep_target = concat!(
+        "import Dep.Shared\n",
+        "initialize targetLocalRef : IO.Ref Nat ← IO.mkRef 5\n",
+        "def onlyInTarget (x : Nat) : Nat := x + 3\n",
+        "def targetHelper (x : Nat) : Nat := onlyInTarget x + 41\n",
+        "initialize do\n",
+        "  let base ← targetLocalRef.get\n",
+        "  hookRef.set (fun x => targetHelper x + base + unsafe (unsafeBaseIO targetLocalRef.get))\n",
+        "  nestedRef.set (fun x => fun y => targetHelper (x + y))\n",
+    );
+    let dep_target2 = concat!(
+        "import Dep.Shared\n",
+        "def targetHelper (x : Nat) : Nat := x + 99\n",
+        "initialize do\n",
+        "  hookRef.set (fun x => targetHelper x)\n",
+        "  nestedRef.set (fun x => fun y => targetHelper (x + y))\n",
+    );
+    let app_keep = "import Dep.Target\ndef keepDummy : Nat := 0\n";
+    let app_keep2 = "import Dep.Target2\ndef keepDummy2 : Nat := 0\n";
+    let app_wave0 = "import Dep.Shared\ndef wave0Dummy : Nat := 0\n";
+    let app_use = concat!(
+        "import Lean\n",
+        "import App.Wave0\n",
+        "open Lean Elab Term\n",
+        "elab \"run_escaped%\" : term => do\n",
+        "  unsafe enableInitializersExecution\n",
+        "  let _env1 ← importModules #[{ module := `Dep.Target }] {} (loadExts := true)\n",
+        "  let f1 ← hookRef.get\n",
+        "  let n1 ← nestedRef.get\n",
+        "  unsafe enableInitializersExecution\n",
+        "  let _env2 ← importModules #[{ module := `Dep.Target2 }] {} (loadExts := true)\n",
+        "  let f2 ← hookRef.get\n",
+        "  let n2 ← nestedRef.get\n",
+        "  let g1 := n1 1\n",
+        "  let g2 := n2 1\n",
+        "  return mkNatLit (f1 1 + f2 1 + g1 2 + g2 2)\n",
+        "def resEscaped : Nat := run_escaped%\n",
+        "example : resEscaped = 304 := rfl\n",
+    );
+
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_esc/Dep")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_esc/lakefile.toml", dep_lakefile),
+            ("packages/dep_esc/Dep/Shared.lean", dep_shared),
+            ("packages/dep_esc/Dep/Target.lean", dep_target),
+            ("packages/dep_esc/Dep/Target2.lean", dep_target2),
+            ("App/Keep.lean", app_keep),
+            ("App/Keep2.lean", app_keep2),
+            ("App/Wave0.lean", app_wave0),
+            ("App/Use.lean", app_use),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    // Stock Lean builds Dep (via Keep/Keep2), then App.Use.
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    for args in [&["build", "App.Keep", "App.Keep2"][..], &["build", "App.Use"][..]] {
+        let mut stock_cmd = Command::new(&lake);
+        stock_cmd
+            .current_dir(&ws_stock)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let out = run_fixture_command(&mut stock_cmd);
+        assert!(
+            out.status.success(),
+            "sib_escape_closure: stock lake {:?} failed\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Leap: first build App.Keep/App.Keep2 to populate dep_esc, then rebuild App.Keep/App.Keep2/App.Wave0/App.Use
+    // in one process so Dep.Target and Dep.Target2 are loaded in the lane before App.Use runs.
+    let ws_leap = root.join("leap");
+    write_ws(&ws_leap);
+    let mut step1 = Command::new(&leap);
+    step1
+        .current_dir(&ws_leap)
+        .args(["build", "App.Keep", "App.Keep2"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out1 = run_fixture_command(&mut step1);
+    assert!(
+        out1.status.success(),
+        "sib_escape_closure: leap dep build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+    std::fs::write(ws_leap.join("App/Keep.lean"), format!("{app_keep}def keepBump : Nat := 1\n")).unwrap();
+    std::fs::write(ws_leap.join("App/Keep2.lean"), format!("{app_keep2}def keepBump2 : Nat := 1\n")).unwrap();
+    std::fs::write(ws_leap.join("App/Wave0.lean"), format!("{app_wave0}def wave0Bump : Nat := 1\n")).unwrap();
+    let res = run_sibling_leap_build(&leap, &home, &elan, &ws_leap, "1", "sib_escape_closure/j1");
+    assert!(res.artifacts.contains_key("App.Use"));
+}
+
+#[test]
 fn sibling_isolation_simproc() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_simproc",
@@ -907,4 +1209,230 @@ fn sibling_isolation_simproc() {
         ],
         precompile: false,
     });
+}
+
+/// Realizing a packed well-founded `induct_unfolding` for an imported non-exposed definition in two
+/// `module` files, where the second imports the first (mirroring `Init.Data.String.Slice.Pattern` ->
+/// `Pattern.Pred` -> `Pattern.Char`): the second module adopts the first's private unary principle copy
+/// and must still find its own `FunIndInfo` metadata during `unpack_unary_induction`.
+#[test]
+fn fun_induction_realizes_imported_packed_unary_across_modules() {
+    let fixture = Project::temporary("fun_ind_adopted_unary");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let files: &[(&str, &str)] = &[
+        (
+            "S/Def.lean",
+            "module\npublic def wfPair (a b : Nat) : Nat :=\n  match a, b with\n  | 0, _ => 0\n  | _, 0 => 0\n  | a + 1, b + 1 => wfPair a b + 1\ntermination_by a + b\n",
+        ),
+        (
+            "S/Real1.lean",
+            "module\npublic import S.Def\nimport all S.Def\npublic theorem real1_eq (a b : Nat) : wfPair a b = wfPair a b := by\n  fun_induction wfPair a b with\n  | case1 => rfl\n  | case2 => rfl\n  | case3 _ _ _ => rfl\n",
+        ),
+        (
+            "S/Real2.lean",
+            "module\npublic import S.Real1\npublic import S.Def\nimport all S.Def\npublic theorem real2_le (a b : Nat) : wfPair a b ≤ a := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
+        ),
+        (
+            "S/Down.lean",
+            "module\nimport all S.Real2\npublic import S.Def\nimport all S.Def\npublic theorem down_le (a b : Nat) : wfPair a b ≤ b := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
+        ),
+    ];
+
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, files, false);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "fun_ind_adopted_unary: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_leap = root.join("leap");
+    write_sibling_workspace(&ws_leap, files, false);
+    let res = run_sibling_leap_build(&leap, &leap_home, &elan, &ws_leap, "1", "fun_ind_adopted_unary/j1");
+    assert!(res.artifacts.contains_key("S.Real2") && res.artifacts.contains_key("S.Down"));
+}
+
+/// Absorbing learned macros in the zygote under `LEAP_CHECK_OWNERSHIP=1`:
+/// 1. A `module` file's public macro (`p2_partial%`) calls a private `meta def` (`shapeOf`, using
+///    `Macro.throwError` so `Macro.Context` is borrowed) whose IR lives in `Section::Ir`. After
+///    `S.Unrolled` itself (whose `project_imports` strips `current`) or an unrelated module is restored
+///    last in the zygote while `e.module == Name::ANON`, absorption must still resolve the unique
+///    private callee's signature instead of assuming owned arguments and aborting.
+/// 2. A single-owner macro (`call_sib_a%`) calling a colliding multi-owner helper (`sharedBorrow`,
+///    declared in both `S.SibA` and `S.SibB`) with a borrowed parameter must defer preparing/checking
+///    to lanes (where the visible owner resolves) rather than aborting in the zygote.
+/// Includes >= 16 workspace modules so `is_multi_module_build()` enables `ZygotePack` and
+/// `warm_module_keyed_decodes`, ensuring the zygote actually absorbs and prepares the macros.
+#[test]
+fn sibling_isolation_absorb_ownership_check() {
+    let fixture = Project::temporary("sib_absorb_rc");
+    let root = &fixture.0;
+    let stock_inst = root.join("install-stock");
+    std::fs::create_dir_all(&stock_inst).unwrap();
+    let (_, _, elan) = leap_install(&stock_inst);
+    let toolchain = env!("LEAN_ELAN");
+    let mut owned_files: Vec<(String, String)> = vec![
+        (
+            "S/Unrolled.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] private meta def shapeOf : Name → MacroM Nat\n",
+                "  | `a => return 11\n",
+                "  | `b => return 22\n",
+                "  | f => Macro.throwError s!\"unknown {f}\"\n",
+                "@[noinline] private meta def mkLit (k : Nat) : MacroM Term :=\n",
+                "  return Syntax.mkNumLit (toString k)\n",
+                "macro \"p2_partial%\" f:ident : term => do\n",
+                "  mkLit (← shapeOf f.getId)\n",
+            ).into(),
+        ),
+        (
+            "S/SibA.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] public meta def sharedBorrow : Name → MacroM Nat\n",
+                "  | `a => return 10\n",
+                "  | `b => return 20\n",
+                "  | f => Macro.throwError s!\"unknownA {f}\"\n",
+            ).into(),
+        ),
+        (
+            "S/SibB.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] public meta def sharedBorrow : Name → MacroM Nat\n",
+                "  | `a => return 100\n",
+                "  | `b => return 200\n",
+                "  | f => Macro.throwError s!\"unknownB {f}\"\n",
+            ).into(),
+        ),
+        (
+            "S/CallA.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import S.SibA\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] private meta def mkLitA (k : Nat) : MacroM Term :=\n",
+                "  return Syntax.mkNumLit (toString k)\n",
+                "macro \"call_sib_a%\" f:ident : term => do\n",
+                "  mkLitA (← sharedBorrow f.getId)\n",
+            ).into(),
+        ),
+        (
+            "S/CallB.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import S.SibB\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] private meta def mkLitB (k : Nat) : MacroM Term :=\n",
+                "  return Syntax.mkNumLit (toString k)\n",
+                "macro \"call_sib_b%\" f:ident : term => do\n",
+                "  mkLitB (← sharedBorrow f.getId)\n",
+            ).into(),
+        ),
+        (
+            "S/Warm.lean".into(),
+            "module\nimport S.Unrolled\nimport S.CallA\ndef warmVal : Nat := (p2_partial% a) + (call_sib_a% a)\nexample : warmVal = 21 := rfl\n".into(),
+        ),
+        (
+            "S/Use1.lean".into(),
+            "module\nimport S.Warm\nimport S.Unrolled\nimport S.CallA\ndef use1 : Nat := (p2_partial% b) + (call_sib_a% b)\nexample : use1 = 42 := rfl\n".into(),
+        ),
+        (
+            "S/Leaf1.lean".into(),
+            "module\nimport S.Use1\nimport S.Unrolled\ndef leaf1 : Nat := p2_partial% a\nexample : leaf1 = 11 := rfl\n".into(),
+        ),
+        (
+            "S/Leaf2.lean".into(),
+            "module\nimport S.CallB\ndef leaf2 : Nat := call_sib_b% a\nexample : leaf2 = 100 := rfl\n".into(),
+        ),
+    ];
+    for i in 1..=8 {
+        owned_files.push((
+            format!("S/Pad{i:02}.lean"),
+            format!("module\n@[expose] public def pad{i:02} : Nat := {i}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = owned_files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, &files, false);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_absorb_rc: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    for (label, lanes, interp) in [("j1-rc", "1", false), ("j1-rc-interp", "1", true)] {
+        let ws = root.join(label);
+        let inst = root.join(format!("install-{label}"));
+        std::fs::create_dir_all(&inst).unwrap();
+        let (leap, leap_home, elan) = leap_install(&inst);
+        write_sibling_workspace(&ws, &files, false);
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws)
+            .args(["build"])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", lanes)
+            .env("LEAP_CHECK_OWNERSHIP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        if interp {
+            cmd.env("LEAP_NATIVE", "off");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let build_log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap_or_default();
+        assert!(
+            out.status.success(),
+            "sib_absorb_rc/{label}: leap build failed (exit {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}\nbuild.log:\n{build_log}",
+            out.status.code()
+        );
+        let prepared_any = build_log.lines().any(|line| {
+            line.starts_with("[learned] ")
+                && line.split(" functions prepared").next()
+                    .and_then(|lhs| lhs.rsplit(' ').next())
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|n| n > 0)
+        });
+        assert!(
+            prepared_any,
+            "sib_absorb_rc/{label}: expected zygote learned absorption to prepare functions\nbuild.log:\n{build_log}",
+        );
+    }
 }

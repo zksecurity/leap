@@ -1,8 +1,8 @@
 //! Native code for the build's modules that Lake precompiles (`precompileModules` on their library or package), as
 //! stock compiles them to shared libraries and loads them into their importers. A module's library is compiled from its
-//! IR declarations (`lean_native::module_code`) and kept by the module artifact, its local call routing and the toolchain's
-//! library: the first process that imports the
-//! module builds it, its compile charged to that process's work as stock's build pays it, and every importer loads it. A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
+//! IR declarations (`lean_native::module_code`) and keyed by its IR, local call routing and the toolchain library.
+//! The first process that imports the module builds it and pays for the compile. Every importer loads it.
+//! A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
 //! the same way in the processes that import it. No other module gets native code beyond the toolchain's library.
 #![forbid(unsafe_code)]
 use super::{MetaHost, NativeMode, cache_dir, native_mode};
@@ -33,7 +33,9 @@ thread_local! {
     static EXPORT_HANDLES: RefCell<Vec<lean_rt::capi::Dynlib>> = RefCell::new(Vec::new());
 }
 
-/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`.
+/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`, preferring the
+/// outermost scope first (the module being built, whose dynlibs stock Lean's frontend loads for
+/// `dlsym(RTLD_DEFAULT, sym)`), falling inward only when no outer scope sees an owner.
 /// Returns `None` when `sym` is not a loaded Lean `@[export]` symbol (caller falls back to `dlsym`),
 /// `Some(Some(addr))` when a visible module exports `sym`, and `Some(None)` when only unimported modules do.
 pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> Option<Option<usize>> {
@@ -42,8 +44,11 @@ pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> O
         let owners = map.get(sym)?;
         let addr = owners
             .iter()
-            .find(|(module, _, _)| super::env::is_module_visible_by_name(host, module))
-            .map(|&(_, _, addr)| addr);
+            .filter_map(|(module, _, addr)| {
+                super::env::module_visibility_rank(host, module).map(|rank| (rank, *addr))
+            })
+            .min_by_key(|&(rank, _)| rank)
+            .map(|(_, addr)| addr);
         Some(addr)
     })
 }
@@ -93,12 +98,12 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
 /// Lake precompiles it.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content, true); }
+    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), true); }
 }
 
 /// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
 pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content, false); }
+    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false); }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -126,7 +131,7 @@ impl StockPrecompiledCache {
         if olean.extension() == Some(std::ffi::OsStr::new("oleap")) {
             return false;
         }
-        let Some(dir) = (0..module.split('.').count()).try_fold(olean, |p, _| p.parent()) else { return false };
+        let Some(dir) = (0..crate::name::module_parts(module).count()).try_fold(olean, |p, _| p.parent()) else { return false };
         let files = match self.so_files.get(dir) {
             Some(files) => files,
             None => {
@@ -147,7 +152,7 @@ impl StockPrecompiledCache {
         if files.is_empty() {
             return false;
         }
-        let suffix = format!("_{}.so", module.replace('.', "_"));
+        let suffix = format!("_{}.so", crate::name::module_parts(module).collect::<Vec<_>>().join("_"));
         files.iter().any(|n| n.ends_with(&suffix))
     }
 }
@@ -156,8 +161,8 @@ impl StockPrecompiledCache {
 /// shared library for it, `PACKAGE_MODULE.so` with the name's components joined by `_`, lies in the library directory.
 #[cfg(test)]
 pub(super) fn stock_precompiled(olean: &std::path::Path, module: &str) -> bool {
-    let Some(dir) = (0..module.split('.').count()).try_fold(olean, |p, _| p.parent()) else { return false };
-    let suffix = format!("_{}.so", module.replace('.', "_"));
+    let Some(dir) = (0..crate::name::module_parts(module).count()).try_fold(olean, |p, _| p.parent()) else { return false };
+    let suffix = format!("_{}.so", crate::name::module_parts(module).collect::<Vec<_>>().join("_"));
     std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(&suffix))))
 }
 
@@ -243,6 +248,14 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
             return;
         }
     } else if !lean_rt::native::decls_unique(&decls) {
+        return;
+    }
+    // A proof-only module can still have native link inputs, but its own
+    // library would contain only an empty descriptor.
+    if decls.is_empty() {
+        if load_into_rt {
+            LOADED.with(|l| l.borrow_mut().insert(module.to_string()));
+        }
         return;
     }
     // Module code can call the host fold projection just like the toolchain library.

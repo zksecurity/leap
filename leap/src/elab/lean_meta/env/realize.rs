@@ -33,8 +33,11 @@ pub(super) struct Scopes {
     /// Only `RealizationContext.realizeMapRef` cells can be read as a
     /// memo table. Keep their identities valid until their contexts retire.
     memo_cells: FxHashMap<usize, (State, std::sync::Arc<()>)>,
-    /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]): kept for the process.
-    import_roots: FxHashMap<ImportKey, Rc<Context>>,
+    /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]), paired with whether the root
+    /// imports any workspace module (`uses_workspace`): roots without workspace imports are kept for the process, while
+    /// workspace-dependent roots are evicted at module boundaries (`end_module`) so a lane cannot reuse them across
+    /// modules with different imports.
+    import_roots: FxHashMap<ImportKey, (Rc<Context>, bool)>,
     /// Lean's persistent `localRealizationCtxMap`, shared by every consumer of this environment.
     declared: Option<State>,
     pub(super) active: usize,
@@ -473,11 +476,12 @@ impl Scopes {
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
-        self.import_roots.values().any(|c| c.module == module)
+        self.import_roots.values().any(|(c, _)| c.module == module)
     }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
+        self.import_roots.retain(|_, (_, uses_workspace)| !*uses_workspace);
         self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
         self.declared = None;
     }
@@ -720,7 +724,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
     }
     let mut records = super::super::RECORDS.with(|r| r.borrow().clone());
     if imported {
-        let current = rt.elab().m.st_ref().names.display(module);
+        let current = rt.elab().m.st_ref().names.module_text(module);
         let is_image = rt.host.exts.module_indices.get(&current).copied();
         let mut changed_visible = false;
         if let Some(image) = is_image {
@@ -808,7 +812,7 @@ fn register_context<C: Core>(rt: &mut Rt<H<C>>, context: impl FnOnce(ContextSlot
 /// the `IO.Error` an initializer threw, owned; the root is then not kept for another import of the same key, which
 /// runs the initializers not reached.
 pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, native: crate::meta::realize::Environment,
-    view: &[(String, bool)], order: &[(String, bool)], key: ImportKey, opts: Ref<'_>) -> R<Result<Obj, O>> {
+    view: &[(String, bool)], order: &[(String, bool)], key: ImportKey, uses_workspace: bool, opts: Ref<'_>) -> R<Result<Obj, O>> {
     let (trust_level, load_exts) = (key.2, key.3);
     let mut header = header(rt, root)?.ref_handle().copy_ctor();
     header.set(0, Obj::scalar(0));
@@ -850,7 +854,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let context = register_context(rt, |_slot| Context { module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
-    rt.host.exts.realizations.import_roots.insert(key.clone(), context.clone());
+    rt.host.exts.realizations.import_roots.insert(key.clone(), (context.clone(), uses_workspace));
     if load_exts && let Err(e) = with_scope(rt, context._slot.id, |rt| run_initializers(rt, root))? {
         rt.host.exts.realizations.import_roots.remove(&key);
         return Ok(Err(e));
@@ -866,7 +870,8 @@ pub(super) type ImportKey = (Vec<(Name, bool, bool, bool)>, super::OLeanLevel, u
 /// options `opts` (borrowed): the import of the same modules again, at the same level and trust, with or without the
 /// extensions as before, is the same context.
 pub(super) fn reused_import_root<C: Core>(rt: &mut Rt<H<C>>, key: &ImportKey, opts: Ref<'_>) -> R<Option<Obj>> {
-    let Some(context) = rt.host.exts.realizations.import_roots.get(key).cloned() else { return Ok(None) };
+    let Some((context, _)) = rt.host.exts.realizations.import_roots.get(key) else { return Ok(None) };
+    let context = context.clone();
     root_environment(rt, &context, opts).map(Some)
 }
 
@@ -1035,7 +1040,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         }
         view.swap(&mut rt.host.exts);
         let pushed_enclosing = if let Some(scope) = enclosing {
-            rt.host.exts.enclosing_scopes.push(scope);
+            rt.host.exts.push_enclosing_scope(scope);
             true
         } else {
             false
@@ -1059,10 +1064,15 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
         let adds_native = rt.host.adds_native.take();
+        let depth = rt.host.realize_scope.as_ref().map_or(1, |s| s.borrow().depth + 1);
+        let prev_realize_scope = rt.host.realize_scope.replace(Rc::new(std::cell::RefCell::new(
+            super::super::RealizeRunScope { depth, runs: 0, lmvar_counts: Vec::new() },
+        )));
         let result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
             f(rt)
         });
+        rt.host.realize_scope = prev_realize_scope;
         super::super::messages::freeze(rt);
         rt.host.adds_native = adds_native;
         rt.host.realizing = realizing;
@@ -1087,7 +1097,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             rt.host.exts.applied = Default::default();
         }
         if pushed_enclosing {
-            rt.host.exts.enclosing_scopes.pop();
+            rt.host.exts.pop_enclosing_scope();
         }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && ctx.cached_layers.get().is_none() {
@@ -1180,7 +1190,7 @@ fn activate_command<C: Core, T>(
     }
     view.swap(&mut rt.host.exts);
     let pushed_enclosing = if let Some(scope) = enclosing {
-        rt.host.exts.enclosing_scopes.push(scope);
+        rt.host.exts.push_enclosing_scope(scope);
         true
     } else {
         false
@@ -1224,7 +1234,7 @@ fn activate_command<C: Core, T>(
     rt.host.exts.base.clear();
     rt.host.exts.applied = Default::default();
     if pushed_enclosing {
-        rt.host.exts.enclosing_scopes.pop();
+        rt.host.exts.pop_enclosing_scope();
     }
     view.swap(&mut rt.host.exts);
     result
@@ -1260,7 +1270,7 @@ fn retag_environment<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, from_id: usize, t
     let ep = epoch(constants_data(kenv0.field(0)));
     let extra = constants_ref(kenv0.field(0)).extra.clone();
     let mut kcopy = kenv0.copy_ctor();
-    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, extra));
+    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, extra, constants_ref(kenv0.field(0)).max_env_len));
     kcopy.set(2, rt.host.exts.realizations.modules(to_id, &rt.host.exts.retired_objects));
     kcopy.set(3, new_k_exts);
     kcopy.set(4, Obj::external_word(K_IR_EXTS, to_id));
@@ -1364,7 +1374,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         }
         view.swap(&mut rt.host.exts);
         let pushed_enclosing = if let Some(scope) = enclosing {
-            rt.host.exts.enclosing_scopes.push(scope);
+            rt.host.exts.push_enclosing_scope(scope);
             true
         } else {
             false
@@ -1428,7 +1438,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.exts.base.clear();
         rt.host.exts.applied = Default::default();
         if pushed_enclosing {
-            rt.host.exts.enclosing_scopes.pop();
+            rt.host.exts.pop_enclosing_scope();
         }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && src_ctx.cached_layers.get().is_none() {
@@ -1494,7 +1504,14 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
         let r = add(rt)?;
         if r.borrow().obj_tag() != 1 { return Ok(r); }
         let out = r.borrow().field(0);
-        let branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        let mut branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        if env.full() {
+            // `add_decl_here` leaves `asyncConstsMap` as `env`'s pre-addition map because
+            // Lean's `Environment.addDeclCore` inserts the new constants into both visibility
+            // levels right after; keep it instead of the view `frozen_environment` built over
+            // the post-addition constants.
+            branch.set(3, env.get().field(3).to_owned());
+        }
         let mut copy = r.unshared();
         copy.set(0, branch);
         Ok(copy)

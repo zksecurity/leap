@@ -105,7 +105,7 @@ impl<C: Core> Elab<C> {
         let views = self.let_rec_decl_views(stx)?;
         let saved = self.m.lctx();
         let r = (|| {
-            // `withAuxLocalDecls`.
+            // `withAuxLocalDecls` + `addLocalVarInfo decl.ref fvar` (`Lean/Elab/LetRec.lean`).
             let mut fvars = Vec::new();
             for v in &views {
                 // An auxiliary declaration, no local instance (`withAuxDecl`).
@@ -113,6 +113,9 @@ impl<C: Core> Elab<C> {
                 let id = self.m.fvar_id(x);
                 self.register_aux_decl(id, v.decl_name);
                 fvars.push(x);
+            }
+            for (v, &x) in views.iter().zip(&fvars) {
+                self.add_local_var_info(&v.decl_id, x);
             }
             // `elabLetRecDeclValues`: under `withDeclName`.
             let mut values = Vec::new();
@@ -132,14 +135,14 @@ impl<C: Core> Elab<C> {
                     }
                     let outer = std::mem::replace(&mut self.decl_name, v.decl_name);
                     // The value in a body node (`mkBodyInfo`), for the unused variables linter.
-                    let value = self.with_aux_name_base(v.decl_name, |me| me.with_info_context(
+                    let value = self.with_save_parent_decl_info_context(v.decl_name, |me| me.with_aux_name_base(v.decl_name, |me| me.with_info_context(
                         |me| {
                             let value = me.elab_ensuring(&v.val_stx, Some(t))?;
                             me.m.mk_lambda(&xs, value)
                         },
                         |_, &e| Made::Node(Info::Body { stx: v.val_stx.clone(), value: Some(e) }),
                         |_| Info::Body { stx: v.val_stx.clone(), value: None },
-                    ));
+                    )));
                     self.decl_name = outer;
                     value
                 })();

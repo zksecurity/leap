@@ -1,0 +1,255 @@
+v4.37.0	v4.36.0	unresolved	override:Array.mk	-	-	6006f4f475f7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Compiler.LCNF.toLCNFType	a55a5a588663	4ed574bc0a09	64edad2cae8c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Elab.Command.elabCommand	fe47b41d714a	05330547ac60	29f7143c0245	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Elab.Tactic.evalTactic	5424be721e49	43ae15930c2d	e43a49db2d54	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Environment.find?	4b50d64925ac	610434f88885	bd07f8b57588	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Environment.findAsync?	79a18090bdd6	33d457cf5f24	5baf6c4b4dcd	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Environment.findConstVal?	db0d1d6b9d98	80304f880234	3809c296bac6	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Environment.findTask	1e3df5847d55	ceb7fd102521	47e97e72cdce	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Environment.getModuleIdxFor?	4a319ed2dd62	ed8727c68263	0dddacca5fa1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Environment.replayConsts	002c876dd6bb	b568d7031fa5	1bfdfa2db66f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.app._override	-	-	83ead285f5fc	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.const._override	-	-	06f07e01ab18	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.data	-	-	628840f70ca3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.forallE._override	-	-	259446ba3d34	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.fvar._override	-	-	28725c312724	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Expr.instantiateLevelParams	bb3721ff6a50	e33650e5b5a6	c31b48a33b5e	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.lam._override	-	-	84e84a96efd4	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.letE._override	-	-	60c09803cfb6	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Expr.mkData	cd1e46aadd45	ef5fae926870	2a06f732dd1a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.mvar._override	-	-	f78ee30bc90d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Expr.sort._override	-	-	b98f9fb69d6c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.IR.checkDecl	0506707b88c4	849acfdf3ad5	74f0092d911c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.IR.checkDecls	d53be42bd38f	9c6c50eb8d55	5866637a87c7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Kernel.Environment.find?	cb083e19315c	cf80625db97b	f43f7da2f2f1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Level.imax._override	-	-	1bc8c915565d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Level.max._override	-	-	9860467372fa	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Level.mvar._override	-	-	858e25031308	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Level.param._override	-	-	9b517d3d4774	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Level.succ._override	-	-	a64f4c854563	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.MapDeclarationExtension.contains._redArg	45691eabe520	b49d6b65e3a3	13ebbe40a6b1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.MapDeclarationExtension.find?._redArg	96d19f320e72	c0e3797426eb	7e4c85ff22f9	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.Grind.Theorems.insert._at_.Lean.Meta.Grind.ExtensionState.addEntry.spec_0	8a2c0007a561	0611d4982e4e	c31154d6a2d0	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.Grind.Theorems.insert._at_.Lean.Meta.Grind.TheoremsArray.insert._at_._private.Lean.Meta.Tactic.Grind.Internalize.0.Lean.Meta.Grind.activateTheoremPatterns.spec_0.spec_0	8a2c0007a561	0611d4982e4e	b5c5d71e7af7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.Match.getEquationsForImpl	b8ff9a8ea546	42b0c081d4d5	aa3dd28eb6b0	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.SimpTheorems.addSimpTheorem	57c020594ced	51650d126ce9	2b3956f5807c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.Sym.normalizeLevels	4b0af30b6d00	7ead90604527	4f119c65b7f7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.addInstanceEntry	a2428be1150c	a59cbc38d779	89b317631980	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.constructorApp'?	3c1e7f588054	e0096dcb63b9	ece09760da02	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.getConstUnfoldEqnFor?	4fe5f9f5fb41	4bd3da0fc907	2878399aa70a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.isConstructorApp'?	b630d94c06e0	1120176c45dd	b2b5cb4ff537	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.isProofQuick	78d881bd0728	c9acbc711cef	4778db8f0ba0	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.isPropQuick	e052edea5e8a	8da827b5d5d9	d79bd5893eb9	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.Meta.synthInstanceCore?	2574514c9b46	7d96bee8cad0	f637ebfc8fe1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Name.num._override	-	-	7a0ceafdeb74	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	unresolved	override:Lean.Name.str._override	-	-	5d28a7f60d9e	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.ParametricAttribute.getParamFromExt?	f7691c08691c	deac04fd67d6	84d1e9e565f3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.ParametricAttribute.getParamFromExt?._redArg	f7691c08691c	deac04fd67d6	84d1e9e565f3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.TagAttribute.hasTag	29c5ea8d312e	bb86c86c652b	04209c477d49	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.TagDeclarationExtension.isTagged	af7b14f31f0c	32838a1d3758	407d3fc7d089	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.getReducibilityStatusCore	6c254c645fd7	3a9d607e298a	3613ea844152	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	Lean.mkEmptyEnvironment	95711995ec11	b99e7e803181	109db1231895	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	String.Slice.trimAscii	23c67ff6382c	c4a6a05b2fcb	9045eb72822d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Compiler.LCNF.InferBorrow.0.Lean.Compiler.LCNF.infer	65565c5af9da	85490d2232fd	a570365b6011	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Environment.0.Lean.EnvExtension.getStateImpl	565a1953e147	cbecd3aa58a9	572d5219aead	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.Basic.0.Lean.Meta.Config.toKey	15aa2c58f86f	19a8e0e05cf3	9bce38318d54	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.Simp.Simprocs.addCore.spec_0.spec_0	7bf656a7b163	b01ec2953172	dd851d82cd82	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.SimpTheorems.addSimpTheorem.spec_0.spec_0	7bf656a7b163	b01ec2953172	6145fbd56283	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.addInstanceEntry.spec_0.spec_0	7bf656a7b163	b01ec2953172	d9996817abce	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getMatchLoop	703f00be3684	9851a6683752	7c3471371863	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.InferType.0.Lean.Meta.isArrowProp	a8f29030775e	b65886c21008	f5dd4143b442	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.InferType.0.Lean.Meta.isArrowProposition	1fa5da8a2cc2	2ded7669f417	8c21f6804412	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.InferType.0.Lean.Meta.isProofQuickApp	cfaf4d84fac7	aa8cb92698c6	388a8ad93bc2	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.InferType.0.Lean.Meta.isPropQuickApp	462ad5edee33	b35c79ef0a1d	e4803972c4c2	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.alphaEq	e285b0b49f65	45d5617b745b	d4cf96cb2e98	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.alphaHash	d7f86bdb68eb	d1eccbdb23d6	711d7f9afffd	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	override	_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.isProofOrDecidableQuick	a5e076e03fd2	c7a1520435b1	384d51477e03	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	EST.Out	64472d6a39c8	6dd0dbf6e09a	4f2113276504	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Core.Context	6fbe13b2f93e	9216bb5d4423	a6c1bd3e780a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Elab.Command.Context	b5aa60a8b38c	832dc2f8c6b8	47a467f66b21	4.36's fields; the merge changes only leap's readers of them
+v4.37.0	v4.36.0	view	Lean.Elab.Term.Context	28a521340e55	a65da484ebfa	75f9e7440a7e	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Elab.Term.SavedContext	96846aaff7b2	0b9be05749e1	4e1cf7bfb41f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Elab.Term.State	1bd9bed7d76d	b4cfa72cc78c	2e987e9e5c67	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Expr	09bf1ecbcad5	6a894ca6a0dd	142db00c9a0b	4.36's layout and computed data; the hash is ported for 4.36
+v4.37.0	v4.36.0	view	Lean.Kernel.Environment	38400a360110	1dc2885bb93e	d339c6b1f31c	4.36's fields, with const2ModIdx
+v4.37.0	v4.36.0	view	Lean.Meta.Config	116c6c0f0c6f	b220272c8936	22affa8df050	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Meta.DiscrTree.Trie	4528c7771ffd	17c6ef18ccf9	cc0df619806a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Meta.Grind.GoalState	a51c7d1c3720	118579fed35d	1bd9834cdb93	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Meta.Instances	88655c5122bb	91dcdddca787	27d950aadfca	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Meta.SimpTheorems	16f128613dc1	b7e74d1a395e	55368d76ff66	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.MetavarContext	a741f1b6d8d2	f3f3d8cd0c20	a9c3e965cb55	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.ModuleData	df8b07da1a36	b1af296b6d49	faffe0236f12	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Parser.ParserExtension.OLeanEntry	f03de2607489	66c56d7fe8e0	c1ee9ad9b79f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.Parser.ParserExtension.State	7b0964202eac	b4621a8841fa	fedc398b7189	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Init/Data/String/Slice.lean	-	0bf90cf2c3d5	51ad10aa5548	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Init/Meta/Defs.lean	c58311518e3a	065574b0b9e7	c380b687e486	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Init/System/IO.lean	39cb5bce48d9	955ab59db3b6	2140fd42b395	processes stay on lean-4.36's own implementation (runtime/process.cpp): the merge leaves out #738
+v4.37.0	v4.36.0	port	Lean/AddDecl.lean	342692841403	593a87cae4f4	1100618aa98c	4.37 changes only how maxRecDepth is passed to the kernel; the registration of namespaces is the same
+v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	efa70ae3c05d	4.37 adds automationAttrsRef for deprecation reports, which 4.36 does not make; lookups in module entries give the same result
+v4.37.0	v4.36.0	port	Lean/Compiler/IR/Checker.lean	327007d2a3b6	b8596d1ee67a	aac0fb35313d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/InferBorrow.lean	02b3801c0b46	30562118ea19	be58981f78fd	4.37 owns allocated literals (literalResult); lean-4.36's worklists do not, and the merge leaves them as they were
+v4.37.0	v4.36.0	port	Lean/CoreM.lean	651de66d9526	0f62f743ac72	863b9a10e6e0	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Data/Lsp/Internal.lean	37f897753c9b	be8c32f3eaac	35534d9709a3	RefIdent and ModuleRefs are ported for 4.36 (.ilean version 5); OpenNamespace, LeanModuleQuery and LeanIdentifier are the same
+v4.37.0	v4.36.0	port	Lean/Data/Name.lean	-	751882317ce7	dcbd4a2bcb0e	4.36 has Name.hasNum in addition; hash and quickCmp are the same
+v4.37.0	v4.36.0	port	Lean/Elab/App.lean	52df47469968	64fab100533f	64bbc6636408	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Attributes.lean	bf972083cda6	723e6baf49f5	48131878146c	4.37 adds declAttrsStx? for deprecation reports, which 4.36 does not make
+v4.37.0	v4.36.0	port	Lean/Elab/BuiltinCommand.lean	08fedb60cf2c	251278b287f8	f604634c46e1	without_check_deprecated and the alternatives of deprecated_syntax are 4.37 only, and lean-4.36 does not have them
+v4.37.0	v4.36.0	port	Lean/Elab/BuiltinTerm.lean	adcc15389115	b59112278eab	f04d43025df0	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	d6096f1530ed	a4936abc6148	Lean differs only in reports of deprecated names and syntax, which 4.36 does not make; leap 4.36 does not either
+v4.37.0	v4.36.0	port	Lean/Elab/Declaration.lean	cffeca7f3d24	f6c7266ca2cc	48131878146c	Lean differs only in reports of deprecated names and syntax, which 4.36 does not make; leap 4.36 does not either
+v4.37.0	v4.36.0	port	Lean/Elab/Deriving/Basic.lean	2f8fa2673c37	f0b97fb699ed	2b2990943ee1	delta deriving names its instance as 4.36 does; the rest reports deprecated names, which 4.36 does not
+v4.37.0	v4.36.0	port	Lean/Elab/MutualDef.lean	4ad35a0fdca8	87a2ce0fff42	4af59b827e9f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/PatternVar.lean	a615baaa198b	e068dc72b2c8	adf6c7ddcdc0	Lean differs only in reports of deprecated names and syntax, which 4.36 does not make; leap 4.36 does not either
+v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Eqns.lean	186651f3190c	69b644d3f4f8	23af2fd7f4fa	lean-4.36's own equation proofs; the merge brings none of 4.37's match rewriting
+v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	0cb7b4a8ae31	fa1fee8a05c3	1b2fe631fa41	4.36 uses the function's own recursive argument; the merge leaves that as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Quotation.lean	-	391d38798ba5	51c6c657f55a	4.36 has resolveSectionVariable in addition; addNamedQuotInfo is the same
+v4.37.0	v4.36.0	port	Lean/Elab/StructInst.lean	1c1d450b6bd3	0311986bd6af	19706465b9a8	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/SyntheticMVars.lean	d129ac22431e	d2c5f69a57cd	35437af0f872	4.37 remembers stuck instances (stuckTCMVars); lean-4.36 does not, and the merge leaves that as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Basic.lean	2025ded68ccb	43ae15930c2d	e9193ff13df3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Conv/Unfold.lean	5d37ae80910b	1d607d987dfb	6619607b8f5c	Lean differs only in reports of deprecated names and syntax, which 4.36 does not make; leap 4.36 does not either
+v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Induction.lean	64b22cf81b63	08064689bbbc	69fc2e0188b7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Simp.lean	3151da1fb084	b8046b6b93fb	c1447803d9fe	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Unfold.lean	421cdb3ea39e	5e415c2cbdd4	c5f65c0be13d	Lean differs only in reports of deprecated names and syntax, which 4.36 does not make; leap 4.36 does not either
+v4.37.0	v4.36.0	port	Lean/Elab/Term/TermElabM.lean	3141e932c3e0	cb30ae30b869	5e6bf379c18a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Environment.lean	34927517b622	0f279fd363ea	809a2232a5f8	the cited functions are the same but for 4.37's imported constant tries, which lean-4.36 does not have
+v4.37.0	v4.36.0	port	Lean/Level.lean	d263f44d173c	-	8270fbc01b4f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Basic.lean	efc434e4bca0	3af0be1aba9b	ba0c869290e6	the merge adds only the source of a refused declaration to leap's Meta; no ported function changes
+v4.37.0	v4.36.0	port	Lean/Meta/DiscrTree/Main.lean	aab785048426	ba50752bf5ce	c236559d4437	4.37 moves the loops into Trie with the same order; getMatchLiberal is the same
+v4.37.0	v4.36.0	port	Lean/Meta/ExprDefEq.lean	1718097895b2	48de213ae2b1	32ec8bc818c3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/InferType.lean	8a3b91e03a03	81b8012fafcc	1ce87ba63863	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Match/MatchEqs.lean	9a37f6903038	56179ba596e4	07c4082f3dda	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Match/SimpH.lean	bb208622fef3	0cd3875fe5f6	6895d3e8520c	4.37 also closes distinct Float literals; the merge leaves lean-4.36's version as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Sym/AlphaShareCommon.lean	c471a83604b7	aca282600427	112eede7a5e8	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Sym/SymM.lean	69f0560c2438	2939a9136b10	9a75012329c1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/SynthInstance.lean	f5ec0798e0a2	dbc1a3d96ed6	dcbca5e03e55	lean-4.36's own instance cache (#679); the merge leaves it as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Contradiction.lean	d18cd6d1fdab	83efe6db259e	23200e2ccd21	4.37 also closes distinct Float literals; the merge leaves lean-4.36's version as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Grind/Attr.lean	ef330a96916a	16ce8a9beb5d	5d3147edefc8	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Grind/SimpUtil.lean	e9d387e3d6c0	d488a264dbdf	c02fb75a7c63	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Simp/Main.lean	8608e48222e9	b70a2993b7e3	32b3e4e0b202	the proof changes of 4.37's simpProj and arrow congruence are not in lean-4.36, and the merge does not bring them
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Simp/Rewrite.lean	dde039cba255	815492c782f0	32b3e4e0b202	4.37's skipping of match equations is not in lean-4.36, and the merge does not bring it
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Split.lean	1cb4092fd383	553b1de67fe7	40fbb6331be7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/WHNF.lean	567fa3d63033	1a99bcc21c82	f54692920cb5	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Parser/Extension.lean	67263ade860a	cadfee7ba13d	7677edab65d4	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Parser/Module.lean	357cfe5fca22	c424af5191fb	16aa0a46ad88	4.37 can parse an embedded region; for whole files both give the same syntax
+v4.37.0	v4.36.0	port	Lean/PrivateName.lean	2ee3ab4c014b	47fa8f2f14c2	91af7f5bd55a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/ResolveName.lean	4ae5573cd0d1	30c0f24bf299	1fe8d43bf33e	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Server/References.lean	9cc4be33f2c9	b4131af4ccc7	096b6eb221f7	4.36 writes .ilean version 5 and has no .ilean.mmap; leap 4.36 reads version 5
+v4.37.0	v4.36.0	port	Lean/Server/Watchdog.lean	e22595fa604c	74d1cf5d2b7e	c3073644c699	4.37 can read .ilean.mmap files; matchAgainstQuery? and definitionsMatching are the same
+v4.37.0	v4.36.0	port	Lean/Util/Path.lean	bc9ba2bfe010	4d205d07df92	b6204679ca1b	4.37 copies the names of a cache's keys; same result
+v4.37.0	v4.36.0	port	Lean/Util/SafeExponentiation.lean	392e6427d05e	7b425bcb70e7	68b514436fa7	the shift and 32-bit limits are 4.37 only, and lean-4.36 does not have them
+v4.37.0	v4.36.0	cited	BitVec.clz	90adaa6ac7c9	106bad3fcfe7	e4d5f60bd5ac	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Classical.ofNonempty	db956f75ae53	080a4d8507fb	86d4a744a95a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.BudgetedCache.find?	406ef42143f6	-	2bba28caed4d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Core.transform	6d1d19f2cdc9	9dc9f6070ba5	39bcef4a0ae5	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Command.elabElabRules	8ca858500895	fcadaef5bb00	740406606b28	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Command.elabMacroRules	3136bdfa19a5	e41bce3a4559	1766696e8748	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Command.elabSyntax	a0a40afbd670	6272dfcd03b8	b1973c996f5a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Do.DoElemCont.mkBindUnlessPure	8f207b57d5bc	e1ba67575a91	c17fdd3d9543	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.findMatchToSplit?	d8acdf6f6f87	f37784f311ad	63344682e6f1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqnProof	c8742433db87	48f9647e35b0	041c2009e6f9	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqnTypes	e0a6e7498e90	86ffb79b6acb	d600e4766a1c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqns	65437e63db3a	5bf28c31ec3c	7b4a11c136d7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.shouldUseSimpMatch	-	e9da6ff30d66	fbceeecc1bff	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.OpenDecl.resolveNameUsingNamespaces	1a29e421b76a	7d25ec959c4c	0b4756d4f715	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Structural.addSmartUnfoldingDef	cfb2720e09cb	4950337fc637	f12afd0ce22a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Structural.addSmartUnfoldingDefAux	f77d9d7f017c	b6fe76df6389	68028b3142d6	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Structural.elimMutualRecursion	17c897a18d78	99182126f5a7	78f17c0b50d2	4.37 adds a check before the fallback to well-founded recursion and passes every function to smart unfolding; the merge changes only the key leap stores heights under
+v4.37.0	v4.36.0	cited	Lean.Elab.Structural.structuralRecursion	9134afb3da32	76dd603234fe	aae72e4648dd	the merge changes only the key leap stores heights under; 4.36's single recursive argument for smart unfolding is kept
+v4.37.0	v4.36.0	cited	Lean.Elab.Tactic.elabFunTargetCall	64b22cf81b63	08064689bbbc	05d9a3693df1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Tactic.evalOpen	81330d9e4e5d	93a0436ac810	2e6165c0034a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Tactic.resolveSimpIdTheorem?	3151da1fb084	b8046b6b93fb	6c16ab40f603	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.StructInst.elabStructInstView	21a3603361a5	2f3f03488045	f62c0da6673b	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.elabMatchAux	cefc93ca53d1	485b1a22bc71	762a5708b0a7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.elabScientificLit	3d9bac678794	afe13afd99b0	4f1326e0d4ea	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.elabTermAux	51e9898bcdfb	c1a6a9f9d609	1fa2447072d2	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.elabUsingElabFns	9ec4d548bc69	5e05f46c7192	cfd394709f99	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.expandMacrosInPatterns	f780f9495379	3aa882273200	42ce69dc8f45	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.isPatternVar	35ec233d7c4b	28daba5e466a	a05563f7cfbe	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Term.toParserDescr	259e3cd9baec	1303c50bc440	13564093cb94	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.WF.mkFix	e1bb18dce179	b8f626ba4075	5fcb2d638548	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.WF.solveDecreasingGoals	445167ed2ad1	4d6a56129881	92c890092373	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Environment.const2ModIdx	-	9e87851c9db0	4853dcfc295a	4.36 has this map; 4.37 replaces it. leap 4.36 keeps answering it
+v4.37.0	v4.36.0	cited	Lean.Environment.hasUnsafe	a259bb1898af	90515309aa45	8966503fb6fa	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Environment.realizeConst	513682bc1e0b	7c551835b536	5e2c3bfd0ee7	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Environment.synthCache	41134f683a03	3e29205ae90c	b987c287e677	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Expr.cleanupAnnotations	ed52381f0909	edac1d7eb8f6	ebcf1937c229	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Expr.consumeTypeAnnotations	adc4e18e94b7	41f5bc3fb995	5786d16bec51	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Expr.hash	b504d2f392e8	f4d6659c0fb7	5722ab3e36b6	ported for 4.36: mixHash over whole data words with the depth, and Nat literals by hash n (closed_expr_lean_hash)
+v4.37.0	v4.36.0	cited	Lean.Kernel.Environment.addDecl	c1138d7ae194	ffe2dbcf8889	153db0e2661a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Linter.deprecatedAttr	20901f139192	6608758d93b5	568945a4acd1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Lsp.ModuleRefs	893eec124d3d	fba356217cb1	38fd06c48dd5	ported for 4.36: an object keyed by the identity's compressed JSON (.ilean version 5)
+v4.37.0	v4.36.0	cited	Lean.Lsp.RefIdent.toJson	2e299f55659f	70eec8b9644e	89a2ce8007bf	ported for 4.36: an object with the key c or f (RefIdentJsonRepr, .ilean version 5)
+v4.37.0	v4.36.0	cited	Lean.MVarId.clear	562fcf19d41e	4bb58986268b	742b714859e4	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.MVarId.rewrite	2a6e0993fd8b	a97ea1c5abd5	ff7ebde8bcf3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.casesOn	c065ef2d0893	6ad89b4131f9	82bd059fe6c3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.mkCodomain	aa5c79d25167	360c7f6f0fba	0557be90325b	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.pack	d70baca7e165	f732005514e7	ef5dcba02f09	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.packType	6ee306a6b226	84708735a1c2	71191045c01a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.uncurryWithType	28ebc7a4c2d8	351f9da810b3	99f90e736c7a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.unpack	04e420682259	a1298dceedd8	da8a3b61fcec	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.ArgsPacker.Mutual.unpackType	4dd96c790de3	c123179b8359	8d015221f69b	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Cache	966a9f7101e4	28108babc7b6	b56186eac2aa	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.DiscrTree.createNodes	60b7cb37169d	37317a0ac1a4	79e4c446c115	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.DiscrTree.getUnify	9eadaf4587a2	610fe8e9f6a1	4c872024a54a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Grind.NormSymEntry.declName?	26424f49f884	-	79d40b1e6656	4.37 only; leap 4.36 leaves grind's normalizer entries to Lean
+v4.37.0	v4.36.0	cited	Lean.Meta.Match.injectionAny	f1dfc4ef7a43	d5ce9514deb0	12ec4908e441	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Match.processValue	c14a9b2af917	797253740720	95fe0da8f7bd	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Match.proveCondEqThm	e812525ca0fa	6a15d75a3e1d	f3c2d150ade6	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Match.withCleanLCtxFor	575f16a8caaa	96180b660deb	b8a066fc1171	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.MatcherApp.transform	f2aea180fcbd	c6e3ba79ad4e	a88d5165e3c6	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Int.ToLinear.dvdCnstr?	53007ac5226d	193da52b9583	a5c5ed2dfb27	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Int.ToLinear.leCnstr?	ed6344cb35d3	02fad8b37588	826643731396	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Int.simpDvd?	44d603e3a5c2	0c62c848a3a1	acf990187ea3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Int.simpEq?	1a9bd2ab3e5d	001b5d802a62	320b8e593052	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Int.simpExpr?	4dc7d8fcc105	0669e9b638d5	aa6355d4d0ef	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Int.simpLe?	0f5179664a9b	58d62274bc95	cbf15a9874ab	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Nat.ToLinear.toLinearCnstr?	b2e592c07d8e	a430bcdd4823	a76ee34347e8	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Nat.simpCnstrPos?	71ec678c7bb9	cfb15b83f954	2278d4e99c98	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.Arith.Nat.simpExpr?	48d20c73b15f	a939c5e16199	9acca45dea02	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Simp.simpProj	069fb4dc24c0	c6ca48ca1c4a	fd3747feb554	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Split.applyMatchSplitter	4275ed82e192	553b1de67fe7	0d6d8a54bde3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.Simp.simpAppArgs	4071b48ac42e	e0ae5e6bd0f5	de50b63143ae	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.Simp.simpCond	3e78c0a3021b	27f8c3ae0975	be2777c42d3b	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.Simp.simpUsingCongrThm	3733c1f6b202	44a0ade3ca9d	afaf6f77241c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.isClass?	03dea2a40bd7	fa2e1331a079	7fd303f843a9	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.isLevelDefEqS	a8c423cd8fef	f4f3c761b233	6978523cc8bd	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.mkPreResult	c467b96b7d58	fa3612d7bca4	d65b07857a24	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.mkProofInstArgInfo?	a0acddaf2d34	66a46a1ba647	5c62f4143ef5	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.preprocessDeclPattern	acbe114ab7cb	225126fc0035	3f6cdffb8790	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.preprocessType	918ba94cffcd	c40d55b49114	013d7705df7a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Sym.processLevel	947757ba98f1	0b4485bc1837	560afdbaa79c	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.SynthInstance.getInstances	4aae145bfa6b	0d144b0630ce	e2045c1cf114	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.SynthInstanceCache	8999a27db8a7	f6b214ecf4e3	e0f79626d72d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Tactic.Cbv.cbvTheoremsLookup	-	f167cdd0a3a9	c06af4da1100	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.addInstance	27ed49ca8e62	d63df0d52b4f	018e03bc9ceb	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.isArrowProposition'	eeaccc652a52	86aced34115c	5217d12b30d4	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.isMatchValue	16e0cc4dff39	41e310be19a5	8ad9b1ca098f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.kabstract	8f1d9f3bcc82	1d937f6f6130	fb6abc57df67	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.mkGeneralizationForbiddenSet	f1f68680ef76	4ce203990710	8194bf0d4e7f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.mkSimpAttr	6bddc5d4956a	3a8c80985e09	d1e96b00fa50	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.normLitValue	e923b5d1d684	3c99f4c51e00	8d409318b354	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.rwMatcher	b10df8bee812	00b5eb28da0b	701aaebb973f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.smartUnfoldingReduce?	8b7b865abb61	49e96df2126e	a263b66a1225	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Omega.LinearCombo	0043bef99cde	6a62536d45d3	8df05808887d	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Parser.ParserExtension.OLeanEntry.toEntry	5a1e146f96fd	6c8e4b0f03e0	c92b9976e7a1	4.36's entries have no leading flag or first tokens; leap 4.36 reads them from the parser
+v4.37.0	v4.36.0	cited	Lean.Parser.ParserExtension.mkInitial	f7a936f8ea4c	16faa1c98690	65e4065de821	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Parser.compileParserDescr	6426a39cc597	e81898d6f324	d70959ce0c25	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Parser.mkLazyImportedParser	c8d14e0f7f9b	-	c02fbe5eb9d4	4.37 only: 4.36 evaluates imported parsers when it imports them. A parser that does not load is an import failure here, never a placeholder
+v4.37.0	v4.36.0	cited	Lean.Parser.mkParserOfConstant	be4c4fb6c75d	548dac94b38b	a42e4286c8dd	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Parser.mkParserOfConstantUnsafe	f7472477a2e3	77d37e69419c	d70959ce0c25	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Parser.parseHeader	dd6aebd76d84	6f07371d7885	2697789d5af0	4.37 can start at a position; leap parses whole files, for which both give the same header
+v4.37.0	v4.36.0	cited	Lean.ScopedEnvExtension.Descr	56af2bcfec20	10b941556241	46b9276776f4	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.ScopedEnvExtension.addImportedFn	0212bdafa552	52b6f1a558d7	23b3813b179b	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Tactic.FunInd.buildInductionBody	a28075c628fb	4d72581a5d66	fdaa32a827da	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Tactic.FunInd.mkLambdaFVarsMasked	282393c39850	5ffd16c5d5f7	52d351d25abc	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.checkExponent	fe54538998a3	7b425bcb70e7	6e0180faf944	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.finalizeImport	7045456d0e47	76b034792a32	4ce70f5a3082	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.findOLean	bc9ba2bfe010	4d205d07df92	5dd70eb79511	4.37 copies the names of a cache's keys; same result
+v4.37.0	v4.36.0	cited	Lean.privateToUserName	510edd84ec41	890dc06657dc	0c7ec54c7f34	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.privateToUserName?	535ff1c7043f	924409a4591f	a55ced18de7f	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.resolveLocalName	01b48a5c865d	5d7a9bdb1b74	7eda47d073d6	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.runInitAttrs	225222a1c67c	856d2a028dfa	d6eddce7c10a	4.37 remembers modules without native code; the initializers it runs and their order are the same
+v4.37.0	v4.36.0	cited	Lean.subsumesInfo	76b5b6d433d8	6ef71c225f16	124d1b9aca43	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	List.rotateLeft	c04f26b55aed	8b40f7823d10	e9db420834ac	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	List.rotateRight	227d3e5c7454	8d240c95a695	e9db420834ac	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	String.Slice.isNat	cde956fedaf5	19c3ded81767	51ad10aa5548	lean-4.36's own code, which this merge leaves as it was

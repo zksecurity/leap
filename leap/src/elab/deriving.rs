@@ -131,7 +131,14 @@ impl<C: Core> Elab<C> {
     }
 
     /// A `derivingClass` (`@[expose]`? and the class) applied to `types` (`applyDerivingHandlers`).
-    fn derive_class(&mut self, cls: &Syntax, types: &[Name]) -> R<()> {
+    pub(super) fn derive_class(&mut self, cls: &Syntax, types: &[Name]) -> R<()> {
+        if !self.effects.commands.is_empty() {
+            self.queue_handler_command(super::command::HandlerCommand::DeriveClass {
+                cls: cls.clone(),
+                types: types.to_vec(),
+            });
+            return Ok(());
+        }
         // `applyDerivingHandlers`: in a `meta` scope when every type is `meta`,
         let meta = self.command.scope.meta;
         if !meta {

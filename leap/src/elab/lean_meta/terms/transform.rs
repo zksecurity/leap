@@ -619,7 +619,7 @@ mod tests {
                     rt.new_ref(state)
                 };
                 let module = rt.elab().module;
-                let mod_str = rt.elab().m.st_ref().names.display(module).to_string();
+                let mod_str = rt.elab().m.st_ref().names.module_text(module);
                 layer::log_record(|| mod_str.clone(), &crate::record::Record::Reducibility {
                     name: f_name,
                     status: "reducible".to_string(),
