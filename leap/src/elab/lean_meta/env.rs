@@ -17721,7 +17721,17 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                     return Ok(Obj::ctor(0, [ex], 0));
                 }
                 match nparams {
-                    InductParams::Index(nparams) => rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_),
+                    InductParams::Index(nparams) => {
+                        let decl = super::taken_names::Declaration { lparams: &lparams, nparams, types: &types, unsafe_ };
+                        match rt.elab().add_lean_inductive(&decl) {
+                            Ok(names) => Ok(names),
+                            Err((report, e)) => {
+                                let text = super::messages::ex_text(rt, &e);
+                                let ex = super::kernel_exception::exception_object(rt, report.as_ref(), &text)?;
+                                return Ok(Obj::ctor(0, [ex], 0));
+                            }
+                        }
+                    }
                     InductParams::Wide { small } => {
                         let text = rt.elab().wide_inductive_refusal(small, &types);
                         let ex = super::kernel_exception::exception_object(rt, None, &text)?;
@@ -17788,16 +17798,15 @@ fn add_inductive_decl<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, nested_fron
         return super::boundary::ex_error(rt, e);
     }
     drop(rt.elab().m.take_kernel_report());
-    match rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_) {
+    let decl = super::taken_names::Declaration { lparams: &lparams, nparams, types: &types, unsafe_ };
+    match rt.elab().add_lean_inductive(&decl) {
         Ok(names) => {
             added_constants(rt, &names, call.state)?;
             register_decl_name_prefixes(rt, call.decl, call.state)?;
             Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)))
         }
-        Err(e) => {
-            let Some(report) = rt.elab().m.take_kernel_report() else {
-                return super::boundary::ex_error(rt, e);
-            };
+        Err((report, e)) => {
+            let Some(report) = report else { return super::boundary::ex_error(rt, e) };
             let opts = lean_rt::calls::core_options(rt, call.ctx)?;
             super::kernel_exception::kernel_error(rt, Some(&report), "", opts.borrow())
         }

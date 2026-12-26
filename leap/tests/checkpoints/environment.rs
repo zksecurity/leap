@@ -4048,9 +4048,10 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
     let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
-        std::fs::write(dir.join("lakefile.toml"), "name = \"exprov\"\ndefaultTargets = [\"Check\", \"Kinds\"]\n[[lean_lib]]\nname = \"Check\"\n[[lean_lib]]\nname = \"Kinds\"\n").unwrap();
+        std::fs::write(dir.join("lakefile.toml"), "name = \"exprov\"\ndefaultTargets = [\"Check\", \"Kinds\", \"Taken\"]\n[[lean_lib]]\nname = \"Check\"\n[[lean_lib]]\nname = \"Kinds\"\n[[lean_lib]]\nname = \"Taken\"\n").unwrap();
         std::fs::write(dir.join("Check.lean"), src).unwrap();
         std::fs::write(dir.join("Kinds.lean"), include_str!("../fixtures/provisional_inductives.lean")).unwrap();
+        std::fs::write(dir.join("Taken.lean"), include_str!("../fixtures/taken_inductive_names.lean")).unwrap();
         let mut cmd = Command::new(bin);
         cmd.current_dir(dir)
             .args(["build"])
@@ -4084,10 +4085,17 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         let (_, text) = out.split_once("BEGIN\n").unwrap_or_else(|| panic!("no kinds:\n{out}"));
         text.split_once("END").unwrap().0.to_owned()
     };
+    let taken = |out: &str| {
+        let (_, text) = out.split_once("BEGIN TAKEN\n").unwrap_or_else(|| panic!("no taken names:\n{out}"));
+        text.split_once("END TAKEN").unwrap().0.to_owned()
+    };
     let expected = kinds(&stock_out);
     assert!(expected.contains("_nested.Prod_1: induct np=0 ni=0 all=[T, _nested.Prod_1] ctors=[_nested.Prod_1.mk] nested=1 rec=true refl=true"),
         "{expected}");
     assert_eq!(kinds(&leap_out), expected);
+    let expected = taken(&stock_out);
+    assert!(expected.contains("constructor: alreadyDeclared Nat.zero\n  T: induct"), "{expected}");
+    assert_eq!(taken(&leap_out), expected);
 }
 
 /// `bench/term-elab/TermElab.lean meta` reads constant attributes and metadata from each module's own

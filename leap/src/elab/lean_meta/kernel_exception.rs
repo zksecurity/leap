@@ -126,7 +126,7 @@ struct Read {
     provisional: Vec<crate::env::Const>,
 }
 
-fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Result<Read, crate::meta::Ex> {
+fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource, installed: &[Const]) -> Result<Read, crate::meta::Ex> {
     let e = rt.elab();
     let saved = e.m.lctx();
     // The exception's local context is its own locals only.
@@ -236,6 +236,10 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Res
             Some((kind, unsafe_)) => crate::env::Const { kind, unsafe_, ..c },
             None => c,
         });
+    }
+    for c in installed {
+        rt.elab().m.add_aux(c.clone(), crate::modules::Exported::Absent);
+        provisional.push(c.clone());
     }
     let e = rt.elab();
     let roots = collect_roots(&mut e.m, source, use_query_locals, &orig_query_fvars, &r.locals);
@@ -1526,7 +1530,7 @@ fn release<C: Core>(rt: &mut Rt<H<C>>, r: Read) {
 pub(super) fn log<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean_rt::views::Syntax>, cctx: Ref<'_, lean_rt::views::CommandContext>,
     csref: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>, rep: &KernelReport,
 ) -> R<Obj<lean_rt::view::IoResult<Any>>> {
-    let r = match read(rt, &rep.report, &rep.source) {
+    let r = match read(rt, &rep.report, &rep.source, &rep.installed) {
         Ok(r) => r,
         Err(ex) => return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(super::boundary::exception(rt, ex)?)),
     };
@@ -1579,7 +1583,7 @@ fn exception_object_or_interrupt<C: Core>(
         let lctx = state::lean_lctx(rt, crate::meta::Ctx::default())?;
         return Ok(Ok(lean_exception(rt, env_root, lctx, 12, Vec::new(), Vec::new(), text)?));
     };
-    let r = match read(rt, &rep.report, &rep.source) {
+    let r = match read(rt, &rep.report, &rep.source, &rep.installed) {
         Ok(r) => r,
         Err(ex) => return Ok(Err(ex)),
     };
@@ -1702,7 +1706,7 @@ pub(in crate::elab) fn log_refusal<C: Core>(
     };
     let rt = &mut meta.rt;
     let result = (|| -> crate::meta::R<()> {
-        let r = read(rt, rep, source)?;
+        let r = read(rt, rep, source, &[])?;
         let lctx_native = rt.elab().m.lctx();
         let out = (|| -> crate::meta::R<()> {
             let env_root = env::checked_environment(rt, &r.provisional).map_err(crate::meta::Ex::trap)?;

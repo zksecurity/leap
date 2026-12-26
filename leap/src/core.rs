@@ -49,11 +49,13 @@ impl RefusalSource {
 pub struct KernelReport {
     pub report: crate::kernel::report::Report,
     pub source: RefusalSource,
+    /// Constants the environment of the refusal has after the report's provisional ones.
+    pub installed: Vec<Const>,
 }
 
 impl KernelReport {
     pub fn without_source(report: crate::kernel::report::Report) -> Self {
-        Self { report, source: RefusalSource::default() }
+        Self { report, source: RefusalSource::default(), installed: Vec::new() }
     }
 
     pub fn exhausted(&self) -> bool {
@@ -294,6 +296,8 @@ pub trait Core: 'static {
     /// types, constructors and the kernel's recursors added as `add_const` adds constants (see
     /// `Meta::declare_inductive`).
     fn declare_inductive(&mut self, block: &[Const], nested: crate::env::NestedRecursors) -> Result<(), String>;
+    /// The constants the kernel makes of an inductive block of new names, none of them kept (see `Meta::probe_inductive`).
+    fn probe_inductive(&mut self, block: &[Const]) -> Result<Vec<Const>, String>;
     /// Lean's `computeSynthOrder` of the instance `decl` (see `Meta::compute_synth_order`).
     fn compute_synth_order(&mut self, decl: Name, strict: bool, trace: bool) -> R<crate::meta::synth_order::SynthOrder>;
     /// Lean's synchronous `addDecl` check of declarations a command publishes next, with a kernel attached: checked
@@ -1388,6 +1392,9 @@ impl Core for Meta {
     fn declare_inductive(&mut self, block: &[Const], nested: crate::env::NestedRecursors) -> Result<(), String> {
         Meta::declare_inductive(self, block, nested)
     }
+    fn probe_inductive(&mut self, block: &[Const]) -> Result<Vec<Const>, String> {
+        Meta::probe_inductive(self, block)
+    }
     fn retract_declarations(&mut self, names: &[Name]) -> R<()> {
         if let Some(kernel) = self.kernel.as_mut() {
             let retracted = kernel.retract(&self.env, names);
@@ -1509,7 +1516,7 @@ impl Core for Meta {
     }
     fn take_kernel_report(&mut self) -> Option<KernelReport> {
         let source = self.refusal_source.take().unwrap_or_default();
-        self.kernel.as_mut().and_then(|k| k.take_report()).map(|report| KernelReport { report, source })
+        self.kernel.as_mut().and_then(|k| k.take_report()).map(|report| KernelReport { report, source, installed: Vec::new() })
     }
     fn add_entry(&mut self, r: &crate::record::Record) {
         Meta::add_entry(self, r)

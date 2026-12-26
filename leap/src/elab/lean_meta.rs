@@ -100,6 +100,7 @@ thread_local! {
 mod state;
 mod tactic_dispatch;
 mod syntax;
+mod taken_names;
 #[cfg(test)]
 pub(crate) use syntax::syntax_visit_case;
 mod terms;
@@ -11313,35 +11314,21 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `addDecl` of an inductive block from a dependency's command elaborator: types `(name, type, ctors)` of
     /// `nparams` parameters, declared by the kernel as the native inductive elaborator declares a block, its names'
-    /// namespaces registered. The block's constants, its recursors among them.
-    pub(super) fn add_lean_inductive(&mut self, lparams: Vec<crate::name::Name>, nparams: u32, types: Vec<(crate::name::Name, crate::expr::Expr, Vec<(crate::name::Name, crate::expr::Expr)>)>, unsafe_: bool) -> R<Vec<crate::name::Name>> {
-        use crate::env::{Const, Kind};
-        let binders = |me: &Self, mut t: crate::expr::Expr| {
-            let mut k = 0u32;
-            while let crate::expr::E::Pi(_, _, _, b) = me.m.st_ref().get(t) {
-                k += 1;
-                t = b;
-            }
-            k
-        };
-        let all: Vec<crate::name::Name> = types.iter().map(|t| t.0).collect();
-        let mut block = Vec::new();
-        let mut ctor_consts = Vec::new();
-        for (name, ty, ctors) in &types {
-            let nindices = binders(self, *ty).saturating_sub(nparams);
-            for (cidx, &(cn, ct)) in ctors.iter().enumerate() {
-                let nfields = binders(self, ct).saturating_sub(nparams);
-                ctor_consts.push(Const { name: cn, lparams: lparams.clone(), ty: ct, kind: Kind::Ctor { induct: *name, cidx: cidx as u32, nparams, nfields }, unsafe_ });
-            }
-            block.push(Const {
-                name: *name, lparams: lparams.clone(), ty: *ty,
-                kind: Kind::Induct { nparams, nindices, all: all.clone(), ctors: ctors.iter().map(|c| c.0).collect(), is_rec: false, reflexive: false, nnested: 0 },
-                unsafe_,
+    /// namespaces registered. The block's constants, its recursors among them; or stock's refusal, as the kernel's report
+    /// where it has one.
+    pub(super) fn add_lean_inductive(&mut self, decl: &taken_names::Declaration<'_>) -> Result<Vec<Name>, (Option<crate::core::KernelReport>, crate::meta::Ex)> {
+        use crate::env::Kind;
+        let block = self.lean_inductive_block(decl);
+        if let Err(text) = self.declare_inductive(&block, crate::env::NestedRecursors::Kernel) {
+            let report = self.m.take_kernel_report();
+            if self.m.kernel_internal_failure().is_some() { return Err((report, crate::meta::Ex::error(text))); }
+            return Err(match self.stock_inductive_refusal(decl, report.as_ref()) {
+                Ok(stock) => (stock.or(report), crate::meta::Ex::error(text)),
+                Err(e) => (None, e),
             });
         }
-        block.extend(ctor_consts);
-        self.declare_inductive(&block, crate::env::NestedRecursors::Kernel).map_err(crate::meta::Ex::error)?;
-        let mut names: Vec<crate::name::Name> = block.iter().map(|c| c.name).collect();
+        let all: Vec<Name> = decl.types.iter().map(|t| t.0).collect();
+        let mut names: Vec<Name> = block.iter().map(|c| c.name).collect();
         for &t in &all {
             names.push(self.m.st().names.str(t, "rec"));
         }
@@ -11357,6 +11344,37 @@ impl<C: Core> Elab<C> {
             self.effects.consts.push(added);
         }
         Ok(names)
+    }
+
+    /// The constants of an inductive declaration for the kernel's check: its types, then its constructors.
+    fn lean_inductive_block(&self, decl: &taken_names::Declaration<'_>) -> Vec<crate::env::Const> {
+        use crate::env::{Const, Kind};
+        let &taken_names::Declaration { lparams, nparams, types, unsafe_ } = decl;
+        let binders = |me: &Self, mut t: crate::expr::Expr| {
+            let mut k = 0u32;
+            while let crate::expr::E::Pi(_, _, _, b) = me.m.st_ref().get(t) {
+                k += 1;
+                t = b;
+            }
+            k
+        };
+        let all: Vec<crate::name::Name> = types.iter().map(|t| t.0).collect();
+        let mut block = Vec::new();
+        let mut ctor_consts = Vec::new();
+        for (name, ty, ctors) in types {
+            let nindices = binders(self, *ty).saturating_sub(nparams);
+            for (cidx, &(cn, ct)) in ctors.iter().enumerate() {
+                let nfields = binders(self, ct).saturating_sub(nparams);
+                ctor_consts.push(Const { name: cn, lparams: lparams.to_vec(), ty: ct, kind: Kind::Ctor { induct: *name, cidx: cidx as u32, nparams, nfields }, unsafe_ });
+            }
+            block.push(Const {
+                name: *name, lparams: lparams.to_vec(), ty: *ty,
+                kind: Kind::Induct { nparams, nindices, all: all.clone(), ctors: ctors.iter().map(|c| c.0).collect(), is_rec: false, reflexive: false, nnested: 0 },
+                unsafe_,
+            });
+        }
+        block.extend(ctor_consts);
+        block
     }
 
     /// Stock's refusal of an inductive declaration of `types` whose terms pass `inductive_term_refusal` and whose

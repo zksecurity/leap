@@ -367,6 +367,33 @@ impl Meta {
                 return Err(format!("(kernel) constant has already been declared '{}'", self.st.names.display(c.name)));
             }
         }
+        let checked = self.kernel_inductive(block)?;
+        for c in checked {
+            let kernel_only = nested == NestedRecursors::Kernel && matches!(c.kind, Kind::Rec { .. })
+                && !block.iter().any(|decl| matches!(decl.kind, Kind::Induct { .. })
+                    && self.st.names.find_str(decl.name, "rec") == Some(c.name));
+            let i = self.env.len();
+            self.add_const(c, if kernel_only { Exported::Absent } else { Exported::AsIs });
+            if kernel_only {
+                self.env.mark_kernel_only(i);
+            }
+        }
+        self.kernel_pending.clear();
+        Ok(())
+    }
+    /// The constants the kernel makes of the inductive block `block`, as [`Self::declare_inductive`] adds them. Neither the
+    /// environment nor the kernel keeps them.
+    pub fn probe_inductive(&mut self, block: &[Const]) -> Result<Vec<Const>, String> {
+        self.clear_kernel_report();
+        let checked = self.kernel_inductive(block)?;
+        let names: Vec<Name> = checked.iter().map(|c| c.name).collect();
+        let kernel = self.kernel.as_mut().expect("the kernel that checked the block");
+        kernel.retract(&self.env, &names);
+        kernel.discard_parked(&names);
+        Ok(checked)
+    }
+    /// The kernel's check of an inductive block, which it keeps in a layer of its own: the block's constants and recursors.
+    fn kernel_inductive(&mut self, block: &[Const]) -> Result<Vec<Const>, String> {
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else {
             self.kernel_missed = true;
@@ -391,18 +418,7 @@ impl Meta {
             }
         };
         self.name_inductive_recursors(&mut checked)?;
-        for c in checked {
-            let kernel_only = nested == NestedRecursors::Kernel && matches!(c.kind, Kind::Rec { .. })
-                && !block.iter().any(|decl| matches!(decl.kind, Kind::Induct { .. })
-                    && self.st.names.find_str(decl.name, "rec") == Some(c.name));
-            let i = self.env.len();
-            self.add_const(c, if kernel_only { Exported::Absent } else { Exported::AsIs });
-            if kernel_only {
-                self.env.mark_kernel_only(i);
-            }
-        }
-        self.kernel_pending.clear();
-        Ok(())
+        Ok(checked)
     }
     pub fn add_const(&mut self, c: Const, export: Exported) {
         self.add_const_inner(c, export, None, None);

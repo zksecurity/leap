@@ -108,11 +108,42 @@ impl Report {
 
     pub fn already_declared(names: &crate::name::Names, name: crate::name::Name) -> Self {
         let mut report = Self::without_terms(Exception::AlreadyDeclared { name: 0 });
-        report.names.push(names.parts(name).into_iter().map(|part| match part {
+        report.add_name(names, name);
+        report
+    }
+
+    /// Add `name` to the report's names: its index.
+    pub(crate) fn add_name(&mut self, names: &crate::name::Names, name: crate::name::Name) -> u32 {
+        self.names.push(names.parts(name).into_iter().map(|part| match part {
             crate::name::Part::Str(s) => Part::Str(names.sym_str(s).into()),
             crate::name::Part::Num(i) => Part::Num(i),
         }).collect());
-        report
+        self.names.len() as u32 - 1
+    }
+
+    /// Add the constants the kernel had installed at the refusal `other`, whose types are closed.
+    pub(crate) fn add_provisional(&mut self, other: &Report) {
+        let (names, levels, terms) = (self.names.len() as u32, self.levels.len() as u32, self.terms.len() as u32);
+        self.names.extend(other.names.iter().cloned());
+        self.levels.extend(other.levels.iter().map(|l| match *l {
+            Level::Zero => Level::Zero,
+            Level::Succ(a) => Level::Succ(a + levels),
+            Level::Max(a, b) => Level::Max(a + levels, b + levels),
+            Level::IMax(a, b) => Level::IMax(a + levels, b + levels),
+            Level::Param(n) => Level::Param(n + names),
+        }));
+        let binder = |b: Binder| Binder { name: b.name.map(|n| n + names), info: b.info, origin: b.origin.map(|(c, i)| (c + names, i)) };
+        self.terms.extend(other.terms.iter().map(|t| match t {
+            Term::Bound(_) | Term::Free(_) | Term::Nat(_) | Term::Str(_) => t.clone(),
+            Term::Sort(l) => Term::Sort(l + levels),
+            Term::Const(n, us) => Term::Const(n + names, us.iter().map(|l| l + levels).collect()),
+            Term::App(f, a) => Term::App(f + terms, a + terms),
+            Term::Lam(b, t, x) => Term::Lam(binder(*b), t + terms, x + terms),
+            Term::Pi(b, t, x) => Term::Pi(binder(*b), t + terms, x + terms),
+            Term::Let(b, t, v, x) => Term::Let(binder(*b), t + terms, v + terms, x + terms),
+            Term::Proj(s, i, x) => Term::Proj(s + names, *i, x + terms),
+        }));
+        self.provisional.extend(other.provisional.iter().map(|(n, ps, ty)| (n + names, ps.iter().map(|p| p + names).collect(), ty + terms)));
     }
 }
 
