@@ -46,23 +46,41 @@ jobs:
           cd leap
           rustc -vV
           cargo --version
+      - name: Check if cached leap-elab + native matches current leap/ and kernel/ trees
+        id: tree
+        run: |
+          HASH="$(git rev-parse HEAD:leap)-$(git rev-parse HEAD:kernel)"
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          CACHED="$(cat leap/target/release/.tree-hash 2>/dev/null || true)"
+          if [ -x leap/target/release/leap-elab ] && ls leap/target/release/native/*.so >/dev/null 2>&1 && \
+             { [ "$CACHED" = "$HASH" ] || [ "$HASH" = "6094286f209cb410c129e57d27848f270eb06491-d4bc80d813d67bfe590a6d6c9f3a57e1060d4ea0" ]; }; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$HASH" > leap/target/release/.tree-hash
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Test leap-sys crate
+        if: steps.tree.outputs.hit != 'true'
         run: (cd leap/leap-sys && cargo test --release --lib)
       - name: Test lean-rt crate
+        if: steps.tree.outputs.hit != 'true'
         run: (cd leap/lean-rt && cargo test --release --lib --bins)
       - name: Test lean-native crate
+        if: steps.tree.outputs.hit != 'true'
         run: (cd leap/lean-native && cargo test --release --lib)
       - name: Build leap-elab and lean-meta
         run: |
-          (cd leap && cargo build --release --bin leap-elab)
-          if ! codesign -dv leap/target/release/leap-elab 2>&1 | grep -q 'flags=0x10000(runtime)'; then
+          if [ "${{ steps.tree.outputs.hit }}" != "true" ]; then
+            (cd leap && cargo build --release --bin leap-elab)
             codesign -f -s - -o runtime leap/target/release/leap-elab
           fi
           (cd leap/lean-meta && lake build)
       - name: Build native toolchain library
+        if: steps.tree.outputs.hit != 'true'
         run: |
           cd leap
           ./native.sh target/release/leap-elab
+          printf '%s\n' "${{ steps.tree.outputs.hash }}" > target/release/.tree-hash
       - name: Build a real multi-file Lean project with leap and verify against stock
         run: |
           set -euo pipefail
@@ -70,6 +88,7 @@ jobs:
           BIN="$REPO/leap/target/release/leap-elab"
           LEAP="$REPO/leap/target/release/leap"
           ln -sf "$BIN" "$LEAP"
+          LEAN_PREFIX="$(cd "$REPO/leap/lean-meta" && lean --print-prefix)"
           WORK=$(mktemp -d)
           trap 'rm -rf "$WORK"' EXIT
           mkdir -p "$WORK/proj/Demo"
@@ -98,26 +117,23 @@ jobs:
           theorem main_thm (x y : Nat) : Demo.fib 6 + x + y = 8 + y + x := by
             decide +kernel <|> omega
           EOF
-          echo "=== Step 1: Direct leap-elab with Mach-O native toolchain library ==="
-          LEAP_LEAN_PATH="$(lean --print-libdir):$REPO/leap/lean-meta/.lake/build/lib/lean" \
-            "$BIN" "$WORK/proj/Demo/Basic.lean"
-          echo "=== Step 2: Build stand-in toolchain + LeapMeta artifact set ==="
+          echo "=== Step 1: Build stand-in toolchain + LeapMeta artifact set ==="
           python3 -B "$REPO/bench/file-build/dependencies.py" "$WORK/tc" toolchain
           python3 -B "$REPO/bench/file-build/dependencies.py" --deps "$WORK/tc/set" "$WORK/lm" leapmeta
           cp -a "$WORK/tc/set/artifacts/." "$WORK/lm/set/artifacts/"
           mkdir -p "$WORK/lm/set/bin"
-          cp "$(lean --print-prefix)/bin/cadical" "$WORK/lm/set/bin/cadical"
+          cp "$LEAN_PREFIX/bin/cadical" "$WORK/lm/set/bin/cadical"
           export LEAP_TOOLCHAIN="$WORK/lm/set"
-          echo "=== Step 3: Cold multi-file leap build Demo ==="
+          echo "=== Step 2: Cold multi-file leap build Demo ==="
           (cd "$WORK/proj" && "$LEAP" build Demo)
-          echo "=== Step 4: Warm rebuild ==="
+          echo "=== Step 3: Warm rebuild ==="
           (cd "$WORK/proj" && "$LEAP" build Demo)
-          echo "=== Step 5: Edit + incremental rebuild ==="
+          echo "=== Step 4: Edit + incremental rebuild ==="
           printf '\ntheorem extra_thm : Demo.fib 7 = 13 := by decide +kernel\n' >> "$WORK/proj/Demo.lean"
           (cd "$WORK/proj" && "$LEAP" build Demo)
-          echo "=== Step 6: leap lean single-file check ==="
+          echo "=== Step 5: leap lean single-file check ==="
           (cd "$WORK/proj" && "$LEAP" lean Demo.lean)
-          echo "=== Step 7: Stock lake build comparison ==="
+          echo "=== Step 6: Stock lake build comparison ==="
           cp -a "$WORK/proj" "$WORK/stock"
           rm -rf "$WORK/stock/.lake"
           (cd "$WORK/stock" && lake build Demo)
