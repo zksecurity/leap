@@ -1488,7 +1488,7 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
         for (path, source) in [
             ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
             ("lakefile.toml", &format!("{package}[[require]]\nname = \"dep\"\npath = \"../{name}-dep\"\n")),
-            ("Direct.lean", "import Dep\n#eval dep\n"),
+            ("Direct.lean", "import Dep\n#eval dep\ndef main : IO Unit := IO.println s!\"main {dep}\"\n"),
             ("Lib.lean", "import Lib.Sub\nimport Lib.Name\ndef value := sub + 1\n"),
             ("Lib/Name.lean", "import Lib.Sub\nimport Dep\nimport Lean\nrun_cmd Lean.logInfo m!\"{← Lean.getMainModule}\"\n"),
             ("Lib/Sub.lean", "def sub := 4\n"),
@@ -1555,6 +1555,24 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
         }
         let of = |name: &str| said.iter().filter(|(n, _)| *n == name).map(|(_, line)| line.as_str()).collect::<Vec<_>>();
         assert_eq!(of("stock"), of("leap"), "{config}, {dependency:?}");
+    }
+    // Stock's build of a package that takes the name is the one that is run, though leap has one of the package before, and its places
+    // may be lost.
+    for (name, bin) in [("stock", &stock), ("leap", &leap)] {
+        let built = root.join(format!("{name}-other"));
+        fs::write(built.join("Dep.lean"), "def dep := 99\n").unwrap();
+        let (code, out, err) = run(&format!("{name}-other"), &stock, &["build", "Dep"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        fs::remove_file(built.join("Dep.lean")).unwrap();
+        fs::write(root.join(name).join("lakefile.toml"), format!("{package}{}", require(name, "other"))).unwrap();
+        let (code, out, err) = run(name, &stock, &["update"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        for lost in [false, true] {
+            if lost && name == "leap" { fs::remove_file(root.join("leap/.lake/leap/set-places.json")).unwrap(); }
+            for (args, text) in [(&["env", "lean", "Direct.lean"][..], "99\n"), (&["env", "lean", "--run", "Direct.lean"], "99\nmain 99\n")] {
+                assert_eq!(run(name, bin, args), (Some(0), text.to_owned(), String::new()), "{name}, places lost {lost}: {args:?}");
+            }
+        }
     }
 }
 
