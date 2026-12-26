@@ -1145,22 +1145,6 @@ impl Signature for CommandElabDeclaration {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
 }
 
-/// `Lean.Elab.Command.withInitQuotContext : Option UInt64 → Lean.Elab.Command.CommandElabM Unit → Lean.Elab.Command.CommandElabM Unit`
-pub enum CommandWithInitQuotContext {}
-
-impl ParamAt<0> for CommandWithInitQuotContext { type T = Opt<Any>; }
-impl ParamAt<1> for CommandWithInitQuotContext { type T = Any; }
-impl ParamAt<2> for CommandWithInitQuotContext { type T = CommandContext; }
-impl ParamAt<3> for CommandWithInitQuotContext { type T = StRef<CommandState>; }
-impl Signature for CommandWithInitQuotContext {
-    const NAME: &'static str = "Lean.Elab.Command.withInitQuotContext";
-    const SIG: &'static Sig = &Sig { params: &[<Obj<Opt<Any>> as Param>::PASS, <Obj<Any> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, StRef<CommandState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
-    type Params<'a> = (Obj<Opt<Any>>, Obj<Any>, Ref<'a, CommandContext>, Ref<'a, StRef<CommandState>>, Erased, );
-    type Result = Obj<EstOut<Any, Any, Any>>;
-    #[inline(always)]
-    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
-}
-
 /// `Lean.Elab.Term.synthesizeSyntheticMVars : optParam Lean.Elab.Term.PostponeBehavior Lean.Elab.Term.PostponeBehavior.yes → optParam Bool Bool.false → Lean.Elab.Term.TermElabM Unit`
 pub enum TermSynthesizeSyntheticMVars {}
 

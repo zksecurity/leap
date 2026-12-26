@@ -695,7 +695,12 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     let outer = rt.host.replace_core_state(Some(csref.to_owned()));
     // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
     super::boundary::decl_ngen_from_core(&mut rt.host, csref)?;
-    super::frame::take_macro_scope(csref)?;
+    let quotation = {
+        let cold = ctx.to_cold();
+        let context = crate::elab::hygiene::LeanContext::of_name(cold.quot_context());
+        let next = csref.with_value(rt, |state| super::macro_scope(state.next_macro_scope()))?;
+        rt.elab().enter_lean_state(context, super::macro_scope(cold.curr_macro_scope())?, next, None)
+    };
     // In the environment of the caller's Core state.
     let env = super::boundary::state_env(csref);
     let exporting = {
@@ -737,6 +742,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     rt.elab().set_exporting(exporting);
     let ngen = super::boundary::decl_ngen_to_core(rt, csref);
     let scope = ngen.and_then(|()| super::frame::give_macro_scope(rt, csref));
+    rt.elab().leave_lean_state(quotation);
     rt.host.replace_core_state(outer);
     adopted?;
     left?;

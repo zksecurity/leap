@@ -197,7 +197,7 @@ impl<C: Core> crate::elab::Elab<C> {
             let out = out?;
             super::boundary::decl_ngen_from_core(&mut rt.host, csref.borrow())?;
             let final_state = csref.borrow().get_owned();
-            super::advance_macro_scope(final_state.borrow().next_macro_scope())?;
+            super::set_macro_scope(final_state.borrow().next_macro_scope())?;
             if let Some(cell) = rt.host.core_state() {
                 super::frame::give_macro_scope(rt, cell.borrow())?;
             }

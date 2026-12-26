@@ -306,7 +306,7 @@ const PROOF_RUN_LIMIT: usize = 1 << 30;
 
 /// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
 pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    super::advance_macro_scope(state.get_owned().borrow().next_macro_scope())
+    super::set_macro_scope(state.get_owned().borrow().next_macro_scope())
 }
 
 pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
@@ -341,7 +341,7 @@ pub(super) fn finish<C: Core, T>(
     };
     drop(r);
     let out_ref = out.borrow();
-    super::advance_macro_scope(out_ref.next_macro_scope())?;
+    super::set_macro_scope(out_ref.next_macro_scope())?;
     finish_environment(rt, env0, out_ref.env(), epoch0)?;
     state::sync(rt, out_ref.mctx())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;

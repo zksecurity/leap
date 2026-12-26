@@ -73,7 +73,6 @@ Leap.runFixedTerm as LeapRunFixedTerm
 Leap.runNativeDoAction as LeapRunNativeDoAction
 Lean.Elab.Command.elabCommand as CommandElabCommand
 Lean.Elab.Command.elabDeclaration as CommandElabDeclaration
-Lean.Elab.Command.withInitQuotContext as CommandWithInitQuotContext
 Lean.Elab.Term.synthesizeSyntheticMVars as TermSynthesizeSyntheticMVars
 Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing as TermSynthesizeSyntheticMVarsNoPostponing
 _private.Lean.Elab.SyntheticMVars.0.Lean.Elab.Term.synthesizeUsingDefault as TermSynthesizeUsingDefault

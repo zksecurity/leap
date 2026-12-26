@@ -4,30 +4,104 @@
 //!
 //! A top-level command's context takes as `idx` the hash of its source (`elabCommandTopLevel`), a declaration's the
 //! hash of its names (`elabMutualDef`, `elabDeclaration`); either starts its scopes at `firstFrontendMacroScope + 1`
-//! and gives the enclosing counter back when it ends. The counter only grows: `Core.SavedState.restore` keeps it, so
-//! backtracking keeps the scopes an attempt took.
+//! and gives the enclosing counter back when it ends. `Core.SavedState.restore` keeps the counter, so backtracking keeps
+//! the scopes an attempt took.
+//!
+//! While Lean code runs, the contexts taken and the counter are its state's (`Command.State`, `Core.State`), whichever
+//! states it saves and restores: each goes over whole where Lean code calls the native elaborator (`enter_lean_state`),
+//! where it returns to it (`leave_lean_state`), and where a run of Lean code begins and ends.
 use super::Elab;
 use crate::core::Core;
 use crate::name::{Name, Names, Part};
+use lean_rt::obj::{Any, Obj, Ref};
+use lean_rt::views::TreeImplView;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Lean's `firstFrontendMacroScope`: the scope of the frontend outside a command's elaboration (its linters).
 pub(crate) const FRONTEND_SCOPE: u64 = 1;
 /// `firstFrontendMacroScope + 1`, where a fresh context's counter starts.
-pub(crate) const FIRST_SCOPE: u64 = FRONTEND_SCOPE + 1;
+pub(super) const FIRST_SCOPE: u64 = FRONTEND_SCOPE + 1;
+
+/// `Command.State.usedQuotCtxts`: the names of the contexts taken.
+pub(super) type ContextNames = lean_rt::views::TreeImpl<lean_rt::views::Name, Any>;
+
+/// Add the names of `names`, in their order, to the digest `h`.
+pub(super) fn digest_names(names: Ref<'_, ContextNames>, h: &mut blake3::Hasher) {
+    let TreeImplView::Inner(node) = names.view() else { return };
+    digest_names(node.l(), h);
+    h.update(&lean_rt::name::hash(node.k()).to_le_bytes());
+    digest_names(node.r(), h);
+}
+
+/// The quotation contexts of a module that are taken (Lean's `usedQuotCtxts`).
+#[derive(Clone, Default)]
+pub(super) struct Contexts {
+    /// Those in the set of a Lean command state, when one had them.
+    names: Option<Obj<ContextNames>>,
+    /// The indices of the others.
+    since: Rc<rustc_hash::FxHashSet<u64>>,
+}
+
+impl Contexts {
+    pub(super) fn of_names(names: Ref<'_, ContextNames>) -> Self {
+        Self { names: Some(names.to_owned()), since: Default::default() }
+    }
+
+    /// The set of names, and the indices that it lacks.
+    pub(super) fn into_parts(self) -> (Obj<ContextNames>, Vec<u64>) {
+        let mut since: Vec<u64> = self.since.iter().copied().collect();
+        since.sort_unstable();
+        (self.names.unwrap_or_else(Obj::<ContextNames>::leaf), since)
+    }
+
+    /// Whether the context `idx`, whose name has the hash `hash`, is taken.
+    fn contains(&self, idx: u64, hash: u64) -> bool {
+        if self.since.contains(&idx) { return true; }
+        let Some(names) = &self.names else { return false };
+        // `Name.quickCmp` orders by the hash first.
+        let mut todo = vec![names.borrow()];
+        while let Some(tree) = todo.pop() {
+            let TreeImplView::Inner(node) = tree.view() else { continue };
+            match hash.cmp(&lean_rt::name::hash(node.k())) {
+                std::cmp::Ordering::Less => todo.push(node.l()),
+                std::cmp::Ordering::Greater => todo.push(node.r()),
+                std::cmp::Ordering::Equal if LeanContext::of_name(node.k()).index == Some(idx) => return true,
+                std::cmp::Ordering::Equal => todo.extend([node.l(), node.r()]),
+            }
+        }
+        false
+    }
+}
+
+/// The quotation context of Lean code (`MonadQuotation.getContext`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct LeanContext {
+    /// The index of `<module>.<idx>._hygCtx`; none for the module itself.
+    index: Option<u64>,
+    /// `Name.anonymous`, a realization's.
+    realizing: bool,
+}
+
+impl LeanContext {
+    pub(super) fn of_name(name: Ref<'_, lean_rt::views::Name>) -> Self {
+        use lean_rt::views::NameView;
+        let index = match name.view() {
+            NameView::Anonymous => return Self { index: None, realizing: true },
+            NameView::Str(context) if context.str().as_str() == "_hygCtx" => match context.pre().view() {
+                NameView::Num(index) => index.i().to_machine(),
+                _ => None,
+            },
+            _ => None,
+        };
+        Self { index, realizing: false }
+    }
+}
 
 #[derive(Clone, Default)]
 struct Quot {
     module: Option<Name>,
-    /// The indices the module's contexts have taken (Lean's `usedQuotCtxts`), but for those in `running`.
-    used: std::rc::Rc<rustc_hash::FxHashSet<u64>>,
-    /// The indices that the Lean code of the running commands has taken, by `withInitQuotContext` or by the declarations
-    /// it elaborates: they are in those commands' Lean states, and taken for good once the outermost command ends
-    /// (`settle_running_contexts`).
-    running: Vec<u64>,
-    /// Whether the native elaborator runs a command for Lean code, whose state gets the contexts it takes.
-    forwarded: bool,
+    used: Contexts,
     idx: Option<u64>,
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
@@ -56,86 +130,41 @@ thread_local! {
     static QUOT: RefCell<Quot> = RefCell::new(Quot::default());
 }
 
-/// The first index `withInitQuotContext` tries for the hint `hint`.
-pub(super) fn first_index(hint: u64) -> u64 {
-    u64::from(hint as u32)
-}
-
-/// Whether a context of the current module has the index `idx`, of those that the first `running` contexts of the running
-/// commands and all earlier commands took.
-pub(super) fn index_taken(idx: u64, running: usize) -> bool {
-    QUOT.with(|q| {
-        let q = q.borrow();
-        q.used.contains(&idx) || q.running[..running].contains(&idx)
-    })
-}
-
-/// How many contexts the running commands' Lean code has taken, and those after the first `from`.
-pub(super) fn running_count() -> usize {
-    QUOT.with(|q| q.borrow().running.len())
-}
-
-pub(super) fn running_contexts(from: usize) -> Vec<u64> {
-    QUOT.with(|q| q.borrow().running[from..].to_vec())
-}
-
-pub(super) fn add_running_context(idx: u64) {
-    QUOT.with(|q| q.borrow_mut().running.push(idx));
-}
-
-/// Whether the native elaborator runs a command for Lean code from now on: whether it did before.
-pub(super) fn set_forwarded(forwarded: bool) -> bool {
-    QUOT.with(|q| std::mem::replace(&mut q.borrow_mut().forwarded, forwarded))
-}
-
-/// Make `taken` the contexts after the first `from`.
-pub(super) fn set_running_contexts(from: usize, taken: Vec<u64>) {
-    QUOT.with(|q| {
-        let running = &mut q.borrow_mut().running;
-        running.truncate(from);
-        running.extend(taken);
-    });
-}
-
-/// The module's quotation contexts while a command runs in a Lean state that knows of none of them.
-pub(super) struct ModuleContexts(Quot);
-
-/// Go over to a state that has only the contexts `used` and, without a context of its own (`!inside`), is in none.
-pub(super) fn enter_separate_contexts(used: &[u64], inside: bool) -> ModuleContexts {
-    QUOT.with(|q| {
-        let mut q = q.borrow_mut();
-        let separate = Quot {
-            module: q.module, used: Rc::new(used.iter().copied().collect()), running: Vec::new(), forwarded: false,
-            idx: if inside { q.idx } else { None }, next: q.next, handlers: None, realizing: q.realizing,
-        };
-        ModuleContexts(std::mem::replace(&mut *q, separate))
-    })
-}
-
-/// Return to the module's contexts, with the scopes taken meanwhile: all contexts the separate state has now.
-pub(super) fn leave_separate_contexts(module: ModuleContexts) -> Vec<u64> {
-    QUOT.with(|q| {
-        let mut q = q.borrow_mut();
-        let next = q.next;
-        let separate = std::mem::replace(&mut *q, module.0);
-        q.next = next;
-        separate.used.iter().copied().chain(separate.running).collect()
-    })
-}
-
-/// The outermost command has ended: what its Lean code has taken is taken for the rest of the module.
-pub(super) fn settle_running_contexts() {
-    QUOT.with(|q| {
-        let mut q = q.borrow_mut();
-        let running = std::mem::take(&mut q.running);
-        if !running.is_empty() { std::rc::Rc::make_mut(&mut q.used).extend(running); }
-    });
-}
-
 /// The command's macro scope counter (Lean's `Command.State.nextMacroScope`, threaded into `Core` and `Term`): the
 /// next fresh scope. The meta layer's Lean code takes its scopes from it too.
 pub(crate) fn next_scope() -> u64 {
     QUOT.with(|q| q.borrow().next.max(FIRST_SCOPE))
+}
+
+/// The contexts of `module` that are taken and the next fresh scope: what `Command.State` has of them.
+#[derive(Clone)]
+pub(super) struct CommandQuotation {
+    pub(super) used: Contexts,
+    pub(super) next: u64,
+}
+
+pub(super) fn command_quotation(module: Name) -> CommandQuotation {
+    QUOT.with(|q| {
+        let q = q.borrow();
+        CommandQuotation { used: if q.module == Some(module) { q.used.clone() } else { Contexts::default() }, next: q.next }
+    })
+}
+
+pub(super) fn set_command_quotation(module: Name, state: CommandQuotation) {
+    QUOT.with(|q| {
+        let mut q = q.borrow_mut();
+        if q.module != Some(module) { *q = Quot { module: Some(module), ..Quot::default() }; }
+        (q.used, q.next) = (state.used, state.next);
+    });
+}
+
+/// The native elaborator's quotation state while it runs for Lean code (`Elab::enter_lean_state`).
+pub(super) struct LeanCaller {
+    idx: Option<u64>,
+    realizing: bool,
+    scope: u64,
+    /// A command's caller: the contexts taken before, and the handlers' counter.
+    command: Option<(Contexts, Option<Rc<Cell<u64>>>)>,
 }
 
 /// A Lean entry's current scope and its share of the fresh scope supply.
@@ -268,43 +297,51 @@ impl<C: Core> Elab<C> {
     fn enter_quot_context(&mut self, hint: u64) -> (Option<u64>, u64, Option<Rc<Cell<u64>>>, u64) {
         let scope = std::mem::replace(&mut self.command_scope, FRONTEND_SCOPE);
         let module = self.module;
+        let names = &mut self.m.st().names;
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
             if q.module != Some(module) {
-                *q = Quot { module: Some(module), forwarded: q.forwarded, ..Quot::default() };
+                *q = Quot { module: Some(module), ..Quot::default() };
             }
-            let mut idx = first_index(hint);
-            while q.used.contains(&idx) || q.running.contains(&idx) {
+            // The hint is a `UInt32`, the indices after it are not.
+            let mut idx = u64::from(hint as u32);
+            loop {
+                let context = context_name(names, module, idx);
+                if !q.used.contains(idx, name_hash(names, context)) { break; }
                 idx += 1;
             }
-            if q.forwarded { q.running.push(idx); } else { std::rc::Rc::make_mut(&mut q.used).insert(idx); }
+            Rc::make_mut(&mut q.used.since).insert(idx);
             let outer = (q.idx.replace(idx), q.next, q.handlers.take(), scope);
             q.next = FIRST_SCOPE;
             outer
         })
     }
 
-    /// Enter the quotation context `idx` of the module, which `withInitQuotContext` run by Lean code has chosen: the
-    /// enclosing one, for `leave_chosen_quot_context`.
-    pub(super) fn enter_chosen_quot_context(&mut self, idx: u64) -> DeclQuotOuter {
-        let scope = std::mem::replace(&mut self.command_scope, FRONTEND_SCOPE);
+    /// Go on for Lean code that runs in the context `context` at the macro scope `scope`, its state's next one `next`; a
+    /// command (`used`) goes on from the contexts its state has. For `leave_lean_state`.
+    pub(super) fn enter_lean_state(&mut self, context: LeanContext, scope: u64, next: u64, used: Option<Contexts>) -> LeanCaller {
         let module = self.module;
+        let scope = std::mem::replace(&mut self.command_scope, scope);
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
             if q.module != Some(module) {
-                *q = Quot { module: Some(module), forwarded: q.forwarded, ..Quot::default() };
+                *q = Quot { module: Some(module), ..Quot::default() };
             }
-            let outer = DeclQuotOuter { idx: q.idx.replace(idx), next: q.next, handlers: q.handlers.take(), scope };
-            q.next = FIRST_SCOPE;
-            outer
+            q.next = next;
+            LeanCaller {
+                idx: std::mem::replace(&mut q.idx, context.index), realizing: std::mem::replace(&mut q.realizing, context.realizing), scope,
+                command: used.map(|used| (std::mem::replace(&mut q.used, used), q.handlers.take())),
+            }
         })
     }
 
-    pub(super) fn leave_chosen_quot_context(&mut self, outer: DeclQuotOuter) {
-        self.command_scope = outer.scope;
+    /// Return to the Lean code of `enter_lean_state`, whose state has what `command_quotation` gives before.
+    pub(super) fn leave_lean_state(&mut self, caller: LeanCaller) {
+        self.command_scope = caller.scope;
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
-            (q.idx, q.next, q.handlers) = (outer.idx, outer.next, outer.handlers);
+            (q.idx, q.realizing) = (caller.idx, caller.realizing);
+            if let Some(command) = caller.command { (q.used, q.handlers) = command; }
         });
     }
 

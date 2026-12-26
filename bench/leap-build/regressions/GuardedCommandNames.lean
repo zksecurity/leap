@@ -374,3 +374,127 @@ info: true
 run_cmd do
   let first := (hash #[`declined]).toUInt32.toNat
   logInfo m!"{(← indexFor (some (hash #[`declined]))) == s!"{first + 1} true"}"
+
+-- A command in between that takes no context leaves those of a state that is restored after it.
+#guard_msgs in
+run_cmd do
+  let before ← get
+  discard <| indexFor (some 510)
+  let after ← get
+  set before
+  elabCommand (← `(open Lean))
+  set after
+
+/--
+info: 511 true, 521 true
+-/
+#guard_msgs in
+run_cmd do
+  let before ← get
+  discard <| indexFor (some 520)
+  let after ← get
+  set before
+  elabCommand (← `(open Lean))
+  set after
+  logInfo m!"{← indexFor (some 510)}, {← indexFor (some 520)}"
+
+#guard_msgs in
+run_cmd do
+  let before ← get
+  discard <| indexFor (some 530)
+  let after ← get
+  set before
+  elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 530)}"))
+  set after
+  elabCommand (← `(run_cmd logInfo m!"{← indexFor (some 530)}"))
+  set before
+
+/--
+info: 512 true, 522 true, 530 true
+-/
+#guard_msgs in
+run_cmd logInfo m!"{← indexFor (some 510)}, {← indexFor (some 520)}, {← indexFor (some 530)}"
+
+/-! The macro scopes a command takes are those of the state it ends in. -/
+
+def takeScopes (n : Nat) : CommandElabM Unit := do for _ in [:n] do discard <| withFreshMacroScope getCurrMacroScope
+
+elab "restore_scope" : command => do
+  let before ← get
+  takeScopes 10
+  withInitQuotContext (some 606) do pure ()
+  set before
+elab "restore_scope " c:command : command => do
+  let before ← get
+  takeScopes 10
+  elabCommand c
+  set before
+elab "keep_scopes " c:command : command => do
+  takeScopes 10
+  elabCommand c
+  takeScopes 5
+elab "restore_and_take " c:command : command => do
+  let before ← get
+  takeScopes 10
+  elabCommand c
+  set before
+  takeScopes 3
+  elabCommand c
+
+syntax "decline_scopes " command : command
+elab_rules : command | `(decline_scopes $c) => do
+  takeScopes 2
+  elabCommand c
+elab_rules : command | `(decline_scopes $c) => do
+  takeScopes 20
+  elabCommand c
+  throwUnsupportedSyntax
+elab_rules : command | `(decline_scopes $c) => do
+  withInitQuotContext (some 606) do takeScopes 30
+  takeScopes 30
+  throwUnsupportedSyntax
+
+elab "scopes_of " c:command : command => do
+  let before := (← get).nextMacroScope
+  elabCommand c
+  logInfo m!"{(← get).nextMacroScope - before}"
+
+/--
+info: 1
+-/
+#guard_msgs in
+scopes_of restore_scope
+#guard_msgs in
+scopes_of restore_scope open Lean
+/--
+info: 17
+-/
+#guard_msgs in
+scopes_of keep_scopes open Lean
+/--
+info: 19
+-/
+#guard_msgs in
+scopes_of keep_scopes def restoredScopes := 1
+/--
+info: 5
+-/
+#guard_msgs in
+scopes_of restore_and_take open Lean
+/--
+info: 4
+-/
+#guard_msgs in
+scopes_of decline_scopes open Lean
+/--
+info: 8
+-/
+#guard_msgs in
+scopes_of decline_scopes restore_and_take open Lean
+/--
+info: 17
+---
+info: 18
+-/
+#guard_msgs in
+scopes_of scopes_of keep_scopes restore_scope
