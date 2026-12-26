@@ -129,7 +129,7 @@ elab "sharing " a:term:max : term <= ty => do
   let own ← elabWhole (← `(match (1 : Nat) with | 0 => 10 | n+1 => n)) ty
   done.resolve ()
   let _ ← MonadExcept.ofExcept other.get
-  mkAppM ``Nat.add #[e, own]
+  Meta.mkAppM ``Nat.add #[e, own]
 
 /-- The same, where the definition ends while the other task still runs. -/
 elab "leaving " a:term:max : term <= ty => do
