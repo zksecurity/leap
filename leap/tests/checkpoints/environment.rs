@@ -56,12 +56,12 @@ fn repeated_names_follow_the_import_order() {
 /// third module that supplies the selected helper while T comes from another owner.
 #[test]
 fn repeated_theorems_can_mention_repeated_proofs() {
-    let a = ("CompPoly.Bivariate.CMvEquiv", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
-    let b = ("CompPoly.Data.Bytes.Bias", "theorem helper : True := True.intro\ntheorem T : helper = helper := rfl\n");
-    let c = ("CompPoly.Data.Classes.LawfulBEq", "theorem helper : True := by constructor\n");
-    let ab = ("CompPoly.Data.Option.Lemmas", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\ntheorem fromAB : helper = helper := T\n");
-    check_project(&[a, b, ab, ("CompPoly", "import CompPoly.Data.Bytes.Bias\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Option.Lemmas\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
-    check_project(&[a, b, c, ("CompPoly", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\nimport CompPoly.Data.Classes.LawfulBEq\nexample : helper = helper := T\n")]);
+    let a = ("Aeneas.Tactic.Step.Tests", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
+    let b = ("Aeneas.Tactic.Tests", "theorem helper : True := True.intro\ntheorem T : helper = helper := rfl\n");
+    let c = ("Aeneas.Tactic", "theorem helper : True := by constructor\n");
+    let ab = ("Aeneas.Tactic", "import Aeneas.Tactic.Step.Tests\nimport Aeneas.Tactic.Tests\ntheorem fromAB : helper = helper := T\n");
+    check_project(&[a, b, ab, ("Aeneas", "import Aeneas.Tactic.Tests\nimport Aeneas.Tactic.Step.Tests\nimport Aeneas.Tactic\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
+    check_project(&[a, b, c, ("Aeneas", "import Aeneas.Tactic.Step.Tests\nimport Aeneas.Tactic.Tests\nimport Aeneas.Tactic\nexample : helper = helper := T\n")]);
 }
 
 /// Lean code's `importModules` is the environment of its imports alone: a constant of the importing module is neither

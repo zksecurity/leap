@@ -1390,5 +1390,5 @@ fn an_unwritable_cache_folder_is_a_plain_error() {
 
 #[test]
 fn kernel_shares_inference_under_distant_binders() {
-    check_project(&[("CompPoly", include_str!("../fixtures/shared_under_binders.lean"))]);
+    check_project(&[("Aeneas", include_str!("../fixtures/shared_under_binders.lean"))]);
 }
