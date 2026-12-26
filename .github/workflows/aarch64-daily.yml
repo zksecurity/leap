@@ -1,0 +1,48 @@
+# main on Linux aarch64, once a day, on GitHub's hosted arm64 runners: leap's unit tests, and Lean core and LeapMeta built
+# from source against stock's, with the smoke project over them. A pull request's `Actions / aarch64` runs only what is
+# specific to the architecture, and a release's run (release-aarch64.yml, whose first two jobs these are) comes too late to
+# find that a change broke leap there. No secrets and a read-only token.
+name: aarch64 daily
+on:
+  schedule:
+    - cron: "10 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    name: Unit tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - &machine
+        name: Toolchains
+        run: bash release/aarch64/machine.sh
+      # leap's tests start the leap-elab beside them.
+      - run: (cd leap && cargo build --release -q && cd lean-meta && lake build -q)
+      - run: bash bench/gate/unit-tests.sh "$RUNNER_TEMP/unit" || { grep -hE '^test .*FAILED$|panicked at|^error' -A 3 "$RUNNER_TEMP"/unit/*.log; exit 1; }
+  set:
+    name: Toolchain set
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - *checkout
+      - *machine
+      - name: Lean core and LeapMeta from source, against stock's
+        run: bash release/aarch64/set.sh "$HOME/deps"
+      - name: The native library's calls
+        run: |
+          tools=$(cd leap && rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin
+          python3 -B bench/gate/aarch64-calls.py "$tools/llvm-objdump" "$HOME/.cache/leap/native/objects"
+      - name: The smoke project
+        run: |
+          ln -s "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)"
+          (cd leap && LEAP_TOOLCHAIN=$HOME/deps/leap/set ./native.sh target/release/leap-elab)
+          bash bench/leap-build/smoke.sh
