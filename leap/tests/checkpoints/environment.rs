@@ -1685,6 +1685,26 @@ fn lean_runs_over_the_builds_that_are_there() {
     // Stock's builds of libraries that the lakefile has no more.
     write("p/lakefile.toml", "name = \"p\"\n");
     for bin in [&stock, &leap] { assert_eq!(run(bin, &["env", "lean", "--run", "Levels.lean"]), levels(1), "{}", bin.display()); }
+    // A build is what it was over its imports then: none is made again over another one of these, not from the cache either.
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Word\"\n[[lean_lib]]\nname = \"Says\"\n");
+    write("p/Says.lean", "import Word\ndef says : Nat := word\n");
+    write("p/OfWord.lean", "import Says\ndef main : IO Unit := IO.println (word, says)\n");
+    let word = |n: u32| write("p/Word.lean", &format!("notation \"word\" => ({n} : Nat)\n"));
+    word(1);
+    builds(&stock, "Says");
+    builds(&leap, "Says");
+    word(2);
+    builds(&stock, "Word");
+    assert_eq!(run(&stock, &["env", "lean", "--run", "OfWord.lean"]), (Some(0), "(2, 1)\n".to_owned(), String::new()));
+    let (code, out, err) = run(&leap, &["env", "lean", "--run", "OfWord.lean"]);
+    assert!(code == Some(1) && out.starts_with("OfWord.lean:1:0: error: leap's build of Says is over a build that Lake has replaced since\n"), "{code:?}\n{out}\n{err}");
+    // The cache gets the build of the same source over the present import.
+    let stock_says = ["olean", "ilean", "trace"].map(|part| { let file = dir.join(".lake/build/lib/lean/Says").with_extension(part); (fs::read(&file).ok(), file) });
+    builds(&leap, "Says");
+    assert_eq!(run(&leap, &["env", "lean", "--run", "OfWord.lean"]), (Some(0), "(2, 2)\n".to_owned(), String::new()));
+    assert!(stock_says.iter().all(|(had, file)| *had == fs::read(file).ok()), "leap wrote stock's build");
+    fs::remove_dir_all(dir.join(".lake/leap/set")).unwrap();
+    for bin in [&stock, &leap] { assert_eq!(run(bin, &["env", "lean", "--run", "OfWord.lean"]), (Some(0), "(2, 1)\n".to_owned(), String::new()), "{}", bin.display()); }
     // Of a module that two packages have, the build is that of the one it was built for.
     write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n");
     write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Same\"\n");

@@ -3016,8 +3016,7 @@ struct Over<'a> {
 enum NoBuilds {
     /// It does not find one.
     Missing(Box<MissingImport>),
-    /// It finds this module's of leap over another one's of stock, which leap can only follow by building the first again, and it has not
-    /// the source that it was made of.
+    /// It finds this module's of leap over another one's of stock, which that was not built over. Leap has no such builds together.
     Apart(String),
     /// Taking in stock's failed, with messages.
     Failed,
@@ -5688,16 +5687,35 @@ impl Workspace {
         let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).filter(|m| chosen.is_some() || !cached.contains(*m)).collect();
         let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
         let pinned = crate::build::plan::pinned_dirs(&plan.git_checkouts, &self.dir);
+        let toolchain = load_manifest(&self.base);
+        let toolchain: rustc_hash::FxHashSet<&str> = if chosen.is_some() { toolchain.names().collect() } else { Default::default() };
+        // Of the chosen builds here and those that they import, the source and the time.
+        let traces: rustc_hash::FxHashMap<&str, (crate::build::plan::TracedSource, Option<std::time::SystemTime>)> = chosen.map_or_else(Default::default, |chosen| {
+            let names: rustc_hash::FxHashSet<&str> = modules.iter().flat_map(|m| std::iter::once(m.name.as_str()).chain(m.imports.iter().map(|i| i.module.as_str()))).collect();
+            let builds: Vec<(&str, &PathBuf)> = names.into_iter().filter_map(|name| Some((name, chosen.get(name)?))).collect();
+            let of = crate::build::par::map(&builds, |(name, olean)| (crate::build::plan::TracedSource::of(name, olean), std::fs::metadata(olean).and_then(|m| m.modified()).ok()));
+            builds.into_iter().map(|(name, _)| name).zip(of).collect()
+        });
+        // Whether stock built a module over the chosen builds of its imports: else leap's build of the same source is another one. Lake
+        // builds a module after its imports, and a fetched one, which names no source, comes with its own.
+        let is_over_chosen = |m: &crate::build::plan::Module| m.imports.iter().filter(|i| !toolchain.contains(i.module.as_str())).all(|i| {
+            use crate::build::plan::TracedSource::Unnamed;
+            match (traces.get(i.module.as_str()), &traces[m.name.as_str()]) {
+                (None, _) => false,
+                (Some((Unnamed, _)), (Unnamed, _)) => true,
+                (_, (Unnamed, _)) => false,
+                (Some((_, import)), (_, build)) => import.is_some() && import <= build,
+            }
+        });
         let found = crate::build::par::map(&modules, |m| {
             let olean = match chosen {
                 Some(chosen) => chosen.get(&m.name)?.clone(),
                 None => stock_built_olean(m, &search_path)?,
             };
             // The plan has the build itself for a module whose source is gone ([`crate::build::plan::Headers`]).
-            let current = m.file == olean || if chosen.is_some() {
-                crate::build::plan::built_from(&m.name, &m.file, &olean, &pinned)
-            } else {
-                crate::build::plan::source_traced(&m.name, &m.file, &olean)
+            let current = m.file == olean || match chosen {
+                Some(_) => is_over_chosen(m) && traces[m.name.as_str()].0.is(&m.file, &olean, &pinned),
+                None => crate::build::plan::source_traced(&m.name, &m.file, &olean),
             };
             Some((olean, current))
         });
@@ -8231,12 +8249,10 @@ impl Workspace {
         if !of_leap.is_empty() || is_undeclared {
             for m in &mut others { m.package = packages.root.clone(); }
         }
-        let again: Vec<(String, PathBuf)> = others.iter().filter(|m| found.has(&m.name)).map(|m| (m.name.clone(), m.file.clone())).collect();
         let targets: Vec<String> = others.iter().map(|m| m.name.clone()).collect();
         let mut plan = Plan { modules: others, natives, source_hash: None, ..packages };
         self.allow(ProjectWork::MissingModules);
         if self.build_inner(&mut plan, &targets, cfg, true, false, None, Some(Over { base: &base, stock: &stock })) { return Err(NoBuilds::Failed); }
-        if let Some((module, _)) = again.into_iter().find(|(m, source)| !found.is_of_source(m, source)) { return Err(NoBuilds::Apart(module)); }
         release_loaded_sets();
         Ok(self.built_set())
     }
@@ -8293,11 +8309,10 @@ impl Workspace {
             if whole.contains(name.as_str()) { taken.insert(name); continue; }
             let has_leap = of_leap.contains_key(name.as_str());
             let olean = (!has_leap).then(|| found.stock(&name)).flatten().filter(|olean| is_stock_build(olean));
-            if olean.is_none() && !planned.modules.contains_key(&name) { plan(std::slice::from_ref(&name), &mut planned); }
+            if !has_leap && olean.is_none() && !planned.modules.contains_key(&name) { plan(std::slice::from_ref(&name), &mut planned); }
             let module = match (planned.modules.get(&name), &olean) {
-                // Built again over what is there now, of the same source.
-                (Some(m), None) if has_leap && found.is_of_source(&name, &m.file) => m.clone(),
-                // `lean` may miss something below it, which is its error.
+                // To build it again, of whatever source, is no way out: what it is depends on what it imports. `lean` may miss something
+                // below it, which is its error.
                 _ if has_leap => {
                     todo.extend(of_leap[name.as_str()].direct.iter().rev().map(|i| (i.module.clone(), false)));
                     taken.insert(name.clone());
@@ -8341,7 +8356,7 @@ impl Workspace {
             NoBuilds::Missing(missing) => self.unknown_import(missing, file, source, hint, cfg),
             NoBuilds::Apart(module) => {
                 let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
-                println!("{file}:{line}:{col}: error: leap's build of {module} is over a build that Lake has replaced since, and leap has not its source to build it again\n\n\
+                println!("{file}:{line}:{col}: error: leap's build of {module} is over a build that Lake has replaced since\n\n\
                     Hint: `leap build` builds the workspace's modules.");
                 1
             }

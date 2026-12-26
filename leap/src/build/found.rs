@@ -47,8 +47,6 @@ struct Row {
     package: u32,
     /// Stock's files of it there before.
     files: Files,
-    /// Its source then.
-    source: Files,
 }
 
 /// Where the modules of a set were built.
@@ -152,8 +150,8 @@ impl Making {
     }
 
     /// The places of the plan's modules `modules`, each with its source, in the workspace `dir` with the packages `workspace`. A module of
-    /// which a file has changed since `begun`, when the command began to read the sources, gets none: the build may have read another
-    /// source, and stock may have built it. So it does not matter when they are looked at.
+    /// which stock's files have changed since `begun`, when the command began to read the sources, gets none: stock may have built it of
+    /// other ones. So it does not matter when they are looked at.
     fn new(dir: &Path, workspace: &WorkspaceLayout, modules: &[(String, PathBuf)], begun: SystemTime) -> Making {
         // Of each package of the workspace, its index in `packages`.
         let (mut packages, mut libs, mut index) = (Vec::new(), Vec::new(), Vec::new());
@@ -167,9 +165,7 @@ impl Making {
         let owners = workspace.owners(modules.iter().map(|(m, file)| (m.as_str(), Some(file.as_path()))));
         let owned: Vec<(&(String, PathBuf), u32)> = modules.iter().zip(owners).filter_map(|(m, k)| Some((m, index[k?]?))).collect();
         let files = files_of_all(&owned.iter().map(|((m, _), k)| (m.as_str(), libs[*k as usize].as_path())).collect::<Vec<_>>(), Some(begun));
-        let sources = super::par::map(&owned, |((_, file), _)| identity([file], Some(begun)));
-        let rows = owned.into_iter().zip(files.into_iter().zip(sources))
-            .filter_map(|(((m, _), package), (files, source))| Some((m.clone(), Row { package, files: files?, source: source? }))).collect();
+        let rows = owned.into_iter().zip(files).filter_map(|(((m, _), package), files)| Some((m.clone(), Row { package, files: files? }))).collect();
         Making { packages, rows }
     }
 }
@@ -211,8 +207,8 @@ pub(crate) fn record(set: &Path, making: &Making, is_made: impl Fn(&str) -> bool
 
 /// The builds of a workspace's set as `lean` finds them, on the search path of a plan.
 pub(crate) struct FoundBuilds {
-    /// The directory of the search path that has the build, of each module whose build counts by itself, and the source it was made of.
-    builds: FxHashMap<String, (String, Files)>,
+    /// The directory of the search path that has the build, of each module whose build counts by itself.
+    builds: FxHashMap<String, String>,
     /// Those directories, of each module root.
     roots: FxHashMap<String, Vec<String>>,
     search_path: Vec<String>,
@@ -230,18 +226,18 @@ impl FoundBuilds {
         let rows: Vec<(&str, Row)> = modules_of(manifest).zip(&places.rows).filter_map(|((m, _), row)| Some((m, (*row)?)))
             .filter(|(_, row)| now[row.package as usize].is_some()).collect();
         let files = files_of_all(&rows.iter().map(|(m, row)| (*m, libs[row.package as usize].as_path())).collect::<Vec<_>>(), None);
-        let (mut builds, mut roots): (FxHashMap<String, (String, Files)>, FxHashMap<String, Vec<String>>) = Default::default();
+        let (mut builds, mut roots): (FxHashMap<String, String>, FxHashMap<String, Vec<String>>) = Default::default();
         for ((module, row), files) in rows.into_iter().zip(files) {
             if files != Some(row.files) { continue; }
             let lib = &now[row.package as usize].expect("a package of the workspace").lean_lib_dir;
-            builds.insert(module.to_owned(), (lib.clone(), row.source));
+            builds.insert(module.to_owned(), lib.clone());
             let of_root = roots.entry(root_of(module).to_owned()).or_default();
             if !of_root.contains(lib) { of_root.push(lib.clone()); }
         }
         // The one directory where `lean` looks for the modules of a root.
         let looks: FxHashMap<String, Option<String>> = roots.iter()
             .map(|(root, built)| (root.clone(), super::lsp_env::find_root(root, &search_path, built).map(str::to_owned))).collect();
-        builds.retain(|module, (lib, _)| looks[root_of(module)].as_ref() == Some(lib));
+        builds.retain(|module, lib| looks[root_of(module)].as_ref() == Some(lib));
         FoundBuilds { builds, roots, search_path }
     }
 
@@ -253,11 +249,6 @@ impl FoundBuilds {
     /// Whether `lean` finds the set's build of `module`, were those of its imports to count.
     pub fn has(&self, module: &str) -> bool {
         self.builds.contains_key(module)
-    }
-
-    /// Whether `source` is what the set's build of `module` was made of, as it was.
-    pub fn is_of_source(&self, module: &str, source: &Path) -> bool {
-        self.builds.get(module).is_some_and(|(_, of)| *of != Files::default() && identity([source], None).as_ref() == Some(of))
     }
 
     /// Where `lean` looks for stock's build of `module`, which the set has not: there may be none.
