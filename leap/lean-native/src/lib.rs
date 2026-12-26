@@ -474,13 +474,27 @@ mod tests {
         let lib = dir.join("test_lazy.so");
         link(&bin, &dir.join("work"), &symbols, &prims, &objects, &lib, false).unwrap();
 
+        let assert_zero_relocs = |path: &Path| {
+            #[cfg(target_os = "macos")]
+            {
+                let info = Command::new("dyld_info").args(["-fixups"]).arg(path).output().expect("dyld_info");
+                assert!(info.status.success(), "dyld_info failed: {}", String::from_utf8_lossy(&info.stderr));
+                let relocs = String::from_utf8_lossy(&info.stdout);
+                assert!(!relocs.lines().any(|l| l.contains(" 0x")), "expected zero dynamic relocations, got:\n{relocs}");
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let readelf = Command::new("readelf").args(["-r", "-W"]).arg(path).output().expect("readelf");
+                assert!(readelf.status.success());
+                let relocs = String::from_utf8_lossy(&readelf.stdout);
+                assert!(relocs.contains("no relocations"), "expected zero dynamic relocations, got:\n{relocs}");
+            }
+        };
+
         // Verify zero dynamic relocations and hidden descriptors in the compiled shared object.
+        assert_zero_relocs(&lib);
         #[cfg(target_os = "macos")]
         {
-            let info = Command::new("dyld_info").args(["-fixups"]).arg(&lib).output().expect("dyld_info");
-            assert!(info.status.success(), "dyld_info failed: {}", String::from_utf8_lossy(&info.stderr));
-            let relocs = String::from_utf8_lossy(&info.stdout);
-            assert!(!relocs.lines().any(|l| l.contains(" 0x")), "expected zero dynamic relocations, got:\n{relocs}");
             let dynsyms = Command::new("nm").args(["-gU"]).arg(&lib).output().expect("nm");
             assert!(dynsyms.status.success(), "nm failed: {}", String::from_utf8_lossy(&dynsyms.stderr));
             let syms = String::from_utf8_lossy(&dynsyms.stdout);
@@ -489,10 +503,6 @@ mod tests {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let readelf = Command::new("readelf").args(["-r", "-W"]).arg(&lib).output().expect("readelf");
-            assert!(readelf.status.success());
-            let relocs = String::from_utf8_lossy(&readelf.stdout);
-            assert!(relocs.contains("no relocations"), "expected zero dynamic relocations, got:\n{relocs}");
             let dynsyms = Command::new("readelf").args(["--dyn-syms", "-W"]).arg(&lib).output().expect("readelf");
             assert!(dynsyms.status.success());
             let syms = String::from_utf8_lossy(&dynsyms.stdout);
@@ -561,8 +571,7 @@ mod tests {
         let pre_lib = dir.join("test_pre.so");
         for folder in folders(&dir.join("pre_work")) { std::fs::create_dir_all(folder).unwrap(); }
         build_module(&pre_code, &dir.join("pre_work"), &pre_lib).unwrap();
-        let pre_relocs = Command::new("readelf").args(["-r", "-W"]).arg(&pre_lib).output().expect("readelf");
-        assert!(String::from_utf8_lossy(&pre_relocs.stdout).contains("no relocations"));
+        assert_zero_relocs(&pre_lib);
         let mut rt4 = Rt::new(TestHost);
         rt4.add_ir_decl(decl_pre.borrow());
         let pre_decls = [decl_pre.borrow()];
