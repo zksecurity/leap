@@ -122,6 +122,11 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn add_realized_const_with_reservation(&mut self, for_const: Name, c: Const, lean_reserved: bool, check_limit: Option<crate::kernel::worker::CheckLimit>) -> R<()> {
         self.check_realization_owner(for_const, Some(c.name))?;
         let name = c.name;
+        // Lean's `realizeConst` runs in `importRealizationCtx?` (`isExporting := false`), where
+        // `addDecl` rejects any constant already declared by an imported module (public or private).
+        if self.in_file && self.m.engine().contains_non_exporting(name) && !self.m.module_holders(name).is_empty() {
+            return err(format!("(kernel) constant has already been declared '{}'", self.m.st_ref().names.display(name)));
+        }
         self.note_realized(name);
         if !self.in_file {
             self.add_realized(c);

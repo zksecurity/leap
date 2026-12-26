@@ -1720,3 +1720,34 @@ def foo : Nat := 1
     assert_eq!(row["status"], "built", "{messages}\n{log}");
     assert!(messages.contains("caught: intentional realization failure"), "{messages}\n{log}");
 }
+
+/// A `module` file that publicly imports `f` and privately imports a module that already realized
+/// `f.congr_simp` does not re-declare `f.congr_simp` when `simp` runs in an exporting context
+/// (matching stock Lean's `realizeConst`, whose `importRealizationCtx?` sees private imports).
+#[test]
+fn private_import_realization_not_redeclared_in_exporting_context() {
+    let base = r#"module
+public section
+def depPick (n : Nat) (_h : n = n) : Nat := n
+"#;
+    let priv_realizer = r#"module
+public import CompPoly.Fields.BLS12_377
+public section
+@[expose] def realizeDepPick (n : Nat) (h : n + 0 = n + 0) :
+    { k : Nat // depPick (n + 0) h = k } :=
+  ⟨depPick n rfl, by simp [Nat.add_zero]⟩
+"#;
+    let consumer = r#"module
+public import CompPoly.Fields.BLS12_377
+import CompPoly.Fields.BLS12_381
+public section
+@[expose] def useDepPick (n : Nat) (h : n + 0 = n + 0) :
+    { k : Nat // depPick (n + 0) h = k } :=
+  ⟨depPick n rfl, by simp [Nat.add_zero]⟩
+"#;
+    check_project(&[
+        ("CompPoly.Fields.BLS12_377", base),
+        ("CompPoly.Fields.BLS12_381", priv_realizer),
+        ("CompPoly", consumer),
+    ]);
+}
