@@ -1566,7 +1566,7 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
         let (code, out, err) = run(name, &stock, &["update"]);
         assert_eq!(code, Some(0), "{out}\n{err}");
         for lost in [false, true] {
-            if lost && name == "leap" { fs::remove_file(root.join("leap/.lake/leap/set/places.bin")).unwrap(); }
+            if lost && name == "leap" { for file in ["places.bin", "base-places.bin"] { fs::remove_file(root.join("leap/.lake/leap/set").join(file)).unwrap(); } }
             for (args, text) in [(&["env", "lean", "Direct.lean"][..], "99\n"), (&["env", "lean", "--run", "Direct.lean"], "99\nmain 99\n")] {
                 assert_eq!(run(name, bin, args), (Some(0), text.to_owned(), String::new()), "{name}, places lost {lost}: {args:?}");
             }
@@ -1639,7 +1639,7 @@ fn lean_runs_over_the_builds_that_are_there() {
         (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
     };
     let builds = |bin: &std::path::Path, target: &str| { let (code, out, err) = run(bin, &["build", target]); assert_eq!(code, Some(0), "{out}\n{err}"); };
-    let set = || ["set/modules.txt", "set/places.bin", "package-id"].map(|file| fs::read(dir.join(".lake/leap").join(file)).ok());
+    let set = || ["set/modules.txt", "set/places.bin", "set/base-places.bin", "package-id"].map(|file| fs::read(dir.join(".lake/leap").join(file)).ok());
     assert_eq!(run(&stock, &["update"]).0, Some(0));
     // A older by stock and last by leap, B by stock alone.
     builds(&stock, "A");

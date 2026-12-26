@@ -3438,8 +3438,8 @@ struct Workspace {
     /// Sets of this command's alone ([`Workspace::own_set`]): what a file is checked or run over that takes the builds which are there
     /// ([`Workspace::over_builds`]). The workspace's set holds the builds made for the workspace, and stays as it is.
     own_set: std::cell::RefCell<Option<OwnSet>>,
-    /// The modules of a plan that a build has let go, each with its source ([`Workspace::run`]).
-    sources: std::cell::RefCell<Vec<(String, PathBuf)>>,
+    /// The modules of a plan that a build has let go ([`Workspace::run`]).
+    sources: std::cell::RefCell<crate::build::found::Sources>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
     _query_scope: plan_cache::QueryScope,
@@ -4963,9 +4963,9 @@ impl Workspace {
                 }
             }
             if let Some(earlier) = earlier {
-                let sources = self.sources.take();
-                let modules = sources.iter().map(|(m, file)| (m.as_str(), file.as_path())).chain(plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path()))).collect();
-                crate::build::found::record(&set_dir, &earlier, &crate::build::found::Made { dir: &self.dir, workspace: &plan.workspace, modules,
+                let mut sources = self.sources.take();
+                sources.add(plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())));
+                crate::build::found::record(&set_dir, &earlier, &crate::build::found::Made { dir: &self.dir, workspace: &plan.workspace, sources: &sources,
                     names: &made, begun: *COMMAND_BEGUN }).unwrap_or_else(|e| fail(&e));
             }
         }
@@ -5591,8 +5591,8 @@ impl Workspace {
                 plan.modules.iter_mut().map(|m| m.olean.take()).collect::<Vec<_>>()
             });
             let saved_source_hash = plan.source_hash.take();
-            // Into a buffer of its own, for the same reason.
-            self.sources.borrow_mut().extend(std::mem::take(&mut plan.modules).into_iter().map(|m| (m.name, m.file)));
+            self.sources.borrow_mut().add(plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())));
+            plan.modules = Vec::new();
             release_loaded_sets();
             self.flush_plan_store();
             self.join_pack_prewarm();
