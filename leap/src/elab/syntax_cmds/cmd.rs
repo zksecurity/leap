@@ -153,6 +153,28 @@ pub struct SyntaxCmd {
     pub cat: Name,
     /// The category identifier syntax (`: $catStx`), for `Term.addCategoryInfo`.
     pub cat_stx: Stx,
+    /// Synthetic binder `TermInfo` span `(start, end, canonical)` for unnamed syntax declarations.
+    pub unnamed_binder_span: (Stx, Stx, bool),
+}
+
+/// Lean's `mkIdentFrom` / `SourceInfo.fromRef`: canonical only when requested and both head and tail
+/// positions are original or canonical synthetic; non-canonical synthetic when positioned otherwise;
+/// `Info::None` when unpositioned.
+fn synth_ident(start: &Stx, end: &Stx, name: Name, canonical: bool) -> Stx {
+    use crate::parse::stx::Info;
+    let is_canon = |i: Info| matches!(i, Info::Orig { .. } | Info::Synth { canonical: true, .. });
+    let info = match (start.head_info(), end.tail_info()) {
+        (Some(h), Some(t)) => match (h.pos(), t.end()) {
+            (Some(pos), Some(end)) => Info::Synth {
+                pos,
+                end,
+                canonical: canonical && is_canon(h) && is_canon(t),
+            },
+            _ => Info::None,
+        },
+        _ => Info::None,
+    };
+    Stx::Ident(info, (0, 0), name, Vec::new())
 }
 
 /// `elabSyntax` on a `syntax` command.
@@ -166,7 +188,11 @@ pub fn elab_syntax_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<Name> 
     let outer = h.set_exporting(!matches!(kind, Some(Kind::Local)));
     let prio = if is_none(h, &prio_stx) { Ok(1000) } else { eval_num(h, &arg(&arg(&prio_stx, 0), 3), "priority") };
     h.set_exporting(outer);
-    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio: prio?, ps: arg(stx, 7), cat, cat_stx };
+    let kw = arg(stx, 3);
+    let cmd = SyntaxCmd {
+        doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5),
+        prio: prio?, ps: arg(stx, 7), cat, cat_stx, unnamed_binder_span: (kw.clone(), kw, true),
+    };
     elab_syntax(h, &cmd, out)
 }
 
@@ -297,6 +323,9 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     out.add_meta_def(h, cst, exported);
     if !is_none(h, &named) {
         out.binder_infos.push((decl, arg(&arg(&named, 0), 3)));
+    } else {
+        let id = synth_ident(&c.unnamed_binder_span.0, &c.unnamed_binder_span.1, name, c.unnamed_binder_span.2);
+        out.binder_infos.push((decl, id));
     }
     out.decorate(h, decl, &c.doc, &c.attrs);
     // The parser attribute's `addSyntaxNodeKind` of the parser's kinds, global whatever the attribute's kind.
@@ -388,12 +417,15 @@ pub fn elab_declare_syntax_cat<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> 
         let value = mk.app("Lean.ParserDescr.node", &[qk, mp, node]);
         let (c, exported) = def(h, decl, "Lean.ParserDescr", value, &Stx::Missing);
         out.add_meta_def(h, c, exported);
+        out.binder_infos.push((decl, Stx::Ident(crate::parse::stx::Info::None, (0, 0), name, Vec::new())));
         let term = h.st().names.str(Name::ANON, "term");
         out.parser.push((Entry::Parser { cat: term, decl, prio: 1000 }, Kind::Global));
     }
     let value = Mk(h).c("Lean.Parser.Category.mk");
     let (c, exported) = def(h, cat_decl, "Lean.Parser.Category", value, &Stx::Missing);
     out.add_meta_def(h, c, exported);
+    let cat_id = arg(stx, 2);
+    out.binder_infos.push((cat_decl, synth_ident(&cat_id, &cat_id, cat_decl, true)));
     out.decorate(h, cat_decl, &arg(stx, 0), &Stx::Missing);
     Ok(())
 }
