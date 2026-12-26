@@ -61,10 +61,11 @@ fn is_entry_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(is_entry_key)
 }
 
-/// The target-independent portion of [`key`]: identifies the build, resolver, binary, workspace, and toolchain.
+/// The target-independent portion of [`key`]: identifies the build, Lean patch version, resolver, binary, workspace, and toolchain.
 pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
+    h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -76,6 +77,7 @@ pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> St
 pub fn key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path, targets: &[String]) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
+    h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -163,7 +165,7 @@ pub(crate) fn now() -> i64 {
 /// `[8B CACHE_BIN_MAGIC][u32 meta_len][CacheMetaBin][u32 read_len][Vec<Content>][u32 plan_len][PlanBin]`.
 /// Splitting out `Vec<Content>` and `PlanBin` lets settled cache hits avoid deserializing recorded headers/hashes
 /// when stamps match and overlap `PlanBin` deserialization with filesystem and Git validation.
-const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0006";
+const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0007";
 const CACHE_BIN_FILE: &str = "cache.bin";
 const CACHE_BIN_MIN_MODULES: usize = 32;
 
@@ -2974,7 +2976,7 @@ mod tests {
 
     fn plan(dir: &Path) -> Plan {
         let file = std::fs::canonicalize(dir.join("A.lean")).unwrap();
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A", "file": file, "package": "r",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A", "file": file, "package": "r",
             "module": false, "imports": [], "settings": [], "precompile": false}]});
         serde_json::from_str(&json.to_string()).unwrap()
     }
@@ -3148,6 +3150,7 @@ mod tests {
                 "targets": [{"target": name, "modules": [name], "exe": null}],
                 "env": [],
                 "natives": [],
+                "leanVersion": lean_rt::patches::base().version,
                 "modules": [{
                     "name": name, "file": canon, "package": "r",
                     "module": false, "imports": [], "settings": [], "precompile": false
@@ -3274,7 +3277,7 @@ mod tests {
         std::fs::write(&t2, "def a := 1\n").unwrap();
         std::os::unix::fs::symlink(&t1, &link).unwrap();
 
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A",
             "file": &link, "package": "r", "module": false, "imports": [], "settings": [], "precompile": false}]});
         let p: Plan = serde_json::from_str(&json.to_string()).unwrap();
 
@@ -4328,6 +4331,7 @@ mod tests {
             "targets": [],
             "env": [],
             "natives": [],
+            "leanVersion": lean_rt::patches::base().version,
             "modules": mod_entries,
         });
         let p: Plan = serde_json::from_value(plan_json).unwrap();

@@ -98,9 +98,10 @@ fn export(mut env: Env<'_>, targets: Option<&[String]>, opts: Options, out: &mut
         }
     };
     let mut x = Exporter::new(env, opts, out);
+    let patch = lean_rt::patches::active();
     x.line(&format!(
         "{{\"meta\":{{\"exporter\":{{\"name\":\"leap\",\"version\":\"3.1.0\"}},\"format\":{{\"version\":\"3.1.0\"}},\"lean\":{{\"githash\":\"{}\",\"version\":\"{}\"}}}}}}",
-        crate::cli::STOCK_GITHASH, crate::cli::LEAN_VERSION))?;
+        patch.githash, patch.version))?;
     for t in targets {
         x.constant(t)?;
     }

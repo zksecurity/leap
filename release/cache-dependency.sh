@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# release/cache-dependency.sh TAG NAME URL REV SUBDIR OUT: the binary cache archive of package NAME at commit REV of the
-# git repository URL (its package directory SUBDIR there, `.` for the root), a dependency of a package of
-# release/cached-packages.txt (release/cache-package.sh's OUT/dependencies.tsv), for the published release TAG, into
-# OUT/LEAN/FORMAT/ as cache-package.sh writes its archive: TAG installed into a HOME of its own, a workspace that requires
-# NAME at REV alone, so that NAME's own code alone runs and NAME's own manifest pins the packages it depends on (the
-# packages its archive's key names), every module of `@NAME` built, the workspace copied to a path one character longer
-# and built again there (which makes its path-scoped entries portable), and NAME's modules packed (`leap cache pack
-# OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when the workspace resolves a package NAME depends on at
-# another revision than NAME's own manifest pins, or when it does not build or pack or the pack leaves out a module as
-# path-dependent; any other failure exits 1. When the server has the archive already, nothing is built.
+# release/cache-dependency.sh TAG LEAN NAME URL REV SUBDIR OUT: the binary cache archive of package NAME at commit REV
+# of the git repository URL (its package directory SUBDIR there, `.` for the root), a dependency of a package of
+# release/cached-packages.txt (release/cache-package.sh's OUT/dependencies.tsv), for the published release TAG and Lean
+# version LEAN (listed together in release/tags.txt), into OUT/LEAN/FORMAT/ as cache-package.sh writes its archive: TAG
+# installed into a HOME of its own, a workspace that requires NAME at REV alone, so that NAME's own code alone runs and
+# NAME's own manifest pins the packages it depends on (the packages its archive's key names), every module of `@NAME`
+# built, the workspace copied to a path one character longer and built again there (which makes its path-scoped entries
+# portable), and NAME's modules packed (`leap cache pack OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when
+# the workspace resolves a package NAME depends on at another revision than NAME's own manifest pins, or when it does
+# not build or pack or the pack leaves out a module as path-dependent; any other failure exits 1. When the server has
+# the archive already, nothing is built.
 set -euo pipefail
-tag=$1 name=$2 url=$3 rev=$4 subdir=$5
-out=$(realpath -m "$6")
+tag=$1 lean=$2 name=$3 url=$4 rev=$5 subdir=$6
+out=$(realpath -m "$7")
 here=$(cd "$(dirname "$0")" && pwd)
-lean=$(awk -v t="$tag" '$1 == t {print $2}' "$here/tags.txt")
-[ -n "$lean" ] || { echo "release/cache-dependency.sh: $tag is not in release/tags.txt" >&2; exit 1; }
+awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
+  { echo "release/cache-dependency.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
 [[ $name =~ ^[A-Za-z0-9_.-]+$ && $url =~ ^https://[A-Za-z0-9./_-]+$ && $rev =~ ^[0-9a-f]{40}$ && $subdir =~ ^[A-Za-z0-9._/-]+$ && $subdir != *..* ]] ||
   { echo "release/cache-dependency.sh: not a package name, git URL, commit and directory: $name $url $rev $subdir" >&2; exit 1; }
 [ ! -e "$out" ] || { echo "release/cache-dependency.sh: $out exists" >&2; exit 1; }

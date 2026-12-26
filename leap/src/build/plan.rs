@@ -53,6 +53,9 @@ pub struct Plan {
     /// Materialized Git dependencies in Lake traversal order, including packages outside the target closure.
     #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
     pub git_checkouts: Vec<(String, PathBuf)>,
+    /// Active Lean patch version (`leap/lean-meta/lean-patches.tsv`) selected by the parent process for this plan.
+    #[serde(rename = "leanVersion")]
+    pub lean_version: String,
     /// Workspace packages, libraries, and executable roots in Lake search order.
     #[serde(default, skip_serializing_if = "WorkspaceLayout::is_empty")]
     pub workspace: WorkspaceLayout,
@@ -306,8 +309,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0007";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0007";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0008";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0008";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -360,6 +363,7 @@ pub(crate) struct PlanBin {
     more_global_server_args: Vec<String>,
     root_server_options: Option<String>,
     git_checkouts: Vec<(String, PathBuf)>,
+    lean_version: String,
     workspace: WorkspaceLayout,
 }
 
@@ -448,6 +452,7 @@ impl PlanBin {
             more_global_server_args: plan.more_global_server_args.clone(),
             root_server_options: plan.root_server_options.as_ref().map(|r| r.get().to_owned()),
             git_checkouts: plan.git_checkouts.clone(),
+            lean_version: plan.lean_version.clone(),
             workspace: plan.workspace.clone(),
         }
     }
@@ -517,6 +522,7 @@ impl PlanBin {
             more_global_server_args: self.more_global_server_args,
             root_server_options: self.root_server_options.map(RawValue::from_string).transpose()?,
             git_checkouts: self.git_checkouts,
+            lean_version: self.lean_version,
             workspace: self.workspace,
             source_hash: None,
         })
@@ -797,17 +803,20 @@ impl Plan {
     }
 
     /// Load a build plan file (per-invocation run plan with optional precomputed native keys and trimmed
-    /// precompiled dependency names, binary plan, or JSON plan).
+    /// precompiled dependency names, binary plan, or JSON plan), applying its `leanVersion` when set.
     pub fn load_for_run(path: &Path) -> (Plan, RunPlanMeta) {
         let text = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        if let Some(decoded) = Self::from_run_bin(&text) {
-            return decoded;
-        }
-        if let Some(plan) = Self::from_bin(&text) {
-            return (plan, RunPlanMeta::default());
-        }
-        let plan = serde_json::from_slice(&text).unwrap_or_else(|e| panic!("{}: a Lake build plan: {e}", path.display()));
-        (plan, RunPlanMeta::default())
+        let (plan, meta) = if let Some(decoded) = Self::from_run_bin(&text) {
+            decoded
+        } else if let Some(plan) = Self::from_bin(&text) {
+            (plan, RunPlanMeta::default())
+        } else {
+            let plan = serde_json::from_slice(&text).unwrap_or_else(|e| panic!("{}: a Lake build plan: {e}", path.display()));
+            (plan, RunPlanMeta::default())
+        };
+        lean_rt::patches::set_active_version(&plan.lean_version)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        (plan, meta)
     }
 
     /// Names of all precompiled modules in this plan, including any omitted from a trimmed run plan (`extra`).
@@ -2672,6 +2681,7 @@ fn resolve_from_meta_with_kept(
         more_global_server_args: meta.more_global_server_args,
         root_server_options: meta.root_server_options.filter(|so| so.get() != "[]"),
         git_checkouts: meta.git_checkouts,
+        lean_version: lean_rt::patches::active().version.to_owned(),
         workspace,
         source_hash: None,
     };
@@ -3601,6 +3611,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
@@ -3757,6 +3768,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
@@ -3818,6 +3830,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
@@ -3960,6 +3973,7 @@ mod tests {
             more_global_server_args: s(&["-DmaxHeartbeats=15000"]),
             root_server_options: Some(server_opts),
             git_checkouts: Vec::new(),
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
@@ -4652,6 +4666,7 @@ mod tests {
                 "modules": mods,
                 "env": [],
                 "natives": [],
+                "leanVersion": lean_rt::patches::base().version,
             }))
             .expect("valid test plan")
         };
@@ -4964,6 +4979,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: vec![("a".into(), "/tmp/repo".into())],
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
@@ -5049,6 +5065,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
@@ -5160,6 +5177,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: WorkspaceLayout {
                 packages: vec![
                     WorkspacePkg {

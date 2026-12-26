@@ -25,23 +25,36 @@ def manifest(url: str, ref: str) -> str:
         return git(checkout, "show", "FETCH_HEAD:lake-manifest.json")
 
 
-def dependencies(text: str) -> list[dict[str, str]]:
-    """The builds of the git packages that a manifest's TEXT pins."""
+def dependencies(lean: str, text: str) -> list[dict[str, str]]:
+    """The builds of the git packages that a manifest's TEXT pins for Lean version LEAN."""
     packages = json.loads(text)["packages"] if text else []
-    return [{"id": f"{p['name']}-{p['rev']}", "script": "cache-dependency.sh",
-             "args": " ".join([p["name"], p["url"], p["rev"], p.get("subDir") or "."])}
+    return [{"id": f"{lean}-{p['name']}-{p['rev']}", "script": "cache-dependency.sh",
+             "args": " ".join([lean, p["name"], p["url"], p["rev"], p.get("subDir") or "."])}
             for p in packages if p["type"] == "git"]
 
 
+def listed_patches() -> list[str]:
+    tsv = ROOT / "leap/lean-meta/lean-patches.tsv"
+    return [line.split("\t")[0].strip() for line in tsv.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
 def main() -> None:
-    lean = (ROOT / "leap/lean-meta/lean-toolchain").read_text().strip().removeprefix("leanprover/lean4:")
     builds: list[dict[str, str]] = []
-    for line in (ROOT / "release/cached-packages.txt").read_text().splitlines():
-        if not line.strip() or line.startswith("#"):
-            continue
-        name, url = line.split()[:2]
-        builds.append({"id": name, "script": "cache-package.sh", "args": name})
-        builds += [d for d in dependencies(manifest(url, f"refs/tags/{lean}")) if d not in builds]
+    seen_ids: set[str] = set()
+    for lean in listed_patches():
+        for line in (ROOT / "release/cached-packages.txt").read_text().splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            name, url = line.split()[:2]
+            pkg_id = f"{lean}-{name}"
+            if pkg_id not in seen_ids:
+                seen_ids.add(pkg_id)
+                builds.append({"id": pkg_id, "script": "cache-package.sh", "args": f"{lean} {name}"})
+            for d in dependencies(lean, manifest(url, f"refs/tags/v{lean}")):
+                if d["id"] not in seen_ids:
+                    seen_ids.add(d["id"])
+                    builds.append(d)
     print(json.dumps(builds))
 
 

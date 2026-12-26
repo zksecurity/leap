@@ -975,6 +975,15 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default()
         });
+    let patch_dir = if !workspace_dir.is_empty() {
+        std::path::PathBuf::from(&workspace_dir)
+    } else {
+        std::env::current_dir().unwrap_or_default()
+    };
+    if let Err(e) = crate::cli::init_lean_patch_for_dir(&patch_dir) {
+        eprintln!("leap-lsp: {e}");
+        return 1;
+    }
 
     let (tx, rx): (Sender<Event>, Receiver<Event>) = mpsc::channel();
     let client_tx = tx.clone();

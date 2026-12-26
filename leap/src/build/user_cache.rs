@@ -905,11 +905,12 @@ impl UserCache {
 
     fn module_key_of_digest(build: &str, base: &Hash, module: &str, source_digest: &Hash, settings: &str) -> Hash {
         static H: std::sync::LazyLock<blake3::Hasher> =
-            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v4: module"));
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v5: module"));
         let mut h = H.clone();
         h.update(build.as_bytes());
         h.update(base);
-        for part in [module.as_bytes(), source_digest.as_slice(), settings.as_bytes()] {
+        let lean_version = lean_rt::patches::active().version;
+        for part in [lean_version.as_bytes(), module.as_bytes(), source_digest.as_slice(), settings.as_bytes()] {
             h.update(&(part.len() as u64).to_le_bytes());
             h.update(part);
         }
