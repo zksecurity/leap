@@ -469,7 +469,7 @@ impl Meta {
                 if let Some(v) = self.assignment(m) {
                     self.get_assignment_pass1(m, v, cache, already_norm)
                 } else if let Some(pending) = self.dassign.get(&m).map(|d| d.pending) {
-                    if self.pending_norm_valid(pending).is_some() {
+                    if !self.pending_norm.is_empty() && self.pending_norm_valid(pending).is_some() {
                         (e, false)
                     } else if let Some(pv) = self.assignment(pending) {
                         let _ = self.get_assignment_pass1(pending, pv, cache, already_norm);
@@ -512,7 +512,7 @@ impl Meta {
                         } else {
                             let mut has_del = false;
                             if let Some(pending) = self.dassign.get(&m).map(|d| d.pending)
-                                && self.pending_norm_valid(pending).is_none()
+                                && (self.pending_norm.is_empty() || self.pending_norm_valid(pending).is_none())
                                 && let Some(pv) = self.assignment(pending)
                             {
                                 let _ = self.get_assignment_pass1(pending, pv, cache, already_norm);
@@ -625,7 +625,7 @@ impl Meta {
         let Some(pv) = self.assignment(pending) else {
             return false;
         };
-        if self.pending_norm_valid(pending).is_some() {
+        if !self.pending_norm.is_empty() && self.pending_norm_valid(pending).is_some() {
             return true;
         }
         let mut cache = self.st.pool.take();
@@ -2383,8 +2383,11 @@ struct DelayedPass2<'a> {
     min_fvar_bound: u32,
     depth: u32,
     result_scope: u32,
-    /// Reachable metavariable bounds accumulated while normalizing a term in outer mode.
+    /// Reachable metavariable bounds accumulated while normalizing an unresolvable pending goal.
     cur_bounds: OuterBounds,
+    /// `true` only while inside `normalize_pending_outer`; top-level Pass 2 skips bounds tracking
+    /// and preserves full `imv_memo` reuse for metavariable-bearing terms.
+    track_bounds: bool,
 }
 
 impl<'a> DelayedPass2<'a> {
@@ -2398,7 +2401,8 @@ impl<'a> DelayedPass2<'a> {
             min_fvar_bound: u32::MAX,
             depth: 0,
             result_scope: 0,
-            cur_bounds: OuterBounds::EMPTY,
+            cur_bounds: OuterBounds::UNRECORDABLE,
+            track_bounds: false,
         }
     }
     #[inline]
@@ -2413,7 +2417,7 @@ impl<'a> DelayedPass2<'a> {
         if let Some(&st) = self.buf.resolvable_pending.get(&pending) {
             return st == 1;
         }
-        if self.m.pending_norm_valid(pending).is_some() {
+        if !self.m.pending_norm.is_empty() && self.m.pending_norm_valid(pending).is_some() {
             self.buf.resolvable_pending.insert(pending, 2);
             return false;
         }
@@ -2498,10 +2502,13 @@ impl<'a> DelayedPass2<'a> {
             return OuterBounds::UNRECORDABLE;
         }
         let saved_bounds = self.cur_bounds;
+        let saved_track = self.track_bounds;
         self.cur_bounds = OuterBounds::EMPTY;
+        self.track_bounds = true;
         let a_new = self.visit(a);
         let mut pb = self.cur_bounds;
         self.cur_bounds = saved_bounds;
+        self.track_bounds = saved_track;
         let final_a = if a_new != a {
             let v = self.m.fvars_in_context(self.m.mdecl(mid).lctx, a_new);
             if v != a {
@@ -2627,7 +2634,7 @@ impl<'a> DelayedPass2<'a> {
             if d.fvars.len() <= args.len() {
                 if self.is_resolvable_pending(d.pending) {
                     let r = self.visit_delayed(&d.fvars, d.pending, &args);
-                    if self.in_outer_mode() {
+                    if self.track_bounds && self.in_outer_mode() {
                         self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(r);
                         if self.m.st.ex.has_mvar(r) {
                             self.cur_bounds.recordable = false;
@@ -2637,13 +2644,18 @@ impl<'a> DelayedPass2<'a> {
                 }
                 // Non-resolvable delayed MVar (outer mode): normalize pending value with write-back.
                 debug_assert!(self.in_outer_mode());
-                self.cur_bounds.include_mvar(mid);
-                self.cur_bounds.include_mvar(d.pending);
-                let pb = match self.m.pending_norm_valid(d.pending) {
-                    Some(pb) => pb,
-                    None => self.normalize_pending_outer(d.pending),
+                let pb = if !self.m.pending_norm.is_empty()
+                    && let Some(pb) = self.m.pending_norm_valid(d.pending)
+                {
+                    pb
+                } else {
+                    self.normalize_pending_outer(d.pending)
                 };
-                self.cur_bounds.merge(pb);
+                if self.track_bounds {
+                    self.cur_bounds.include_mvar(mid);
+                    self.cur_bounds.include_mvar(d.pending);
+                    self.cur_bounds.merge(pb);
+                }
                 let mut changed = false;
                 let mut new_args: SmallVec<[Expr; 8]> = SmallVec::with_capacity(args.len());
                 for arg in args {
@@ -2652,7 +2664,7 @@ impl<'a> DelayedPass2<'a> {
                     new_args.push(a2);
                 }
                 return if changed { self.m.st.apps(head, &new_args) } else { e };
-            } else if self.in_outer_mode() {
+            } else if self.track_bounds && self.in_outer_mode() {
                 self.cur_bounds.recordable = false;
             }
         }
@@ -2666,32 +2678,36 @@ impl<'a> DelayedPass2<'a> {
     }
     fn visit_in<const NON_MVAR_HEAD: bool>(&mut self, e: Expr) -> Expr {
         if self.can_prune(e) {
-            if self.in_outer_mode() {
+            if self.track_bounds && self.in_outer_mode() {
                 self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(e);
             }
             return e;
         }
         crate::units::unit(crate::units::Path::Traverse);
         let outer = self.in_outer_mode();
+        let track = outer && self.track_bounds;
         let cache_depth = if self.open_subst_count == 0 { 0 } else { self.depth };
         if outer {
             if let Some(&(r, b)) = self.buf.outer_cache.get(&e) {
-                self.cur_bounds.merge(b);
+                if track {
+                    self.cur_bounds.merge(b);
+                }
                 return r;
             }
             if let Some((v, ep, uep, _)) = self.m.imv_memo.get(e.0)
                 && uep == self.m.undo_epoch
                 && (ep == self.m.imv_epoch() || !self.m.st.ex.has_any_mvar(Expr(v)))
-                && (!self.cur_bounds.recordable || !self.m.st.ex.has_mvar(Expr(v)))
+                && (!track || !self.m.st.ex.has_mvar(Expr(v)))
             {
                 let r = Expr(v);
-                let b = if !self.m.st.ex.has_mvar(r) {
-                    OuterBounds { has_lmvar: self.m.st.ex.has_lmvar(r), ..OuterBounds::EMPTY }
+                let b = if track {
+                    let b = OuterBounds { has_lmvar: self.m.st.ex.has_lmvar(r), ..OuterBounds::EMPTY };
+                    self.cur_bounds.merge(b);
+                    b
                 } else {
                     OuterBounds::UNRECORDABLE
                 };
                 self.buf.outer_cache.insert(e, (r, b));
-                self.cur_bounds.merge(b);
                 return r;
             }
         } else {
@@ -2716,7 +2732,7 @@ impl<'a> DelayedPass2<'a> {
         let saved_result_scope = self.result_scope;
         self.result_scope = 0;
         let saved_bounds = self.cur_bounds;
-        if outer {
+        if track {
             self.cur_bounds = OuterBounds::EMPTY;
         }
 
@@ -2727,7 +2743,7 @@ impl<'a> DelayedPass2<'a> {
                 return r;
             }
             E::MVar(m) => {
-                if outer {
+                if track {
                     self.cur_bounds = saved_bounds;
                     if self.m.dassign.contains_key(&m) {
                         self.cur_bounds.recordable = false;
@@ -2777,10 +2793,15 @@ impl<'a> DelayedPass2<'a> {
             _ => e,
         };
         if outer {
-            self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(r);
-            let node_bounds = self.cur_bounds;
-            self.cur_bounds = saved_bounds;
-            self.cur_bounds.merge(node_bounds);
+            let node_bounds = if track {
+                self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(r);
+                let nb = self.cur_bounds;
+                self.cur_bounds = saved_bounds;
+                self.cur_bounds.merge(nb);
+                nb
+            } else {
+                OuterBounds::UNRECORDABLE
+            };
             self.buf.outer_cache.insert(e, (r, node_bounds));
             if self.m.delayed_wb_epoch == self.wb_start {
                 self.m.imv_memo.put(e.0, r.0, self.m.imv_epoch(), self.m.undo_epoch, true);
