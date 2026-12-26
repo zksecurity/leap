@@ -11,6 +11,7 @@ public import LeapRefinement.Host.Twin.Reads.L003_4
 public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L005_6
 public import LeapRefinement.Host.Twin.Reads.L005_7
+public import LeapRefinement.Host.Twin.Reads.L007_0
 public import LeapRefinement.Host.Twin.Reads.L007_3
 public import LeapRefinement.Host.Twin.Reads.L007_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -24,6 +25,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifa
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.reorder_jobs
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.check_quotient_member
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.check_quotient_members
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.share_replayed_type_among_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.subsumes
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.scope_backend.Storage.push_node_slow
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L008_2

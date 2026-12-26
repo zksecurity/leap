@@ -2399,6 +2399,7 @@ impl<C: Core> Elab<C> {
         let aux_lemmas = self.module_aux_lemmas.len();
         let matchers = self.module_matchers.len();
         let saved_namespaces = fork.then(|| self.command.file_namespaces.clone());
+        let saved_scope = fork.then(|| self.command.scope.clone());
         let (parser, syntax) = (self.effects.parser.len(), self.syntax_mark());
         let lean_scopes = if fork { self.lean_scopes_mark() } else { 0 };
         let lean_branch_exts = if fork { self.proof_branch_exts_mark() } else { None };
@@ -2512,6 +2513,10 @@ impl<C: Core> Elab<C> {
             }
             if let Some(mark) = lean_branch_exts {
                 self.restore_proof_branch_exts(mark);
+            }
+            if let Some(scope) = saved_scope {
+                self.command.scope = scope;
+                self.command.scope.sync(&mut self.m);
             }
             self.effects.parser.truncate(parser);
             self.restore_syntax(syntax);
