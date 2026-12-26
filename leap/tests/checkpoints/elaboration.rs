@@ -638,10 +638,10 @@ fn hygienic_names_take_stocks_scopes() {
         _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.29, \
         _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.5, inst._@.Aeneas.1612109336._hygCtx._hyg.52, \
         inst._@.Aeneas.2856133654._hygCtx._hyg.16, inst._@.Aeneas.3280892102._hygCtx._hyg.24, \
-        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.55, \
         inst._@.Aeneas.968124086._hygCtx._hyg.21, instImpl._@.Aeneas.1612109336._hygCtx._hyg.52, \
         instImpl._@.Aeneas.2856133654._hygCtx._hyg.16, instImpl._@.Aeneas.3280892102._hygCtx._hyg.24, \
-        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.55, \
         instImpl._@.Aeneas.968124086._hygCtx._hyg.21]";
     assert!(messages.contains(stock), "{messages}");
 }
@@ -1753,7 +1753,7 @@ declare_config_elab readBigConfig BigCfg
     let mut leap_cmd = Command::new(&leap);
     leap_cmd
         .current_dir(root)
-        .args(["lean", "Order.lean"])
+        .args(["env", "lean", "Order.lean"])
         .env("HOME", &home)
         .env("ELAN_HOME", &elan)
         .env("LEAP_NATIVE", "off")
@@ -1938,4 +1938,50 @@ fn range_index_without_slice_notation_matches_stock() {
             "leap output differed from stock on {name}\nleap:\n{leap_text}\nstock:\n{stock_text}"
         );
     }
+}
+
+/// Native `expandDoFor` (`core_macros.rs`) matches stock Lean on all single/multi-collection,
+/// pattern, hole, proof, nested control-flow, and error forms.
+#[test]
+fn do_for_macro_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_for_macro_compat.lean"))]);
+}
+
+/// Well-founded definitions run `abstractNestedProofs` with `cache = false`; repeated closures
+/// under distinct binders or match arms must match stock's auxiliary proof constants.
+#[test]
+fn nested_proofs_wf_repeated_closure_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
+}
+
+/// A Lean `@[term_elab]` returning an assigned metavariable keeps that metavariable across `runTerm`
+/// instead of instantiating it before `ensure_has_type`, matching stock `elabUsingElabFnsAux`.
+#[test]
+fn run_term_preserves_assigned_mvars() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/run_term_assigned_mvar.lean"))]);
+}
+
+/// Batched `let [mut] x [: T] ← e` elaboration matches stock Lean on plain/mutable bind runs,
+/// `e >>= pure` contraction, `pure` fallback, coercions, partial batches, and deferred metavariables.
+#[test]
+fn do_bind_batch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_bind_batch_compat.lean"))]);
+}
+
+/// `attribute [-instance]` erases from Lean's `instanceExtension` as well as the native scope,
+/// reports missing `[instance]` attributes, and restores on section exit.
+#[test]
+fn erase_instance_matches_stock() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/erase_instance_compat.lean"))]);
+}
+
+/// Non-exporting `Environment.find?` and `Kernel.Environment.constants.find?` must still see a
+/// non-exposed definition's body when called from Lean code inside a `module` file's `public section`
+/// (e.g. `compileDecl` inside a deriving handler), while exporting `Environment.find?` still masks it.
+#[test]
+fn public_section_deriving_compile_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/public_section_deriving_compile_handler.lean")),
+        ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
+    ]);
 }

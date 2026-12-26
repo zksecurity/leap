@@ -57,10 +57,9 @@ enum LRes {
 pub(crate) struct CommandElabSnapshot {
     command: super::CommandState,
     env: EnvSaved,
-    parser_scopes: usize,
+    environment_scopes: super::environment_scopes::EnvironmentScopes,
     command_aux_name_idx: usize,
     module_records_len: usize,
-    new_namespaces: Vec<Name>,
     refused_consts: Vec<Name>,
 }
 
@@ -102,11 +101,14 @@ pub(super) struct EnvSaved {
     implemented_by: usize,
     marked_meta: usize,
     effects: (usize, usize, usize, usize),
+    syntax: super::local_entries::SyntaxMark,
     realized: usize,
     replayed: usize,
     eqn_thm_owner: super::PersistentMap<Name, Name>,
     main_projections: super::PersistentSet<Name>,
     mod_uses: super::command_state::ModUses,
+    file_namespaces: super::command_state::LayeredNameSet,
+    extern_decls: super::command_state::LayeredNameSet,
 }
 
 /// An overloaded alternative's state (Lean's `observing`): its metavariable assignments, pending problems, level
@@ -183,8 +185,9 @@ pub(super) struct EnvForward {
     compile_queue: Vec<super::CompileGroup>,
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
-    marked_meta: Vec<Name>,
+    marked_meta: super::local_entries::LocalEntries<Name>,
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
+    syntax: (Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
     replayed: Vec<Name>,
@@ -298,11 +301,14 @@ impl<C: Core> Elab<C> {
             implemented_by: self.implemented_by.len(),
             marked_meta: self.command.marked_meta.len(),
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
+            syntax: self.syntax_mark(),
             realized: self.realized_undo.len(),
             replayed: self.replayed.len(),
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
             main_projections: self.command.main_projections.clone(),
             mod_uses: self.command.mod_uses.clone(),
+            file_namespaces: self.command.file_namespaces.clone(),
+            extern_decls: self.command.extern_decls.clone(),
         }
     }
     /// What was added to the environment since `base`, to replay with [`Self::replay_env`].
@@ -346,6 +352,7 @@ impl<C: Core> Elab<C> {
                 self.effects.parser[base.effects.2.min(self.effects.parser.len())..].to_vec(),
                 self.effects.commands[base.effects.3..].to_vec(),
             ),
+            syntax: self.syntax_since(base.syntax),
             realized,
             realized_now,
             replayed: self.replayed[base.replayed.min(self.replayed.len())..].to_vec(),
@@ -388,6 +395,8 @@ impl<C: Core> Elab<C> {
         self.command.eqn_thm_owner = f.after.eqn_thm_owner.clone();
         self.command.main_projections = f.after.main_projections.clone();
         self.command.mod_uses = f.after.mod_uses.clone();
+        self.command.file_namespaces = f.after.file_namespaces.clone();
+        self.command.extern_decls = f.after.extern_decls.clone();
         self.restore_hint_scopes(&f.after);
         self.new_entries.restore_visibility(&f.after.layers.0);
         self.effects.entries.restore_visibility(&f.after.layers.1);
@@ -401,6 +410,8 @@ impl<C: Core> Elab<C> {
         self.restore_aux_registrations(f.registrations.clone());
         super::lean_meta::restore_environment::<C>(&f.after.lean_environment, true);
         debug_assert_eq!(aux, self.m.aux_len(), "the replayed auxiliary declarations are the state's");
+        // The parsers are made of the constants restored.
+        self.resume_syntax(&f.syntax);
     }
 
     fn restore_hint_scopes(&mut self, saved: &EnvSaved) {
@@ -443,6 +454,8 @@ impl<C: Core> Elab<C> {
         self.command.eqn_thm_owner = s.eqn_thm_owner.clone();
         self.command.main_projections = s.main_projections.clone();
         self.command.mod_uses = s.mod_uses.clone();
+        self.command.file_namespaces = s.file_namespaces.clone();
+        self.command.extern_decls = s.extern_decls.clone();
         self.command.marked_meta.truncate(s.marked_meta);
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
@@ -489,6 +502,7 @@ impl<C: Core> Elab<C> {
         self.effects.consts.truncate(s.effects.0);
         self.effects.entries.truncate(s.effects.1);
         self.effects.parser.truncate(s.effects.2);
+        self.restore_syntax(s.syntax);
         self.effects.commands.truncate(s.effects.3);
         self.replayed.truncate(s.replayed);
         let aux = self.m.aux_len();
@@ -507,19 +521,17 @@ impl<C: Core> Elab<C> {
         CommandElabSnapshot {
             command: self.command.clone(),
             env: self.save_env(),
-            parser_scopes: self.parser_scopes,
+            environment_scopes: self.environment_scopes.clone(),
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
-            new_namespaces: self.new_namespaces.clone(),
             refused_consts: self.refused_consts.clone(),
         }
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
-        self.parser_scopes = s.parser_scopes;
+        self.environment_scopes.clone_from(&s.environment_scopes);
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
-        self.new_namespaces = s.new_namespaces.clone();
         self.clear_command_tasks();
         self.refused_consts = s.refused_consts.clone();
 
@@ -538,8 +550,7 @@ impl<C: Core> Elab<C> {
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.extra_mod_uses_of.clear();
         self.simp_const_thms.clear();
         self.simp_const_thms_decl.clear();

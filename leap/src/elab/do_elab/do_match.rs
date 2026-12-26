@@ -2,7 +2,7 @@
 //! patterns elaborated as the term `match`'s, compiled to a matcher over the motive `fun discrs => m γ`.
 use super::super::Elab;
 use super::super::match_elab::{AltView, Discr};
-use super::super::matcher::{AltLhs, DiscrInfo, MkMatcherInput};
+use super::super::matcher::{AltLhs, MkMatcherInput};
 use super::{DoCont, DoCtx};
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
@@ -151,8 +151,6 @@ impl<C: Core> Elab<C> {
                 }
                 let alts = Syntax::node(stx.arg(6).kind(), vec![me.null(new_alts)]);
                 let term = Syntax::node(me.k.match_, vec![Syntax::atom("match"), stx.arg(2), stx.arg(3), stx.arg(4), Syntax::atom("with"), alts]);
-                // A syntax match compiles its quotation patterns; a dependent match is a plain term match.
-                let term = if dependent { term } else { me.expand_syntax_match(&term)? };
                 let mg = me.monad_app(ctx, ctx.block_ty)?;
                 me.elab(&term, Some(mg))
             })
@@ -298,7 +296,7 @@ impl<C: Core> Elab<C> {
         let mut res = self.mk_matcher(MkMatcherInput {
             name,
             match_type: mt,
-            discr_infos: discrs.iter().map(|d| DiscrInfo { h_name: d.h }).collect(),
+            discr_infos: discrs.iter().map(Discr::info).collect(),
             lhss: lhss.clone(),
             is_splitter: None,
         })?;
@@ -341,8 +339,8 @@ impl<C: Core> Elab<C> {
             let h = if d.arg(0).nargs() > 0 {
                 let h = d.arg(0).arg(0);
                 Some(match h.ident_name() {
-                    Some(n) => n,
-                    None => self.fresh_user_name("h"),
+                    Some(_) => h,
+                    None => self.fresh_discr_ident(&h),
                 })
             } else {
                 None
