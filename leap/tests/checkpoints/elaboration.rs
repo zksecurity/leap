@@ -638,10 +638,10 @@ fn hygienic_names_take_stocks_scopes() {
         _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.29, \
         _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.5, inst._@.Aeneas.1612109336._hygCtx._hyg.52, \
         inst._@.Aeneas.2856133654._hygCtx._hyg.16, inst._@.Aeneas.3280892102._hygCtx._hyg.24, \
-        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.55, \
         inst._@.Aeneas.968124086._hygCtx._hyg.21, instImpl._@.Aeneas.1612109336._hygCtx._hyg.52, \
         instImpl._@.Aeneas.2856133654._hygCtx._hyg.16, instImpl._@.Aeneas.3280892102._hygCtx._hyg.24, \
-        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.55, \
         instImpl._@.Aeneas.968124086._hygCtx._hyg.21]";
     assert!(messages.contains(stock), "{messages}");
 }

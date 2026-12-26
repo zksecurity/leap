@@ -151,6 +151,12 @@ fn a_tasks_metavariables_keep_their_identity_when_restored() {
     check_project(&[("CompPoly", include_str!("../fixtures/task_mvar_restore.lean"))]);
 }
 
+/// A command that goes back to a state inside a section it closed has that section's local instances again.
+#[test]
+fn a_restored_state_has_its_sections_local_instances() {
+    check_project(&[("CompPoly", include_str!("../fixtures/state_restored_across_sections.lean"))]);
+}
+
 /// A section variable's instance of a universe-polymorphic class is closed in the local context Lean code checks a
 /// term in with `Kernel.check`.
 #[test]
@@ -7699,8 +7705,180 @@ def d12 : Nat := by
     );
 }
 
-/// A command that goes back to a state inside a section it closed has that section's local instances again.
+/// Syntax quotations and `match`es on syntax expand during term elaboration and follow `compileStxMatch`'s
+/// per-branch `withFreshMacroScope` discipline (#913), so hygienic variable and declaration scopes match stock Lean.
 #[test]
-fn a_restored_state_has_its_sections_local_instances() {
-    check_project(&[("CompPoly", include_str!("../fixtures/state_restored_across_sections.lean"))]);
+fn quotation_and_syntax_match_macro_scopes_match_stock() {
+    let fixture = Project::temporary("quot-macro-scopes");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let source = r#"import Lean
+open Lean Elab Command
+
+open Lean.Parser.Term in
+set_option trace.extraModUses true in
+def namedDynQuot : Syntax → Option Syntax
+  | alt@`(matchAltExpr| | $_,* => $_) => some alt
+  | _ => none
+
+open Lean.Parser.Term in
+set_option trace.extraModUses true in
+def directDynQuot : Syntax → Bool
+  | `(matchAltExpr| | $_,* => $_) => true
+  | _ => false
+
+def quoted : Nat → MacroM Term := fun _ => `(a)
+
+def twoQuoted : MacroM (TSyntax `term × TSyntax `term) := do
+  let x ← `(1)
+  let y ← `(2)
+  return (x, y)
+
+def matchStx (s : Syntax) : MacroM Nat :=
+  match s with
+  | `(1) => pure 1
+  | `($x + $y) => do
+    let _ ← `($x)
+    let _ ← `($y)
+    pure 2
+  | _ => pure 0
+
+def funMatchStx : Syntax → MacroM Nat := fun
+  | `(1) => pure 1
+  | _ => pure 0
+
+def doMatchStx (s : Syntax) : MacroM Nat := do
+  match s with
+  | `(1) => pure 1
+  | _ => pure 0
+
+def spliceStx (s : Syntax) : MacroM Nat :=
+  match s with
+  | `(fun $[$xs:ident]* => $body) =>
+    let _ := body
+    pure xs.size
+  | `(let $x:ident $[: $t]? := $v; $b) =>
+    let _ := (x, t, v, b)
+    pure 1
+  | _ => pure 0
+
+def multiSpliceStx (s : Syntax) : MacroM Nat :=
+  match s with
+  | `(fun $[($xs:ident : $ts)]* => $body) =>
+    let _ := (ts, body)
+    pure xs.size
+  | _ => pure 0
+
+def optSuffixQuot (m? : Option (TSyntax `term)) : MacroM (TSyntax `term) :=
+  `(let x $[: $(m?)]? := 0; x)
+
+syntax "opt_kw " (term)? : term
+def optSuffixSplice (t? : Option (TSyntax `term)) : MacroM (TSyntax `term) := do
+  let a ← `(opt_kw $(t?)?)
+  let _ ← `(1)
+  return a
+
+def sliceStx (s : Syntax) : MacroM Nat :=
+  match s with
+  | `(f $x $ys*) => do
+    let _ := (x, ys)
+    let _ ← `(1)
+    pure 1
+  | `([$x, $xs,*]) => do
+    let _ := (x, xs)
+    let _ ← `(2)
+    pure 2
+  | _ => pure 0
+
+def tokenAntiquot (tk : Syntax) : MacroM (TSyntax `term) := do
+  let a ← `(fun%$tk x => x)
+  let _ ← `(1)
+  return a
+
+def eqMatch : Syntax → MacroM Nat
+  | `(1) => pure 1
+  | _ => pure 0
+
+def floatSpliceQuot (xs : Array (TSyntax `term)) : MacroM (TSyntax `term) :=
+  `(f $(xs.map id)*)
+
+def floatBracketSpliceQuot (xs : Array (TSyntax `ident)) : MacroM (TSyntax `term) :=
+  `(fun $[$(xs.map id):ident]* => 0)
+
+def noHygieneQuot : MacroM (TSyntax `term) :=
+  set_option hygiene false in `(a)
+
+def hygieneQuot : MacroM (TSyntax `term) := `(a)
+
+run_cmd do
+  let cmd ← `(
+    def nestedQuot : MacroM Term := `(a)
+    def nestedHyg := 1
+  )
+  elabCommand cmd
+
+run_cmd do
+  let env ← getEnv
+  let rec collect : Expr → List (Name × List MacroScope)
+    | .lam n t b _ =>
+      let own := if n.hasMacroScopes then [(n.eraseMacroScopes, (extractMacroScopes n).scopes)] else []
+      own ++ collect t ++ collect b
+    | .forallE n t b _ =>
+      let own := if n.hasMacroScopes then [(n.eraseMacroScopes, (extractMacroScopes n).scopes)] else []
+      own ++ collect t ++ collect b
+    | .letE n t v b _ =>
+      let own := if n.hasMacroScopes then [(n.eraseMacroScopes, (extractMacroScopes n).scopes)] else []
+      own ++ collect t ++ collect v ++ collect b
+    | .app f a => collect f ++ collect a
+    | .mdata _ e => collect e
+    | .proj _ _ e => collect e
+    | _ => []
+  for name in [`quoted, `twoQuoted, `matchStx, `funMatchStx, `doMatchStx,
+      `spliceStx, `multiSpliceStx, `optSuffixQuot, `optSuffixSplice, `sliceStx,
+      `tokenAntiquot, `eqMatch, `floatSpliceQuot, `floatBracketSpliceQuot, `noHygieneQuot] do
+    let some ci := env.find? name | throwError "missing {name}"
+    logInfo m!"CHECK:{name}={collect ci.value!}"
+  let noHyg ← liftMacroM noHygieneQuot
+  let hyg ← liftMacroM hygieneQuot
+  logInfo m!"CHECK:hygiene={(noHyg.raw.getId.hasMacroScopes, noHyg.raw.getId, hyg.raw.getId.hasMacroScopes, hyg.raw.getId.eraseMacroScopes)}"
+  let nested := env.constants.map₂.toList.filterMap fun (n, ci) =>
+    if n.eraseMacroScopes == `nestedQuot then
+      some ((extractMacroScopes n).scopes, collect ci.value!)
+    else none
+  logInfo m!"CHECK:nested={nested}"
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("QuotScopes.lean");
+        std::fs::write(&file, source).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["env", "lean", "QuotScopes.lean"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "lean failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
+    assert_eq!(stock_out.matches("CHECK:").count(), 17, "expected 17 CHECK outputs from stock:\n{stock_out}");
+    assert_eq!(
+        leap_out, stock_out,
+        "quotation/syntax-match macro scopes differ from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
+    );
 }
