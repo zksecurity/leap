@@ -46,7 +46,7 @@ def main(binaries, command):
             counts[side].append(n)
     for side in SIDES:
         r = records[side]
-        print(f'{side:9s} {r["commit"][:12]}{" with changes" if r["changed"] else ""}, trained at {str(r["training"])[:12]}: '
+        print(f'{side:9s} {r["commit"][:12]}{" with changes" if r["changed"] else ""}, {f"trained at {r['training'][:12]}" if r["training"] else "untrained"}: '
               + ' '.join(f'{n / 1e9:.3f}' for n in counts[side]) + ' G instructions')
     change, noise = judged(counts)
     print(f'difference {change:+.2f}%, two runs of one binary differ by {noise:.2f}%' + (': none' if abs(change) <= noise else ''))

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# bench/measure-build.sh TREE TARGET: the measured build of the leap checkout TREE, the one that validation, its
+# bench/measure-build.sh TREE TARGET [untrained]: the measured build of the leap checkout TREE, the one that validation, its
 # bisection's probes and the qualified sessions measure and that a release ships: cargo's `measure` profile (fat LTO,
 # one codegen unit) of leap-elab and leap-launch for x86-64-v3, into the target directory TARGET (TARGET/measure),
 # LeapMeta's lake build, and leap-elab's native library. Each step says what it runs and how it ended (build step NAME:
 # exit N after S s), so that a step that fails without a message of its own (a process killed, out of memory) still
 # names itself and its status in the build's log, and a slow build its slow step. TARGET/measure/build.json says how the
-# binaries were made: measurements of two builds compare only when both were made alike (bench/comparison.py).
+# binaries were made: measurements of two builds compare only when both were made alike (bench/comparison.py). `untrained`
+# leaves the commit's PGO profile out: two such builds show whether a change does more work or only fits the profile less.
 set -u
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
-tree=$(cd "$1" && pwd) target=$2
+tree=$(cd "$1" && pwd) target=$2 training=${3:-own}
+[[ $training = own || $training = untrained ]] || { echo "measure-build.sh: unknown training: $training" >&2; exit 2; }
 cd "$tree/leap"
 step() {
   local name=$1 status=0 start=$SECONDS
@@ -20,9 +22,9 @@ step() {
 }
 cargo_args=(build --profile measure -q --bin leap-elab --bin leap-launch --target-dir "$target")
 flags=-Ctarget-cpu=x86-64-v3
-recipe="profile=measure flags=$flags"
+recipe="profile=measure flags=$flags training=$training"
 # Validation also runs this script against revisions predating the training profile.
-if [[ -d pgo ]]; then
+if [[ $training = own && -d pgo ]]; then
   source pgo/profile.sh || exit 1
   pgo_kernel || exit 1
   profile=$(pgo_profile "$target") || exit 1
@@ -36,10 +38,11 @@ from pathlib import Path
 tree, measure, recipe, compiler = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 git = lambda *a: subprocess.run(['git', '-C', str(tree), *a], capture_output=True, text=True, check=True).stdout.strip()
 training = tree / 'leap/pgo/training.txt'
+recipe = dict(x.split('=', 1) for x in recipe.split())
 (measure / 'build.json').write_text(json.dumps({
     'commit': git('rev-parse', 'HEAD'), 'changed': bool(git('status', '--porcelain', '--', 'leap', 'kernel')),
-    'recipe': dict(x.split('=', 1) for x in recipe.split()), 'compiler': compiler,
-    'training': training.read_text().split('\n')[2] if training.is_file() else None,
+    'recipe': recipe, 'compiler': compiler,
+    'training': training.read_text().split('\n')[2] if recipe['training'] == 'own' and training.is_file() else None,
     'binaries': {b: hashlib.sha256((measure / b).read_bytes()).hexdigest() for b in ('leap-elab', 'leap-launch')},
 }, indent=1) + '\n')
 RECORD
