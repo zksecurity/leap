@@ -865,7 +865,7 @@ impl<C: Core> Host for MetaHost<C> {
                     let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                     rt.add_ir_decl(ir);
                     rt.refuse_signature_errors();
-                    rt.host.exts.resolved_ir.insert(id, ir_addr);
+                    env::note_code_runs(rt, id, ir_addr);
                     Ok(true)
                 };
                 if !resolve_absorbed(rt, f)? {
@@ -898,7 +898,7 @@ impl<C: Core> Host for MetaHost<C> {
                         let ir = ir.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                         rt.add_ir_decl(ir);
                         rt.refuse_signature_errors();
-                        rt.host.exts.resolved_ir.insert(id, ir_addr);
+                        env::note_code_runs(rt, id, ir_addr);
                         env::note_build_decl_resolved(rt, id);
                         return Ok(true);
                     }
@@ -952,7 +952,7 @@ impl<C: Core> Host for MetaHost<C> {
                 rt.add_ir_decl(ir);
                 rt.refuse_signature_errors();
                 if found || found_addr != 0 {
-                    rt.host.exts.resolved_ir.insert(id, found_addr);
+                    env::note_code_runs(rt, id, found_addr);
                 }
                 if (id as usize) < rt.fns.imported_len() {
                     env::note_build_decl_resolved(rt, id);

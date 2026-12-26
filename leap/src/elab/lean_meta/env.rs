@@ -129,6 +129,7 @@ pub(super) fn checkpoint_is_current(exts: &Exts, saved: &Checkpoint) -> bool {
 pub(super) fn restore_checkpoint(exts: &mut Exts, saved: Option<&Checkpoint>) {
     let mut view = saved.map_or_else(realize::View::default, |s| s.0.clone());
     view.swap(exts);
+    exts.resolve_env = None;
 }
 
 /// Make `saved`'s extension states the current ones and keep the current ones in `saved`, the constants view staying
@@ -1511,6 +1512,9 @@ pub struct Exts {
     /// `find_ir_decl` (not from an imported module image). When an LSP edit rolls back and recompiles an in-file
     /// declaration, its new IR pointer differs, so `load_reachable` scopes the updated IR instead of running stale IR.
     pub(super) resolved_ir: rustc_hash::FxHashMap<u32, usize>,
+    /// The names of the module's functions in `resolved_ir` and all their prefixes: a definition's code can have run in
+    /// functions the compiler generated from it alone (`f._redArg`, `f._closed_0`).
+    code_ran: FxHashSet<Name>,
     /// Whether code that ran has left the environment since the module began ([`note_code_left`]). Its names can have
     /// other code since, which the runtime's functions of those names do not have.
     code_left: bool,
@@ -8886,7 +8890,8 @@ impl<C: Core> crate::elab::Elab<C> {
         if !super::Meta::<C>::loaded() { return; }
         let Some(mut meta) = super::Meta::enter(self) else { return };
         let exts = &mut meta.rt.host.exts;
-        exts.code_left |= !exts.resolved_ir.is_empty();
+        exts.code_left |= !exts.code_ran.is_empty();
+        exts.resolve_env = None;
     }
 
     /// Save all `asyncMode := .local` extension states (and the active `Core.State.env`, if any)
@@ -13454,6 +13459,7 @@ pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
 /// A module begins: the functions with code that left the last module's environment resolve again.
 fn forget_left_code<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.handler_code.clear();
+    rt.host.exts.code_ran.clear();
     if !std::mem::take(&mut rt.host.exts.code_left) { return; }
     let resolved: Vec<u32> = std::mem::take(&mut rt.host.exts.resolved_ir).into_keys().collect();
     for f in resolved {
@@ -16558,11 +16564,20 @@ fn scope_reachable<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'static, lean::Name>, own:
 /// The constants `names` left the environment (Lean code or a tactic went back to an earlier one, or it is dropped),
 /// and with them the code that ran of theirs.
 pub fn note_code_left<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) {
-    if rt.host.exts.code_left || rt.host.exts.resolved_ir.is_empty() { return; }
-    rt.host.exts.code_left = names.iter().any(|&n| {
-        let name = super::syntax::lean_name_owned(&mut rt.host, n);
-        rt.find_name(name.borrow()).is_some_and(|f| rt.host.exts.resolved_ir.contains_key(&f))
-    });
+    let exts = &mut rt.host.exts;
+    exts.code_left |= names.iter().any(|n| exts.code_ran.contains(n));
+}
+
+/// Function `f` runs the IR declaration at `decl` from now on.
+pub fn note_code_runs<C: Core>(rt: &mut Rt<H<C>>, f: u32, decl: usize) {
+    rt.host.exts.resolved_ir.insert(f, decl);
+    if (f as usize) < rt.fns.imported_len() || !rt.host.has_elab() { return; }
+    let name = rt.fns[f as usize].name();
+    let mut n = super::syntax::native_name_ref(&mut rt.host, name);
+    // Every prefix of a name that is there is there too.
+    while n != Name::ANON && rt.host.exts.code_ran.insert(n) {
+        n = rt.elab().m.st_ref().names.prefix(n);
+    }
 }
 
 /// The function that runs the code the current environment has for the elaborator or macro `f`. The runtime keeps the
@@ -16575,7 +16590,7 @@ pub fn handler_code<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> R<u32> {
     let e = rt.elab();
     let module = e.module;
     if e.m.env().index_of(native).is_none() || e.m.module_of(native).is_some_and(|m| m != module) { return Ok(f); }
-    let env = resolve_environment(rt, module)?;
+    let env = environment(rt, module)?;
     let epoch = Env::of(env.ref_handle())?.epoch();
     if let Some(&(at, code)) = rt.host.exts.handler_code.get(&f) && at == epoch { return Ok(code); }
     let Some(name) = load_reachable(rt, env.ref_handle(), n)? else { return Ok(f) };
