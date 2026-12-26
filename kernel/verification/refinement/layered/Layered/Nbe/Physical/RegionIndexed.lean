@@ -59,14 +59,16 @@ theorem Canonical.transfer (src : Canonical R G e a xs)
     .sparse src.slot new src.sparse src.kind sparse kind size mask
       (fun h => (impossible h).elim) pairs⟩
 
-theorem Canonical.install {sb : U32} {values : Slice nbe.V}
+theorem Canonical.install {r : core.result.Result nbe.EnvId nbe.Fail} {sb : U32} {values : Slice nbe.V}
     (src : Canonical (EngineRd old) G e a xs)
     (before : Inv W G Δ old) (current : Inv W H Δ en) (nonempty : 0 < en.s.envs.val.length)
     (subst : CopiedSubst (EngineRd old) (EngineRd en) a.subst sb)
     (copies : List.Forall₂ (CopiedVal (EngineRd old) (EngineRd en) G H) xs values.val)
-    (call : nbe.Engine.intern_frame en sb a.presence values = ok (f, out)) :
-    ∃ J, EnginePost W H Δ en out J ∧ out.first_trial_env = en.first_trial_env ∧
-      CopiedFrame (EngineRd old) (EngineRd out) G J e f := by
+    (call : nbe.Engine.intern_frame en sb a.presence values = ok (r, out)) :
+    match r with
+    | .Err f => EnginePost W H Δ en out H ∧ FailureIn W H Δ out f
+    | .Ok f => ∃ J, EnginePost W H Δ en out J ∧ out.first_trial_env = en.first_trial_env ∧
+        CopiedFrame (EngineRd old) (EngineRd out) G J e f := by
   obtain ⟨σ, rep⟩ := before.envsRead.1 _ _ src.slot
   obtain ⟨_, read, sub, _⟩ := rep.nodeOpt
   cases Option.some.inj (read.symm.trans src.slot)
@@ -86,16 +88,19 @@ theorem Canonical.install {sb : U32} {values : Slice nbe.V}
     obtain ⟨x, hit, read⟩ := cell.reads rep
     have copy := copies.getElem i xi hi
     exact ⟨x, hit, copy.read read, by rw [copy.1]; exact before.envOrigin _ _ _ _ rep cell⟩
-  obtain ⟨J, _, node, post, _, entry, sparse, kind, _, mask, _, _, _, _, placed⟩ :=
-    intern_frame_spec_gen current nonempty okScope (subst _ sub) len cells call
-  refine ⟨J, post, placed.trial, src.transfer before.envsRead (b := Rd.EnvCore.ofNode node)
-    (by simp [Rd.envAt, entry]) sparse kind ?_ mask ?_ ?_ placed.storage ?_⟩
-  · change node.len = a.len
-    rw [placed.width, mask, src.width]
-  · change CopiedSubst _ _ _ node.subst
-    rw [placed.substitution]
-    exact subst.mono post.ext
-  · rw [placed.origin, CopiedVal.origins copies, src.origin]
-  · exact copies.imp (fun _ _ copy => copy.mono post.ext post.ghost)
+  have spec := intern_frame_spec_gen current nonempty okScope (subst _ sub) len cells call
+  cases r with
+  | Err => exact spec
+  | Ok f =>
+    obtain ⟨J, _, node, post, _, entry, sparse, kind, _, mask, _, _, _, _, placed⟩ := spec
+    refine ⟨J, post, placed.trial, src.transfer before.envsRead (b := Rd.EnvCore.ofNode node)
+      (by simp [Rd.envAt, entry]) sparse kind ?_ mask ?_ ?_ placed.storage ?_⟩
+    · change node.len = a.len
+      rw [placed.width, mask, src.width]
+    · change CopiedSubst _ _ _ node.subst
+      rw [placed.substitution]
+      exact subst.mono post.ext
+    · rw [placed.origin, CopiedVal.origins copies, src.origin]
+    · exact copies.imp (fun _ _ copy => copy.mono post.ext post.ghost)
 
 end Layered.Nbe.Physical.Region
