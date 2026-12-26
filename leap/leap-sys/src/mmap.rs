@@ -758,8 +758,13 @@ mod tests {
         }
         assert_eq!(*slab.at(LOCAL_CAP), 0x123456789);
         let discarded = (kept * 8).div_ceil(page) * page / 8;
-        // The discarded page remains mapped and is demand-zero memory.
-        assert_eq!(slab.mapping.slice(discarded, 1)[0], 0);
+        // On Linux `MADV_DONTNEED` drops anonymous pages to demand-zero immediately; on macOS
+        // `MADV_FREE_REUSABLE` marks them lazily reclaimable until memory pressure.
+        let val = slab.mapping.slice(discarded, 1)[0];
+        #[cfg(target_os = "linux")]
+        assert_eq!(val, 0);
+        #[cfg(target_os = "macos")]
+        assert!(val == 0 || val == discarded as u64 + 1);
         for i in kept..count {
             slab.push(i as u64 + 2);
         }
