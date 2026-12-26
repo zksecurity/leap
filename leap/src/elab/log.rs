@@ -274,11 +274,13 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    pub(crate) fn with_ref<T>(&mut self, reference: &Syntax, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    pub(crate) fn enter_ref(&mut self, reference: &Syntax) -> R<Option<Syntax>> {
         self.retain_meta_traces()?;
         self.log_refused_exponents()?;
-        let outer = reference.head_pos().map(|_| self.replace_ref(reference.clone()));
-        let mut result = f(self);
+        Ok(reference.head_pos().map(|_| self.replace_ref(reference.clone())))
+    }
+
+    pub(crate) fn leave_ref<T>(&mut self, outer: Option<Syntax>, mut result: R<T>) -> R<T> {
         if let Err(error) = self.retain_meta_traces().and_then(|()| self.log_refused_exponents()) { result = Err(error); }
         if let Err(ex) = &mut result && let Some(msg) = ex.message_mut() {
             msg.set_ref(&self.reference);
@@ -286,6 +288,12 @@ impl<C: Core> Elab<C> {
         }
         if let Some(r) = outer { self.replace_ref(r); }
         result
+    }
+
+    pub(crate) fn with_ref<T>(&mut self, reference: &Syntax, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let outer = self.enter_ref(reference)?;
+        let result = f(self);
+        self.leave_ref(outer, result)
     }
 
     /// A user-visible message: Lean's `MessageData` `data` in the current local context, which Lean renders.

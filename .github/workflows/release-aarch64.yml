@@ -2,7 +2,7 @@
 # cache made on GitHub's hosted arm64 runners, with no secrets and a read-only token. The run's artifacts are the release
 # build (`release`, release/build.sh's output) and each cached package's archive (`cache-ID`, release/aarch64/packages.py's
 # IDs), which the publisher takes from a run of the release's commit that succeeded (release/README.md). Packages' code
-# runs only as a user of its own (release/aarch64/unprivileged.sh). Actions and Lean's installer are pinned by commit.
+# runs only as a user of its own (release/aarch64/unprivileged.sh). Actions are pinned by commit, elan by version.
 name: aarch64 release
 on:
   push:
