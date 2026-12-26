@@ -1480,8 +1480,11 @@ derive_phys_frame Kernel.nbe.Engine.fresh
 derive_phys_frame Kernel.error.Diagnostic.new
 derive_phys_frame Kernel.error.Diagnostic.resource
 derive_phys_frame Kernel.limits.exceeded
+derive_phys_frame Kernel.limits.Budget.frames_exhausted
+derive_phys_frame Kernel.limits.Budget.exhaust_frames
 derive_phys_frame Kernel.limits.Budget.beat
 derive_phys_frame Kernel.nbe.Engine.fail_str
+derive_phys_frame Kernel.nbe.Engine.frame_start
 helper_phys_type Kernel.nbe.Engine.heartbeat
 theorem Kernel.nbe.Engine.heartbeat.phys_kept : Kernel.nbe.Engine.heartbeat.PhysFrame := by
   intro t en out run ht held
@@ -1886,10 +1889,10 @@ derive_phys_frame Kernel.nbe.Engine.nat_from_whnf_loop1
 derive_phys_frame Kernel.nbe.Engine.finish_increment_pending_loop
 derive_phys_frame Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_phys_frame Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
-derive_phys_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
-helper_phys_type Kernel.nbe.region.Engine.reinstall_plan_loop1
-theorem Kernel.nbe.region.Engine.reinstall_plan_loop1.phys_kept :
-    Kernel.nbe.region.Engine.reinstall_plan_loop1.PhysFrame := by
+derive_phys_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
+helper_phys_type Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
+theorem Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.phys_kept :
+    Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.PhysFrame := by
   intro t vs iter e out call ht kept
   exact RegionBounds.stamps (P := fun en => KeepsPhys.keeps t (en : nbe.Engine))
     (fun e v w out h => nbe.region.Engine.set_whnf.phys_kept t e v w out h ht)
