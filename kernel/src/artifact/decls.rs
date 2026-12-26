@@ -790,10 +790,12 @@ impl BlockReader<'_> {
             .ok_or("kernel artifact declaration count overflow")?;
         declarations.reverse();
         i = 0;
-        while let Some(declaration) = declarations.pop() {
+        while let Some(mut declaration) = declarations.pop() {
             let name = declaration.name;
+            let display = self.directory.display[start + i];
+            input.share_replayed_type(&mut declaration, display);
             input.insert_decl(declaration)?;
-            input.register_artifact_declaration(name, self.directory.display[start + i]);
+            input.register_artifact_declaration(name, display);
             i += 1;
         }
         Ok(())

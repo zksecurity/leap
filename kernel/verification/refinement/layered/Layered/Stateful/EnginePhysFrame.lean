@@ -1559,7 +1559,92 @@ derive_phys_frame Kernel.nbe.Engine.oversized_nat
 derive_phys_frame Kernel.error.ErrorDiagnostic.with_presentation
 derive_phys_frame Kernel.error.ErrorDiagnostic.structured
 derive_phys_frame Kernel.nbe.Engine.extend_inner_loop
-derive_phys_frame Kernel.nbe.Engine.exact_vars_loop0
+theorem Layered.Stateful.exactVarsLoopArenas {self : nbe.Engine} {t : term.Terms} {ev : env.Environment}
+    {c : synthetic.Context} {v : alloc.vec.Vec U32}
+    {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
+    {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32}
+    {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32}
+    {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
+    {threshold : Usize}
+    {region : Option nbe.region.RegionFrame}
+    {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {o2 : Option U32} {b4 : Bool}
+    {o3 : Option nbe.Failure} {e : U32} {speculative : Bool} :
+    ∀ todo store remaining out, nbe.Engine.exact_vars_loop0 self todo t ev c store v v1 v2 t1 t2 v3 i b k cf o b1
+      n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e speculative remaining = .ok out →
+      (out.elim id id).vals = store.vals ∧ (out.elim id id).u = store.u ∧
+      (out.elim id id).locals = store.locals := by
+  partial_induct nbe.Engine.exact_vars_loop0
+  intro loop ih todo store remaining out h
+  obtain ⟨⟨entry, _⟩, _, h⟩ := bind_eq_ok h
+  cases entry with
+  | none =>
+    cases Result.ok_injective h
+    exact ⟨rfl, rfl, rfl⟩
+  | some p =>
+    obtain ⟨_, _⟩ := p
+    obtain ⟨hit, _, h⟩ := bind_eq_ok h
+    obtain ⟨route, hr, h⟩ := bind_eq_ok h
+    cases route with
+    | inl pair =>
+      obtain ⟨_, _⟩ := pair
+      exact ih _ _ _ _ h
+    | inr result =>
+      cases hit
+      case true => cases Result.ok_injective hr
+      obtain ⟨budget, _, hr⟩ := bind_eq_ok hr
+      obtain ⟨step, hs, hr⟩ := bind_eq_ok hr
+      cases step with
+      | inl _ =>
+        cases Result.ok_injective hr
+        cases Result.ok_injective h
+        exact ⟨rfl, rfl, rfl⟩
+      | inr next =>
+        cases next with
+        | inr _ => cases Result.ok_injective hr
+        | inl update =>
+          cases Result.ok_injective hr
+          cases budget with
+          | inr _ => cases Result.ok_injective hs
+          | inl work =>
+            obtain ⟨_, _⟩ := work
+            iterate 2 obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+            obtain ⟨support, _, hs⟩ := bind_eq_ok hs
+            cases support with
+            | inr _ => cases Result.ok_injective hs
+            | inl vars =>
+              obtain ⟨width, _, hs⟩ := bind_eq_ok hs
+              cases width with
+              | inr _ => cases Result.ok_injective hs
+              | inl _ =>
+                iterate 3 obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+                obtain ⟨⟨_, _⟩, _, hs⟩ := bind_eq_ok hs
+                cases Result.ok_injective hs
+                dsimp only at h
+                have preserved := ih _ _ _ _ h
+                exact preserved
+
+private theorem physOfLoopArenas {t : term.Terms} {s : nbe.Store} {out : Sum nbe.Store nbe.Store}
+    (arenas : (out.elim id id).vals = s.vals ∧ (out.elim id id).u = s.u ∧
+      (out.elim id id).locals = s.locals)
+    (phys : KeepsPhys.keeps t s) : KeepsPhys.keeps t out := by
+  have kept : StoreTermsIn (out.elim id id) t.scope := by
+    unfold StoreTermsIn
+    rw [arenas.1, arenas.2.2]
+    exact phys
+  cases out <;> exact kept
+
+helper_phys_type Kernel.nbe.Engine.exact_vars_loop0
+theorem Kernel.nbe.Engine.exact_vars_loop0.phys_kept :
+    Kernel.nbe.Engine.exact_vars_loop0.PhysFrame := by
+  unfold Kernel.nbe.Engine.exact_vars_loop0.PhysFrame
+  intros
+  name_phys_call call
+  exact physOfLoopArenas (exactVarsLoopArenas _ _ _ _ call) (by assumption)
+
 derive_phys_frame Kernel.nbe.Engine.closed_loop_loop
 derive_phys_frame Kernel.nbe.LookupErr.into_failure
 helper_phys_type Kernel.nbe.diagnostic.Engine.diagnostic'

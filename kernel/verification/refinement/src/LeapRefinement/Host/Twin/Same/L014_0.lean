@@ -18,11 +18,13 @@ public import LeapRefinement.Host.Twin.Same.L008_0
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L012_1
 public import LeapRefinement.Host.Twin.Same.L013_0
+public import LeapRefinement.Host.Twin.Same.L013_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
 derive_same_mutual_member Kernel.declaration.identical.Input.identical_redeclaration 0
 derive_same_mutual_member Kernel.declaration.identical.Input.identical_redeclaration 1
 derive_same_mutual_member Kernel.declaration.identical.Input.identical_redeclaration 2
@@ -38,5 +40,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.im
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.impl.zero
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.not
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.byte_array_type
-derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.impl.string_shape_supported
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L014_0

@@ -10,8 +10,8 @@ public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L005_2
 public import LeapRefinement.Host.Twin.Same.L005_4
+public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L006_2
-public import LeapRefinement.Host.Twin.Same.L007_1
 public import LeapRefinement.Host.Twin.Same.L007_2
 public import LeapRefinement.Host.Twin.Same.L007_3
 import all Aeneas.Std.Alloc.Vec.IntoIter

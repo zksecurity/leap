@@ -31,5 +31,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.nbe.string_schema.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.Input.params_within_fast
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.decls.read_directory_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.decls.write_decl_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.views.ModuleViews.select_all
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.views.Input.share_replayed_type
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L010_0

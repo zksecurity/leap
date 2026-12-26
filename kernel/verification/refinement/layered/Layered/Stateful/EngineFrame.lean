@@ -1872,57 +1872,10 @@ private theorem lookupDiagPhys {rows : U32 → Option env.Decl} {en out : nbe.En
        cases Result.ok_injective convert
        trivial)
 
-private theorem exactVarsLoopNames (self : nbe.Engine) (t : term.Terms) (ev : env.Environment)
-    (c : synthetic.Context) (v : alloc.vec.Vec U32)
-    (v1 : alloc.vec.Vec (U32 × Option U32)) (v2 : alloc.vec.Vec (U32 × U32))
-    (t1 t2 : table.Table nbe.V) (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool)
-    (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (o1 : Option U32)
-    (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool) (i4 : U32)
-    (v4 : alloc.vec.Vec nbe.reduction.Evaluation)
-    (threshold : Usize)
-    (region : Option nbe.region.RegionFrame)
-    (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (o2 : Option U32) (b4 : Bool)
-    (o3 : Option nbe.Failure) (e : U32) :
-    ∀ todo store out, nbe.Engine.exact_vars_loop0 self todo t ev c store v v1 v2 t1 t2 v3 i b k cf o b1
-      n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e = .ok out →
-      out.vals = store.vals ∧ out.u = store.u := by
-  partial_induct nbe.Engine.exact_vars_loop0
-  intro loop ih todo store out h
-  obtain ⟨⟨o4, ret1⟩, -, h⟩ := bind_eq_ok h
-  cases o4 with
-  | none =>
-    cases Result.ok_injective h
-    exact ⟨rfl, rfl⟩
-  | some p =>
-    obtain ⟨b5, -, h⟩ := bind_eq_ok h
-    obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-    cases s1 with
-    | inl todo' => exact ih _ _ _ h
-    | inr t3 =>
-      split at hs1
-      · cases Result.ok_injective hs1
-      · obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-        obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-        obtain ⟨s2, -, hs1⟩ := bind_eq_ok hs1
-        cases s2 with
-        | inr _ => cases Result.ok_injective hs1
-        | inl p1 =>
-          obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-          cases Result.ok_injective hs1
-          dsimp! only at h
-          have hrec := ih _ _ _ h
-          exact hrec
-
 private theorem exactVarsDiagPhys {rows : U32 → Option env.Decl} {en out : nbe.Engine} {e : U32}
-    (hp : EnginePhysOK rows en) (h : nbe.Engine.exact_vars en e = .ok out) :
+    (hp : EnginePhysOK rows en) (h : nbe.Engine.exact_vars en e false = .ok out) :
     EnginePhysOK rows out ∧ TermsPrefix en.t out.t ∧ out.env = en.env := by
-  obtain ⟨ht, hpre⟩ := fromFixed hp.terms (nbe.Engine.exact_vars.phys_kept en.t _ _ _ h hp.terms.terms (toFixed hp.terms))
+  obtain ⟨ht, hpre⟩ := fromFixed hp.terms (nbe.Engine.exact_vars.phys_kept en.t _ _ _ _ h hp.terms.terms (toFixed hp.terms))
   unfold nbe.Engine.exact_vars at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   split at h
@@ -1930,11 +1883,11 @@ private theorem exactVarsDiagPhys {rows : U32 → Option env.Decl} {en out : nbe
     exact ⟨hp, .refl _, rfl⟩
   · obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨next, call, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    obtain ⟨vals, levels⟩ := exactVarsLoopNames _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      _ _ _ _ call
-    exact ⟨⟨ht, hp.names.withStore ⟨levels.symm ▸ hp.names.storeNames.lvlNames,
-      vals.symm ▸ hp.names.storeNames.valNames⟩⟩, hpre, rfl⟩
+    obtain ⟨vals, levels, _⟩ := exactVarsLoopArenas _ _ _ _ call
+    cases next <;> cases Result.ok_injective h
+    all_goals
+      exact ⟨⟨ht, hp.names.withStore ⟨levels.symm ▸ hp.names.storeNames.lvlNames,
+        vals.symm ▸ hp.names.storeNames.valNames⟩⟩, hpre, rfl⟩
 
 private theorem tyValueDiagPhys {rows : U32 → Option env.Decl} {en out : nbe.Engine} {ty : nbe.Ty}
     {r : core.result.Result nbe.V nbe.Fail} (hp : EnginePhysOK rows en)
@@ -2234,7 +2187,7 @@ theorem diagnostic_expr_terms_phys_frame {en en' : nbe.Engine}
   unfold nbe.diagnostic.diagnostic_expr at h
   peel h as ⟨env, henv⟩
   peel h as ⟨en1, hvars⟩
-  have hv := nbe.Engine.exact_vars.phys_kept en.t _ _ _ hvars hp.terms (toFixed hp)
+  have hv := nbe.Engine.exact_vars.phys_kept en.t _ _ _ _ hvars hp.terms (toFixed hp)
   obtain ⟨hp1, hpre⟩ := fromFixed hp hv
   peel h as ⟨vars, hvars⟩
   peel h as ⟨cloned, hcloned⟩
@@ -2417,7 +2370,7 @@ private theorem diagnosticExprPhys {rows : U32 → Option env.Decl} {en en' : nb
   unfold nbe.diagnostic.diagnostic_expr at h
   peel h as ⟨env, henv⟩
   peel h as ⟨en1, hvars⟩
-  have hv := nbe.Engine.exact_vars.phys_kept en.t _ _ _ hvars hp.terms.terms (toFixed hp.terms)
+  have hv := nbe.Engine.exact_vars.phys_kept en.t _ _ _ _ hvars hp.terms.terms (toFixed hp.terms)
   obtain ⟨hp1, hpre, henv1⟩ := exactVarsDiagPhys hp hvars
   peel h as ⟨vars, hvars⟩
   peel h as ⟨cloned, hcloned⟩

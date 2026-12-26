@@ -77,13 +77,13 @@ derive_pages_rel_body Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.Core
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.env.Environment.name_key
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.has_copy_component_loop
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.has_copy_component
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i1869615108.LeapRefinement.Host.Twin.Bodies.L000_7
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i240141980.LeapRefinement.Host.Twin.Bodies.L000_7
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3745720670.LeapRefinement.Host.Twin.Bodies.L000_7
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i4057340134.LeapRefinement.Host.Twin.Bodies.L000_7
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i3639011747.LeapRefinement.Host.Twin.Bodies.L000_7
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i2580547887.LeapRefinement.Host.Twin.Bodies.L000_7
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.contains_key.i2134027708.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i1869615108.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i240141980.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3745720670.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i4057340134.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i3639011747.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i2580547887.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.contains_key.i2134027708.LeapRefinement.Host.Twin.Bodies.L000_6
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.screen_copy_name
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.screen_copy_names_loop
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.screen_copy_names
@@ -178,6 +178,12 @@ derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndex
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i393015248.LeapRefinement.Host.Twin.Bodies.L001_5
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i3667450835.LeapRefinement.Host.Twin.Bodies.L001_5
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i1040473751.LeapRefinement.Host.Twin.Bodies.L001_5
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i1869615108.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i240141980.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3745720670.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i4057340134.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i3639011747.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i2580547887.LeapRefinement.Host.Twin.Bodies.L000_7
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.visible_constant
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.spelling
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.Input.literal_dependencies_loop
@@ -659,12 +665,6 @@ derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.check_block
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.add_typed_loop0_loop0
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.add_typed_loop0
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.add_typed
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i1869615108.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i240141980.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3745720670.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i4057340134.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i3639011747.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i2580547887.LeapRefinement.Host.Twin.Bodies.L000_6
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.display
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.display_name
@@ -705,6 +705,7 @@ derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i3955381653.Le
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i2730804279.LeapRefinement.Host.Twin.Bodies.L000_7
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.contains_key.i2242172520.LeapRefinement.Host.Twin.Bodies.L000_7
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.insert.i1433144149.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.contains_key.i2134027708.LeapRefinement.Host.Twin.Bodies.L000_7
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.insert.i3266835177.LeapRefinement.Host.Twin.Bodies.L000_7
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.ModuleViews.register
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.register_installed_loop2
@@ -806,9 +807,21 @@ derive_pages_rel_body Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusiv
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.verified_arena.Arena.truncate.i3862369679.LeapRefinement.Host.Twin.Bodies.L000_1
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.verified_arena.Arena.truncate.i433173454.LeapRefinement.Host.Twin.Bodies.L000_1
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.env.Environment.rollback_transaction
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i3437752930.LeapRefinement.Host.Twin.Bodies.L009_1
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3544207952.LeapRefinement.Host.Twin.Bodies.L009_1
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i504413304.LeapRefinement.Host.Twin.Bodies.L008_2
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i3437752930.LeapRefinement.Host.Twin.Bodies.L011_0
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3544207952.LeapRefinement.Host.Twin.Bodies.L011_0
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i585718858.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i2465324706.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3372449248.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i3261090930.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i4110251375.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i3752543803.LeapRefinement.Host.Twin.Bodies.L000_6
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i504413304.LeapRefinement.Host.Twin.Bodies.L010_1
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.TheoremPairs.matches
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.prop_cheap_loop0
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.prop_cheap_loop1
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.prop_cheap_loop2
@@ -866,14 +879,7 @@ derive_pages_rel Leap.Host.Twin.Body.Kernel.parse.Input.get_node
 
 derive_pages_rel Leap.Host.Twin.Body.Kernel.parse.views.Input.declared
 
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i585718858.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i2465324706.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i3372449248.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i3261090930.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i4110251375.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i3752543803.LeapRefinement.Host.Twin.Bodies.L000_6
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.contains_key.i2242172520.LeapRefinement.Host.Twin.Bodies.L000_6
-derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.contains_key.i2134027708.LeapRefinement.Host.Twin.Bodies.L000_6
 derive_pages_rel Leap.Host.Twin.Body.Kernel.parse.views.Input.repeated
 
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.is_current_view_copy
@@ -1076,6 +1082,10 @@ derive_pages_rel_body Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_6
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.quotient.single_inductive
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.quotient.check_replayed
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.declaration.identical.same_replay_type
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.share_replayed_type_among_loop
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.share_replayed_type_among
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.views.Input.share_replayed_type
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.artifact.decls.BlockReader.read_block_loop0
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.parse.artifact.decls.BlockReader.read_block

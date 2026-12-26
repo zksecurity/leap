@@ -5,7 +5,6 @@ public import LeapRefinement.Host.Twin.Bodies.L012_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
-public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L001_7
@@ -15,21 +14,18 @@ public import LeapRefinement.Host.Twin.Same.L002_3
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
-public import LeapRefinement.Host.Twin.Same.L005_7
-public import LeapRefinement.Host.Twin.Same.L006_6
+public import LeapRefinement.Host.Twin.Same.L005_8
 public import LeapRefinement.Host.Twin.Same.L011_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.Input.node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.artifact.arena.read_terms
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.artifact.decls.write_block_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.transaction.Input.rollback
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.views.ModuleViews.select_all
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.scope_backend.Storage.close
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.scope_backend.Storage.single
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.abstract_range

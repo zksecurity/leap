@@ -1949,78 +1949,6 @@ private theorem prop_cheap_packed_src {t : term.Terms} {ev : env.Environment} {t
   | Str => exact (body_lift_ok h).1
   | ByteArray => exact (body_lift_ok h).1
 
-private theorem subsumes_packed_src {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)} {t : term.Terms} {ev : env.Environment} {a b : U32}
-    {own : Option InputId} {q rest : Cursor pureSignature} {res : Bool}
-    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
-    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
-    (hwBytes : ArenaWF t.scope.byte_arrays)
-    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
-      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
-    (hnames : ArenaWF ev.names)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.subsumes t ev mask a b).eval
-      (Twin.Body.Kernel.parse.views.subsumes t ev mask a b).entry q = .ok (res, rest)) :
-    parse.views.subsumes t ev mask a b = .ok res := by
-  rw [Twin.Body.Kernel.parse.views.subsumes.eq_body] at h
-  unfold parse.views.subsumes
-  obtain ⟨r, mid1, hg1, h⟩ := body_bind_ok h
-  have hg1' := Leap.Host.Transfer.env.Environment.get_src hfmD hnames hq hg1
-  have hq1 := cursor_after hq hg1
-  obtain ⟨r1, mid2, hg2, h⟩ := body_bind_ok h
-  have hg2' := Leap.Host.Transfer.env.Environment.get_src hfmD hnames hq1 hg2
-  have hq2 := cursor_after hq1 hg2
-  rw [hg1', bind_ok, hg2', bind_ok]
-  cases r with
-  | Err _ => exact (body_lift_ok h).1
-  | Ok a1 =>
-    cases r1 with
-    | Err _ => exact (body_lift_ok h).1
-    | Ok b1 =>
-      dsimp only at h ⊢
-      obtain ⟨b2, hb2, h⟩ := body_bind_lift_ok h
-      rw [hb2, bind_ok]
-      by_cases h2 : b2 = true
-      · replace h := (body_dite_pos h2).symm.trans h
-        rw [ite_eq_left h2]; exact (body_lift_ok h).1
-      · replace h := (body_dite_neg h2).symm.trans h
-        rw [ite_eq_right h2]
-        obtain ⟨b3, mid3, hss, h⟩ := body_bind_ok h
-        have hss' := Leap.Host.Transfer.term.Terms.same_structure_src hwP hwE hwLA hwN hwS hwBytes hq2 hss
-        have hq3 := cursor_after hq2 hss
-        rw [hss', bind_ok]
-        by_cases h3 : b3 = true
-        · replace h := (body_dite_pos h3).symm.trans h
-          rw [ite_eq_left h3]
-          obtain ⟨b4, hb4, h⟩ := body_bind_lift_ok h
-          rw [hb4, bind_ok]
-          by_cases h4 : b4 = true
-          · replace h := (body_dite_pos h4).symm.trans h
-            rw [ite_eq_left h4]; exact (body_lift_ok h).1
-          · replace h := (body_dite_neg h4).symm.trans h
-            rw [ite_eq_right h4]
-            obtain ⟨b5, hb5, h⟩ := body_bind_lift_ok h
-            rw [hb5, bind_ok]
-            by_cases h5 : b5 = true
-            · replace h := (body_dite_pos h5).symm.trans h
-              rw [ite_eq_left h5]
-              obtain ⟨b6, hb6, h⟩ := body_bind_lift_ok h
-              rw [hb6, bind_ok]
-              by_cases h6 : b6 = true
-              · replace h := (body_dite_pos h6).symm.trans h
-                rw [ite_eq_left h6]
-                by_cases hu : a1.unsafe_ = b1.unsafe_
-                · replace h := (body_dite_pos hu).symm.trans h
-                  rw [ite_eq_left hu]
-                  exact prop_cheap_packed_src hwP hwE hfmD hnames hq3 h
-                · replace h := (body_dite_neg hu).symm.trans h
-                  rw [ite_eq_right hu]; exact (body_lift_ok h).1
-              · replace h := (body_dite_neg h6).symm.trans h
-                rw [ite_eq_right h6]; exact (body_lift_ok h).1
-            · replace h := (body_dite_neg h5).symm.trans h
-              rw [ite_eq_right h5]; exact (body_lift_ok h).1
-        · replace h := (body_dite_neg h3).symm.trans h
-          rw [ite_eq_right h3]; exact (body_lift_ok h).1
-
 private theorem name_precedes_congr_names {mv mv' : parse.views.ModuleViews} {a b : Usize}
     (hnm : mv'.names = mv.names) :
     parse.views.ModuleViews.name_precedes mv' a b = parse.views.ModuleViews.name_precedes mv a b := by
@@ -2520,12 +2448,501 @@ private theorem canonical_ranks_packed_src {self self' : parse.views.ModuleViews
   simp only [Aeneas.Std.uncurry_apply_pair, bind_ok, hrks]
   exact h1'
 
+-- Selection reads the current closure and the two copy indexes. The comparison memo
+-- belongs to this pass and never reads the ghost table of module ordinals.
+private theorem replay_bind {α β : Type} {f : Result α} {k : α → Result β} {out : β}
+    (x : α) (first : f = .ok x) (next : k x = .ok out) :
+    Aeneas.Std.bind f k = .ok out := by
+  rw [first, bind_ok]; exact next
+
+private theorem all_theorems_loop_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment}
+    {tp : parse.views.TheoremPairs} {display : U32} {copies : alloc.vec.Vec U32} {i : Usize}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : parse.views.TheoremPairs ⊕ parse.views.TheoremPairs}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop tp mv ev display copies i).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop tp mv ev display copies i).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.all_theorems_loop tp mv' ev display copies i = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop.eq_body] at h
+  refine (Body.mutual_spec
+    (spec := fun (_ : Unit) (p : parse.views.TheoremPairs × parse.views.ModuleViews ×
+        env.Environment × U32 × alloc.vec.Vec U32 × Usize) q w mid =>
+      (∃ used, q = used ++ mid) ∧
+      (p.2.1 = mv → p.2.2.1 = ev → AllReplies (LegalReply pureClosures own) q →
+        parse.views.TheoremPairs.all_theorems_loop p.1 mv' p.2.2.1 p.2.2.2.1
+          p.2.2.2.2.1 p.2.2.2.2.2 = .ok w))
+    _ ?_ () (tp, mv, ev, display, copies, i) q r rest h).2 rfl rfl hq
+  intro _ ⟨pairs, views, e, disp, cs, j⟩ cc ih q0 w0 mid0 run
+  refine ⟨member_prefix (fun k x a b c hs => (ih k x a b c hs).1) _ _ run, ?_⟩
+  rintro rfl rfl legal
+  dsimp only at run ⊢
+  rw [parse.views.TheoremPairs.all_theorems_loop]
+  by_cases lt : j < cs.len
+  · rw [dite_eq_left lt] at run; rw [ite_eq_left lt]
+    obtain ⟨key, idx, run⟩ := bind_lift_ok run
+    obtain ⟨b, mid1, vis, run⟩ := bind_body_ok run
+    have visible : mv'.visible key = .ok b := by
+      rw [visible_congr_fields hcur hown hclo]
+      exact Leap.Host.Transfer.parse.views.ModuleViews.visible_src (fun _ _ => hc) legal vis
+    rw [idx, bind_ok, visible, bind_ok]
+    have legal1 := cursor_after legal vis
+    obtain ⟨s, mid2, step, run⟩ := MBody.evalWith_bind_ok run
+    have legal2 := allReplies_suffix
+      ((member_prefix (fun k x a b c hs => (ih k x a b c hs).1) _ _ step).choose_spec ▸ legal1)
+    refine replay_bind s ?_ ?_
+    · by_cases hb : b = true
+      · rw [dite_eq_left hb] at step; rw [ite_eq_left hb]
+        obtain ⟨row, _, get, step⟩ := bind_body_ok step
+        rw [Leap.Host.Transfer.env.Environment.get_src hfmD hnames legal1 get, bind_ok]
+        exact (MBody.evalWith_lift_ok step).1
+      · rw [dite_eq_right hb] at step; rw [ite_eq_right hb]
+        exact (MBody.evalWith_lift_ok step).1
+    · cases s with
+      | inl _ =>
+        obtain ⟨next, add, run⟩ := bind_lift_ok run
+        dsimp only
+        rw [add, bind_ok]
+        exact (ih () _ _ _ _ (MBody.evalWith_call_ok run)).2 rfl rfl legal2
+      | inr _ => exact (MBody.evalWith_lift_ok run).1
+  · rw [dite_eq_right lt] at run; rw [ite_eq_right lt]
+    exact (MBody.evalWith_lift_ok run).1
+
+private theorem all_theorems_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment}
+    {tp : parse.views.TheoremPairs} {display : U32} {r : Bool × parse.views.TheoremPairs}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems tp mv ev display).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems tp mv ev display).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.all_theorems tp mv' ev display = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems.eq_body] at h
+  unfold parse.views.TheoremPairs.all_theorems
+  obtain ⟨hit, get, h⟩ := body_bind_lift_ok h
+  rw [get, bind_ok]
+  cases hit with
+  | some _ => exact (body_lift_ok h).1
+  | none =>
+    obtain ⟨o, _, lookup, h⟩ := body_bind_ok h
+    dsimp only
+    rw [hcop, mapGet_U32_Vec_EqU32_Blanket_PairU32VecU32 hq lookup, bind_ok]
+    cases o with
+    | none => exact (body_lift_ok h).1
+    | some copies =>
+      obtain ⟨s, _, loop, h⟩ := body_bind_ok h
+      dsimp only
+      rw [all_theorems_loop_packed_src hfmD hnames hc hcur hown hclo (cursor_after hq lookup) loop, bind_ok]
+      exact (body_lift_ok h).1
+
+private theorem compare_expression_packed_src
+    {t : term.Terms} {tp : parse.views.TheoremPairs} {a b : U32}
+    {work : alloc.vec.Vec parse.views.Compare}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : Bool × parse.views.TheoremPairs × alloc.vec.Vec parse.views.Compare}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression tp t work a b).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression tp t work a b).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.compare_expression tp t work a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression.eq_body] at h
+  unfold parse.views.TheoremPairs.compare_expression
+  by_cases same : a = b
+  · rw [ite_eq_left same]; exact (body_lift_ok ((body_dite_pos same).symm.trans h)).1
+  replace h := (body_dite_neg same).symm.trans h
+  rw [ite_eq_right same]
+  obtain ⟨hit, get, h⟩ := body_bind_lift_ok h
+  rw [get, bind_ok]
+  cases hit with
+  | some _ => exact (body_lift_ok h).1
+  | none =>
+    obtain ⟨⟨_, hm⟩, insert, h⟩ := body_bind_lift_ok h
+    obtain ⟨pending, push, h⟩ := body_bind_lift_ok h
+    obtain ⟨_, st, h⟩ := body_bind_lift_ok h
+    cases Result.ok_injective st
+    obtain ⟨lhs, _, viewA, h⟩ := body_bind_ok h
+    obtain ⟨_, st, h⟩ := body_bind_lift_ok h
+    cases Result.ok_injective st
+    obtain ⟨rhs, _, viewB, h⟩ := body_bind_ok h
+    have legalA := cursor_after hq viewA
+    have legalB := cursor_after legalA viewB
+    simp only [insert, bind_ok, Std.uncurry_apply_pair, push, term.Terms.Insts.CoreOpsDerefDerefStorage.deref,
+      Leap.Host.Transfer.scope_backend.Storage.view_node_src hwP hwE hq viewA,
+      Leap.Host.Transfer.scope_backend.Storage.view_node_src hwP hwE legalA viewB]
+    obtain ⟨step, _, dispatch, h⟩ := body_bind_ok h
+    have legalStep := cursor_after legalB dispatch
+    refine replay_bind step ?_ ?_
+    · cases lhs with
+      | Const n _ =>
+        cases rhs with
+        | Const m _ =>
+          dsimp only at dispatch ⊢
+          by_cases diff : (n != m) = true
+          · replace dispatch := (body_dite_pos diff).symm.trans dispatch
+            rw [ite_eq_left diff]
+            obtain ⟨_, st, dispatch⟩ := body_bind_lift_ok dispatch
+            cases Result.ok_injective st
+            obtain ⟨us, _, argsA, dispatch⟩ := body_bind_ok dispatch
+            obtain ⟨_, slice, dispatch⟩ := body_bind_lift_ok dispatch
+            obtain ⟨_, st, dispatch⟩ := body_bind_lift_ok dispatch
+            cases Result.ok_injective st
+            obtain ⟨vs, _, argsB, dispatch⟩ := body_bind_ok dispatch
+            rw [Leap.Host.Transfer.scope_backend.Storage.const_universe_args_src hwP hwLA legalB argsA,
+              bind_ok, slice, bind_ok, Leap.Host.Transfer.scope_backend.Storage.const_universe_args_src hwP hwLA
+                (cursor_after legalB argsA) argsB, bind_ok]
+            exact (body_lift_ok dispatch).1
+          · rw [ite_eq_right diff]; exact (body_lift_ok ((body_dite_neg diff).symm.trans dispatch)).1
+        | _ => exact (body_lift_ok dispatch).1
+      | _ => exact (body_lift_ok dispatch).1
+    · cases step with
+      | inl hm =>
+        obtain ⟨_, st, h⟩ := body_bind_lift_ok h
+        cases Result.ok_injective st
+        obtain ⟨eq, _, nodes, h⟩ := body_bind_ok h
+        dsimp only
+        rw [Leap.Host.Transfer.scope_backend.Storage.nodes_equal_flat_src hwP.base hwE.base
+          hwLA.base hwN.base hwS.base hwBytes.base legalStep nodes, bind_ok]
+        exact (body_lift_ok h).1
+      | inr _ => exact (body_lift_ok h).1
+
+private theorem compare_declaration_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment}
+    {tp : parse.views.TheoremPairs} {a b : U32} {work : alloc.vec.Vec parse.views.Compare}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : Bool × parse.views.TheoremPairs × alloc.vec.Vec parse.views.Compare}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration tp mv ev work a b).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration tp mv ev work a b).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.compare_declaration tp mv' ev work a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration.eq_body] at h
+  unfold parse.views.TheoremPairs.compare_declaration
+  obtain ⟨hit, get, h⟩ := body_bind_lift_ok h
+  rw [get, bind_ok]
+  cases hit with
+  | some _ => exact (body_lift_ok h).1
+  | none =>
+    dsimp only
+    obtain ⟨_, _, ownerA, h⟩ := body_bind_ok h
+    obtain ⟨_, copyA, h⟩ := body_bind_lift_ok h
+    obtain ⟨da, displayA, h⟩ := body_bind_lift_ok h
+    have legalA := cursor_after hq ownerA
+    obtain ⟨_, _, ownerB, h⟩ := body_bind_ok h
+    obtain ⟨_, copyB, h⟩ := body_bind_lift_ok h
+    obtain ⟨db, displayB, h⟩ := body_bind_lift_ok h
+    have legalB := cursor_after legalA ownerB
+    rw [hcof, mapGet_U32_EqU32_Blanket_PairU32U32 hq ownerA, bind_ok, copyA, bind_ok, displayA, bind_ok,
+      mapGet_U32_EqU32_Blanket_PairU32U32 legalA ownerB, bind_ok, copyB, bind_ok, displayB, bind_ok]
+    by_cases different : (db != da) = true
+    · rw [ite_eq_left different]; exact (body_lift_ok ((body_dite_pos different).symm.trans h)).1
+    replace h := (body_dite_neg different).symm.trans h
+    rw [ite_eq_right different]
+    obtain ⟨va, _, visA, h⟩ := body_bind_ok h
+    have legal1 := cursor_after legalB visA
+    rw [visible_congr_fields (c := a) hcur hown hclo,
+      Leap.Host.Transfer.parse.views.ModuleViews.visible_src (fun _ _ => hc) legalB visA, bind_ok]
+    by_cases ha : va = true
+    case neg =>
+      rw [ite_eq_right ha]; exact (body_lift_ok ((body_dite_neg ha).symm.trans h)).1
+    replace h := (body_dite_pos ha).symm.trans h
+    rw [ite_eq_left ha]
+    obtain ⟨vb, _, visB, h⟩ := body_bind_ok h
+    have legal2 := cursor_after legal1 visB
+    rw [visible_congr_fields (c := b) hcur hown hclo,
+      Leap.Host.Transfer.parse.views.ModuleViews.visible_src (fun _ _ => hc) legal1 visB, bind_ok]
+    by_cases hb : vb = true
+    case neg =>
+      rw [ite_eq_right hb]; exact (body_lift_ok ((body_dite_neg hb).symm.trans h)).1
+    replace h := (body_dite_pos hb).symm.trans h
+    rw [ite_eq_left hb]
+    obtain ⟨⟨safe, next⟩, _, all, h⟩ := body_bind_ok h
+    have legal3 := cursor_after legal2 all
+    rw [all_theorems_packed_src hfmD hnames hc hcur hown hclo hcop legal2 all, bind_ok, Std.uncurry_apply_pair]
+    by_cases eligible : safe = true
+    case neg =>
+      rw [ite_eq_right eligible]; exact (body_lift_ok ((body_dite_neg eligible).symm.trans h)).1
+    replace h := (body_dite_pos eligible).symm.trans h
+    rw [ite_eq_left eligible]
+    obtain ⟨left, _, lhs, h⟩ := body_bind_ok h
+    obtain ⟨right, _, rhs, h⟩ := body_bind_ok h
+    rw [Leap.Host.Transfer.env.Environment.get_src hfmD hnames legal3 lhs, bind_ok,
+      Leap.Host.Transfer.env.Environment.get_src hfmD hnames (cursor_after legal3 lhs) rhs, bind_ok]
+    exact (body_lift_ok h).1
+
+private theorem matches_loop_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment} {t : term.Terms}
+    {tp : parse.views.TheoremPairs} {work : alloc.vec.Vec parse.views.Compare}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × parse.views.TheoremPairs}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop work tp mv ev t).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop work tp mv ev t).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.matches_loop work tp mv' ev t = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop.eq_body] at h
+  refine (Body.mutual_spec
+    (spec := fun (_ : Unit) (p : alloc.vec.Vec parse.views.Compare × parse.views.TheoremPairs × parse.views.ModuleViews ×
+        env.Environment × term.Terms) q w mid =>
+      (∃ used, q = used ++ mid) ∧
+      (p.2.2.1 = mv → p.2.2.2.1 = ev → p.2.2.2.2 = t → AllReplies (LegalReply pureClosures own) q →
+        parse.views.TheoremPairs.matches_loop p.1 p.2.1 mv' ev t = .ok w))
+    _ ?_ () (work, tp, mv, ev, t) q r rest h).2 rfl rfl rfl hq
+  intro _ ⟨todo, pairs, views, e, terms⟩ cc ih q0 w0 mid0 run
+  refine ⟨member_prefix (fun k u a b c hs => (ih k u a b c hs).1) _ _ run, ?_⟩
+  intro hmv hev ht legal
+  dsimp only at hmv hev ht
+  subst views; subst e; subst terms
+  dsimp only at run ⊢
+  rw [parse.views.TheoremPairs.matches_loop]
+  obtain ⟨⟨o, rem⟩, pop, run⟩ := bind_lift_ok run
+  rw [pop, bind_ok]
+  cases o with
+  | none => exact (MBody.evalWith_lift_ok run).1
+  | some op =>
+    obtain ⟨⟨tp, next, matched⟩, mid, step, run⟩ := MBody.evalWith_bind_ok run
+    have legal' := allReplies_suffix
+      ((member_prefix (fun k u a b c hs => (ih k u a b c hs).1) _ _ step).choose_spec ▸ legal)
+    refine replay_bind (tp, next, matched) ?_ ?_
+    · cases op with
+      | FinishExpression _ _ | FinishDeclaration _ _ => exact (MBody.evalWith_lift_ok step).1
+      | Expression a b =>
+        obtain ⟨_, _, compare, step⟩ := bind_body_ok step
+        dsimp only
+        rw [compare_expression_packed_src hwP hwE hwLA hwN hwS hwBytes legal compare, bind_ok]
+        exact (MBody.evalWith_lift_ok step).1
+      | Declaration a b =>
+        obtain ⟨_, _, compare, step⟩ := bind_body_ok step
+        dsimp only
+        rw [compare_declaration_packed_src hfmD hnames hc hcur hown hclo hcop hcof legal compare, bind_ok]
+        exact (MBody.evalWith_lift_ok step).1
+    · simp only [Std.uncurry_apply_pair]
+      by_cases good : matched = true
+      · rw [dite_eq_left good] at run; rw [ite_eq_left good]
+        exact (ih () _ _ _ _ (MBody.evalWith_call_ok run)).2 rfl rfl rfl legal'
+      · rw [dite_eq_right good] at run; rw [ite_eq_right good]
+        exact (MBody.evalWith_lift_ok run).1
+
+private theorem matches_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment} {t : term.Terms}
+    {tp : parse.views.TheoremPairs} {a b : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × parse.views.TheoremPairs}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.matches tp mv ev t a b).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.matches tp mv ev t a b).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.matches tp mv' ev t a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.matches.eq_body] at h
+  unfold parse.views.TheoremPairs.matches
+  obtain ⟨_, build, h⟩ := body_bind_lift_ok h
+  rw [build, bind_ok]
+  exact matches_loop_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hc hcur hown hclo hcop hcof hq h
+
+private abbrev SelectionStep :=
+  (parse.views.ModuleViews × parse.views.TheoremPairs) ⊕ (Bool × parse.views.TheoremPairs)
+
+-- A test can either return a verdict or pass the same view to the strict comparison.
+private def SelectionReplay (mv mv' : parse.views.ModuleViews) (s : SelectionStep)
+    (action : Result SelectionStep) : Prop :=
+  match s with
+  | .inl (v, tp) => v = mv ∧ action = .ok (.inl (mv', tp))
+  | .inr answer => action = .ok (.inr answer)
+
+private theorem selection_bind {α : Type} {f : Result SelectionStep} {k : SelectionStep → Result α} {out : α}
+    (mv mv' : parse.views.ModuleViews) (s : SelectionStep)
+    (first : SelectionReplay mv mv' s f)
+    (next : ∀ s', SelectionReplay mv mv' s (.ok s') → k s' = .ok out) :
+    Aeneas.Std.bind f k = .ok out := by
+  rcases s with ⟨v, tp⟩ | verdict
+  · exact replay_bind _ first.2 (next _ ⟨first.1, rfl⟩)
+  · exact replay_bind _ first (next _ rfl)
+
+private theorem selection_test {f : Result SelectionStep} {k : SelectionStep → Result SelectionStep}
+    {mv mv' : parse.views.ModuleViews} {out : SelectionStep} (s : SelectionStep)
+    (first : SelectionReplay mv mv' s f)
+    (next : ∀ s', SelectionReplay mv mv' s (.ok s') → SelectionReplay mv mv' out (k s')) :
+    SelectionReplay mv mv' out (Aeneas.Std.bind f k) := by
+  rcases s with ⟨v, tp⟩ | verdict
+  · rw [first.2, bind_ok]; exact next _ ⟨first.1, rfl⟩
+  · rw [show f = .ok (.inr verdict) from first, bind_ok]; exact next _ rfl
+
+private theorem subsumes_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment} {t : term.Terms}
+    {pairs : parse.views.TheoremPairs} {a b : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × parse.views.TheoremPairs}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hmask : mv'.current_opaque = mv.current_opaque)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.subsumes t ev mv pairs a b).eval
+      (Twin.Body.Kernel.parse.views.subsumes t ev mv pairs a b).entry q = .ok (r, rest)) :
+    parse.views.subsumes t ev mv' pairs a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.subsumes.eq_body] at h
+  unfold parse.views.subsumes
+  obtain ⟨left, _, lhs, h⟩ := body_bind_ok h
+  obtain ⟨right, _, rhs, h⟩ := body_bind_ok h
+  have legal := cursor_after (cursor_after hq lhs) rhs
+  rw [Leap.Host.Transfer.env.Environment.get_src hfmD hnames hq lhs, bind_ok,
+    Leap.Host.Transfer.env.Environment.get_src hfmD hnames (cursor_after hq lhs) rhs, bind_ok]
+  cases left with
+  | Err _ => exact (body_lift_ok h).1
+  | Ok da =>
+    cases right with
+    | Err _ => exact (body_lift_ok h).1
+    | Ok db =>
+      dsimp only at h ⊢
+      obtain ⟨ne, params, h⟩ := body_bind_lift_ok h
+      rw [params, bind_ok]
+      by_cases different : ne = true
+      · rw [ite_eq_left different]
+        exact (body_lift_ok ((body_dite_pos different).symm.trans h)).1
+      rw [ite_eq_right different]
+      replace h := (body_dite_neg different).symm.trans h
+      obtain ⟨s, _, check, h⟩ := body_bind_ok h
+      have legal' := cursor_after legal check
+      refine selection_bind mv mv' s ?_ ?_
+      · by_cases types : (da.ty != db.ty) = true
+        case neg =>
+          replace check := (body_dite_neg types).symm.trans check
+          rw [ite_eq_right types]
+          cases Result.ok_injective (body_lift_ok check).1; exact ⟨rfl, rfl⟩
+        replace check := (body_dite_pos types).symm.trans check
+        rw [ite_eq_left types]
+        obtain ⟨l, leftThm, check⟩ := body_bind_lift_ok check
+        rw [leftThm, bind_ok]
+        obtain ⟨s1, _, test, check⟩ := body_bind_ok check
+        have legal1 := cursor_after legal test
+        refine selection_test s1 ?_ ?_
+        · by_cases hl : l = true
+          case neg =>
+            replace test := (body_dite_neg hl).symm.trans test
+            rw [ite_eq_right hl]
+            cases Result.ok_injective (body_lift_ok test).1; exact ⟨rfl, rfl⟩
+          replace test := (body_dite_pos hl).symm.trans test
+          rw [ite_eq_left hl]
+          obtain ⟨right, rightThm, test⟩ := body_bind_lift_ok test
+          rw [rightThm, bind_ok]
+          obtain ⟨s2, _, branch, tail⟩ := body_bind_ok test
+          have eq : s2 = s1 := by cases s2 <;> exact Result.ok_injective (body_lift_ok tail).1
+          subst s2
+          refine selection_test s1 ?_ ?_
+          case refine_2 =>
+            intro actual same
+            cases actual <;> exact same
+          by_cases hr : right = true
+          case neg =>
+            replace branch := (body_dite_neg hr).symm.trans branch
+            rw [ite_eq_right hr]
+            cases Result.ok_injective (body_lift_ok branch).1; exact ⟨rfl, rfl⟩
+          replace branch := (body_dite_pos hr).symm.trans branch
+          rw [ite_eq_left hr]
+          obtain ⟨_, _, owner, branch⟩ := body_bind_ok branch
+          obtain ⟨_, copied, branch⟩ := body_bind_lift_ok branch
+          obtain ⟨disp, display, branch⟩ := body_bind_lift_ok branch
+          obtain ⟨⟨safe, tp⟩, _, bucket, branch⟩ := body_bind_ok branch
+          have legalOwner := cursor_after legal owner
+          rw [hcof, mapGet_U32_EqU32_Blanket_PairU32U32 legal owner, bind_ok, copied, bind_ok, display, bind_ok,
+            all_theorems_packed_src hfmD hnames hc hcur hown hclo hcop legalOwner bucket, bind_ok,
+            Std.uncurry_apply_pair]
+          by_cases eligible : safe = true
+          · replace branch := (body_dite_pos eligible).symm.trans branch
+            rw [ite_eq_left eligible]
+            obtain ⟨⟨ans, tp'⟩, _, cmp, branch⟩ := body_bind_ok branch
+            rw [matches_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hc hcur hown hclo hcop hcof
+              (cursor_after legalOwner bucket) cmp, bind_ok, Std.uncurry_apply_pair]
+            cases Result.ok_injective (body_lift_ok branch).1; rfl
+          · replace branch := (body_dite_neg eligible).symm.trans branch
+            rw [ite_eq_right eligible]
+            cases Result.ok_injective (body_lift_ok branch).1; exact ⟨rfl, rfl⟩
+        · intro actual same
+          rcases s1 with ⟨v, tp⟩ | verdict
+          · obtain ⟨viewEq, eq⟩ := same; subst v
+            cases Result.ok_injective eq
+            obtain ⟨strict, _, compare, check⟩ := body_bind_ok check
+            simp only [Std.uncurry_apply_pair]
+            rw [Leap.Host.Transfer.term.Terms.same_structure_src hwP hwE hwLA hwN hwS hwBytes legal1 compare, bind_ok]
+            have ret := (body_lift_ok check).1
+            cases strict <;> cases Result.ok_injective ret
+            · rfl
+            · exact ⟨rfl, rfl⟩
+          · cases Result.ok_injective same
+            cases Result.ok_injective (body_lift_ok check).1; rfl
+      · intro actual same
+        rcases s with ⟨v, tp⟩ | verdict
+        case inr =>
+          cases Result.ok_injective same
+          exact (body_lift_ok h).1
+        obtain ⟨viewEq, eq⟩ := same; subst v
+        cases Result.ok_injective eq
+        simp only [Std.uncurry_apply_pair]
+        obtain ⟨b2, hb2, h⟩ := body_bind_lift_ok h
+        rw [hmask, hb2, bind_ok]
+        by_cases h2 : b2 = true
+        · rw [ite_eq_left h2]; exact (body_lift_ok ((body_dite_pos h2).symm.trans h)).1
+        replace h := (body_dite_neg h2).symm.trans h
+        rw [ite_eq_right h2]
+        obtain ⟨b3, hb3, h⟩ := body_bind_lift_ok h
+        rw [hb3, bind_ok]
+        by_cases h3 : b3 = true
+        case neg =>
+          rw [ite_eq_right h3]; exact (body_lift_ok ((body_dite_neg h3).symm.trans h)).1
+        replace h := (body_dite_pos h3).symm.trans h
+        rw [ite_eq_left h3]
+        obtain ⟨b4, hb4, h⟩ := body_bind_lift_ok h
+        rw [hb4, bind_ok]
+        by_cases h4 : b4 = true
+        case neg =>
+          rw [ite_eq_right h4]; exact (body_lift_ok ((body_dite_neg h4).symm.trans h)).1
+        replace h := (body_dite_pos h4).symm.trans h
+        rw [ite_eq_left h4]
+        by_cases hu : da.unsafe_ = db.unsafe_
+        · replace h := (body_dite_pos hu).symm.trans h
+          rw [ite_eq_left hu]
+          obtain ⟨b5, _, prop, h⟩ := body_bind_ok h
+          rw [prop_cheap_packed_src hwP hwE hfmD hnames legal' prop, bind_ok]
+          exact (body_lift_ok h).1
+        · rw [ite_eq_right hu]; exact (body_lift_ok ((body_dite_neg hu).symm.trans h)).1
+
 private theorem select_loop_packed_src
     {mv mv' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display : U32} {ranks : Option (alloc.vec.Vec Usize)}
+    {display : U32} {ranks : Option (alloc.vec.Vec Usize)} {pairs : parse.views.TheoremPairs}
     {copies : alloc.vec.Vec U32} {chosen : Option U32} {i : Usize}
     {own : Option InputId} {q rest : Cursor pureSignature}
-    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) × Option (alloc.vec.Vec Usize)}
+    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) ×
+      Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
     (hwBytes : ArenaWF t.scope.byte_arrays)
@@ -2536,23 +2953,24 @@ private theorem select_loop_packed_src
     (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
     (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
     (hclo : mv'.closures = mv.closures) (hnm : mv'.names = mv.names) (hpar : mv'.parents = mv.parents)
+    (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
     (hmask : mv'.current_opaque = mv.current_opaque)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks copies chosen i).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks copies chosen i).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.select_loop mv' t ev display ranks copies chosen i = .ok r := by
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks pairs copies chosen i).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks pairs copies chosen i).entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.select_loop mv' t ev display ranks pairs copies chosen i = .ok r := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_loop.eq_body] at h
   refine (Body.mutual_spec
     (spec := fun (_ : Unit)
       (p : parse.views.ModuleViews × term.Terms × env.Environment × U32 ×
-        Option (alloc.vec.Vec Usize) × alloc.vec.Vec U32 × Option U32 × Usize) q w mid =>
+        Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs × alloc.vec.Vec U32 × Option U32 × Usize) q w mid =>
       (∃ used, q = used ++ mid) ∧
       (p.1 = mv → p.2.1 = t → p.2.2.1 = ev →
         AllReplies (LegalReply pureClosures own) q →
         parse.views.ModuleViews.select_loop mv' p.2.1 p.2.2.1 p.2.2.2.1
-          p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2 = .ok w))
-    _ ?_ () (mv, t, ev, display, ranks, copies, chosen, i) q r rest h).2 rfl rfl rfl hq
-  intro _ ⟨mv0, t0, ev0, disp0, rks0, cps0, ch0, i0⟩ cc hcall q0 w0 mid0 hrun
+          p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.2 = .ok w))
+    _ ?_ () (mv, t, ev, display, ranks, pairs, copies, chosen, i) q r rest h).2 rfl rfl rfl hq
+  intro _ ⟨mv0, t0, ev0, disp0, rks0, pairs0, cps0, ch0, i0⟩ cc hcall q0 w0 mid0 hrun
   refine ⟨member_prefix (fun j x a b c hs => (hcall j x a b c hs).1) _ _ hrun, ?_⟩
   rintro rfl rfl rfl hq0
   rw [parse.views.ModuleViews.select_loop]
@@ -2574,16 +2992,16 @@ private theorem select_loop_packed_src
         exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq1
       | some prev =>
         dsimp only at hrun ⊢
-        obtain ⟨b1, mid2, hs1, hrun⟩ := bind_body_ok hrun
-        have hs1' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hq1 hs1
+        obtain ⟨⟨b1, pairs1⟩, mid2, hs1, hrun⟩ := bind_body_ok hrun
+        have hs1' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hc hcur hown hclo hcop hcof hmask hq1 hs1
         have hq2 := cursor_after hq1 hs1
-        rw [hmask, hs1', bind_ok]
+        rw [hs1', bind_ok, Std.uncurry_apply_pair]
         by_cases hb1 : b1 = true
         · rw [dite_eq_left hb1] at hrun; rw [ite_eq_left hb1]
-          obtain ⟨b2, mid3, hs2, hrun⟩ := bind_body_ok hrun
-          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hq2 hs2
+          obtain ⟨⟨b2, pairs2⟩, mid3, hs2, hrun⟩ := bind_body_ok hrun
+          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hc hcur hown hclo hcop hcof hmask hq2 hs2
           have hq3 := cursor_after hq2 hs2
-          rw [hs2', bind_ok]
+          rw [hs2', bind_ok, Std.uncurry_apply_pair]
           by_cases hb2 : b2 = true
           · rw [dite_eq_left hb2] at hrun; rw [ite_eq_left hb2]
             obtain ⟨rks1, mid4, hrk, hrun⟩ := MBody.evalWith_bind_ok hrun
@@ -2622,10 +3040,10 @@ private theorem select_loop_packed_src
           · rw [dite_eq_right hb2] at hrun; rw [ite_eq_right hb2]
             exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
         · rw [dite_eq_right hb1] at hrun; rw [ite_eq_right hb1]
-          obtain ⟨b2, mid3, hs2, hrun⟩ := bind_body_ok hrun
-          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hq2 hs2
+          obtain ⟨⟨b2, pairs2⟩, mid3, hs2, hrun⟩ := bind_body_ok hrun
+          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hc hcur hown hclo hcop hcof hmask hq2 hs2
           have hq3 := cursor_after hq2 hs2
-          rw [hs2', bind_ok]
+          rw [hs2', bind_ok, Std.uncurry_apply_pair]
           by_cases hb2 : b2 = true
           · rw [dite_eq_left hb2] at hrun; rw [ite_eq_left hb2]
             exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
@@ -2648,9 +3066,10 @@ private theorem select_loop_packed_src
 
 private theorem select_packed_src
     {self self' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display : U32} {ranks : Option (alloc.vec.Vec Usize)}
+    {display : U32} {ranks : Option (alloc.vec.Vec Usize)} {pairs : parse.views.TheoremPairs}
     {own : Option InputId} {q rest : Cursor pureSignature}
-    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) × Option (alloc.vec.Vec Usize)}
+    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) ×
+      Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
     (hwBytes : ArenaWF t.scope.byte_arrays)
@@ -2662,11 +3081,11 @@ private theorem select_packed_src
     (hcur : self'.current = self.current) (hown : self'.owners = self.owners)
     (hclo : self'.closures = self.closures) (hnm : self'.names = self.names)
     (hpar : self'.parents = self.parents) (hcop : self'.copies = self.copies)
-    (hmask : self'.current_opaque = self.current_opaque)
+    (hcof : self'.copy_of = self.copy_of) (hmask : self'.current_opaque = self.current_opaque)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.select self' t ev display ranks = .ok r := by
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks pairs).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks pairs).entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.select self' t ev display ranks pairs = .ok r := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select.eq_body] at h
   unfold parse.views.ModuleViews.select
   rw [hcop]
@@ -2674,7 +3093,7 @@ private theorem select_packed_src
   have hcp' := mapIndex_panic_PairU32VecU32 hq hcp
   have hq1 := cursor_after hq hcp
   rw [hcp', bind_ok]
-  exact select_loop_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc hcur hown hclo hnm hpar hmask hq1 h
+  exact select_loop_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc hcur hown hclo hnm hpar hcop hcof hmask hq1 h
 
 private def ghostSelectAllRes (ordG : storage.Map (alloc.sync.Arc Str) U32)
     (w : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
@@ -2695,6 +3114,7 @@ private def selectAllResMv
 private theorem select_all_loop_ghost_src
     {self : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
     {loc : storage.Map U32 U32} {i : Usize} {ranks : Option (alloc.vec.Vec Usize)}
+    {pairs : parse.views.TheoremPairs}
     {ordG : storage.Map (alloc.sync.Arc Str) U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {r : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
@@ -2709,27 +3129,27 @@ private theorem select_all_loop_ghost_src
     (hc : FlatBaseOK GetKind.VecU64.kind.record self.closures)
     (hrepFlat : FlatBaseOK GetKind.U32.kind.record self.repeated)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.select_all_loop { self with ordinals_by_name := ordG } t ev loc i ranks =
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks pairs).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks pairs).entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.select_all_loop { self with ordinals_by_name := ordG } t ev loc i ranks pairs =
       .ok (ghostSelectAllRes ordG r) ∧
     selectAllResMv r = self := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop.eq_body] at h
   refine (Body.mutual_spec
     (spec := fun (_ : Unit)
       (p : parse.views.ModuleViews × term.Terms × env.Environment ×
-        storage.Map U32 U32 × Usize × Option (alloc.vec.Vec Usize)) q
+        storage.Map U32 U32 × Usize × Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs) q
       (w : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
            (parse.views.ModuleViews × storage.Map U32 U32)) mid =>
       (∃ used, q = used ++ mid) ∧
       (p.1 = self → p.2.1 = t → p.2.2.1 = ev →
         AllReplies (LegalReply pureClosures own) q →
         parse.views.ModuleViews.select_all_loop { self with ordinals_by_name := ordG } t ev
-          p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2 =
+          p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2 =
           .ok (ghostSelectAllRes ordG w) ∧
         selectAllResMv w = self))
-    _ ?_ () (self, t, ev, loc, i, ranks) q r rest h).2 rfl rfl rfl hq
-  intro _ ⟨mv0, t0, ev0, loc0, i0, rks0⟩ cc hcall q0 w0 mid0 hrun
+    _ ?_ () (self, t, ev, loc, i, ranks, pairs) q r rest h).2 rfl rfl rfl hq
+  intro _ ⟨mv0, t0, ev0, loc0, i0, rks0, pairs0⟩ cc hcall q0 w0 mid0 hrun
   refine ⟨member_prefix (fun j x a b c hs => (hcall j x a b c hs).1) _ _ hrun, ?_⟩
   intro hmv0 ht0 hev0 hq0
   dsimp only at hmv0 ht0 hev0
@@ -2746,10 +3166,10 @@ private theorem select_all_loop_ghost_src
         U32.Insts.Leap_kernelStoragePageRecord self.repeated i0 = .ok disp :=
       Leap.Host.Transfer.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index_src .U32 hrepFlat hq0 hdisp
     have hq1 := cursor_after hq0 hdisp
-    obtain ⟨⟨rSel, rks1⟩, mid2, hsel, hrun⟩ := bind_body_ok hrun
-    have hselGhost : parse.views.ModuleViews.select { self with ordinals_by_name := ordG } t ev disp rks0 =
-        .ok (rSel, rks1) :=
-      select_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc rfl rfl rfl rfl rfl rfl rfl hq1 hsel
+    obtain ⟨⟨rSel, rks1, pairs1⟩, mid2, hsel, hrun⟩ := bind_body_ok hrun
+    have hselGhost : parse.views.ModuleViews.select { self with ordinals_by_name := ordG } t ev disp rks0 pairs0 =
+        .ok (rSel, rks1, pairs1) :=
+      select_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc rfl rfl rfl rfl rfl rfl rfl rfl hq1 hsel
     have hq2 := cursor_after hq1 hsel
     cases rSel with
     | Err e =>
@@ -2782,7 +3202,7 @@ private theorem select_all_loop_ghost_src
           · rw [dite_eq_right hne] at hloc; rw [ite_eq_right hne]
             exact (MBody.evalWith_lift_ok hloc).1
       obtain ⟨i2, hi2, hrun⟩ := bind_lift_ok hrun
-      have hrec := (hcall () (self, t, ev, loc1, i2, rks1) mid3 w0 mid0
+      have hrec := (hcall () (self, t, ev, loc1, i2, rks1, pairs1) mid3 w0 mid0
         (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
       refine ⟨?_, hrec.2⟩
       rw [parse.views.ModuleViews.select_all_loop]
@@ -2822,6 +3242,7 @@ private theorem select_all_ghost_src
       .ok (r, { out with ordinals_by_name := ordG }) := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_all.eq_body] at h
   obtain ⟨loc0, hloc0, h⟩ := body_bind_lift_ok h
+  obtain ⟨pairs, defaultPairs, h⟩ := body_bind_lift_ok h
   obtain ⟨sRes, _, hloop, h⟩ := body_bind_ok h
   have hspec0 := select_all_loop_ghost_src (ordG := ordG) hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc hrepFlat hq hloop
   have htail := (body_lift_ok h).1
@@ -2861,7 +3282,7 @@ private theorem select_all_ghost_src
       · obtain ⟨_, hout⟩ := Prod.mk.inj (Result.ok_injective htail)
         rw [← hout]
   · unfold parse.views.ModuleViews.select_all
-    rw [hloc0, bind_ok, hspec0.1, bind_ok]
+    rw [hloc0, bind_ok, defaultPairs, bind_ok, hspec0.1, bind_ok]
     cases sRes with
     | inl p =>
       obtain ⟨r0, out0⟩ := p

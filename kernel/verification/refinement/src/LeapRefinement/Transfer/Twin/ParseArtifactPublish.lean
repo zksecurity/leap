@@ -1,3 +1,4 @@
+import LeapRefinement.Transfer.Twin.ReplayType
 import LeapRefinement.Transfer.Twin.InductiveDeclare
 import LeapRefinement.Transfer.Twin.ParseViews
 import LeapRefinement.Host.Twin.Bodies.L005_6
@@ -76,7 +77,7 @@ theorem parse.views.Input.register_artifact_declaration_src
 
 private theorem register_artifact_declaration_fields {self out : parse.Input} {nm display : U32}
     (call : parse.views.Input.register_artifact_declaration self nm display = .ok out) :
-    out.env = self.env ∧ out.views.identities = self.views.identities ∧
+    out.t = self.t ∧ out.env = self.env ∧ out.views.identities = self.views.identities ∧
       out.views.closures = self.views.closures ∧ out.views.current = self.views.current := by
   unfold parse.views.Input.register_artifact_declaration at call
   obtain ⟨⟨changed, ready⟩, regEq, tail⟩ := bind_eq_ok call
@@ -86,14 +87,14 @@ private theorem register_artifact_declaration_fields {self out : parse.Input} {n
   | true =>
     simp only [↓reduceIte] at tail
     have fields := (Layered.Check.refresh_context_progress tail).1
-    exact ⟨congrArg (·.env) fields,
+    exact ⟨congrArg (·.t) fields, congrArg (·.env) fields,
       (congrArg (fun x => x.views.identities) fields).trans hid,
       (congrArg (fun x => x.views.closures) fields).trans hcls,
       (congrArg (fun x => x.views.current) fields).trans hcur⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte] at tail
     cases Result.ok_injective tail
-    exact ⟨rfl, hid, hcls, hcur⟩
+    exact ⟨rfl, rfl, hid, hcls, hcur⟩
 
 /-- A returning legal-reply Twin run of `parse.artifact.decls.BlockReader.read_block_loop0_loop0`
 agrees with the extracted source equation. -/
@@ -153,7 +154,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop0_src
     obtain ⟨input1, _, regRun, run⟩ := bind_body_ok run
     have regEq := parse.views.Input.register_artifact_declaration_src
       hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2 legal regRun
-    obtain ⟨henv, hid', hcls', hcur'⟩ := register_artifact_declaration_fields regEq
+    obtain ⟨_, henv, hid', hcls', hcur'⟩ := register_artifact_declaration_fields regEq
     obtain ⟨_, pre⟩ := body_prefix _ _ regRun
     have hinv1 : Inv input1 :=
       ⟨henv.symm ▸ hinv.1, henv.symm ▸ hinv.2.1, hid'.symm ▸ hinv.2.2.1,
@@ -177,6 +178,13 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (packed : FlatBaseOK PageRecordKind.PackedNode.record input.t.scope.packed.base)
+    (extra : FlatBaseOK PageRecordKind.ArrayU322.record input.t.scope.extra.base)
+    (args : FlatBaseOK PageRecordKind.U32.record input.t.scope.level_args.base)
+    (nats : FlatBaseOK PageRecordKind.ArcBigUint.record input.t.scope.nats.base)
+    (strs : FlatBaseOK PageRecordKind.ArcString.record input.t.scope.strs.base)
+    (bytes : FlatBaseOK PageRecordKind.ArcVecU8.record input.t.scope.byte_arrays.base)
+    (levels : FlatBaseOK PageRecordKind.Univ.record input.t.u.levels.base)
     (hid : FlatBaseOK core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord input.views.identities)
     (hclosures : ∀ current, input.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record input.views.closures)
@@ -197,6 +205,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
     FlatBaseOK core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord s.views.identities ∧
     (∀ current, s.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
+  let initial := input.t
   let spec (_ : Unit) (p : parse.artifact.decls.Directory × alloc.vec.Vec env.Decl ×
       parse.Input × parse.artifact.wire.Reader × Usize × Usize)
       (cursor : Cursor pureSignature)
@@ -205,31 +214,41 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
           parse.Input × parse.artifact.wire.Reader))
       (_ : Cursor pureSignature) : Prop :=
     let (d, declarations, input, r, start, i) := p
-    Inv input → AllReplies (LegalReply pureClosures own) cursor →
+    Inv input → input.t = initial → AllReplies (LegalReply pureClosures own) cursor →
       parse.artifact.decls.BlockReader.read_block_loop0_loop1
         d declarations input r start i = .ok res
   refine Body.mutual_spec (spec := spec) _ ?_ ()
     (d, declarations, input, r, start, i) q out rest hrun
-    ⟨hnames, hnameMap, hdecls, hid, hclosures⟩ hq
-  intro _ ⟨d, declarations, input, r, start, i⟩ calls ih cursor res tail run hinv legal
+    ⟨hnames, hnameMap, hdecls, hid, hclosures⟩ rfl hq
+  intro _ ⟨d, declarations, input, r, start, i⟩ calls ih cursor res tail run hinv sameTerms legal
   rw [parse.artifact.decls.BlockReader.read_block_loop0_loop1.eq_def]
   obtain ⟨⟨item, remaining⟩, popped, run⟩ := bind_lift_ok run
   refine (Accessors.bind_ok_of popped).trans ?_
   cases item with
   | none => exact (MBody.evalWith_lift_ok run).1
   | some row =>
+    obtain ⟨off, offEq, run⟩ := bind_lift_ok run
+    obtain ⟨disp, dispEq, run⟩ := bind_lift_ok run
+    obtain ⟨actual, _, shareRun, run⟩ := bind_body_ok run
+    have shareEq := parse.views.Input.share_replayed_type_src hinv.2.2.1
+      (sameTerms.symm ▸ packed) (sameTerms.symm ▸ extra) (sameTerms.symm ▸ args)
+      (sameTerms.symm ▸ nats) (sameTerms.symm ▸ strs) (sameTerms.symm ▸ bytes) (sameTerms.symm ▸ levels) legal shareRun
+    obtain ⟨_, preShare⟩ := body_prefix _ _ shareRun
+    have legalShare := allReplies_suffix (preShare ▸ legal)
+    refine (Accessors.bind_ok_of offEq).trans ((Accessors.bind_ok_of dispEq).trans
+      ((Accessors.bind_ok_of shareEq).trans ?_))
     obtain ⟨⟨status, after⟩, _, insRun, run⟩ := bind_body_ok run
     have insEq := parse.Input.insert_decl_src
-      hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2.2 legal insRun
+      hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2.2 legalShare insRun
     obtain ⟨_, pre1⟩ := body_prefix _ _ insRun
-    have legal1 := allReplies_suffix (pre1 ▸ legal)
+    have legal1 := allReplies_suffix (pre1 ▸ legalShare)
     refine (Accessors.bind_ok_of insEq).trans ?_
     cases status with
     | Err _ => exact (MBody.evalWith_lift_ok run).1
     | Ok u =>
       cases u
       have envEq := Layered.Check.insert_decl_env insEq
-      have arcEq : input.env.insert_arc (alloc.sync.Arc.new row) = Result.ok (.Ok (), after.env) := by
+      have arcEq : input.env.insert_arc (alloc.sync.Arc.new actual) = Result.ok (.Ok (), after.env) := by
         simpa only [env.Environment.insert, lift, bind_ok] using envEq
       obtain ⟨namesEq, mapEq, _, _⟩ := Layered.Check.env_insert_arc_name_tables arcEq
       have declsEq := Layered.Check.env_insert_decls_flat_ok envEq
@@ -237,23 +256,20 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
       have hinvAfter : Inv after :=
         ⟨namesEq.symm ▸ hinv.1, mapEq.symm ▸ hinv.2.1, declsEq.symm ▸ hinv.2.2.1,
           viewsEq.symm ▸ hinv.2.2.2.1, viewsEq.symm ▸ hinv.2.2.2.2⟩
-      obtain ⟨off, offEq, run⟩ := bind_lift_ok run
-      obtain ⟨disp, dispEq, run⟩ := bind_lift_ok run
       obtain ⟨input2, _, regRun, run⟩ := bind_body_ok run
       have regEq := parse.views.Input.register_artifact_declaration_src
         hinvAfter.2.1 hinvAfter.2.2.1 hinvAfter.2.2.2.1 hinvAfter.2.2.2.2 legal1 regRun
-      obtain ⟨henv2, hid2, hcls2, hcur2⟩ := register_artifact_declaration_fields regEq
+      obtain ⟨terms2, henv2, hid2, hcls2, hcur2⟩ := register_artifact_declaration_fields regEq
       obtain ⟨_, pre2⟩ := body_prefix _ _ regRun
       have hinv2 : Inv input2 :=
         ⟨henv2.symm ▸ hinvAfter.1, henv2.symm ▸ hinvAfter.2.1, henv2.symm ▸ hinvAfter.2.2.1,
           hid2.symm ▸ hinvAfter.2.2.2.1,
           fun cur hc => hcls2.symm ▸ hinvAfter.2.2.2.2 cur (hcur2.symm.trans hc)⟩
       obtain ⟨nextIdx, nextEq, run⟩ := bind_lift_ok run
-      have tailEq := ih () _ _ _ _ (MBody.evalWith_call_ok run) hinv2 (allReplies_suffix (pre2 ▸ legal1))
-      exact (Accessors.bind_ok_of offEq).trans
-        ((Accessors.bind_ok_of dispEq).trans
-          ((Accessors.bind_ok_of regEq).trans
-            ((Accessors.bind_ok_of nextEq).trans tailEq)))
+      have afterTerms : after.t = input.t := congrArg (·.t) (Layered.Check.insert_decl_frame insEq).1
+      have tailEq := ih () _ _ _ _ (MBody.evalWith_call_ok run) hinv2
+        (terms2.trans (afterTerms.trans sameTerms)) (allReplies_suffix (pre2 ▸ legal1))
+      exact (Accessors.bind_ok_of regEq).trans ((Accessors.bind_ok_of nextEq).trans tailEq)
 
 /-! ### Family 7: `parse.artifact.arena.read_terms_loop` and `parse.artifact.arena.read_terms` -/
 

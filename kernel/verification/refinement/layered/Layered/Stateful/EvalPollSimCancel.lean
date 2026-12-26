@@ -2723,9 +2723,9 @@ local elab "cancel_mode " h:ident : tactic => withMainContext do
   Rec.solveRec 250 nv wn ab pr none (← getFVarId h) g
   replaceMainGoal []
 
-private theorem exact_vars_abort_frame {en next : nbe.Engine} {e : U32}
+private theorem exact_vars_abort_frame {en next : nbe.Engine} {e : U32} {speculative : Bool}
     {q rest : Cursor pureSignature}
-    (run : (Engine.exact_vars en e).eval (Engine.exact_vars en e).entry q = .ok (next, rest)) :
+    (run : (Engine.exact_vars en e speculative).eval (Engine.exact_vars en e speculative).entry q = .ok (next, rest)) :
     next.aborted = en.aborted := by
   rw [Engine.exact_vars.eq_body] at run
   obtain ⟨hit, _, run⟩ := body_bind_lift_ok run
@@ -2737,9 +2737,8 @@ private theorem exact_vars_abort_frame {en next : nbe.Engine} {e : U32}
   | false =>
     replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
     obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-    obtain ⟨_, _, _, run⟩ := body_bind_ok run
-    cases Result.ok_injective (body_lift_ok run).1
-    rfl
+    obtain ⟨result, _, _, run⟩ := body_bind_ok run
+    cases result <;> cases Result.ok_injective (body_lift_ok run).1 <;> rfl
 
 private theorem sparse_key_abort_frame {en next : nbe.Engine} {e : U32}
     {env₁ : nbe.EnvId} {r : core.result.Result nbe.EnvId nbe.Fail} {q rest : Cursor pureSignature}
@@ -2790,21 +2789,38 @@ private theorem fast_key_slow_abort_frame {en next : nbe.Engine} {e : U32}
   replace run := (body_dite_neg over).symm.trans run
   obtain ⟨_, _, run⟩ := body_bind_lift_ok run
   obtain ⟨complete, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨isBinder, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨route, _, choose, run⟩ := body_bind_ok run
   by_cases full : complete = true
-  · replace run := (body_dite_pos full).symm.trans run
-    by_cases small : node.len ≤ 128#u32
-    · replace run := (body_dite_pos small).symm.trans run
-      obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-      obtain ⟨isBinder, _, run⟩ := body_bind_lift_ok run
+  · replace choose := (body_dite_pos full).symm.trans choose
+    by_cases deep : node.len > 128#u32
+    · replace choose := (body_dite_pos deep).symm.trans choose
+      by_cases binder : isBinder = true
+      · replace choose := (body_dite_pos binder).symm.trans choose
+        obtain ⟨fresh, _, walk, choose⟩ := body_bind_ok choose
+        obtain ⟨selected, _⟩ := body_lift_ok choose
+        obtain ⟨_, _, selected⟩ := bind_eq_ok selected
+        split at selected
+        · cases Result.ok_injective selected
+          replace run := (body_dite_pos full).symm.trans run
+          replace run := (body_dite_pos binder).symm.trans run
+          exact (sparse_key_abort_frame run).trans (exact_vars_abort_frame walk)
+        · cases Result.ok_injective selected
+          cases Result.ok_injective (body_lift_ok run).1
+          exact exact_vars_abort_frame walk
+      · cases Result.ok_injective (body_lift_ok ((body_dite_neg binder).symm.trans choose)).1
+        replace run := (body_dite_pos full).symm.trans run
+        cases Result.ok_injective (body_lift_ok ((body_dite_neg binder).symm.trans run)).1
+        rfl
+    · cases Result.ok_injective (body_lift_ok ((body_dite_neg deep).symm.trans choose)).1
+      replace run := (body_dite_pos full).symm.trans run
       by_cases binder : isBinder = true
       · exact sparse_key_abort_frame ((body_dite_pos binder).symm.trans run)
-      · obtain ⟨finish, _⟩ := body_lift_ok ((body_dite_neg binder).symm.trans run)
-        cases Result.ok_injective finish
+      · cases Result.ok_injective (body_lift_ok ((body_dite_neg binder).symm.trans run)).1
         rfl
-    · obtain ⟨finish, _⟩ := body_lift_ok ((body_dite_neg small).symm.trans run)
-      cases Result.ok_injective finish
-      rfl
-  · exact sparse_key_abort_frame ((body_dite_neg full).symm.trans run)
+  · cases Result.ok_injective (body_lift_ok ((body_dite_neg full).symm.trans choose)).1
+    exact sparse_key_abort_frame ((body_dite_neg full).symm.trans run)
 
 private theorem fast_key_abort_frame {en next : nbe.Engine} {e : U32}
     {env₁ : nbe.EnvId} {m : scope_backend.PackedMeta}

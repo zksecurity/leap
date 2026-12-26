@@ -14,7 +14,6 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.check.Checker.local
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.declaration.identical.Input.identical_block_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.inductive.copy_levels
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.inductive.copy_levels.go
@@ -27,4 +26,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.prop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.congruent_chain
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.string_schema.byte_array
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.parse.Input.node
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L012_0

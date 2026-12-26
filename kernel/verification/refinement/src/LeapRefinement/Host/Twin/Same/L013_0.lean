@@ -30,5 +30,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.canonical_byte_array_package
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.string_schema.supported
-derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.Input.rollback_module_artifact
+derive_same_for LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.decls.write_block
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L013_0

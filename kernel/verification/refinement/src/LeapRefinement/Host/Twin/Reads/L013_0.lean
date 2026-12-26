@@ -29,5 +29,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.canonical_byte_array_package
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.string_schema.supported
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.Input.rollback_module_artifact
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.decls.write_block
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L013_0

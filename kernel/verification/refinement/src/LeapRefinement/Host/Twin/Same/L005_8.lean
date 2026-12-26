@@ -10,6 +10,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.term.Terms.subst_level
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.universe.Terms.level_eq
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.head_arity
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.spine
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_8

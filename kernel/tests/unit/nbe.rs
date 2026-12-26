@@ -36,7 +36,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Fast key environment for `eval_memo` / `infer`: preserves sparse pruning
-    /// for closures (`Lam`/`Pi`) at moderate depths so unmentioned rigid captures
+    /// for closures (`Lam`/`Pi`) with affordable support so unmentioned rigid captures
     /// are discarded, and for any non-complete (already pruned) environment so
     /// absent-variable checks remain exact; bypasses quadratic sparse-frame
     /// construction on complete deep `App`/`Let`/`Proj` ladders once loose-variable
@@ -1113,7 +1113,7 @@ mod tests {
         let pi = engine.t.node(Node::Pi(low, lambda));
         let binding = engine.t.node(Node::Let(high, far, pi));
         let projection = engine.t.node(Node::Proj(0, 0, binding));
-        engine.exact_vars(projection);
+        engine.exact_vars(projection, false);
         assert_eq!(engine.s.exact_vars[&lambda], vec![64, 128]);
         assert_eq!(engine.s.exact_vars[&pi], vec![63, 127]);
         assert_eq!(engine.s.exact_vars[&projection], vec![62, 64, 126, 129]);
@@ -1123,8 +1123,115 @@ mod tests {
             closed = engine.t.node(Node::Lam(sort, closed));
         }
         assert_eq!(engine.view().mask(closed), ALL_VARIABLES);
-        engine.exact_vars(closed);
+        engine.exact_vars(closed, false);
         assert!(engine.s.exact_vars[&closed].is_empty());
+    }
+
+    #[test]
+    fn deep_binder_keys_drop_only_unobserved_cells() {
+        let environment = Environment::new();
+        let mut en = engine(&environment);
+        let sort = en.t.node(Node::Sort(0));
+        let one = en.nat(BigUint::one());
+        let two = en.nat(BigUint::from(2u32));
+        for depth in [128, 129, 200] {
+            let outer = en.t.node(Node::Bound(depth));
+            let loose = en.t.node(Node::Bound(depth + 1));
+            let bad = en.t.node(Node::Lam(sort, loose));
+            let mut left = ROOT;
+            let mut right = ROOT;
+            let mut changed = ROOT;
+            for i in 0..depth {
+                left = en.extend(left, one);
+                right = en.extend(right, if i == 0 { one } else { two });
+                changed = en.extend(changed, if i == 0 { two } else { one });
+            }
+            for node in [Node::Lam(sort, outer), Node::Pi(sort, outer)] {
+                let term = en.t.node(node);
+                let key = en.fast_key_env(left, term).ok().unwrap();
+                assert_eq!(en.fast_key_env(right, term).ok(), Some(key));
+                assert_ne!(en.fast_key_env(changed, term).ok().unwrap(), key);
+                assert_eq!(en.view().lookup(key, depth - 1).ok(), Some(one));
+            }
+            assert!(en.fast_key_env(left, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn speculative_support_only_caches_finished_sets() {
+        let environment = Environment::new();
+        let mut en = engine(&environment);
+        let mut low = en.t.node(Node::Bound(0));
+        for i in 1..63 {
+            let var = en.t.node(Node::Bound(i));
+            low = en.t.node(Node::App(low, var));
+        }
+        let far = en.t.node(Node::Bound(129));
+        let fits = en.t.node(Node::App(low, far));
+        let extra = en.t.node(Node::Bound(130));
+        let wide = en.t.node(Node::App(fits, extra));
+        let sort = en.t.node(Node::Sort(0));
+        let binder = en.t.node(Node::Lam(sort, wide));
+        let one = en.nat(BigUint::one());
+        let mut env = ROOT;
+        for _ in 0..200 {
+            env = en.extend(env, one);
+        }
+        assert_eq!(en.fast_key_env(env, binder).ok(), Some(env));
+        assert_eq!(en.s.exact_vars[&fits].len(), 64);
+        assert!(!en.s.exact_vars.contains_key(&wide));
+        assert!(!en.s.exact_vars.contains_key(&binder));
+        en.exact_vars(wide, false);
+        assert_eq!(en.s.exact_vars[&wide].len(), 65);
+        let key = en.fast_key_env(env, binder).ok().unwrap();
+        assert_ne!(key, env);
+        assert_eq!(en.s.exact_vars[&binder], (0..62).chain([128, 129]).collect::<Vec<_>>());
+        assert_eq!(en.key_env(env, binder).ok(), Some(key));
+    }
+
+    #[test]
+    fn speculative_support_counts_only_uncached_tasks() {
+        let environment = Environment::new();
+        for warm_domain in [false, true] {
+            let mut en = engine(&environment);
+            let one = en.nat(BigUint::one());
+            let mut env = ROOT;
+            for _ in 0..200 {
+                env = en.extend(env, one);
+            }
+            let sort = en.t.node(Node::Sort(0));
+            let mut body = en.t.node(Node::Bound(130));
+            for _ in 0..62 {
+                body = en.t.node(Node::Proj(0, 0, body));
+            }
+            // Discovery and completion of the lambda, projections and bound
+            // take 128 tasks. A cold domain needs one more.
+            let binder = en.t.node(Node::Lam(sort, body));
+            if warm_domain {
+                en.exact_vars(sort, false);
+            } else {
+                assert_eq!(en.fast_key_env(env, binder).ok(), Some(env));
+                assert!(en.s.exact_vars.contains_key(&body));
+                assert!(!en.s.exact_vars.contains_key(&binder));
+            }
+            let key = en.fast_key_env(env, binder).ok().unwrap();
+            assert_ne!(key, env);
+            assert_eq!(en.view().lookup(key, 129).ok(), Some(one));
+        }
+    }
+
+    #[test]
+    fn speculative_support_stops_on_long_paths() {
+        let environment = Environment::new();
+        let mut en = engine(&environment);
+        let mut term = en.t.node(Node::Bound(129));
+        for _ in 0..200 {
+            term = en.t.node(Node::Proj(0, 0, term));
+        }
+        en.exact_vars(term, true);
+        assert!(en.s.exact_vars.is_empty());
+        en.exact_vars(term, false);
+        assert_eq!(en.s.exact_vars[&term], vec![129]);
     }
 
     #[test]
@@ -1319,7 +1426,7 @@ mod tests {
         engine.t.rewind(base);
         let reused = engine.t.node(Node::Bound(65));
         assert_eq!(term, reused);
-        engine.exact_vars(reused);
+        engine.exact_vars(reused, false);
         assert_eq!(engine.s.exact_vars[&reused], vec![65]);
     }
 

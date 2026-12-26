@@ -2702,14 +2702,24 @@ impl<'a> Engine<'a> {
     }
 
     /// Cache exact loose-variable sets by postorder traversal of the term DAG.
-    fn exact_vars(&mut self, e: Expr) {
+    /// A speculative walk can stop before finishing the root. Only fully
+    /// computed sets enter the cache, so a mandatory walk can resume from them.
+    fn exact_vars(&mut self, e: Expr, speculative: bool) {
         if self.s.exact_vars.contains_key(&e) {
             return;
         }
         let mut todo = vec![(e, false)];
+        let mut remaining = 128u32;
         while let Some((e, ready)) = todo.pop() {
             if self.s.exact_vars.contains_key(&e) {
                 continue;
+            }
+            // Bound repeated scans of a long uncached path to a dense subterm.
+            if speculative {
+                if remaining == 0 {
+                    return;
+                }
+                remaining -= 1;
             }
             let mut bits = self.view().mask(e);
             let mut vars = Vec::new();
@@ -2768,6 +2778,11 @@ impl<'a> Engine<'a> {
                     _ => {}
                 }
             }
+            // A dense application spine can otherwise retain a quadratic
+            // number of indices across its prefixes.
+            if speculative && vars.len() > 64 {
+                return;
+            }
             self.s.sparse_bytes += vars.len() * std::mem::size_of::<u32>();
             self.s.exact_vars.insert(e, vars);
         }
@@ -2780,7 +2795,7 @@ impl<'a> Engine<'a> {
         if let Some(key) = self.s.sparse_keys.get(cache_key) {
             return Ok(key);
         }
-        self.exact_vars(e);
+        self.exact_vars(e, false);
         let vars = self.s.exact_vars.get(&e).expect("cached variable set");
         if self.view().packed(e).short_bound() <= 64 {
             let mut mask = 0;
@@ -3545,9 +3560,16 @@ impl<'a> Engine<'a> {
                 let base = self.s.envs[node.base_env().0 as usize];
                 base.len == 0 || base.is_dense()
             });
-        if !complete
-            || (node.len <= 128 && matches!(p.kind(), PackedKind::Lam | PackedKind::Pi))
-        {
+        let binder = matches!(p.kind(), PackedKind::Lam | PackedKind::Pi);
+        if complete && node.len > 128 && binder {
+            // Sibling binders can share a body under different environments.
+            // Project when its exact support is cached or cheap to compute.
+            self.exact_vars(e, true);
+            if !self.s.exact_vars.contains_key(&e) {
+                return Ok(env);
+            }
+        }
+        if !complete || binder {
             self.sparse_key(env, e)
         } else {
             Ok(env)
