@@ -169,7 +169,8 @@ struct CommandSnapshot {
     /// Cached `(Lsp.ModuleRefs × Server.Decls)` extracted from `snap_input` for incremental `step_module_refs`.
     cached_refs: Option<lean_rt::obj::Obj>,
     /// Cached raw semantic tokens (`LeanSemanticToken`s) extracted from `snap_input` for
-    /// incremental `semanticTokens/full` and `semanticTokens/range`.
+    /// incremental `semanticTokens/full` and `semanticTokens/range`; cleared wherever the
+    /// snapshot's syntax or info trees change (same sites as `cached_refs`).
     cached_semantic_tokens: Option<Vec<lean_meta::RawSemanticToken>>,
     /// Cached `Widget.InteractiveDiagnostic` objects for this command (preserves RPC identity across edits below).
     interactive_diags: Vec<lean_rt::obj::Obj>,
@@ -2855,20 +2856,8 @@ impl LspSession {
         Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(false)))
     }
 
-    fn handle_semantic_tokens_full(&mut self, params_json: &str) -> Result<String, String> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct SemanticTokensParams {
-            #[allow(dead_code)]
-            text_document: crate::lsp::protocol::TextDocumentIdentifier,
-        }
+    fn handle_semantic_tokens_full(&mut self) -> Result<String, String> {
         lsp_phase("request: begin");
-        if let Err(e) = serde_json::from_str::<SemanticTokensParams>(params_json) {
-            return Ok(serde_json::json!({
-                "error": { "code": -32602, "message": format!("Invalid params: {e}") }
-            })
-            .to_string());
-        }
         if !self.snapshots_valid_for_version {
             return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(self.doc_complete)));
         }
@@ -2883,8 +2872,6 @@ impl LspSession {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct SemanticTokensRangeParams {
-            #[allow(dead_code)]
-            text_document: crate::lsp::protocol::TextDocumentIdentifier,
             range: crate::lsp::protocol::Range,
         }
         lsp_phase("request: begin");
@@ -2892,7 +2879,7 @@ impl LspSession {
             Ok(p) => p,
             Err(e) => {
                 return Ok(serde_json::json!({
-                    "error": { "code": -32602, "message": format!("Invalid params: {e}") }
+                    "error": { "code": -32602, "message": format!("Cannot parse request params: {params_json}\n{e}") }
                 })
                 .to_string());
             }
@@ -3072,7 +3059,7 @@ impl LspSession {
             "textDocument/documentSymbol" => self.handle_lean_request("LeapServer.handleDocumentSymbol", params_json),
             "textDocument/foldingRange" => self.handle_lean_request("LeapServer.handleFoldingRange", params_json),
             "textDocument/signatureHelp" => self.handle_lean_request("LeapServer.handleSignatureHelp", params_json),
-            "textDocument/semanticTokens/full" => self.handle_semantic_tokens_full(params_json),
+            "textDocument/semanticTokens/full" => self.handle_semantic_tokens_full(),
             "textDocument/semanticTokens/range" => self.handle_semantic_tokens_range(params_json),
             "textDocument/inlayHint" => self.handle_inlay_hints(params_json),
             "textDocument/codeAction" => self.handle_code_action_request(id, "LeapServer.handleCodeAction", params_json),
