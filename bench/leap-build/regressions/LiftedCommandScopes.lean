@@ -684,6 +684,31 @@ error: Unknown identifier `from_linter`
 -/
 #guard_msgs in
 #check from_linter
+-- Nor does a linter close scopes of the command it lints.
+def closing : Linter where run := fun stx => do
+  if stx.isOfKind ``Lean.Parser.Command.synth then
+    elabCommand (← `(end))
+run_cmd lintersRef.modify (·.push closing)
+section
+attribute [local instance] one
+section
+local notation "left_open" => 6
+#synth Mark
+/--
+info: 6 : Nat
+-/
+#guard_msgs in
+#check left_open
+#synth Mark
+end
+#synth Mark
+/--
+error: Unknown identifier `left_open`
+-/
+#guard_msgs in
+#check left_open
+end
+run_cmd lintersRef.modify (·.pop)
 -- An overloaded alternative's syntax and scopes are the environment's once the alternative is chosen.
 elab "adds_syntax" : term => do
   liftCommandElabM (elabCommand (← `(notation "of_chosen" => 42)))
