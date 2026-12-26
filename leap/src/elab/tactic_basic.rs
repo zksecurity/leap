@@ -363,7 +363,7 @@ impl<C: Core> Elab<C> {
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(tag)])
                 } else {
                     let name = self.macro_scoped("rhs");
-                    cases.push((name, rhs.clone()));
+                    cases.push((name, [alt.arg(0), alt.arg(2)], rhs.clone()));
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(name)])
                 };
                 let mut args = alt.args().to_vec();
@@ -379,9 +379,16 @@ impl<C: Core> Elab<C> {
         let refine = Syntax::node(self.k.tactic_refine, vec![Syntax::atom("refine"), term]);
         self.eval_tactic(&refine, goals)?;
         let (case_arg, binder_ident) = (self.m.st().names.of("Lean.Parser.Tactic.caseArg"), self.m.st().names.of("Lean.binderIdent"));
-        for (name, tac) in cases {
+        let info = stx.synth_info();
+        for (name, tokens, tac) in cases {
+            // `case rhs => with_annotate_state $[| =>] skip; tac`, its body quoted under the tactic's syntax.
+            let arrow = tokens[1].clone();
+            let skip = Syntax::node(self.k.tactic_skip, vec![Syntax::atom("skip").quoted_at(info)]).quoted_at(info);
+            let state = Syntax::node(self.k.tactic_with_annotate_state, vec![
+                Syntax::atom("with_annotate_state").quoted_at(info), Syntax::node(self.k.null, tokens.to_vec()), skip]).quoted_at(info);
+            let tac = self.ds_tactic_seq(vec![state, tac]).quoted_at(info);
             let arg = Syntax::node(case_arg, vec![Syntax::node(binder_ident, vec![Syntax::ident(name)]), Syntax::node(Name::ANON, vec![])]);
-            let case = Syntax::node(self.k.tactic_case, vec![Syntax::atom("case"), Syntax::node(Name::ANON, vec![arg]), Syntax::atom("=>"), tac]);
+            let case = Syntax::node(self.k.tactic_case, vec![Syntax::atom("case"), Syntax::node(Name::ANON, vec![arg]), arrow, tac]);
             self.tac_case(&case, goals, true)?;
         }
         Ok(())
@@ -656,7 +663,7 @@ impl<C: Core> Elab<C> {
             |_, _| err("`change` tactic failed"))
     }
 
-    /// `show` elaborates against each goal in order, restoring the elaboration state between attempts.
+    /// `show` elaborates against each goal in order, restoring the elaboration and info state between attempts.
     pub(super) fn tac_show(&mut self, t_stx: &Syntax, goals: &mut Goals) -> R<()> {
         self.main_goal_pub(goals)?;
         let simple = ChangeError::Show;
@@ -664,7 +671,7 @@ impl<C: Core> Elab<C> {
             let mut candidate = vec![goals[i]];
             let probe = i + 1 < goals.len() || (i > 0 && self.tactic_recover);
             let ok = if probe {
-                self.discarding(|el| el.backtracking(&mut candidate, |el, gs| {
+                self.discarding(|el| el.backtracking_info(&mut candidate, |el, gs| {
                     el.without_recover(|el| el.change_at(t_stx, None, gs, simple))
                 }))?.is_ok()
             } else {
@@ -856,7 +863,7 @@ impl<C: Core> Elab<C> {
         let mut cases = Vec::new();
         let mut holes = Vec::new();
         let scope = self.fresh_macro_scope();
-        for (branch, tag) in [(stx.arg(a + 2), "pos"), (stx.arg(a + 4), "neg")] {
+        for (token, branch, tag) in [(stx.arg(a + 1), stx.arg(a + 2), "pos"), (stx.arg(a + 3), stx.arg(a + 4), "neg")] {
             if branch.kind() == self.k.synthetic_hole {
                 holes.push(branch);
             } else if branch.kind() == self.k.hole {
@@ -864,23 +871,23 @@ impl<C: Core> Elab<C> {
             } else {
                 let fresh = self.fresh_macro_scope();
                 let hole = self.scoped_hole(tag, fresh);
-                cases.push((hole.arg(1).ident_name().expect("a hole's name"), branch));
+                cases.push((hole.arg(1).ident_name().expect("a hole's name"), token, branch));
                 holes.push(hole);
             }
         }
         let neg = holes.pop().unwrap();
         let pos = holes.pop().unwrap();
         let mut new = self.classical_cases(g, &stx.arg(a), h, pos, neg)?;
-        for (tag, branch) in cases {
+        for (tag, token, branch) in cases {
             let Some(i) = new.iter().position(|&x| self.m.mdecl(x).user_name == tag) else {
                 return err("Case tag not found");
             };
-            let mut gs: Goals = vec![new.remove(i)];
-            self.eval_tactic(&branch, &mut gs)?;
-            self.prune(&mut gs);
-            if !gs.is_empty() {
-                return self.throw_msg(crate::md!["unsolved goals\n", crate::meta::msg_data::MsgData::goals(&gs)]);
-            }
+            // `case tag => branch`, the `=>` at `then` or `else`.
+            let g = new.remove(i);
+            self.m.set_mvar_user_name(g, Name::ANON);
+            let mut gs: Goals = vec![g];
+            let r = Syntax::node(self.k.null, vec![token, branch.clone()]);
+            self.with_ref(&r, |me| me.close_using_or_admit(&mut gs, |me, gs| me.eval_tactic(&branch, gs)))?;
         }
         goals.splice(0..1, new);
         Ok(())
@@ -1195,6 +1202,11 @@ impl<C: Core> Elab<C> {
     /// `apply And.intro <;> trivial`, `apply True.intro`, `decide`, `contradiction`, `rfl`,
     /// `assumption`.
     pub(super) fn tac_trivial(&mut self, goals: &mut Goals) -> R<()> {
+        let k = self.k.tactic_trivial;
+        self.eval_or_native_tactic(k, "trivial", goals, Self::tac_trivial_native)
+    }
+
+    fn tac_trivial_native(&mut self, goals: &mut Goals) -> R<()> {
         let and_intro = self.m.n("And.intro");
         let Err(and) = self.backtracking(goals, |me, gs| {
             let g = me.main_goal_pub(gs)?;
@@ -1213,10 +1225,10 @@ impl<C: Core> Elab<C> {
         };
         let true_intro = self.m.n("True.intro");
         let alts: [fn(&mut Self, &mut Goals) -> R<()>; 4] = [
-            |me, gs| me.decide_core("decide", DecideConfig::default(), gs),
-            |me, gs| me.tac_contradiction(gs),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_decide, "decide", gs, |me, gs| me.decide_core("decide", DecideConfig::default(), gs)),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_contradiction, "contradiction", gs, Self::tac_contradiction),
             |me, gs| me.tac_rfl(gs),
-            |me, gs| me.tac_assumption_pub(gs),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", gs, Self::tac_assumption_pub),
         ];
         if self.backtracking(goals, |me, gs| me.apply_const_pub(true_intro, gs))?.is_ok() {
             return Ok(());

@@ -3519,6 +3519,24 @@ pub fn lazy_discr_pre_push<H: Host>(rt: &mut Rt<H>, field0: Erased, d: Obj<LazyP
     rt.call_stub(584, (field0, d, k, e, ))
 }
 
+/// `Lean.Environment.registerNamespace : Lean.Environment → Lean.Name → Lean.Environment`
+#[inline(always)]
+pub fn register_namespace<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, n: Obj<Name>) -> R<Obj<Any>> {
+    rt.call_stub(585, (env, n, ))
+}
+
+/// `Lean.getSymbolStem : Lean.Environment → Lean.Name → String`
+#[inline(always)]
+pub fn get_symbol_stem<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, decl_name: Obj<Name>) -> R<Obj<Str>> {
+    rt.call_stub(586, (env, decl_name, ))
+}
+
+/// `Lean.mkMangledBoxedName : String → String`
+#[inline(always)]
+pub fn mk_mangled_boxed_name<H: Host>(rt: &mut Rt<H>, s: Obj<Str>) -> R<Obj<Str>> {
+    rt.call_stub(587, (s, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4106,4 +4124,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Meta.LazyDiscrTree.blacklistInsertion", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Linter.isDeprecated", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Meta.LazyDiscrTree.PreDiscrTree.push", Sig { params: &[<Erased as Param>::PASS, <Obj<LazyPreDiscrTree<Any>> as Param>::PASS, <Obj<LazyDiscrKey> as Param>::PASS, <Obj<Prod<Array<Expr>, Prod<Prod<LocalContext, Array<LocalInstance>>, Any>>> as Param>::PASS], result: <Obj<LazyPreDiscrTree<Any>> as Param>::PASS }),
+    ("Lean.Environment.registerNamespace", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
+    ("Lean.getSymbolStem", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
+    ("Lean.mkMangledBoxedName", Sig { params: &[<Obj<Str> as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
 ];
