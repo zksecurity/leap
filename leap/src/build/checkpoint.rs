@@ -7924,7 +7924,7 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
+                path_dependent: false, has_external_abs: false, stand_in: None, no_interface: false, self_digests: Some(self_d) },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8096,6 +8096,7 @@ mod tests {
                     path_dependent: false,
                     has_external_abs: false,
                     stand_in: None,
+                    no_interface: false,
                     self_digests: Some(self_d),
                 },
                 from_iface,
@@ -8289,6 +8290,7 @@ mod tests {
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            no_interface: false,
             self_digests: None,
         };
         let mk_hit = |art| PrecomputedHit {

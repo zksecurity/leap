@@ -671,6 +671,8 @@ struct RawIndexEntry {
     stand_in: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     untracked: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    no_interface: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
     self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -686,6 +688,7 @@ pub(crate) struct CandidateEntry {
     path_dependent: bool,
     pub(crate) from_stand_in: bool,
     untracked: bool,
+    no_interface: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -716,6 +719,9 @@ pub(crate) struct Entry {
     pub(crate) has_external_abs: bool,
     /// Cached stand-in origin flag (`Origin::StandIn`) when recorded in the index entry, avoiding per-hit artifact opens.
     pub(crate) stand_in: Option<bool>,
+    /// Whether elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`:
+    /// exact-key lookup must not reuse this entry over a baseline-substituted import (`on_baseline_override`).
+    pub(crate) no_interface: bool,
     /// Cached per-level interface digests (`pub`, `meta`, `all`) when recorded by the producer.
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -1141,6 +1147,7 @@ impl UserCache {
             path_dependent: cand.path_dependent,
             has_external_abs,
             stand_in: cand.stand_in,
+            no_interface: cand.no_interface,
             self_digests: cand.self_digests,
         })
     }
@@ -1195,6 +1202,7 @@ impl UserCache {
             path_dependent,
             from_stand_in,
             untracked: entry.untracked == Some(true),
+            no_interface: entry.no_interface == Some(true),
             stand_in,
             self_digests,
         })
@@ -3734,13 +3742,16 @@ mod tests {
             &build,
             super::Scope::Conditional { prefix, named: true },
         ));
-        assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_some(), "exact key hits");
+        let hit1 = cache.lookup_in(&exact_key, &src1, &ws1, false).expect("exact key hits");
+        assert!(hit1.no_interface, "exact entry carries no_interface");
         assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "iface key must not be written");
 
         // Verifying the conditional entry in another checkout must preserve `no_interface` and still skip `iface_key`.
         let u = cache.lookup_unverified(&exact_key, &src2, &ws2, false).expect("unverified exact entry");
+        assert!(u.entry.no_interface, "unverified entry carries no_interface");
         cache.record_verified(&mod_key, &exact_key, Some(&iface_key), &u, &src2, &ws2, "Proj.Read");
-        assert!(cache.lookup_in(&exact_key, &src2, &ws2, false).is_some(), "verified exact key hits");
+        let hit2 = cache.lookup_in(&exact_key, &src2, &ws2, false).expect("verified exact key hits");
+        assert!(hit2.no_interface, "verified entry preserves no_interface");
         assert!(cache.lookup_in(&iface_key, &src2, &ws2, false).is_none(), "record_verified must not publish iface key");
         assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "portable promotion must not publish iface key");
 

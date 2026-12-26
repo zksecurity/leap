@@ -1420,7 +1420,8 @@ fn build_with(
             // The module's module key and key in the user's cache, and the cache's artifact of it.
             let module_key = cache.as_ref().map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(String::as_str)));
             // When any direct import is restored on a kernel-equivalent baseline substitute (`V_0` for `V_1`), `key`
-            // names the baseline closure rather than the present imports, so lookup must go through `iface_key` only.
+            // names the baseline closure rather than the present imports, so entries marked `no_interface` (dynamic
+            // `Lean.importModules`) must not reuse an exact-key hit over that baseline.
             let on_baseline = cx.artifacts.on_baseline_override(k);
             let key = module_key.as_ref().and_then(|module| cache_key(&layout, module, &set_hashes, k, |j| cx.artifacts.artifact(j)));
             let iface_key = module_key.as_ref().and_then(|module| cx.artifacts.interface_cache_key(k, module, layout.module[k]));
@@ -1439,7 +1440,7 @@ fn build_with(
                     }
                     Some(entry)
                 };
-                if !on_baseline && let Some(exact) = key.as_ref().and_then(try_key) {
+                if let Some(exact) = key.as_ref().and_then(try_key).filter(|e| !(on_baseline && e.no_interface)) {
                     cache.fetch(&exact.artifact, &cx.artifacts.dir);
                     Some((exact, false))
                 } else if let Some(iface_hit) = iface_key.as_ref().and_then(try_key) {
@@ -1453,10 +1454,10 @@ fn build_with(
             // checkout's when those commands, elaborated here, say the same.
             let mut hit = hit;
             if hit.is_none()
-                && !on_baseline
                 && !olean_only
                 && let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key)
                 && let Some(unverified) = cache.lookup_unverified(key, &layout.files[k], &workspace, leap_only)
+                && !(on_baseline && unverified.entry.no_interface)
                 && let Some((last, digest)) = unverified.prefix
             {
                 recovery.enter(m, Phase::Build);
@@ -1635,7 +1636,7 @@ fn build_with(
                     cache.record_module(
                         module,
                         key,
-                        (!reads.dynamic_imports).then_some(iface_key.as_ref()).flatten(),
+                        iface_key.as_ref(),
                         cx.artifacts.self_digests(k),
                         &cx.artifacts.hash(k),
                         &messages,

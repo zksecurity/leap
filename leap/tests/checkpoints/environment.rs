@@ -7645,8 +7645,13 @@ run_cmd do
     // 4. Clean checkout sharing the same UserCache with `hidden = true` still succeeds via exact key.
     let ws_true = root.join("ws_true");
     write_proj(&ws_true, "true", "True.intro", "true");
-    let out4 = run_leap(&ws_true, &["--no-olean", "build", "Proj.Read"]);
+    let out4 = run_leap(&ws_true, &["--no-olean", "-v", "build", "Proj.Read"]);
     assert!(out4.status.success(), "clean checkout with true should succeed:\n{}", output_text(&out4));
+    assert!(
+        output_text(&out4).contains("2 modules cached") && !output_text(&out4).contains("Built Proj.Read"),
+        "expected Proj.Read exact cache hit in clean checkout:\n{}",
+        output_text(&out4),
+    );
 
     // 5. Transitive private proof-only edit (`pub_hash`, `meta_hash`, and `kernel_pub_hash` unchanged!) with prebuilt
     //    `Proj.Base` (`B2` exact hit, `Proj.Mid` iface hit over `B1`): `resolve_kernel_baseline` initially substitutes
