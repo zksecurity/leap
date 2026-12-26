@@ -6195,14 +6195,15 @@ fn compact_entries<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, root: Ref<'_
         .map_err(|e| format!("meta layer: compacting the module's entries: {e}"))
 }
 
-/// Map `section` of the artifact of `module` at `path`, open as `file`, with the directory `directory`: the
-/// region and its content hash.
-fn map_region(module: &str, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> Result<(lean_rt::region::Region, [u8; 32]), String> {
-    let (offset, len, hash) = directory.place(section).map_err(|e| format!("{module}: {e}"))?;
+/// Map `section` of the artifact `artifact` of `module` at `path`, open as `file`, with the directory `directory`: the
+/// region and its content hash. An artifact whose section cannot be mapped is given up (`build::partial::refused`).
+fn map_region(module: &str, artifact: &crate::artifact::Hash, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> (lean_rt::region::Region, [u8; 32]) {
+    let refused = |cause: String| -> ! { crate::build::partial::refused(artifact, Some(module), &cause) };
+    let (offset, len, hash) = directory.place(section).unwrap_or_else(|e| refused(e));
     let cached = cached_region_header(&hash).map(|c| lean_rt::region::CachedHeader { base: c.base, root_rel: c.root_rel });
     let region = lean_rt::region::map_section_cached(path, file, offset, len, &hash, cached)
-        .map_err(|e| format!("{module}: mapping its {section:?}: {e}"))?;
-    Ok((region, hash))
+        .unwrap_or_else(|e| refused(format!("mapping its {section:?}: {e}")));
+    (region, hash)
 }
 
 fn pending_ir_of(
@@ -6270,7 +6271,7 @@ pub(crate) fn install_module_entries<C: Core>(
         return Ok(());
     }
     // Without a separate IR section the entries contain the IR declarations.
-    let (region, content) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
+    let (region, content) = map_region(module, &artifact.hash, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory());
     let immutable = entries_immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
     env::install_module_entries(&mut meta.rt, module, region, content, immutable, pending_cold, has_cold_split, None);
     Ok(())
@@ -7140,7 +7141,7 @@ pub(crate) fn install_stand_in_entries<C: Core>(
     ir_immutable: Option<bool>, ir_exts: Option<Vec<String>>, ir_decls: Option<Vec<String>>,
 ) -> Result<(), String> {
     let mut meta = Meta::enter(e).ok_or("a file build without the meta layer")?;
-    let (region, entries_hash) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
+    let (region, entries_hash) = map_region(module, &artifact.hash, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory());
     let has_cold_split = cold_entries_exts.is_some() || artifact.has_section(crate::artifact::Section::ColdEntries);
     let pending_cold = pending_cold_of(artifact, cold_entries_immutable, cold_entries_exts);
     let pending_ir = pending_ir_of(artifact, ir_immutable, ir_exts, ir_decls);
@@ -7508,7 +7509,8 @@ fn artifact_image_with(
         };
         let has_artifact_ir = complete || built.is_some() || (!toolchain_module(module) && dep.is_some());
         let mut file_slot: Option<std::fs::File> = None;
-        fn open_file<'a>(slot: &'a mut Option<std::fs::File>, module: &str, path: &std::path::Path) -> &'a std::fs::File {
+        fn open_file<'a>(slot: &'a mut Option<std::fs::File>, module: &str, d: &DependencyImage) -> &'a std::fs::File {
+            let path = &d.path;
             slot.get_or_insert_with(|| std::fs::File::open(path).unwrap_or_else(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound
                     && let Some(root) = std::env::var_os("LEAP_TOOLCHAIN")
@@ -7517,14 +7519,14 @@ fn artifact_image_with(
                     eprintln!("error: {module}: {}: {e}\nthe active toolchain is incomplete or was removed during the build; retry with an installed toolchain", path.display());
                     std::process::exit(1);
                 }
-                panic!("{module}: {}: {e}", path.display())
+                crate::build::partial::refused(&d.hash, Some(module), &format!("{}: {e}", path.display()))
             }))
         }
         let (_, _, entries_hash) = d.directory.place(crate::artifact::Section::Entries).unwrap_or_else(|e| panic!("{module}: {e}"));
         let (region, mut parts_rel, entries_packed) = if let Some((reg, prels)) = lookup_startup_pack(&entries_hash) {
             (reg, prels, true)
         } else {
-            let (reg, _) = map_region(module, crate::artifact::Section::Entries, &d.path, open_file(&mut file_slot, module, &d.path), &d.directory).unwrap_or_else(|e| panic!("{e}"));
+            let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Entries, &d.path, open_file(&mut file_slot, module, d), &d.directory);
             let cached_entries = cached_region_header(&entries_hash);
             (reg, cached_entries.map_or([0; 4], |c| c.parts_rel), false)
         };
@@ -7544,11 +7546,10 @@ fn artifact_image_with(
             // A partial artifact lacks its cold entries until it is completed (`build::partial`): they are mapped on first
             // use, the artifact completed first.
             // The length of the very file mapped: a completion meanwhile renames the whole over the path, not over it.
-            let file = open_file(&mut file_slot, module, &d.path);
+            let file = open_file(&mut file_slot, module, d);
             let readable = file.metadata().map(|m| m.len() as usize).unwrap_or_else(|e| panic!("{module}: {}: {e}", d.path.display()));
             if d.directory.within(crate::artifact::Section::ColdEntries, readable) {
-                let (reg, _) = map_region(module, crate::artifact::Section::ColdEntries, &d.path, file, &d.directory)
-                    .unwrap_or_else(|e| panic!("{e}"));
+                let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::ColdEntries, &d.path, file, &d.directory);
                 let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
                 return lean_rt::images::ProvidedCold::Mapped(cold_parts(reg, rels, false, cold_hash, imports, empty, is_module));
             }
@@ -7575,7 +7576,7 @@ fn artifact_image_with(
                     if !directory.within(crate::artifact::Section::ColdEntries, len) {
                         fail(format!("{}: {len} bytes, without its cold entries, and no record admits it as a prefix", path.display()));
                     }
-                    let (reg, _) = map_region(&name, crate::artifact::Section::ColdEntries, &path, &file, &directory).unwrap_or_else(|e| fail(e));
+                    let (reg, _) = map_region(&name, &hash, crate::artifact::Section::ColdEntries, &path, &file, &directory);
                     let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
                     cold_parts(reg, rels, false, cold_hash, imports, empty, is_module)
                 }),
@@ -7587,8 +7588,7 @@ fn artifact_image_with(
                 let (ir_region, ir_packed) = if let Some((reg, _)) = lookup_startup_pack(&ir_hash) {
                     (reg, true)
                 } else {
-                    let (reg, _) = map_region(module, crate::artifact::Section::Ir, &d.path, open_file(&mut file_slot, module, &d.path), &d.directory)
-                        .unwrap_or_else(|e| panic!("{e}"));
+                    let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Ir, &d.path, open_file(&mut file_slot, module, d), &d.directory);
                     (reg, false)
                 };
                 if !ir_packed && ir_region.begin == ir_region.base

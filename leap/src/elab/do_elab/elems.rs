@@ -474,7 +474,7 @@ impl<C: Core> Elab<C> {
             self.k.let_decl,
         );
         let is_plain_kind = k == do_let || k == do_have || k == do_reassign;
-        if !is_plain_kind || self.do_elem_overrides_builtin(k)? || self.has_nested_actions(stx) {
+        if !is_plain_kind || self.do_elem_overrides_builtin(k)? || self.syntax_is_deprecated(k)? {
             return Ok(None);
         }
         let (kind, raw_decl) = if k == do_let {
@@ -615,7 +615,7 @@ impl<C: Core> Elab<C> {
         if stx.kind() != do_let_arrow
             || self.do_elem_overrides_builtin(do_let_arrow)?
             || self.do_elem_overrides_builtin(do_expr)?
-            || self.has_nested_actions(stx)
+            || self.syntax_is_deprecated(do_let_arrow)?
             || stx.arg(2).arg(0).nargs() != 0
         {
             return Ok(None);
