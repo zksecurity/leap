@@ -10499,7 +10499,7 @@ fn ws_sets_root() -> PathBuf {
 /// A reusable workspace-prefix dependency set selected for an incremental build.
 struct SelectedWsSet {
     dir: PathBuf,
-    _lease: Option<crate::build::deps::SetLock>,
+    lease: Option<crate::build::deps::SetLock>,
     covered: rustc_hash::FxHashSet<String>,
     stand_in: rustc_hash::FxHashMap<String, bool>,
 }
