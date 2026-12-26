@@ -140,6 +140,7 @@ pub(super) struct Observations {
     file_name: bool,
     file_log: super::FileNameObservations,
     externs: Vec<u32>,
+    dynamic_imports: bool,
 }
 
 impl Observations {
@@ -148,7 +149,8 @@ impl Observations {
         let file_name = rt.file_name_observed();
         if file_name { rt.set_file_name_observed(false); }
         let file_log = std::mem::take(&mut rt.host.file_name_log).reader_observations();
-        Self { io, file_name, file_log, externs: rt.externs_reached.drain().collect() }
+        let dynamic_imports = std::mem::take(&mut rt.host.dynamic_imports);
+        Self { io, file_name, file_log, externs: rt.externs_reached.drain().collect(), dynamic_imports }
     }
 
     pub(super) fn merge(self, rt: &mut lean_rt::interp::Rt<MetaHost<NativeMeta>>) {
@@ -157,6 +159,7 @@ impl Observations {
         }
         rt.host.file_name_log.observations.extend(self.file_log);
         if self.file_name { rt.set_file_name_observed(true); }
+        rt.host.dynamic_imports |= self.dynamic_imports;
         // Shared imports give externs the same function numbers.
         rt.externs_reached.extend(self.externs);
     }

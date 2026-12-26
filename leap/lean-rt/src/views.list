@@ -269,3 +269,4 @@ Std.Format as Format
 String.Slice as StringSlice
 Lean.Syntax.Traverser as SyntaxTraverser
 Lean.PrettyPrinter.Formatter.State as FormatterState
+_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State as GrindSelectState

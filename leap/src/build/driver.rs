@@ -1419,6 +1419,10 @@ fn build_with(
             let settings = settings.remove(m);
             // The module's module key and key in the user's cache, and the cache's artifact of it.
             let module_key = cache.as_ref().map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(String::as_str)));
+            // When any direct import is restored on a kernel-equivalent baseline substitute (`V_0` for `V_1`), `key`
+            // names the baseline closure rather than the present imports, so entries marked `no_interface` (dynamic
+            // `Lean.importModules`) must not reuse an exact-key hit over that baseline.
+            let on_baseline = cx.artifacts.on_baseline_override(k);
             let key = module_key.as_ref().and_then(|module| cache_key(&layout, module, &set_hashes, k, |j| cx.artifacts.artifact(j)));
             let iface_key = module_key.as_ref().and_then(|module| cx.artifacts.interface_cache_key(k, module, layout.module[k]));
             let hit = cache.as_ref().and_then(|cache| {
@@ -1436,7 +1440,7 @@ fn build_with(
                     }
                     Some(entry)
                 };
-                if let Some(exact) = key.as_ref().and_then(try_key) {
+                if let Some(exact) = key.as_ref().and_then(try_key).filter(|e| !(on_baseline && e.no_interface)) {
                     cache.fetch(&exact.artifact, &cx.artifacts.dir);
                     Some((exact, false))
                 } else if let Some(iface_hit) = iface_key.as_ref().and_then(try_key) {
@@ -1453,6 +1457,7 @@ fn build_with(
                 && !olean_only
                 && let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key)
                 && let Some(unverified) = cache.lookup_unverified(key, &layout.files[k], &workspace, leap_only)
+                && !(on_baseline && unverified.entry.no_interface)
                 && let Some((last, digest)) = unverified.prefix
             {
                 recovery.enter(m, Phase::Build);
@@ -1637,6 +1642,7 @@ fn build_with(
                         &messages,
                         &reads.files,
                         reads.untracked,
+                        reads.dynamic_imports,
                         &layout.files[k],
                         &workspace,
                         Some(m),
@@ -4756,6 +4762,45 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
         }
         return failed;
+    }
+    match e.has_postponed_compile_decls() {
+        Ok(true) => {
+            // Finish kernel checks before compiling postponed declarations, matching `leanir`
+            // running only after elaboration and kernel checking succeed.
+            if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
+                return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
+            }
+            if let Some(kernel) = &mut e.m.kernel {
+                let i0 = crate::instr::count_with_workers();
+                let checked = kernel.finish();
+                stages.check += delta(crate::instr::count_with_workers(), i0);
+                if let Err(reason) = checked {
+                    return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
+                }
+            }
+            match kernel_refusals(e, &mut consts) {
+                Err(reason) => return Status::Failed { stage: "check", command: None, line: None, kind: None, reason },
+                Ok(refused) if !refused.is_empty() => {
+                    return Status::Failed { stage: "check", command: None, line: None, kind: None, reason: refused.join("\n") };
+                }
+                Ok(_) => {}
+            }
+            let meta0 = meta_instructions();
+            let workers0 = (crate::instr::background(), crate::instr::tools());
+            let i0 = crate::instr::raw();
+            let resumed = e.lean_meta_resume_postponed_compile();
+            let (errors, ()) = e.report_command(|_| ());
+            stages.elaborated(i0, meta0, workers0);
+            if let Err(x) = resumed {
+                let reason = if errors.is_empty() { message(e, x) } else { errors.join("\n") };
+                return Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason };
+            }
+            if !errors.is_empty() {
+                return Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason: errors.join("\n") };
+            }
+        }
+        Ok(false) => {}
+        Err(x) => return Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason: message(e, x) },
     }
     let imports = std::mem::take(&mut fe.imports);
     if drop_export_after_start {

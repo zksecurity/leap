@@ -495,6 +495,11 @@ pub(super) fn in_server<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
     bool_in(setup.borrow().options(), key.borrow(), false)
 }
 
+pub(super) fn postpone_compile_in(opts: Ref<'_, lean::Options>) -> bool {
+    let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("compiler"), "postponeCompile");
+    bool_in(opts, key.borrow(), false)
+}
+
 pub(super) fn header<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
     if let Some((_, setup, _)) = &rt.host.file_setup {
         return Ok(setup.borrow().options().to_owned());
@@ -525,6 +530,16 @@ pub(super) fn install_package<C: Core>(rt: &mut Rt<MetaHost<C>>, environment: en
 pub(super) fn imported<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
     if rt.host.file_setup.is_some() { return header(rt); }
     memoized(rt, Vec::new())
+}
+
+/// Module options for resuming postponed compilation, matching `leanir` (`compiler.inLeanIR := true`,
+/// `maxHeartbeats := 0`).
+pub(super) fn lean_ir<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
+    let base = imported(rt)?;
+    extend(rt, base, &[
+        ("compiler.inLeanIR".into(), "true".into()),
+        ("maxHeartbeats".into(), "0".into()),
+    ])
 }
 
 /// The caller's owned options, including source scopes added since the enclosing native entry.

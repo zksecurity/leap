@@ -177,7 +177,7 @@ spoil_stamp(artifact("Stamp"), early)
 edited("Use", use(1))
 out = run("3", "-d", "proj", "build", "--no-cache", "--offline", cwd=work, tmp=".")
 assert out.returncode == 0, f"Watch was built over an earlier Secret: {out.stdout}"
-assert out.stdout.count("Proj.Stamp could not be restored") == 1, out.stdout
+assert out.stdout.count("the leap cache: Proj.Stamp: building again over the present artifacts") == 1, out.stdout
 assert not [p for d in (work, proj) for p in d.glob("leap-cache-evict-*")], "the command left its files"
 print("baseline: a module that cannot be restored over a baseline: built again over the present artifacts")
 edited("Use", use(2))

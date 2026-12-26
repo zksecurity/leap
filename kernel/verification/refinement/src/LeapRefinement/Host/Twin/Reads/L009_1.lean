@@ -29,6 +29,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.params_within_fast_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.arena.Encoder.term_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.decls.Directory.read_block
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.views.Input.share_replayed_type_among
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.views.ModuleViews.select_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.intern_binary_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.intern_bound_loop0

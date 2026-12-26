@@ -416,3 +416,6 @@ String.Slice.trimAscii as TrimAscii
 Lean.registerPersistentEnvExtensionUnsafe._redArg as RegisterPersistentExtension
 Lean.Syntax.Traverser.left as SyntaxLeft
 Lean.PrettyPrinter.Formatter.concat as FormatterConcat
+Lean.Linter.getNewDecls as LinterGetNewDecls
+Lean.Linter.getDeclsByBody as LinterGetDeclsByBody
+_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save as GrindSave

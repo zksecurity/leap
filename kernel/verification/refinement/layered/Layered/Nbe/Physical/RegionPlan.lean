@@ -240,9 +240,9 @@ theorem reinstall_stamps {mark : Usize} {atIndex : nbe.V → Usize → Prop}
       (match slot.val with
        | .Neutral _ _ => nbe.region.Engine.set_whnf e v t
        | _ => nbe.region.Engine.set_domain e v t) = ok f → inv f) :
-    ∀ iter e out, nbe.region.Engine.reinstall_plan_loop1 iter e installed = ok out →
+    ∀ iter e out, nbe.region.Engine.reinstall_plan_loop0_loop0 iter e installed = ok out →
       inv e → (∀ pair ∈ iter.val, Stamp mark atIndex edge pair) → inv out := by
-  partial_induct nbe.region.Engine.reinstall_plan_loop1
+  partial_induct nbe.region.Engine.reinstall_plan_loop0_loop0
   intro loop ih iter e out call start valid
   dsimp only at call
   obtain ⟨⟨item, next⟩, step, call⟩ := bind_eq_ok call

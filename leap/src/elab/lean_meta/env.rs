@@ -129,6 +129,7 @@ pub(super) fn checkpoint_is_current(exts: &Exts, saved: &Checkpoint) -> bool {
 pub(super) fn restore_checkpoint(exts: &mut Exts, saved: Option<&Checkpoint>) {
     let mut view = saved.map_or_else(realize::View::default, |s| s.0.clone());
     view.swap(exts);
+    exts.resolve_env = None;
 }
 
 /// Make `saved`'s extension states the current ones and keep the current ones in `saved`, the constants view staying
@@ -1511,6 +1512,15 @@ pub struct Exts {
     /// `find_ir_decl` (not from an imported module image). When an LSP edit rolls back and recompiles an in-file
     /// declaration, its new IR pointer differs, so `load_reachable` scopes the updated IR instead of running stale IR.
     pub(super) resolved_ir: rustc_hash::FxHashMap<u32, usize>,
+    /// The names of the module's functions in `resolved_ir` and all their prefixes: a definition's code can have run in
+    /// functions the compiler generated from it alone (`f._redArg`, `f._closed_0`).
+    code_ran: FxHashSet<Name>,
+    /// Whether code that ran has left the environment since the module began ([`note_code_left`]). Its names can have
+    /// other code since, which the runtime's functions of those names do not have.
+    code_left: bool,
+    /// The function that runs the code of a handler the module declares, once code has left, with the constants epoch
+    /// of the environment it was looked up in ([`handler_code`]).
+    handler_code: rustc_hash::FxHashMap<u32, (usize, u32)>,
     /// Extension versions created by `lsp_snapshot_environment`: frozen per-command snapshots whose absent
     /// non-record-taking extensions read `import_state` instead of leaking later commands' live `base` states.
     frozen_lsp_versions: FxHashSet<usize>,
@@ -1863,6 +1873,24 @@ pub struct Exts {
     /// prefix. Private descendants belong to one invocation on a reader,
     /// where the same numeric epoch can mean something else in the next job.
     reader_live_epochs: Option<LiveEpochs>,
+    /// Scoped self-import view active only during `compiler.postponeCompile`'s resume pass
+    /// (`LeanIR.lean:94-156`), exposing the current module's `lean`-run `.olean.private` entries
+    /// at synthetic module index `self_idx` while local compiler states start at `mkInitial`.
+    lean_ir_self: Option<LeanIrSelfView>,
+}
+
+/// Active self-import view for `compiler.postponeCompile`'s `leanir`-equivalent resume pass.
+struct LeanIrSelfView {
+    self_module: Name,
+    self_idx: usize,
+    local_const_end: usize,
+    lean_env: State,
+    /// Extra IR constant names written by `lean` (`getIRExtraConstNames env .exported`).
+    extra_consts: FxHashSet<Name>,
+    /// Lazily exported `ext.exportEntriesFn(lean_env, lean_state).private` arrays keyed by `ext_idx`.
+    self_entries: FxHashMap<usize, State>,
+    /// Guard against re-entering this view while running `export_entries_unsafe` against `lean_env`.
+    suspended: bool,
 }
 
 impl Exts {
@@ -3272,6 +3300,11 @@ lean_rt::prim! {
             let _meter = super::meters::enter(super::meters::Kind::Environment);
             let module = rt.elab().module;
             let name = super::syntax::native_name_ref(&mut rt.host, module_name);
+            if let Some(view) = rt.host.exts.lean_ir_self.as_ref().filter(|v| !v.suspended)
+                && name == view.self_module
+            {
+                return Ok(some_obj(Obj::scalar(view.self_idx)));
+            }
             Ok(match imported(rt, module)?.by_native_module.get(&name) {
                 Some(&k) => some_obj(Obj::scalar(k)),
                 None => Obj::scalar(0),
@@ -6399,7 +6432,10 @@ lean_rt::prim! {
         if !checked_env.engine() {
             return rt.fallback_fn((env, name));
         }
-        realize::with_environment(rt, checked_env, |rt| Ok(lean_module_idx(rt, name)?.is_some() as u8))
+        let exporting = checked_env.exporting() && checked_env.is_module();
+        realize::with_environment(rt, checked_env, |rt| {
+            Ok((lean_module_idx(rt, name)?.is_some() || lean_ir_self_matches(rt, name, exporting)) as u8)
+        })
     }
 }
 lean_rt::prim! {
@@ -6592,10 +6628,37 @@ lean_rt::prim! {
     }
 }
 
+/// Whether `decl_name` belongs to the active `leanir` self-import view (`self_idx`), matching
+/// `current_module_idx` when `lean_module_idx` returned `None`.
+fn lean_ir_self_matches<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting: bool) -> bool {
+    let Some(view) = rt.host.exts.lean_ir_self.as_ref().filter(|v| !v.suspended) else {
+        return false;
+    };
+    let local_const_end = view.local_const_end;
+    let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
+    let in_extra = rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").extra_consts.contains(&c);
+    let m = &rt.host.elab_ref().m;
+    let is_local_const = m.env().index_of(c).is_some_and(|i| i < local_const_end)
+        && m.module_of(c).is_none();
+    if is_local_const {
+        !exporting || m.contains_public(c)
+    } else {
+        in_extra
+    }
+}
+
 /// Lean's `getModuleIdxFor?` in the active import view. IR lookup and the
 /// public query must choose the same imported or local declaration.
 fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting: bool) -> R<Option<usize>> {
-    let Some(mut k) = lean_module_idx(rt, decl_name)? else { return Ok(None) };
+    let mut k = match lean_module_idx(rt, decl_name)? {
+        Some(k) => k,
+        None => {
+            if lean_ir_self_matches(rt, decl_name, exporting) {
+                return Ok(Some(rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").self_idx));
+            }
+            return Ok(None);
+        }
+    };
     if exporting {
         let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
         // Lean 4.37: `getModuleIdxFor?` reads `env.base.get env`. When exporting in a `module`
@@ -8868,6 +8931,23 @@ pub(crate) struct RealizationExtsMark {
 pub(crate) struct ProofBranchExtsMark(LocalExtsMark);
 
 impl<C: Core> crate::elab::Elab<C> {
+    /// The constants `names` leave the environment ([`note_code_left`]).
+    pub(in crate::elab) fn note_code_left(&mut self, names: &[Name]) {
+        if names.is_empty() || !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        note_code_left(&mut meta.rt, names);
+    }
+
+    /// The editor goes back to the environment before a command: whatever ran since has left.
+    pub(in crate::elab) fn note_command_left(&mut self) {
+        if !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let exts = &mut meta.rt.host.exts;
+        exts.code_left |= !exts.code_ran.is_empty();
+        exts.handler_code.clear();
+        exts.resolve_env = None;
+    }
+
     /// Save all `asyncMode := .local` extension states (and the active `Core.State.env`, if any)
     /// when entering a native realization (`as_realization_of`), to be restored on exit
     /// ([`Self::restore_realization_exts`]).
@@ -13430,9 +13510,22 @@ pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
     }
 }
 
+/// A module begins: the functions with code that left the last module's environment resolve again.
+fn forget_left_code<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.host.exts.handler_code.clear();
+    rt.host.exts.code_ran.clear();
+    if !std::mem::take(&mut rt.host.exts.code_left) { return; }
+    let resolved: Vec<u32> = std::mem::take(&mut rt.host.exts.resolved_ir).into_keys().collect();
+    for f in resolved {
+        if (f as usize) >= rt.fns.imported_len() { rt.reset_fun_for_rebind(f); }
+    }
+    rt.host.exts.eval_scoped.clear();
+}
+
 /// Reset any resolved multi-owner or shadowed runtime functions when entering a new module so the next call
 /// resolves the new module's visible owner. Zero cost when no IR name has multiple owners.
 fn rebind_multi_owner_fns<C: Core>(rt: &mut Rt<H<C>>) {
+    forget_left_code(rt);
     if !rt.host.exts.has_multi_owner_ir() {
         return;
     }
@@ -14856,6 +14949,154 @@ fn single_module_server_entries<C: Core>(
     Ok(SingleModule::Entries(es.filter(|&a| non_empty_array(a)).map(State::of)))
 }
 
+/// Clone typed Lean `Array T` with `item` appended at the end.
+fn append_typed_array<T>(arr: Obj<lean_rt::view::Array<T>>, item: Obj<T>) -> Obj<lean_rt::view::Array<T>> {
+    let mut items = Vec::with_capacity(arr.borrow().len() + 1);
+    items.extend(arr.borrow().iter().map(Ref::to_owned));
+    items.push(item);
+    Obj::array_of(items.into_iter())
+}
+
+/// Run `f` while temporarily suspending the active `leanir` self-import view, always restoring
+/// `suspended = false` before returning so `?` inside `f` cannot leave the view suspended.
+fn with_lean_ir_self_suspended<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
+        view.suspended = true;
+    }
+    let res = f(rt);
+    if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
+        view.suspended = false;
+    }
+    res
+}
+
+/// Activate the `leanir`-equivalent self-import view for `module` (`LeanIR.lean:94-156`) and return
+/// a temporary `Environment` whose `header` appends `module` (`importAll := true`, `isExported := true`,
+/// `irPhases := .runtime`) at `self_idx`. Call [`exit_lean_ir_self`] when the resume pass finishes.
+///
+/// `header.moduleName2Idx` and `header.moduleData` are intentionally left unchanged: `moduleName2Idx`
+/// is always an opaque placeholder (`Lean.Environment.getModuleIdx?` is intercepted by
+/// `module_idx_of_name`, which consults `lean_ir_self`), and `resumeCompilation` / `LCNF` / `IR`
+/// never read `header.moduleData` (extension entries go through `getModuleEntries` and
+/// `getModuleIREntries`).
+pub(super) fn enter_lean_ir_self<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
+    let lean_env = environment(rt, module)?;
+    let self_idx = imported(rt, module)?.srcs.len();
+    let local_const_end = rt.elab().m.env().len();
+
+    // Match `getIRExtraConstNames env (if env.header.isModule then .exported else .private)`
+    // (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`).
+    let extra_fn = super::fun(rt, "Leap.leanIrSelfExtraConsts");
+    let extra_arr = rt.call_objs(extra_fn, vec![lean_env.ref_handle().to_owned()])?;
+    let mut extra_consts: FxHashSet<Name> = Default::default();
+    for i in 0..extra_arr.borrow().array_size() {
+        let name_obj = extra_arr.borrow().array_get(i);
+        extra_consts.insert(super::syntax::native_name_ref(&mut rt.host, name_obj));
+    }
+
+    let self_imp = imported_module_cached(
+        rt,
+        Src::Build(module, ModuleId(0)),
+        module,
+        true,
+        true,
+        false,
+        crate::modules::IrPhases::Runtime,
+        true,
+    )
+    .downcast::<lean::EffectiveImport>()
+    .map_err(Trap)?;
+    let self_name = self_imp.to_import().module();
+
+    let checked = Env::of(lean_env.ref_handle())?;
+    let mut resume_header = checked
+        .kernel()
+        .field(7)
+        .downcast::<lean::EnvironmentHeader>()
+        .map_err(Trap)?
+        .to_owned()
+        .into_mut();
+    resume_header.update_modules(|arr| append_typed_array(arr, self_imp.to_owned()));
+    resume_header.update_module_names(|arr| append_typed_array(arr, self_name.to_owned()));
+    resume_header.update_import_all_modules(|arr| append_typed_array(arr, self_imp.to_owned()));
+    let resume_header = resume_header.into_obj().erase();
+
+    let resume_env = if checked.full() {
+        let base = checked.get().field(0);
+        let priv_k = replace_field(base.field(0), 7, resume_header.clone());
+        let pub_k = replace_field(base.field(1), 7, resume_header);
+        let base1 = replace_field(base, 0, priv_k);
+        let new_base = replace_field(base1.borrow(), 1, pub_k);
+        replace_field(checked.get(), 0, new_base)
+    } else {
+        replace_field(checked.kernel(), 7, resume_header)
+    };
+
+    rt.host.exts.compiler_entries.clear_module_cache();
+    rt.host.exts.lean_ir_self = Some(LeanIrSelfView {
+        self_module: module,
+        self_idx,
+        local_const_end,
+        lean_env,
+        extra_consts,
+        self_entries: Default::default(),
+        suspended: false,
+    });
+    Ok(State::from(resume_env))
+}
+
+/// Tear down the scoped self-import view installed by [`enter_lean_ir_self`].
+pub(super) fn exit_lean_ir_self<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.host.exts.lean_ir_self = None;
+    rt.host.exts.compiler_entries.clear_module_cache();
+}
+
+/// Lazily export and cache `ext`'s `.olean.private` entries from the frozen pre-reset `lean_env`
+/// for synthetic self-import index `self_idx`.
+fn lean_ir_self_entries<C: Core>(rt: &mut Rt<H<C>>, ei: usize, ext: Ref<'_>) -> R<Obj> {
+    if let Some(cached) = rt.host.exts.lean_ir_self.as_ref().and_then(|v| v.self_entries.get(&ei)) {
+        return Ok(cached.ref_handle().to_owned());
+    }
+    let pext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_owned();
+    let lean_env = rt.host.exts.lean_ir_self.as_ref().expect("active lean_ir_self").lean_env.ref_handle().to_owned();
+    let out = with_lean_ir_self_suspended(rt, |rt| lean_rt::calls::export_entries_unsafe(rt, lean_env, pext))?;
+    let priv_entries = out.borrow().field(2).to_owned();
+    if let Some(view) = rt.host.exts.lean_ir_self.as_mut() {
+        view.self_entries.insert(ei, State::of(priv_entries.borrow()));
+    }
+    Ok(priv_entries)
+}
+
+/// Whether persistent extension `ext_name` may hold local modifications in the current module.
+pub(super) fn has_modified_persistent_ext<C: Core>(rt: &mut Rt<H<C>>, ext_name: &str) -> R<bool> {
+    let module = rt.elab().module;
+    let env_root = environment(rt, module)?;
+    let env = env_root.ref_handle();
+    let exts = Env::of(env)?.exts();
+    let exts_ver = if !lean_states(exts) { Some(exts_version(exts)?) } else { None };
+    let pexts_ref = lean_rt::calls::pexts_ref(rt)?;
+    let pexts = pexts_ref.borrow().get_owned();
+    for p in pexts.borrow().iter() {
+        let ext = p.to_env_extension().erase();
+        let i = ext_idx(ext);
+        let name: std::rc::Rc<str> = match persistent_ext_name(rt, i)? {
+            Some(n) => n,
+            None => std::rc::Rc::from(name_text(p.name().erase())),
+        };
+        if name.as_ref() != ext_name {
+            continue;
+        }
+        if rt.host.exts.carried.contains(&i) {
+            return Ok(true);
+        }
+        return match exts_ver {
+            Some(v) => may_have_modified_ext_state(rt, ext, v),
+            None => Ok(true),
+        };
+    }
+    Ok(false)
+}
+
 /// Whether `version` may hold local modifications for extension `ext` beyond the empty imported local map.
 /// Like [`may_have_local_ext_state`], but ignores read-only `base` entries so unmodified extensions that
 /// were merely read (never written via `carry` / records / version state) still count as unmodified.
@@ -15523,6 +15764,14 @@ lean_rt::prim! {
             return rt.fallback_fn((inst, ext, env, m, level));
         }
         let _meter = super::meters::enter(super::meters::Kind::Environment);
+        if checked.engine()
+            && m.is_scalar()
+            && let Some(self_idx) = rt.host.exts.lean_ir_self.as_ref().filter(|v| !v.suspended).map(|v| v.self_idx)
+            && m.unbox() == self_idx
+        {
+            let ei = ext_idx(ext.field(0));
+            return lean_ir_self_entries(rt, ei, ext);
+        }
         if checked.engine() && m.is_scalar() && super::file_build() {
             let module_idx = m.unbox();
             let server_view = (level != 0).then(|| exts.external_word()).flatten().and_then(|(k, v)| (k == K_SERVER_EXTS).then_some(v));
@@ -15565,6 +15814,13 @@ lean_rt::prim! {
             return rt.fallback_fn((inst, ext, env, m));
         }
         let _meter = super::meters::enter(super::meters::Kind::Environment);
+        if checked.engine()
+            && m.is_scalar()
+            && let Some(self_idx) = rt.host.exts.lean_ir_self.as_ref().filter(|v| !v.suspended).map(|v| v.self_idx)
+            && m.unbox() == self_idx
+        {
+            return Ok(empty_array().to_owned());
+        }
         let active_scope = checked.scope() == 0 || rt.host.exts.realizations.active() == checked.scope();
         if checked.engine()
             && active_scope
@@ -16392,6 +16648,12 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     let mut own: Vec<Obj<lean::IrDecl>> = Vec::new();
     // The runtime's function table keeps the names.
     let n = n.lasting();
+    if rt.host.exts.code_left {
+        return match changed_reachable(rt, env, module_env.ref_handle(), n)? {
+            Some(own) => scope_reachable(rt, n, own).map(Some),
+            None => Ok(None),
+        };
+    }
     let mut todo = vec![n];
     while let Some(m) = todo.pop() {
         let f = rt.fun_id_of(m);
@@ -16430,13 +16692,75 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
             todo.extend(uses.iter());
         }
     }
+    scope_reachable(rt, n, own).map(Some)
+}
+
+/// `load_reachable` once code has left the environment: the declarations that `n` reaches in `env` which the runtime's
+/// functions of their names cannot run, because the functions have other code or use one that has. The others are
+/// installed. `None` as `load_reachable`'s.
+fn changed_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, module_env: Ref<'_>, n: Ref<'static, lean::Name>) -> R<Option<Vec<Obj<lean::IrDecl>>>> {
+    struct Node {
+        f: u32,
+        decl: Obj<lean::IrDecl>,
+        uses: Vec<u32>,
+        own: bool,
+    }
+    let find = |rt: &mut Rt<H<C>>, env: Ref<'_>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
+        let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), m.to_owned())?;
+        Ok(d.borrow().get().map(Ref::to_owned))
+    };
+    let mut seen: rustc_hash::FxHashSet<u32> = Default::default();
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut todo = vec![n];
+    while let Some(m) = todo.pop() {
+        let f = rt.fun_id_of(m);
+        if !seen.insert(f) { continue; }
+        let Some(decl) = find(rt, env, m)? else {
+            let fun = &rt.fns[f as usize];
+            if m.same(n) && !fun.host && !fun.kind.is_prim() { return Ok(None); }
+            continue;
+        };
+        let changed = rt.host.exts.resolved_ir.get(&f).is_some_and(|&prev| prev != decl.borrow().addr())
+            || (is_multi_owner_fun(rt, f, m.erase())
+                && rt.fns.quick_decl_addr(f as usize).is_some_and(|prev| prev != decl.borrow().addr()));
+        // An import's code uses nothing of the module's.
+        if !changed && !m.same(n) && is_imported_for_eval(rt, env, m)? { continue; }
+        let own = changed || (!env.same(module_env) && visible_build_ir_decl(rt, m.erase()).is_none()
+            && find(rt, module_env, m)?.is_none());
+        let used = lean_rt::calls::ir_uses(rt, env, decl.clone())?;
+        let uses: Vec<u32> = used.borrow().iter().map(|u| rt.fun_id_of(u)).collect();
+        // The runtime keeps the names of its functions.
+        todo.extend(uses.iter().map(|&u| rt.fns[u as usize].name()));
+        nodes.push(Node { f, decl, uses, own });
+    }
+    let mut own: rustc_hash::FxHashSet<u32> = nodes.iter().filter(|node| node.own).map(|node| node.f).collect();
+    loop {
+        let before = own.len();
+        for node in &nodes {
+            if node.uses.iter().any(|u| own.contains(u)) { own.insert(node.f); }
+        }
+        if own.len() == before { break; }
+    }
+    let mut out = Vec::new();
+    for node in nodes {
+        if own.contains(&node.f) {
+            out.push(node.decl);
+        } else if rt.fns[node.f as usize].head.is_none() {
+            <H<C> as lean_rt::interp::Host>::resolve(rt, node.f)?;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Install the declarations `own` that `n` reaches under names of their own: the name to run `n` under.
+fn scope_reachable<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'static, lean::Name>, own: Vec<Obj<lean::IrDecl>>) -> R<Ref<'static, lean::Name>> {
     if own.is_empty() {
-        return Ok(Some(n));
+        return Ok(n);
     }
     let own: Vec<Ref<'static, lean::IrDecl>> = own.into_iter().map(Obj::persist).collect();
     let key = (rt.fun_id_of(n), own.iter().map(|d| d.addr()).collect::<Vec<_>>());
     if let Some(&scoped) = rt.host.exts.eval_scoped.get(&key) {
-        return Ok(Some(scoped));
+        return Ok(scoped);
     }
     let k = rt.host.exts.eval_scopes;
     rt.host.exts.eval_scopes += 1;
@@ -16452,8 +16776,54 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     }
     rt.refuse_signature_errors();
     rt.host.exts.eval_scoped.insert(key, scoped);
-    Ok(Some(scoped))
+    Ok(scoped)
 }
+
+/// The constants `names` left the environment (Lean code or a tactic went back to an earlier one, or it is dropped),
+/// and with them the code that ran of theirs.
+pub fn note_code_left<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) {
+    let exts = &mut rt.host.exts;
+    if !names.iter().any(|n| exts.code_ran.contains(n)) { return; }
+    exts.code_left = true;
+    // Environments since can have the number of one that is gone.
+    exts.handler_code.clear();
+}
+
+/// Function `f` runs the IR declaration at `decl` from now on.
+pub fn note_code_runs<C: Core>(rt: &mut Rt<H<C>>, f: u32, decl: usize) {
+    rt.host.exts.resolved_ir.insert(f, decl);
+    if (f as usize) < rt.fns.imported_len() || !rt.host.has_elab() { return; }
+    let name = rt.fns[f as usize].name();
+    let mut n = super::syntax::native_name_ref(&mut rt.host, name);
+    if rt.host.exts.code_ran.contains(&n) { return; }
+    // The compiler names what it makes from `pack._@.M._hyg.1` as `pack._redArg._@.M._hyg.1`.
+    let made_from = rt.elab().m.st().names.scoped_prefixes(n);
+    rt.host.exts.code_ran.extend(made_from);
+    // Every prefix of a name that is there is there too.
+    while n != Name::ANON && rt.host.exts.code_ran.insert(n) {
+        n = rt.elab().m.st_ref().names.prefix(n);
+    }
+}
+
+/// The function that runs the code the current environment has for the elaborator or macro `f`. The runtime keeps the
+/// first code a name had. A name the module declares can have another since: the environment that had the first is gone
+/// (Lean code or a tactic went back), and it was declared again.
+pub fn handler_code<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> R<u32> {
+    if !rt.host.exts.code_left { return Ok(f); }
+    let n = rt.fns[f as usize].name();
+    let native = super::syntax::native_name_ref(&mut rt.host, n);
+    let e = rt.elab();
+    let module = e.module;
+    if e.m.env().index_of(native).is_none() || e.m.module_of(native).is_some_and(|m| m != module) { return Ok(f); }
+    let env = environment(rt, module)?;
+    let epoch = Env::of(env.ref_handle())?.epoch();
+    if let Some(&(at, code)) = rt.host.exts.handler_code.get(&f) && at == epoch { return Ok(code); }
+    let Some(name) = load_reachable(rt, env.ref_handle(), n)? else { return Ok(f) };
+    let code = rt.fun_id_of(name);
+    rt.host.exts.handler_code.insert(f, (epoch, code));
+    Ok(code)
+}
+
 /// A `Except String _` error of `msg`.
 fn except_error(msg: &str) -> Obj {
     Obj::ctor(0, [Obj::string(msg)], 0)
@@ -18698,6 +19068,9 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
         let flag = |k: usize| import.scalar_field::<u8>(1, k) != 0;
         let (all, exported, meta) = (flag(0), flag(1), flag(2));
         list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
+    }
+    if !list.is_empty() {
+        rt.host.dynamic_imports = true;
     }
     // As Lean's `withImporting` runs the import: with the importing flag set, and the initializers' permission
     // (`enableInitializersExecution`) used up, whatever the import's outcome.
