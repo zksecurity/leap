@@ -2951,7 +2951,68 @@ pub(super) fn is_fvar_only_mvar(k: Ref<'_, lean_rt::views::Name>) -> bool {
     matches!(p.pre().view(), NameView::Anonymous) && p.str().as_str() == "_leap_fvar"
 }
 
+/// Lean.Linter.getNewDecls and getDeclsByBody (Lean/Linter/Util.lean) each prepend
+/// a node's name to its children's concatenated results. Visit in that order,
+/// carrying just the parent declaration. A nested command context preserves it,
+/// and tactic nodes update only the metavariable context.
+fn linter_decls<C: Core, const BODY: bool>(rt: &mut Rt<H<C>>, tree: Obj<lean::InfoTree>) -> R<Obj<List<lean::Name>>> {
+    use lean::{InfoTreeView as T, InfoView as I, PartialContextInfoView as P};
+    // Leave incomplete contexts and context-free nodes to visitM's diagnostics.
+    let T::Context(root) = tree.borrow().view() else { return rt.fallback_fn((tree,)) };
+    if !matches!(root.i().view(), P::CommandCtx(_)) { return rt.fallback_fn((tree,)) }
+
+    let mut work = vec![(root.t(), None::<Ref<'_, lean::Name>>)];
+    let mut children = Vec::new();
+    let mut names = Vec::new();
+    while let Some((mut t, mut parent)) = work.pop() {
+        loop {
+            match t.view() {
+                T::Hole(_) => break,
+                T::Context(c) => {
+                    if BODY && let P::ParentDeclCtx(ctx) = c.i().view() {
+                        parent = Some(ctx.parent_decl());
+                    }
+                    t = c.t();
+                }
+                T::Node(n) => {
+                    if BODY {
+                        if let I::OfCustomInfo(i) = n.i().view() && let Some(decl) = parent {
+                            let value: Ref<'_, Prod<lean::Name, Any>> = i.i().value().downcast().map_err(Trap)?;
+                            if syntax::is_name_path(value.fst(), &[b"Lean", b"Elab", b"Term", b"BodyInfo"]) {
+                                names.push(decl.to_owned());
+                            }
+                        }
+                    } else if let I::OfTermInfo(i) = n.i().view() && i.i().is_binder()
+                        && let lean::ExprView::Const(c) = i.i().expr().view(rt)?
+                    {
+                        names.push(c.decl_name(rt)?.to_owned());
+                    }
+                    children.clear();
+                    state::pa_elems(n.children(), &mut children);
+                    work.extend(children.iter().rev().map(|&child| (child, parent)));
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Obj::list_of(names.into_iter()))
+}
+
+lean_rt::prim! {
+    fn get_new_decls[C: Core](rt: H<C>) for lean_rt::overrides::LinterGetNewDecls => (tree) -> Obj<List<lean::Name>> {
+        linter_decls::<C, false>(rt, tree)
+    }
+}
+
+lean_rt::prim! {
+    fn get_decls_by_body[C: Core](rt: H<C>) for lean_rt::overrides::LinterGetDeclsByBody => (tree) -> Obj<List<lean::Name>> {
+        linter_decls::<C, true>(rt, tree)
+    }
+}
+
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.over_sig(get_new_decls::<C>());
+    rt.over_sig(get_decls_by_body::<C>());
     rt.over_sig(substitute::<C>());
     rt.over_sig(freeze_expr::<C>());
     rt.over_sig(instantiate_in_context::<C>());
@@ -3395,6 +3456,66 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn linter_declarations_match_lean_ir() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            use lean_rt::overrides::{LinterGetDeclsByBody, LinterGetNewDecls};
+            use super::super::terms::constructors::{mk_const, mk_sort};
+            type T = Obj<lean::InfoTree>;
+            type P = Obj<lean::PartialContextInfo>;
+            super::super::set_imports(&["Lean".into()]);
+            let mut meta = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(crate::meta::Meta::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            use crate::elab::lean_meta::lend::Lend as _;
+            meta.rt.with_test_elab(&mut elab, |rt| {
+                let cmd = P::command_ctx(Obj::<lean::CommandContextInfo>::new(
+                    Obj::scalar(0), Obj::none(), file_map_obj(rt).unwrap(), empty_mctx_obj(rt).unwrap(),
+                    super::super::options::caller(rt).unwrap(), Obj::<lean::Name>::anonymous_impl(),
+                    Obj::list_of(std::iter::empty()), Obj::<lean::NameGenerator>::new(name_of_parts(&["_test"]), Obj::small(1)),
+                ));
+                let term = |expr, binder| Obj::<lean::Info>::of_term_info(Obj::<lean::TermInfo>::new(
+                    Obj::<lean::ElabInfo>::new(name_of_parts(&["elab"]), Obj::<lean::Syntax>::missing()),
+                    state::lctx_empty_obj(), Obj::none(), expr, binder, true,
+                ));
+                let custom = |name| Obj::<lean::Info>::of_custom_info(Obj::<lean::CustomInfo>::new(
+                    Obj::<lean::Syntax>::missing(), Obj::pair(name, Obj::<Opt<lean::Expr>>::none().erase()).erase(),
+                ));
+                let body = custom(body_info_name_obj(rt));
+                let leaf = |i| T::node(i, state::pa_from_vec(Vec::new()));
+                let x = mk_const(rt, name_of_parts(&["X"]), Obj::list_of(std::iter::empty())).unwrap();
+                let y = mk_const(rt, name_of_parts(&["Y"]), Obj::list_of(std::iter::empty())).unwrap();
+                let hole = T::hole(name_of_parts(&["_hole"]));
+                let mut children = vec![hole.clone(); 40];
+                children[0] = leaf(term(x.clone(), false));
+                children[1] = leaf(term(mk_sort(rt, Obj::<lean::Level>::zero_impl()).unwrap(), true));
+                children[2] = leaf(custom(name_of_parts(&["Other", "BodyInfo"])));
+                children[3] = leaf(body.clone());
+                children[31] = T::context(P::parent_decl_ctx(name_of_parts(&["Inner"])), T::context(
+                    cmd.clone(), T::context(P::auto_implicit_ctx(Obj::empty()), T::node(
+                        body.clone(), state::pa_from_vec(vec![leaf(term(y, true))]),
+                    )),
+                ));
+                children[32] = leaf(body.clone());
+                children[39] = leaf(term(x.clone(), true));
+                let outer = T::context(P::parent_decl_ctx(name_of_parts(&["Outer"])), T::node(term(x, true), state::pa_from_vec(children)));
+                let tree = T::context(cmd, T::node(body, state::pa_from_vec(vec![outer])));
+                let new_decls = rt.ir_fn::<LinterGetNewDecls>().unwrap();
+                let by_body = rt.ir_fn::<LinterGetDeclsByBody>().unwrap();
+                let want = rt.call_ir_sig(new_decls, (tree.clone(),)).unwrap();
+                let got = linter_decls::<_, false>(rt, tree.clone()).unwrap();
+                assert!(obj_eq(got.borrow().erase(), want.borrow().erase()));
+                assert_eq!(got.borrow().iter().map(lean_rt::name::to_string).collect::<Vec<_>>(), ["X", "Y", "X"]);
+                let want = rt.call_ir_sig(by_body, (tree.clone(),)).unwrap();
+                let got = linter_decls::<_, true>(rt, tree).unwrap();
+                assert!(obj_eq(got.borrow().erase(), want.borrow().erase()));
+                assert_eq!(got.borrow().iter().map(lean_rt::name::to_string).collect::<Vec<_>>(), ["Outer", "Inner", "Outer"]);
+            });
+        }).unwrap().join().unwrap();
     }
 
     #[test]
