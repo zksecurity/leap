@@ -1,6 +1,8 @@
 """window.py's reading of the CPUs a measured build is given."""
+import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,8 +30,17 @@ class BenchWidth(unittest.TestCase):
         self.assertIn('expected 8 or 16', ask('0').stderr)
         self.assertEqual(ask('0').stdout, '')
 
-    def test_the_counters_leave_room_for_leaps_own_five(self):
-        self.assertLessEqual(len(window.EVENTS) + 5, 6)
+    def test_a_file_builds_counters_leave_room_for_leaps_own_five(self):
+        events, = re.findall(r'window\.py" --cpus "\$cpus" --events (\S+)', Path(window.__file__).with_name('validate-builds.sh').read_text())
+        self.assertLessEqual(len(events.split(',')) + 5, 6)
+
+    def test_a_window_counts_the_events_asked_for(self):
+        for asked, counted in (([], window.EVENTS), (['--events', 'instructions:u'], ['instructions:u'])):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(window.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                    mock.patch.object(window.sys, 'argv', ['window.py', '--cpus', '0', *asked, f'{tmp}/out', 'true']), self.assertRaises((SystemExit, TypeError)):
+                window.main()
+            command = run.call_args[0][0]
+            self.assertEqual(command[command.index('-e') + 1], ','.join([*counted, 'task-clock']))
 
 
 if __name__ == '__main__':

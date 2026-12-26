@@ -47,7 +47,7 @@ file_build() {
   python3 -B "$(dirname "$0")/startup-lists.py" snapshot "$lists" > "$d.lists-before"
   PEAK=$d.peak SAMPLER=$(dirname "$0")/cgroup-anon-peak.py XDG_RUNTIME_DIR=/run/user/$(id -u) \
     BENCH_CPUS=$cpus LEAP_TOOLCHAIN=$s/deps/leap/$name LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$image" \
-    python3 -B "$(dirname "$0")/window.py" --cpus "$cpus" "$d.window.json" taskset -c "$cpus" /usr/bin/systemd-run --user --scope --slice="$(python3 -B "$(dirname "$0")/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c \
+    python3 -B "$(dirname "$0")/window.py" --cpus "$cpus" --events instructions:u "$d.window.json" taskset -c "$cpus" /usr/bin/systemd-run --user --scope --slice="$(python3 -B "$(dirname "$0")/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c \
     'python3 -B "$SAMPLER" "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.stat" "$PEAK" & sampler=$!
      "$@"; status=$?; kill $sampler; wait $sampler; exit $status' _ \
     "$bin" build "${checkout[$p]}" "$deps" "$s/verif-elab/$p-env/modules" "$s/verif-elab/$p-env/meta" "$s/parse/stock/$p/export.jsonl" \
@@ -55,6 +55,10 @@ file_build() {
   python3 -B "$(dirname "$0")/startup-lists.py" snapshot "$lists" > "$d.lists-after"
   python3 -B "$(dirname "$0")/startup-lists.py" use "$d.lists-before" "$d.lists-after" > "$d.startup-list"
   rm -f "$d.lists-before" "$d.lists-after"
+  # leap's own record of time-shared counters is its main process's; a lane says so in the log.
+  if [ -s "$d/memory.json" ] && grep -q 'hardware counters were time-shared' "$d.log"; then
+    python3 -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); m["countersTimeShared"] = True; json.dump(m, open(p, "w"))' "$d/memory.json"
+  fi
   if [ -s "$d.peak" ] && [ -s "$d/memory.json" ]; then
     python3 -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); m["peakCgroup"], m["peakCgroupMillis"], m["peakMemory"], m["peakMemoryMillis"], m["peakMemoryAnon"], m["peakMemoryFile"], m["peakCgroupPrivate"], m["peakCgroupShmem"], m["peakCgroupMapped"] = map(int, open(sys.argv[2]).read().split()); json.dump(m, open(p, "w"))' \
       "$d/memory.json" "$d.peak"
