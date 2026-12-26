@@ -40,11 +40,13 @@ if [[ $("$elan" --version 2> /dev/null) != "elan $version "* ]]; then
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   verify_sha256() {
-    if command -v sha256sum > /dev/null 2>&1; then
-      echo "$sum  $1" | sha256sum -c > /dev/null
+    local actual
+    if command -v shasum > /dev/null 2>&1; then
+      actual=$(shasum -a 256 "$1" | awk '{print $1}')
     else
-      echo "$sum  $1" | shasum -a 256 -c > /dev/null
+      actual=$(sha256sum "$1" | awk '{print $1}')
     fi
+    [ "$actual" = "$sum" ]
   }
   fetch() {
     curl -sSfL "https://github.com/leanprover/elan/releases/download/v$version/elan-$triple.tar.gz" -o "$work/elan.tar.gz" &&
