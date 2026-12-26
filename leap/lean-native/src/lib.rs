@@ -357,7 +357,11 @@ pub fn link(bin: &Path, work: &Path, symbols: &[String], prims: &[(String, Strin
     let mut cmd = Command::new(bin.join("rust-lld"));
     #[cfg(target_os = "macos")]
     {
-        cmd.args(["-flavor", "darwin", "-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0", "14.0", "-dead_strip"]);
+        cmd.args([
+            "-flavor", "darwin", "-dylib", "-arch", "arm64",
+            "-platform_version", "macos", "14.0", "14.0",
+            "-undefined", "dynamic_lookup", "-dead_strip",
+        ]);
         if !profile {
             cmd.args(["-S", "-x"]);
         }
@@ -471,15 +475,30 @@ mod tests {
         link(&bin, &dir.join("work"), &symbols, &prims, &objects, &lib, false).unwrap();
 
         // Verify zero dynamic relocations and hidden descriptors in the compiled shared object.
-        let readelf = Command::new("readelf").args(["-r", "-W"]).arg(&lib).output().expect("readelf");
-        assert!(readelf.status.success());
-        let relocs = String::from_utf8_lossy(&readelf.stdout);
-        assert!(relocs.contains("no relocations"), "expected zero dynamic relocations, got:\n{relocs}");
-        let dynsyms = Command::new("readelf").args(["--dyn-syms", "-W"]).arg(&lib).output().expect("readelf");
-        assert!(dynsyms.status.success());
-        let syms = String::from_utf8_lossy(&dynsyms.stdout);
-        assert!(syms.contains(lean_rt::native::INDEX_SYMBOL), "expected index symbol in dynsyms:\n{syms}");
-        assert!(!syms.contains("leap_desc_test_"), "module descriptors must be hidden, got:\n{syms}");
+        #[cfg(target_os = "macos")]
+        {
+            let info = Command::new("dyld_info").args(["-rebases", "-binds"]).arg(&lib).output().expect("dyld_info");
+            assert!(info.status.success(), "dyld_info failed: {}", String::from_utf8_lossy(&info.stderr));
+            let relocs = String::from_utf8_lossy(&info.stdout);
+            assert!(!relocs.contains("0x"), "expected zero dynamic relocations, got:\n{relocs}");
+            let dynsyms = Command::new("nm").args(["-gU"]).arg(&lib).output().expect("nm");
+            assert!(dynsyms.status.success(), "nm failed: {}", String::from_utf8_lossy(&dynsyms.stderr));
+            let syms = String::from_utf8_lossy(&dynsyms.stdout);
+            assert!(syms.contains(lean_rt::native::INDEX_SYMBOL), "expected index symbol in exported syms:\n{syms}");
+            assert!(!syms.contains("leap_desc_test_"), "module descriptors must be hidden, got:\n{syms}");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let readelf = Command::new("readelf").args(["-r", "-W"]).arg(&lib).output().expect("readelf");
+            assert!(readelf.status.success());
+            let relocs = String::from_utf8_lossy(&readelf.stdout);
+            assert!(relocs.contains("no relocations"), "expected zero dynamic relocations, got:\n{relocs}");
+            let dynsyms = Command::new("readelf").args(["--dyn-syms", "-W"]).arg(&lib).output().expect("readelf");
+            assert!(dynsyms.status.success());
+            let syms = String::from_utf8_lossy(&dynsyms.stdout);
+            assert!(syms.contains(lean_rt::native::INDEX_SYMBOL), "expected index symbol in dynsyms:\n{syms}");
+            assert!(!syms.contains("leap_desc_test_"), "module descriptors must be hidden, got:\n{syms}");
+        }
 
         let setup_rt = || {
             let mut rt = Rt::new(TestHost);
