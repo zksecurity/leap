@@ -515,13 +515,12 @@ impl<C: Core> Elab<C> {
         if k == kk.term_debug_assert {
             return self.elab_debug_assert(stx, expected);
         }
-        // `elabQuot`: a quotation the command's expansion did not reach (syntax Lean code elaborates), expanded
-        // (`stxQuot.expand`) and the expansion elaborated.
+        // `elabQuot`: expand syntax quotations during term elaboration (`adaptExpander stxQuot.expand`).
         {
             let names = &self.m.st_ref().names;
             if names.last_str(k) == Some("quot") || matches!(names.display(k).as_str(), "Lean.Parser.Term.dynamicQuot" | "Lean.Parser.Tactic.quotSeq") {
                 let x = self.term_quotation(&stx.to_stx())?;
-                return self.elab_term(&x, expected, true, true);
+                return self.with_macro_expansion_info(stx, &x, |me| me.elab_term(&x, expected, true, true));
             }
         }
         // Lean's builtin term elaborators of the kind (`termElabAttribute`'s builtin table), before its macros.
