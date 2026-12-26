@@ -4892,31 +4892,35 @@ impl Workspace {
         if update_set || !built_raw.is_empty() || !last_built_raw.is_empty() {
             let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                 .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
-            let set_dir = self.built_set();
-            let run_store = run_out.join("artifacts");
-            let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
-            let head = base.join("head.jsonl");
-            // The set over stock's build starts from the workspace's.
-            if set_dir != self.set() || !crate::build::deps::DependencySet::try_update_incremental(
-                &set_dir,
-                &base,
-                &[run_store.as_path(), user_store.as_path()],
-                &built_raw,
-                &head,
-            ) {
-                let base_set = load_set(&base);
-                let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
-                let built: Vec<_> = built_raw.iter().filter(|(m, _)| !in_base.contains(m.as_str())).cloned().collect();
-                let made = self.with_earlier(&base_set, built);
-                crate::build::deps::DependencySet::update(
+            if update_set || !built_raw.is_empty() {
+                let set_dir = self.built_set();
+                let run_store = run_out.join("artifacts");
+                let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
+                let head = base.join("head.jsonl");
+                // The set over stock's build starts from the workspace's.
+                if set_dir != self.set() || !crate::build::deps::DependencySet::try_update_incremental(
                     &set_dir,
-                    &base_set,
+                    &base,
                     &[run_store.as_path(), user_store.as_path()],
-                    &made,
+                    &built_raw,
                     &head,
-                );
+                ) {
+                    let base_set = load_set(&base);
+                    let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
+                    let built: Vec<_> = built_raw.iter().filter(|(m, _)| !in_base.contains(m.as_str())).cloned().collect();
+                    let made = self.with_earlier(&base_set, built);
+                    crate::build::deps::DependencySet::update(
+                        &set_dir,
+                        &base_set,
+                        &[run_store.as_path(), user_store.as_path()],
+                        &made,
+                        &head,
+                    );
+                }
             }
-            self.update_last_built(&base, &last_built_raw);
+            if update_set || !last_built_raw.is_empty() {
+                self.update_last_built(&base, &last_built_raw);
+            }
         }
         // The modules converted from stock's `.olean` files, in this build's own output directory.
         let from_oleans: usize = std::fs::read_to_string(run_out.join("status.jsonl"))
