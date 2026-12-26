@@ -488,7 +488,7 @@ pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::
         Node::Atom(a) => Obj::<lean::Syntax>::atom(info_to_lean(h, s.1), Obj::string_of(a)),
         Node::Ident(n, meta) => {
             let val = lean_name_owned(h, *n);
-            let raw = if let Some(text) = meta.raw() {
+            let raw = if let Some(text) = meta.raw_val() {
                 let len = text.len();
                 Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(len))
             } else {

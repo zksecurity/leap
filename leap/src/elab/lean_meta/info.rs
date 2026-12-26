@@ -886,7 +886,7 @@ impl Conv {
             }
             Node::Ident(n, meta) => {
                 let info = parser::encode_info(rt.host.source.borrow(), s.1);
-                let sub = if let Some(text) = meta.raw() {
+                let sub = if let Some(text) = meta.raw_val() {
                     Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(text.len()))
                 } else {
                     let (a, b) = match s.1 {

@@ -42,7 +42,7 @@ impl IdentMeta {
         self.0.as_deref().map_or(&[], |e| &e.pre)
     }
 
-    pub fn raw(&self) -> Option<&str> {
+    pub fn raw_val(&self) -> Option<&str> {
         self.0.as_deref().and_then(|e| e.raw.as_deref())
     }
 
@@ -376,7 +376,7 @@ impl Syntax {
     }
     pub fn ident_raw(&self) -> Option<&str> {
         match &*self.0 {
-            Node::Ident(_, meta) => meta.raw(),
+            Node::Ident(_, meta) => meta.raw_val(),
             _ => None,
         }
     }

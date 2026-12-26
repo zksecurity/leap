@@ -231,7 +231,7 @@ impl<C: Core> Elab<C> {
         match &*stx.0 {
             Node::Ident(val, meta) => {
                 let none = self.cnst_named("Lean.SourceInfo.none", &[]);
-                let raw = meta.raw().map(str::to_owned).unwrap_or_else(|| self.m.st_ref().names.display(*val));
+                let raw = meta.raw_val().map(str::to_owned).unwrap_or_else(|| self.m.st_ref().names.display(*val));
                 let raw = self.quoted_str_lit(&raw);
                 let raw = self.app_named("String.toRawSubstring", &[], &[raw]);
                 let v = self.name_to_expr(*val);
