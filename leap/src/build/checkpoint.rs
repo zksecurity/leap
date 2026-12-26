@@ -2175,6 +2175,9 @@ impl<'a> Zygote<'a> {
                     for (k, k_hash, art_hash, from_user_cache) in preinstalled {
                         self.cx.artifacts.set_kernel(k, k_hash);
                         self.cx.e.m.ws_kernel_preinstalled.insert(k as u32);
+                        if self.baseline_overrides[k].is_some() {
+                            self.cx.e.m.root_kernels.sources.baseline_overridden.insert(k as u32);
+                        }
                         preinstalled_order.push((k, art_hash, from_user_cache));
                     }
                     let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
@@ -3763,6 +3766,7 @@ impl<'a> Zygote<'a> {
                 }
                 if install == Install::Installed && self.baseline_overrides[k].is_some() {
                     self.cx.artifacts.set_baseline_override(k);
+                    self.cx.e.m.root_kernels.sources.baseline_overridden.insert(k as u32);
                 }
                 if let (Some(old_hash), Some(new_hash)) = (item.hash, repacked) {
                     let _ = self.on_repacked(k, old_hash, new_hash, &item.row);

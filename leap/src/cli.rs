@@ -11805,7 +11805,7 @@ fn rerun_past_cache_misses() -> i32 {
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
             without_baselines = true;
-            eprintln!("the leap cache: {module} could not be restored: building again over the present artifacts");
+            eprintln!("the leap cache: {module}: building again over the present artifacts");
             continue;
         }
         match crate::build::partial::evict_failed(&evict, &mut retried, |line| eprintln!("{line}")) {

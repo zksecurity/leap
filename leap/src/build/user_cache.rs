@@ -1361,7 +1361,7 @@ impl UserCache {
     pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
         artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path, scope: Scope) -> bool
     {
-        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, source, workspace, module_name, build, scope)
+        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, false, source, workspace, module_name, build, scope)
     }
 
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
@@ -1394,6 +1394,8 @@ impl UserCache {
     /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
     /// entries of two checkouts are the same only when both read the same file of the package.
     /// With `untracked`, its elaboration touched what the cache does not check ([`UserCache::for_lean_file`]).
+    /// With `no_interface`, elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`, so
+    /// neither this call nor a later [`UserCache::record_verified`] publishes the entry under `iface_key`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_module(
         &self,
@@ -1405,6 +1407,7 @@ impl UserCache {
         messages: &str,
         reads: &[ObservedRead],
         untracked: bool,
+        no_interface: bool,
         source: &Path,
         workspace: &Path,
         module_name: Option<&str>,
@@ -1492,7 +1495,8 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, &site, scope, self_digests);
+        let iface_key = (!no_interface).then_some(iface_key).flatten();
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, no_interface, &site, scope, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
     }
@@ -1506,12 +1510,14 @@ impl UserCache {
         messages: &str,
         recorded_reads: &[serde_json::Value],
         untracked: bool,
+        no_interface: bool,
         site: &Site<'_>,
         scope: Scope,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
         if untracked { entry["untracked"] = serde_json::Value::Bool(true); }
+        if no_interface { entry["no_interface"] = serde_json::Value::Bool(true); }
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
             entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
         }
@@ -1650,6 +1656,7 @@ impl UserCache {
         let fields = entry.as_object_mut().expect("an index entry");
         fields.remove("source_path");
         fields.remove("real_source_path");
+        let iface_key = (fields.get("no_interface").and_then(|v| v.as_bool()) != Some(true)).then_some(iface_key).flatten();
         self.write_conditional(key, iface_key, entry, &site, u.prefix);
         self.touch_module_mark(module);
     }
@@ -1866,7 +1873,11 @@ fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         r.sort();
         r
     };
-    a.get("artifact") == b.get("artifact") && a.get("messages") == b.get("messages") && a.get("reads").is_some() && reads(a) == reads(b)
+    a.get("artifact") == b.get("artifact")
+        && a.get("messages") == b.get("messages")
+        && a.get("no_interface") == b.get("no_interface")
+        && a.get("reads").is_some()
+        && reads(a) == reads(b)
 }
 
 /// Whether the index file `local` yields to `incoming`, from a dependency archive: `local` is scoped to source paths
@@ -3679,5 +3690,60 @@ mod tests {
         assert!(super::link(&root.join("missing"), &root.join("also-missing")).is_err());
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn no_interface_entry_skips_iface_key_and_record_verified() {
+        let root = std::env::temp_dir().join(format!("leap-no-interface-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = super::UserCache::open_in(root.join("cache"), None);
+        let build = root.join("build");
+        let ws1 = root.join("ws1");
+        let ws2 = root.join("ws22");
+        let src1 = ws1.join("Proj/Read.lean");
+        let src2 = ws2.join("Proj/Read.lean");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir_all(src1.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(src2.parent().unwrap()).unwrap();
+        std::fs::write(&src1, b"module\n").unwrap();
+        std::fs::write(&src2, b"module\n").unwrap();
+
+        let art = *blake3::hash(b"art-no-iface").as_bytes();
+        let art_path = crate::artifact::path(&build, &art);
+        std::fs::create_dir_all(art_path.parent().unwrap()).unwrap();
+        std::fs::write(&art_path, b"art-no-iface").unwrap();
+
+        let mod_key = [11u8; 32];
+        let exact_key = [22u8; 32];
+        let iface_key = super::UserCache::interface_key(&mod_key, true, &[33u8; 32]);
+        let prefix = Some((0usize, [44u8; 32]));
+
+        assert!(cache.record_module(
+            &mod_key,
+            &exact_key,
+            Some(&iface_key),
+            None,
+            &art,
+            "",
+            &[],
+            false,
+            true,
+            &src1,
+            &ws1,
+            Some("Proj.Read"),
+            &build,
+            super::Scope::Conditional { prefix, named: true },
+        ));
+        assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_some(), "exact key hits");
+        assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "iface key must not be written");
+
+        // Verifying the conditional entry in another checkout must preserve `no_interface` and still skip `iface_key`.
+        let u = cache.lookup_unverified(&exact_key, &src2, &ws2, false).expect("unverified exact entry");
+        cache.record_verified(&mod_key, &exact_key, Some(&iface_key), &u, &src2, &ws2, "Proj.Read");
+        assert!(cache.lookup_in(&exact_key, &src2, &ws2, false).is_some(), "verified exact key hits");
+        assert!(cache.lookup_in(&iface_key, &src2, &ws2, false).is_none(), "record_verified must not publish iface key");
+        assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "portable promotion must not publish iface key");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

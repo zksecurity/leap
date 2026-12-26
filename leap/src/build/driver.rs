@@ -1419,6 +1419,9 @@ fn build_with(
             let settings = settings.remove(m);
             // The module's module key and key in the user's cache, and the cache's artifact of it.
             let module_key = cache.as_ref().map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(String::as_str)));
+            // When any direct import is restored on a kernel-equivalent baseline substitute (`V_0` for `V_1`), `key`
+            // names the baseline closure rather than the present imports, so lookup must go through `iface_key` only.
+            let on_baseline = cx.artifacts.on_baseline_override(k);
             let key = module_key.as_ref().and_then(|module| cache_key(&layout, module, &set_hashes, k, |j| cx.artifacts.artifact(j)));
             let iface_key = module_key.as_ref().and_then(|module| cx.artifacts.interface_cache_key(k, module, layout.module[k]));
             let hit = cache.as_ref().and_then(|cache| {
@@ -1436,7 +1439,7 @@ fn build_with(
                     }
                     Some(entry)
                 };
-                if let Some(exact) = key.as_ref().and_then(try_key) {
+                if !on_baseline && let Some(exact) = key.as_ref().and_then(try_key) {
                     cache.fetch(&exact.artifact, &cx.artifacts.dir);
                     Some((exact, false))
                 } else if let Some(iface_hit) = iface_key.as_ref().and_then(try_key) {
@@ -1450,6 +1453,7 @@ fn build_with(
             // checkout's when those commands, elaborated here, say the same.
             let mut hit = hit;
             if hit.is_none()
+                && !on_baseline
                 && !olean_only
                 && let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key)
                 && let Some(unverified) = cache.lookup_unverified(key, &layout.files[k], &workspace, leap_only)
@@ -1631,12 +1635,13 @@ fn build_with(
                     cache.record_module(
                         module,
                         key,
-                        iface_key.as_ref(),
+                        (!reads.dynamic_imports).then_some(iface_key.as_ref()).flatten(),
                         cx.artifacts.self_digests(k),
                         &cx.artifacts.hash(k),
                         &messages,
                         &reads.files,
                         reads.untracked,
+                        reads.dynamic_imports,
                         &layout.files[k],
                         &workspace,
                         Some(m),
