@@ -810,13 +810,6 @@ pub(crate) struct LightSaved {
     pub(crate) xcache: Option<super::xcache::XCache>,
 }
 
-/// State of an active top-level lightweight overlay: saved deltas until a non-overlay mutation promotes it to a
-/// full pre-overlay snapshot.
-pub(crate) enum SimpOnlyOverlay {
-    Saved(LightSaved),
-    Promoted(EntriesSnapshot, Option<Arc<super::unification_hint::Overlay>>, smallvec::SmallVec<[(Name, crate::info::Red); 4]>, u64, Option<super::xcache::XCache>),
-}
-
 /// The engine's environment entries `Meta::save_entries` saved: its records' effects on `Info` and the instance
 /// index, with the local instances in force then.
 #[derive(Clone)]
@@ -831,11 +824,35 @@ pub struct EntriesSnapshot {
     generation: u64,
 }
 
+impl EntriesSnapshot {
+    pub(super) fn scope(&self) -> &InstanceScope {
+        &self.local.scope
+    }
+
+    pub(super) fn red_scope(&self) -> &crate::info::RedScope {
+        self.info.red.scope()
+    }
+
+    pub(super) fn instance_record_count(&self) -> usize {
+        self.info.instance_record_count()
+    }
+
+    #[cfg(test)]
+    pub(super) fn info(&self) -> &crate::info::Info {
+        &self.info
+    }
+
+    pub(super) fn info_mut(&mut self) -> &mut crate::info::Info {
+        &mut self.info
+    }
+}
+
 impl Meta {
-    /// Promote an active top-level simp-only overlay to a full pre-overlay snapshot before any non-overlay mutation.
+    /// Promote an active top-level simp-only overlay to a full pre-overlay snapshot in `open_overlays[0]`
+    /// before any non-overlay mutation.
     #[inline]
     pub(crate) fn promote_simp_only(&mut self) {
-        if matches!(self.simp_only_overlay, Some(SimpOnlyOverlay::Saved(_))) {
+        if self.simp_only_overlay.is_some() {
             self.promote_simp_only_slow();
         }
     }
@@ -843,7 +860,7 @@ impl Meta {
     #[cold]
     #[inline(never)]
     fn promote_simp_only_slow(&mut self) {
-        let Some(SimpOnlyOverlay::Saved(mut saved)) = self.simp_only_overlay.take() else { return };
+        let Some(mut saved) = self.simp_only_overlay.take() else { return };
         if let Some(simp) = &mut saved.simp {
             self.info.swap_simp_state(simp);
         }
@@ -872,7 +889,16 @@ impl Meta {
         if let Some(hints) = &mut saved.hints {
             std::mem::swap(&mut self.hint_overlay, hints);
         }
-        self.simp_only_overlay = Some(SimpOnlyOverlay::Promoted(full, hints, promoted_red_changes, promoted_red_hash, saved.xcache));
+        debug_assert!(self.open_overlays.is_empty());
+        self.open_overlays.push(super::layers::OpenOverlay {
+            saved: super::layers::FullOverlaySaved {
+                entries: std::rc::Rc::new(full),
+                hints,
+                overlay_red_changes: promoted_red_changes,
+                overlay_red_hash: promoted_red_hash,
+            },
+            payload: None,
+        });
     }
 
     /// Save the environment's entries, before records that last only until `restore_entries`.

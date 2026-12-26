@@ -1159,6 +1159,7 @@ impl<C: Core> Elab<C> {
     /// under the new name's namespace are already in scope, including their generated auxiliaries.
     pub(super) fn hide_existing_file_targets(&mut self, names: &[Name]) {
         let existing: Vec<_> = names.iter().copied().filter(|&n| self.m.env().index_of(n).is_some()).collect();
+        self.note_code_left(&existing);
         self.m.set_hidden(&existing);
     }
 
@@ -3525,7 +3526,8 @@ impl<C: Core> Elab<C> {
         } else {
             self.m.local_entry_layer()
         };
-        self.aux_restore.push(super::AuxRegistration { layer, restore: r, suspended: None });
+        let overlay_depth = self.m.overlay_depth();
+        self.aux_restore.push(super::AuxRegistration { layer, overlay_depth, restore: r, suspended: None });
     }
 
     /// The record of the auxiliary registration `r` names, as it is now.

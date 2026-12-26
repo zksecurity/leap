@@ -201,6 +201,7 @@ pub struct Checkpoint {
     limit: usize,
     /// How many records each open overlay had added (`Meta::overlay_entries`).
     overlay: Vec<usize>,
+    open_overlays: crate::shared::Shared<Vec<super::layers::OpenOverlay>>,
     journals: crate::shared::Shared<Vec<super::layers::EntryJournal>>,
 }
 
@@ -310,6 +311,7 @@ impl Meta {
             pending: self.kernel_pending.clone(), aux: self.aux.len(), limit: self.environment_limit,
             branch: super::BranchState { view: self.branch_view.clone(), aux_revision: self.branch_aux_revision, found: None },
             overlay: self.overlay_entries.iter().map(Vec::len).collect(),
+            open_overlays: self.open_overlays.clone(),
             journals: self.entry_journals.clone(),
         }
     }
@@ -353,6 +355,14 @@ impl Meta {
         // The records the native run added after the checkpoint are gone with it, also for the overlays they were in.
         for (added, &n) in self.overlay_entries.iter_mut().zip(&saved.overlay) {
             added.truncate(n);
+        }
+        if !crate::shared::Shared::ptr_eq(&self.open_overlays, &saved.open_overlays) {
+            if saved.open_overlays.is_empty() && !self.open_overlays.is_empty() && self.simp_only_overlay.is_none() {
+                // Depth-1 `SimpOnly` was promoted into `open_overlays[0]` after this checkpoint: keep it.
+                self.open_overlays.truncate(1);
+            } else {
+                self.open_overlays = saved.open_overlays.clone();
+            }
         }
         if !crate::shared::Shared::ptr_eq(&self.entry_journals, &saved.journals) {
             self.entry_journals = saved.journals.clone();

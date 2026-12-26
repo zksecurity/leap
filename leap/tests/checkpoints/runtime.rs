@@ -1883,6 +1883,11 @@ public unsafe def main : IO Unit := do
     );
 }
 
+#[test]
+fn kernel_shares_inference_under_distant_binders() {
+    check_project(&[("CompPoly", include_str!("../fixtures/shared_under_binders.lean"))]);
+}
+
 /// Ordinary Lean code in `modifyEnv fun env => …` takes `Core.State` out of its `ST.Ref` before invoking the closure;
 /// reading an extension whose imported state has not been built yet enters `build_module_environment`, which must
 /// succeed while the `Core.State` cell is empty and match stock Lean.
