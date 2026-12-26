@@ -1830,7 +1830,9 @@ impl<'a> ExplicitBoxingCtx<'a> {
             let x2_fv = x2.borrow().fvar_id().to_owned();
             let body = Obj::<LcnfCode>::let_(x1, Obj::<LcnfCode>::let_(x2, Obj::<LcnfCode>::return_(x2_fv)));
             let suffix = format!("_boxed_const_{}", self.next_aux_idx);
-            let aux_name = Obj::<Name>::str(self.curr_decl.clone(), Obj::string_of(&suffix));
+            // `Name.append`: before the macro scopes of a hygienic name.
+            let suffix = Obj::<Name>::str(Obj::anonymous_impl(), Obj::string_of(&suffix));
+            let aux_name = lean_rt::calls::append_name(rt, self.curr_decl.clone(), suffix)?;
             let aux_sig = Obj::<LcnfSignature>::new(
                 aux_name.clone(),
                 Obj::list_of(std::iter::empty()),
