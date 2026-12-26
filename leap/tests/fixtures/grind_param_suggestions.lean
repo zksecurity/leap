@@ -53,4 +53,31 @@ info: Try these:
 #guard_msgs in
 attribute [grind] eitherSide
 
+-- Both indexability modes succeed with different patterns. The first wins.
+axiom reverseSingleton (x : Nat) : List.reverse [x] = [x]
+
+#guard_msgs in
+open Lean Meta Grind in
+run_meta do
+  let prios ← getGlobalSymbolPriorities
+  let lhs ← mkEMatchTheoremForDecl ``reverseSingleton (.default false) prios (minIndexable := true)
+  let rhs ← mkEMatchTheoremForDecl ``reverseSingleton (.default false) prios (minIndexable := false)
+  unless lhs.patterns != rhs.patterns do throwError "expected different patterns"
+  let picked ← mkEMatchTheoremAndSuggest (mkIdent ``reverseSingleton) ``reverseSingleton prios false (isParam := true)
+  unless picked.kind.isDefault && picked.minIndexable &&
+      picked.patterns == lhs.patterns && picked.proof == lhs.proof do
+    throwError "expected the first of two different patterns"
+
+#guard_msgs in
+example (x : Nat) : List.reverse [x] = [x] := by grind [reverseSingleton]
+
+/--
+info: Try these:
+  [apply] !. reverseSingleton for pattern: [@List.cons `[Nat] #0 `[[]]]
+  [apply] . reverseSingleton for pattern: [@List.reverse `[Nat] (@List.cons `[Nat] #0 `[[]])]
+-/
+#guard_msgs in
+set_option grind.param.codeAction true in
+example (x : Nat) : List.reverse [x] = [x] := by grind [reverseSingleton]
+
 end GrindParam
