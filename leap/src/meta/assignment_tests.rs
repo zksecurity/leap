@@ -13,12 +13,12 @@ fn setup() -> (Meta, u32, Expr, [Expr; 3]) {
 fn overwrite_restores_prior_assignment_and_invalidates_cached_instantiation() {
     let (mut m, id, mv, [p, q, _]) = setup();
     let empty = m.save();
-    m.set_assignment(id, p);
+    m.assign(id, p);
     assert_eq!(m.instantiate_mvars(mv), p);
     assert_eq!(m.whnf(mv).unwrap(), p);
     let assigned = m.save();
     let (epoch, undo) = (m.assign_epoch, m.undo_epoch);
-    m.set_assignment(id, q);
+    m.assign(id, q);
     assert!(m.assign_epoch > epoch && m.undo_epoch > undo);
     assert_eq!(m.instantiate_mvars(mv), q);
     assert_eq!(m.whnf(mv).unwrap(), q);
@@ -33,12 +33,12 @@ fn overwrite_restores_prior_assignment_and_invalidates_cached_instantiation() {
 #[test]
 fn overwrite_snapshot_replay_invalidates_parent_caches() {
     let (mut m, id, mv, [p, q, r]) = setup();
-    m.set_assignment(id, p);
+    m.assign(id, p);
     let base = m.save();
-    m.set_assignment(id, q);
+    m.assign(id, q);
     let parent = m.snapshot(&base);
     m.goto(&base, &parent);
-    m.set_assignment(id, r);
+    m.assign(id, r);
     let child = m.snapshot(&base);
     m.goto(&base, &parent);
     assert_eq!(m.instantiate_mvars(mv), q);
@@ -61,7 +61,7 @@ fn applied_instantiation_tracks_assignments_and_restores_shared_prefixes() {
     let applied = m.st.app(prefix, prefix);
     let base = m.save();
     for value in [p, q] {
-        m.set_assignment(id, value);
+        m.assign(id, value);
         let prefix = m.st.app(f, value);
         let expected = m.st.app(prefix, prefix);
         assert_eq!(m.instantiate_mvars(applied), expected);
@@ -72,7 +72,7 @@ fn applied_instantiation_tracks_assignments_and_restores_shared_prefixes() {
     let prop = m.st.prop();
     let body = m.st.bvar(0);
     let identity = m.st.lam(Name::ANON, BI::Default, prop, body);
-    m.set_assignment(id, identity);
+    m.assign(id, identity);
     assert_eq!(m.instantiate_mvars(arg), p);
 }
 
@@ -304,7 +304,7 @@ fn held_points_return_after_the_trail_leaves_them() {
     assert!(!m.goto_point(&start));
     assert_eq!((m.assignment(id), m.assignment(other)), (None, None));
     assert_eq!(m.points.len(), 1);
-    m.set_assignment(id, r);
+    m.assign(id, r);
     let third = m.point();
     assert!(m.goto_point(&second));
     assert_eq!((m.assignment(id), m.assignment(other)), (Some(p), Some(q)));
@@ -490,7 +490,7 @@ fn two_pass_normalizes_direct_assignments_without_compressing_delayed() {
     // `restore` rolls back Pass 1 write-back and invalidates `imv_memo`.
     m.restore(saved);
     assert_eq!(m.assignment(outer_id), Some(raw_body));
-    m.set_assignment(direct_id, b);
+    m.assign(direct_id, b);
     let exp_bb = m.st.apps(f, &[b, b]);
     let exp_db = m.st.apps(f, &[d_app, b]);
     assert_eq!(m.instantiate_mvars(m_outer), exp_bb);
@@ -835,4 +835,111 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     assert_eq!(b_cleared.delayed.get(&did).and_then(|o| o.as_ref()).map(|d| d.pending), None);
     assert_eq!(b_cleared.decls.get(&pid).map(|d| d.depth), Some(u32::MAX));
     assert_eq!(b_cleared.level_depths.get(&uid).copied(), Some(u32::MAX));
+}
+
+#[test]
+fn assign_overwrite_invalidates_grew_since_and_restores_prior_value() {
+    let (mut m, id, mv, [p, q, _]) = setup();
+    let empty = m.save();
+    m.assign(id, p);
+    let assigned = m.save();
+    let undone = m.undone_below(&assigned);
+
+    // Re-assigning the identical value is a no-op and keeps `grew_since` true.
+    m.assign(id, p);
+    assert!(m.grew_since(&assigned, &undone));
+    assert_eq!(m.assignment(id), Some(p));
+
+    // Overwriting with a new value invalidates `grew_since` and restores `p` on rollback.
+    m.assign(id, q);
+    assert!(!m.grew_since(&assigned, &undone));
+    assert_eq!(m.assignment(id), Some(q));
+    assert_eq!(m.instantiate_mvars(mv), q);
+
+    m.restore(assigned);
+    assert_eq!(m.assignment(id), Some(p));
+    assert_eq!(m.instantiate_mvars(mv), p);
+
+    m.restore(empty);
+    assert_eq!(m.assignment(id), None);
+}
+
+#[test]
+fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
+    fn delayed(m: &mut Meta, param: Expr, body: Expr) -> Expr {
+        let prop = m.st.prop();
+        let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let d = m.new_mvar(ty, MKind::SyntheticOpaque);
+        let p = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(id) = m.st.get(d) else { unreachable!() };
+        let E::MVar(pending) = m.st.get(p) else { unreachable!() };
+        m.assign_delayed(id, vec![m.fvar_id(param)], pending);
+        m.assign(pending, body);
+        d
+    }
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let binary = m.st.pi(Name::ANON, BI::Default, prop, unary);
+    let pair = m.push_local_raw(Name::ANON, binary, None, BI::Default);
+    let g = m.push_local_raw(Name::ANON, unary, None, BI::Default);
+    let a = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let gx = m.st.app(g, x);
+    let original = m.lctx;
+    let alias = m.push_local_alias(original, m.fvar_id(x), prop, None, false);
+    let ga = m.st.app(g, alias);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let both = m.st.apps(pair, &[gx, ga]);
+    // The term is newer than y, but its cached bound shows that every free variable is older.
+    assert!(gx.0 < alias.0 && y.0 < both.0);
+    assert_eq!(m.abstract_fvars_newer(both, &[m.fvar_id(y)]), both);
+    assert!(m.fvbound_get(both).unwrap() < y.0);
+    for (outer, inner) in [(x, alias), (alias, x)] {
+        let independent = delayed(&mut m, y, both);
+        let independent_b = m.st.app(independent, b);
+        let shadow = delayed(&mut m, inner, both);
+        let shadow_b = m.st.app(shadow, b);
+        // Inherit the outer result before shadowing it. Check it again in a fresh sibling.
+        let independent_a = m.st.app(independent, a);
+        let after = m.st.apps(pair, &[shadow_b, independent_a]);
+        let children = m.st.apps(pair, &[independent_b, after]);
+        let body = m.st.apps(pair, &[both, children]);
+        let d = delayed(&mut m, outer, body);
+        let call = m.st.app(d, a);
+        let g_a = m.st.app(g, a);
+        let g_b = m.st.app(g, b);
+        let left = m.st.apps(pair, &[g_a, g_a]);
+        let right = m.st.apps(pair, &[g_b, g_b]);
+        let tail = m.st.apps(pair, &[right, left]);
+        let nested = m.st.apps(pair, &[left, tail]);
+        let expected = m.st.apps(pair, &[left, nested]);
+        assert_eq!(m.instantiate_mvars(call), expected);
+        assert_eq!(m.instantiate_mvars(call), expected);
+    }
+
+    // With only y in scope, the cached bound lets us skip the entire term.
+    let independent = delayed(&mut m, y, both);
+    let unchanged = m.st.app(independent, b);
+    // The receiving context then maps both occurrences back to the original x.
+    let original_body = m.st.apps(pair, &[gx, gx]);
+    assert_eq!(m.instantiate_mvars_in(original, unchanged), original_body);
+
+    // Substituting a second alias must reach the first, lifting the open argument
+    // under the inner binder even when the same term was just visited outside it.
+    let second = m.push_local_alias(m.lctx, m.fvar_id(alias), prop, None, false);
+    let under = m.st.pi(Name::ANON, BI::Default, prop, ga);
+    let body = m.st.apps(pair, &[ga, under]);
+    let d = delayed(&mut m, second, body);
+    let b0 = m.st.bvar(0);
+    let b1 = m.st.bvar(1);
+    let call = m.st.app(d, b0);
+    let input = m.st.pi(Name::ANON, BI::Default, prop, call);
+    let g0 = m.st.app(g, b0);
+    let g1 = m.st.app(g, b1);
+    let inner = m.st.pi(Name::ANON, BI::Default, prop, g1);
+    let result = m.st.apps(pair, &[g0, inner]);
+    let expected = m.st.pi(Name::ANON, BI::Default, prop, result);
+    assert_eq!(m.instantiate_mvars(input), expected);
 }

@@ -430,13 +430,14 @@ impl StructuredMessage {
 }
 
 /// A Lean message, with the live environment it was logged in until its text is formatted (`render_texts`).
-pub(in crate::elab) struct LeanMessage {
+pub(crate) struct LeanMessage {
     message: Obj<LeanMsg>,
     environment: std::cell::Cell<Option<Rc<LiveEnvironment>>>,
 }
 
 impl LeanMessage {
     pub(crate) fn message(&self) -> Ref<'_, LeanMsg> { self.message.borrow() }
+    pub(crate) fn message_obj(&self) -> Obj { self.message.clone().erase() }
 }
 #[derive(Clone)]
 pub(in crate::elab) struct LeanMessageLog(pub(super) Obj<lean::MessageLog>);
@@ -674,7 +675,14 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let reported = (|| {
-            let messages = reporting_frame(rt, |rt| lean_rt::calls::snapshot_messages(rt, tasks.0, Erased))?;
+            // The command has ended. The tasks that run only now, its linters', leave nothing in its environment, nor
+            // do the commands that they elaborate natively.
+            let module = rt.elab().module;
+            let ended = env::environment(rt, module)?;
+            let forwarded = env::forwarded_mark(rt);
+            let messages = reporting_frame(rt, |rt| lean_rt::calls::snapshot_messages(rt, tasks.0, Erased));
+            env::end_forwarded(rt, forwarded, env::Env::of(ended.ref_handle())?);
+            let messages = messages?;
             if messages.borrow().len() == 0 { return Ok(()); }
             let mut log = current(rt)?;
             for message in messages.borrow().iter() {
@@ -948,9 +956,10 @@ impl<C: Core> Elab<C> {
     }
 
     fn append_with(
-        &mut self, branch: MessageLog,
+        &mut self, mut branch: MessageLog,
         append: fn(&mut Rt<MetaHost<C>>, Obj<lean::MessageLog>, Obj<lean::MessageLog>) -> RuntimeResult<Obj<lean::MessageLog>>,
     ) -> R<()> {
+        self.messages.suppressed_kernel_refusals.append(std::mem::take(&mut branch.suppressed_kernel_refusals));
         if branch.len() == 0 && branch.lean.is_none() {
             return Ok(());
         }
@@ -1357,7 +1366,7 @@ pub(super) fn format_message<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) ->
     let mut owned = smallvec::SmallVec::<[Obj; 4]>::new();
     for (i, word) in words.iter_mut().enumerate() {
         if let Some(value) = rt.object_arg(args, i) {
-            let value = env::retain_value(rt, value)?;
+            let value = env::freeze_value(rt, value)?;
             *word = value.borrow().word();
             owned.push(value);
         }

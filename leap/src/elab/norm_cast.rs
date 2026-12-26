@@ -3,7 +3,7 @@
 //! and `norm_cast` are built on it, `push_cast` is simp with the `push_cast` set.
 use super::{Elab, Postpone};
 use super::simp::{NormCastStep, SRes, SimpCfg, SimpCtx, Step};
-use super::tactic::Goals;
+use super::tactic::{Goals, SEQUENCE_SCOPES, THEN_ALL_SCOPES};
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
 use crate::level::Level;
@@ -322,6 +322,8 @@ impl<C: Core> Elab<C> {
     pub(super) fn tac_norm_cast(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let g = self.main_goal(goals)?;
         self.enter_goal(g);
+        // `norm_cast0 … <;> try trivial`.
+        self.take_macro_scopes(THEN_ALL_SCOPES.0 + 1);
         // Its configuration as Lean's `elabNormCastConfig` makes it, when it has one.
         let config = stx.arg(1);
         let cfg = if config.arg(0).nargs() == 0 { Self::norm_cast_default_cfg() } else { self.elab_norm_cast_config(&config, &[g])? };
@@ -372,10 +374,12 @@ impl<C: Core> Elab<C> {
                 }
             }
         }
+        self.take_macro_scopes(THEN_ALL_SCOPES.1);
         let mut out = Vec::new();
         for h in inner {
             let mut one = vec![h];
-            let _ = self.backtracking(&mut one, |me, gs| me.tac_trivial(gs))?;
+            self.take_macro_scopes(SEQUENCE_SCOPES);
+            self.quoted_try(&mut one, |me, gs| me.tac_trivial(gs))?;
             out.extend(one);
         }
         goals.splice(0..1, out);

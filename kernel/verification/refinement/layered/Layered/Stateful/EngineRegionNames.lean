@@ -40,6 +40,7 @@ private theorem copyFrame (c : NamesFrameContext) (ht : TermsPhysOK c.t) (hk : N
     (nbe.Engine.push.names_kept c _ _ _ call ht hk kept ((slotBound c _).mp valid)).2
   neutral := fun call kept valid =>
     (nbe.Engine.neutral_apply_head.names_kept c _ _ _ _ call ht hk kept (by rename_i _ h _ _ _; cases h <;> exact valid)).2
+  frameStart := fun call kept => (nbe.Engine.frame_start.names_kept c _ _ call ht hk kept).2
   intern := fun call kept => (nbe.Engine.intern_frame.names_kept c _ _ _ _ _ call ht hk kept).2
   sparse := fun call kept => (nbe.Engine.sparse_frame.names_kept c _ _ _ _ _ _ _ _ call ht hk kept).2
   red := fun call kept => nbe.region.Engine.set_red.names_kept c _ _ _ _ call ht hk kept
@@ -49,7 +50,7 @@ private theorem copyFrame (c : NamesFrameContext) (ht : TermsPhysOK c.t) (hk : N
   closure := fun call kept => nbe.region.Engine.insert_closure.names_kept c _ _ _ _ _ _ _ call ht hk kept
   subst := fun call kept => nbe.region.Engine.insert_subst_id.names_kept c _ _ _ _ call ht hk kept
   cut := fun call kept => nbe.region.Engine.truncate_to_frame.names_kept c _ _ _ call ht hk kept
-  stamp := fun call kept => nbe.region.Engine.reinstall_plan_loop1.names_kept c _ _ _ _ call ht hk kept
+  stamp := fun call kept => nbe.region.Engine.reinstall_plan_loop0_loop0.names_kept c _ _ _ _ call ht hk kept
   whnf := fun call kept => (nbe.region.Engine.transfer_region_loop3.names_kept c _ _ _ _ _ call ht hk kept).1
   unfolded := fun call kept => nbe.region.Engine.transfer_region_loop4.names_kept c _ _ _ _ _ call ht hk kept
 
@@ -57,7 +58,8 @@ helper_names_type Kernel.nbe.region.Engine.transfer_region
 theorem Kernel.nbe.region.Engine.transfer_region.names_kept :
     Kernel.nbe.region.Engine.transfer_region.NamesFrame := by
   intro c e frame live resume out call ht hk kept
-  exact ⟨trivial, (copyFrame c ht hk).transfer call kept⟩
+  refine ⟨?_, (copyFrame c ht hk).transfer call kept⟩
+  cases out.1 <;> trivial
 
 derive_names_frame Kernel.nbe.region.Engine.checkpoint_region
 derive_names_frame Kernel.nbe.region.Engine.exit_whnf_region

@@ -81,11 +81,14 @@ theorem conv_loop {loop reduce} (spec : ConvLoop0Spec W loop)
           cases Result.ok_injective call
           exact state.conv_error charged (FailureIn.of_plain (charge_probe_err charge))
         | Ok _ =>
-          obtain ⟨⟨resumed, u, v, pairs⟩, reset, call⟩ := bind_eq_ok call
+          obtain ⟨action, reset, call⟩ := bind_eq_ok call
           have link : ConvLink W G G x y x y a b a b := .copy charged.ghost.locals rfl rfl
-          obtain ⟨H, now, prior⟩ := resume_conv (visited := visited) (state.advance charged)
+          rcases resume_conv (visited := visited) (state.advance charged)
             (left.mono charged.ext) (right.mono charged.ext)
-            (fun k m => (seen k m).advance charged link) reset
+            (fun k m => (seen k m).advance charged link) reset with
+            ⟨J, dst, f, kept, rfl, walk, grows, fail⟩ | ⟨H, resumed, pairs, u, v, rfl, now, prior⟩
+          · cases Result.ok_injective call
+            exact ⟨J, walk, grows, fail⟩
           apply ConvWalkResult.prepend (H := H) (u := u) (v := v) _
             (ConvLink.copy now.grows now.left.1 now.right.1)
           have l := now.left.read (left.mono charged.ext)

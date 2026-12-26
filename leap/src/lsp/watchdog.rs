@@ -10,10 +10,11 @@ use crate::lsp::jsonrpc::{self, ErrorCode, Message, RequestId};
 use crate::lsp::protocol::*;
 use crate::lsp::refs::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
-    CallHierarchyPrepareParams, LeanModuleHierarchyImportedByParams,
+    CallHierarchyPrepareParams, IleanModule, LeanModuleHierarchyImportedByParams,
     LeanModuleHierarchyImportsParams, LeanPrepareModuleHierarchyParams,
     ModuleRefsNotification, PrepareRenameParams, ReferenceIndex, ReferenceParams,
     RenameParams, WaitForILeansParams, WorkspaceSymbolParams,
+    collect_ilean_and_src_dirs, load_ileans_from_dirs, parse_ilean_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
@@ -22,8 +23,41 @@ use std::io::{self, BufReader, BufWriter};
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
+
+/// Cancellation handle shared between the watchdog event loop and a background `query_module` task.
+#[derive(Default)]
+struct QueryCancel {
+    flag: AtomicBool,
+    mu: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl QueryCancel {
+    fn cancel(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+        let mut stopped = self.mu.lock().unwrap();
+        *stopped = true;
+        self.cv.notify_all();
+    }
+
+    /// Wait up to `delay`, returning `true` if cancelled before or during the wait.
+    fn sleep_cancellable(&self, delay: Duration) -> bool {
+        if self.flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        let guard = self.mu.lock().unwrap();
+        if *guard {
+            return true;
+        }
+        let (guard, _) = self.cv.wait_timeout_while(guard, delay, |stopped| !*stopped).unwrap();
+        *guard || self.flag.load(Ordering::Relaxed)
+    }
+}
 
 enum Event {
     Client(io::Result<Option<Message>>),
@@ -31,8 +65,27 @@ enum Event {
     WorkerEof { uri: String, generation: u64, reader_id: u64 },
     WorkerStream { uri: String, generation: u64, reader_id: u64, stream: UnixStream },
     TemplateFailed { uri: String, generation: u64, reader_id: u64, module_name: String, version: i64, message: String, socket: String },
-    /// The whole workspace's modules, resolved in the background after the first worker's setup.
-    WorkspaceModules(Vec<crate::lsp::refs::WorkspaceModuleInfo>),
+    /// Background `query_module` scan completed (or was cancelled) for an unknown-identifier codeAction.
+    QueryModuleDone {
+        id: RequestId,
+        uri: String,
+        generation: u64,
+        cancel: Arc<QueryCancel>,
+        finish_method: String,
+        finish_params: Value,
+        cancelled: bool,
+    },
+    /// The whole workspace's modules and Lake `LEAN_PATH`/`LEAN_SRC_PATH` dirs, resolved in the
+    /// background after the first worker's setup.
+    WorkspaceModules {
+        modules: Vec<crate::lsp::refs::WorkspaceModuleInfo>,
+        ilean_dirs: Vec<std::path::PathBuf>,
+        src_dirs: Vec<std::path::PathBuf>,
+    },
+    /// Unopened modules' `.ilean` references loaded asynchronously at startup.
+    IleansLoaded(Vec<IleanModule>),
+    /// Additional `.ilean` references loaded from newly discovered Lake `Plan` directories.
+    IleansAdded(Vec<IleanModule>),
 }
 
 enum WorkerSink {
@@ -103,6 +156,7 @@ struct PendingRequest {
     uri: String,
     method: String,
     params: Value,
+    cancelled: bool,
 }
 
 /// Tracks transitive workspace imports per open document for stale-dependency notifications
@@ -157,10 +211,13 @@ struct Watchdog {
     tx: Sender<Event>,
     workers: FxHashMap<String, WorkerHandle>,
     import_data: ImportData,
-    refs: ReferenceIndex,
+    refs: Arc<RwLock<ReferenceIndex>>,
     pending_requests: FxHashMap<RequestId, PendingRequest>,
-    pending_wait_for_ileans: Vec<(RequestId, String, i64)>,
+    /// Active background `query_module` tasks keyed by client request id (`(uri, cancel)`).
+    query_cancels: FxHashMap<RequestId, (String, Arc<QueryCancel>)>,
+    pending_wait_for_ileans: Vec<(RequestId, Option<String>, Option<i64>)>,
     next_gen: u64,
+    next_server_req_id: u64,
     incremental_diagnostic_support: bool,
     silent_diagnostic_support: bool,
     has_widgets: bool,
@@ -196,6 +253,10 @@ impl Watchdog {
                     ErrorCode::ContentModified,
                     &format!("The file worker for {uri} has been restarted."),
                 );
+            } else {
+                // Cancel in-flight background `query_module` scans from the old generation while
+                // keeping the original client requests in `pending_requests` so they replay cleanly.
+                self.cancel_query_modules_for_uri(&uri);
             }
             old.terminate_async();
         }
@@ -296,12 +357,21 @@ impl Watchdog {
 
         // Re-forward preserved pending requests (e.g. `waitForDiagnostics` across a header-change restart).
         if preserve_waiters {
-            let to_resend: Vec<(RequestId, String, Value)> = self
-                .pending_requests
-                .iter()
-                .filter(|(_, req)| req.uri == uri)
-                .map(|(id, req)| (id.clone(), req.method.clone(), req.params.clone()))
-                .collect();
+            let mut to_resend: Vec<(RequestId, String, Value)> = Vec::new();
+            let mut to_cancel: Vec<RequestId> = Vec::new();
+            for (id, req) in &self.pending_requests {
+                if req.uri == uri {
+                    if req.cancelled {
+                        to_cancel.push(id.clone());
+                    } else {
+                        to_resend.push((id.clone(), req.method.clone(), req.params.clone()));
+                    }
+                }
+            }
+            for id in to_cancel {
+                self.pending_requests.remove(&id);
+                let _ = self.write_client(&Message::error(id, ErrorCode::RequestCancelled, ""));
+            }
             for (id, method, params) in to_resend {
                 let _ = handle.send(&Message::request(id, method, params));
             }
@@ -326,7 +396,22 @@ impl Watchdog {
         }
     }
 
+    fn cancel_query_modules_for_uri(&mut self, uri: &str) -> Vec<RequestId> {
+        let ids: Vec<RequestId> = self
+            .query_cancels
+            .iter()
+            .filter_map(|(id, (u, _))| (u == uri).then(|| id.clone()))
+            .collect();
+        for id in &ids {
+            if let Some((_, cancel)) = self.query_cancels.remove(id) {
+                cancel.cancel();
+            }
+        }
+        ids
+    }
+
     fn fail_pending_for_uri(&mut self, uri: &str, code: ErrorCode, reason: &str) {
+        self.cancel_query_modules_for_uri(uri);
         let ids: Vec<RequestId> = self
             .pending_requests
             .iter()
@@ -339,7 +424,7 @@ impl Watchdog {
         let mut keep = Vec::new();
         let drained: Vec<_> = self.pending_wait_for_ileans.drain(..).collect();
         for (id, req_uri, target) in drained {
-            if req_uri == uri {
+            if req_uri.as_deref() == Some(uri) {
                 let _ = self.write_client(&Message::error(id, code, reason));
             } else {
                 keep.push((id, req_uri, target));
@@ -348,17 +433,30 @@ impl Watchdog {
         self.pending_wait_for_ileans = keep;
     }
 
-    fn flush_wait_for_ileans(&mut self, uri: &str, finalized: i64) -> io::Result<()> {
+    fn flush_wait_for_ileans(&mut self) -> io::Result<()> {
+        let refs = self.refs.read().unwrap();
+        if !refs.ileans_loaded() {
+            return Ok(());
+        }
         let mut keep = Vec::new();
         let drained: Vec<_> = self.pending_wait_for_ileans.drain(..).collect();
+        let mut ready_ids = Vec::new();
         for (id, req_uri, target) in drained {
-            if req_uri == uri && target <= finalized {
-                self.write_client(&Message::response(id, json!({})))?;
+            let ready = match (&req_uri, target) {
+                (Some(uri), Some(v)) => refs.finalized_version(uri).is_some_and(|fin| fin >= v),
+                _ => true,
+            };
+            if ready {
+                ready_ids.push(id);
             } else {
                 keep.push((id, req_uri, target));
             }
         }
+        drop(refs);
         self.pending_wait_for_ileans = keep;
+        for id in ready_ids {
+            self.write_client(&Message::response(id, json!({})))?;
+        }
         Ok(())
     }
 
@@ -369,6 +467,11 @@ impl Watchdog {
         let (version, text, mode) = (w.latest_version, w.doc.text().to_owned(), w.requested_build_mode);
         if let Err(e) = self.spawn_worker(uri.to_string(), version, text, mode, true) {
             eprintln!("leap-lsp: failed to restart the worker for {uri}: {e}");
+            self.fail_pending_for_uri(
+                uri,
+                ErrorCode::WorkerCrashed,
+                &format!("Failed to restart file worker for {uri}: {e}"),
+            );
         }
     }
 
@@ -386,7 +489,10 @@ impl Watchdog {
             w.terminate();
         }
         self.import_data.clear();
-        self.refs.clear();
+        self.refs.write().unwrap().clear();
+        for (_, (_, cancel)) in self.query_cancels.drain() {
+            cancel.cancel();
+        }
         self.pending_requests.clear();
         self.pending_wait_for_ileans.clear();
     }
@@ -452,7 +558,7 @@ impl Watchdog {
                     let uri = close.text_document.uri;
                     self.cache_retried.remove(&uri);
                     self.import_data.erase(&uri);
-                    self.refs.remove_worker(&uri);
+                    self.refs.write().unwrap().remove_worker(&uri);
                     let removed = self.workers.remove(&uri);
                     let closed_version = removed.as_ref().map(|w| w.latest_version);
                     if removed.is_some() {
@@ -485,20 +591,47 @@ impl Watchdog {
                     if let Some(pos) = self.pending_wait_for_ileans.iter().position(|(id, _, _)| *id == cancel.id) {
                         let (id, _, _) = self.pending_wait_for_ileans.remove(pos);
                         let _ = self.write_client(&Message::error(id, ErrorCode::RequestCancelled, ""));
-                    } else if let Some(uri) = self.pending_requests.get(&cancel.id).map(|r| r.uri.clone())
-                        && let Some(worker) = self.workers.get_mut(&uri)
-                    {
-                        let _ = worker.send(&Message::notification(method, params));
+                    } else if let Some((uri, qcancel)) = self.query_cancels.remove(&cancel.id) {
+                        qcancel.cancel();
+                        self.pending_requests.remove(&cancel.id);
+                        if let Some(worker) = self.workers.get_mut(&uri) {
+                            let _ = worker.send(&Message::notification(method, params));
+                        }
+                        let _ = self.write_client(&Message::error(cancel.id, ErrorCode::RequestCancelled, ""));
+                    } else if let Some(req) = self.pending_requests.get_mut(&cancel.id) {
+                        req.cancelled = true;
+                        let uri = req.uri.clone();
+                        if let Some(worker) = self.workers.get_mut(&uri) {
+                            let _ = worker.send(&Message::notification(method, params));
+                        }
                     }
                 }
             }
             "workspace/didChangeWatchedFiles" => {
                 if let Ok(watched) = serde_json::from_value::<DidChangeWatchedFilesParams>(params) {
                     for change in watched.changes {
-                        if let Some(path) = uri_to_path(&change.uri)
-                            && path.extension().and_then(|e| e.to_str()) == Some("lean")
-                        {
-                            self.notify_stale_dependents(&change.uri);
+                        let Some(path) = uri_to_path(&change.uri) else { continue };
+                        match path.extension().and_then(|e| e.to_str()) {
+                            Some("lean") => self.notify_stale_dependents(&change.uri),
+                            Some("ilean") => {
+                                // `FileChangeType`: 1 = Created, 2 = Changed, 3 = Deleted
+                                // (`Watchdog.lean:1292-1310`).
+                                if change.kind == 3 {
+                                    self.refs.write().unwrap().remove_ilean_by_path(&path);
+                                } else if self.refs.read().unwrap().is_ilean_in_search_path(&path) {
+                                    let parsed = parse_ilean_file(&path);
+                                    let mut refs = self.refs.write().unwrap();
+                                    if change.kind == 2 {
+                                        refs.remove_ilean_by_path(&path);
+                                    }
+                                    if let Some(m) = parsed {
+                                        refs.add_ileans(vec![m]);
+                                    } else {
+                                        refs.remove_ilean_by_path(&path);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -519,7 +652,7 @@ impl Watchdog {
             "textDocument/references" => {
                 match serde_json::from_value::<ReferenceParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_references(p);
+                        let res = self.refs.read().unwrap().handle_references(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -531,7 +664,7 @@ impl Watchdog {
             "textDocument/prepareRename" => {
                 match serde_json::from_value::<PrepareRenameParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_prepare_rename(p);
+                        let res = self.refs.read().unwrap().handle_prepare_rename(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -542,10 +675,13 @@ impl Watchdog {
             }
             "textDocument/rename" => {
                 match serde_json::from_value::<RenameParams>(params) {
-                    Ok(p) => match self.refs.handle_rename(p) {
-                        Ok(res) => self.write_client(&Message::response(id, res))?,
-                        Err(msg) => self.write_client(&Message::error(id, ErrorCode::InternalError, msg))?,
-                    },
+                    Ok(p) => {
+                        let res = self.refs.read().unwrap().handle_rename(p);
+                        match res {
+                            Ok(res) => self.write_client(&Message::response(id, res))?,
+                            Err(msg) => self.write_client(&Message::error(id, ErrorCode::InternalError, msg))?,
+                        }
+                    }
                     Err(e) => {
                         self.write_client(&Message::error(id, ErrorCode::InvalidParams, e.to_string()))?;
                     }
@@ -555,7 +691,7 @@ impl Watchdog {
             "textDocument/prepareCallHierarchy" => {
                 match serde_json::from_value::<CallHierarchyPrepareParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_prepare_call_hierarchy(p);
+                        let res = self.refs.read().unwrap().handle_prepare_call_hierarchy(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -567,7 +703,7 @@ impl Watchdog {
             "callHierarchy/incomingCalls" => {
                 match serde_json::from_value::<CallHierarchyIncomingCallsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_call_hierarchy_incoming(p);
+                        let res = self.refs.read().unwrap().handle_call_hierarchy_incoming(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -579,7 +715,7 @@ impl Watchdog {
             "callHierarchy/outgoingCalls" => {
                 match serde_json::from_value::<CallHierarchyOutgoingCallsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_call_hierarchy_outgoing(p);
+                        let res = self.refs.read().unwrap().handle_call_hierarchy_outgoing(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -591,7 +727,7 @@ impl Watchdog {
             "$/lean/prepareModuleHierarchy" => {
                 match serde_json::from_value::<LeanPrepareModuleHierarchyParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_prepare_module_hierarchy(p);
+                        let res = self.refs.read().unwrap().handle_prepare_module_hierarchy(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -603,7 +739,7 @@ impl Watchdog {
             "$/lean/moduleHierarchy/imports" => {
                 match serde_json::from_value::<LeanModuleHierarchyImportsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_module_hierarchy_imports(p);
+                        let res = self.refs.write().unwrap().handle_module_hierarchy_imports(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -615,7 +751,7 @@ impl Watchdog {
             "$/lean/moduleHierarchy/importedBy" => {
                 match serde_json::from_value::<LeanModuleHierarchyImportedByParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_module_hierarchy_imported_by(p);
+                        let res = self.refs.read().unwrap().handle_module_hierarchy_imported_by(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -627,7 +763,7 @@ impl Watchdog {
             "workspace/symbol" => {
                 match serde_json::from_value::<WorkspaceSymbolParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_workspace_symbol(p);
+                        let res = self.refs.read().unwrap().handle_workspace_symbol(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -650,20 +786,29 @@ impl Watchdog {
                 };
                 match (p.uri, p.version) {
                     (Some(uri), Some(target)) => {
+                        let ready = {
+                            let refs = self.refs.read().unwrap();
+                            refs.ileans_loaded()
+                                && refs.finalized_version(&uri).is_some_and(|v| v >= target)
+                        };
                         if !self.workers.contains_key(&uri) {
                             self.write_client(&Message::error(
                                 id,
                                 ErrorCode::ContentModified,
                                 format!("Cannot process '$/lean/waitForILeans' request to closed file '{uri}'"),
                             ))?;
-                        } else if self.refs.finalized_version(&uri).is_some_and(|v| v >= target) {
+                        } else if ready {
                             self.write_client(&Message::response(id, json!({})))?;
                         } else {
-                            self.pending_wait_for_ileans.push((id, uri, target));
+                            self.pending_wait_for_ileans.push((id, Some(uri), Some(target)));
                         }
                     }
                     _ => {
-                        self.write_client(&Message::response(id, json!({})))?;
+                        if self.refs.read().unwrap().ileans_loaded() {
+                            self.write_client(&Message::response(id, json!({})))?;
+                        } else {
+                            self.pending_wait_for_ileans.push((id, None, None));
+                        }
                     }
                 }
                 return Ok(false);
@@ -700,20 +845,17 @@ impl Watchdog {
         let crashed = worker.crashed;
         self.pending_requests.insert(
             id.clone(),
-            PendingRequest { uri, method: method.clone(), params: params.clone() },
+            PendingRequest { uri, method: method.clone(), params: params.clone(), cancelled: false },
         );
         // A crashed worker's requests wait for the restart its next `didChange` makes, as stock queues them.
         if crashed {
             return Ok(false);
         }
-        if let Err(e) = worker.send(&Message::request(id.clone(), method, params)) {
-            self.pending_requests.remove(&id);
-            self.write_client(&Message::error(
-                id,
-                ErrorCode::WorkerCrashed,
-                format!("Failed to forward request to file worker: {e}"),
-            ))?;
-        }
+        // Ignore send errors (e.g. `BrokenPipe` when the worker just exited for `$/leap/headerChanged`
+        // or crashed before `Event::WorkerEof` arrived): the request remains in `pending_requests`,
+        // so `spawn_worker(..., preserve_waiters = true)` replays it on restart and `Event::WorkerEof`
+        // fails it on a real crash.
+        let _ = worker.send(&Message::request(id, method, params));
         Ok(false)
     }
 }
@@ -794,7 +936,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         }
     }
 
-    // 3. Register `.lean` file watcher (matching stock's Watchdog.lean:1616).
+    // 3. Register `.lean` and `.ilean` file watchers (matching stock's Watchdog.lean:1626).
     let register_req = Message::request(
         RequestId::Str("register_lean_watcher".into()),
         "client/registerCapability",
@@ -803,7 +945,10 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 "id": "lean_watcher",
                 "method": "workspace/didChangeWatchedFiles",
                 "registerOptions": {
-                    "watchers": [{ "globPattern": "**/*.lean" }]
+                    "watchers": [
+                        { "globPattern": "**/*.lean" },
+                        { "globPattern": "**/*.ilean" }
+                    ]
                 }
             }]
         }),
@@ -843,15 +988,31 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         }
     });
 
+    let (ilean_dirs, initial_src_dirs) = collect_ilean_and_src_dirs(std::path::Path::new(&workspace_dir));
+    let mut initial_refs = ReferenceIndex::default();
+    initial_refs.add_src_search_dirs(initial_src_dirs);
+    initial_refs.add_ilean_dirs(ilean_dirs.clone());
+    if ilean_dirs.is_empty() {
+        initial_refs.mark_ileans_loaded();
+    } else {
+        let ilean_tx = tx.clone();
+        thread::spawn(move || {
+            let loaded = load_ileans_from_dirs(&ilean_dirs);
+            let _ = ilean_tx.send(Event::IleansLoaded(loaded));
+        });
+    }
+
     let mut wd = Watchdog {
         out: stdout,
         tx,
         workers: FxHashMap::default(),
         import_data: ImportData::default(),
-        refs: ReferenceIndex::default(),
+        refs: Arc::new(RwLock::new(initial_refs)),
         pending_requests: FxHashMap::default(),
+        query_cancels: FxHashMap::default(),
         pending_wait_for_ileans: Vec::new(),
         next_gen: 1,
+        next_server_req_id: 1,
         incremental_diagnostic_support: lean_caps.incremental_diagnostic_support,
         silent_diagnostic_support: lean_caps.silent_diagnostic_support,
         has_widgets,
@@ -915,7 +1076,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 wd.close_all_workers();
                 return 1;
             }
-            Event::WorkerMsg { uri, generation, reader_id, msg } => {
+            Event::WorkerMsg { uri, generation, reader_id, mut msg } => {
                 let is_current = wd.workers.get(&uri).is_some_and(|w| w.generation == generation && w.reader_id == reader_id);
                 if !is_current {
                     continue;
@@ -955,6 +1116,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             init: ready.init,
                             config: ready.config,
                             module_name: ready.module_name,
+                            src_search_path: ready.src_search_path,
+                            workspace_module_names: ready.workspace_module_names,
                             latest_version: drain.latest_version,
                             pending: drain.pending,
                             emitted_setup_progress: ready.emitted_setup_progress,
@@ -1022,7 +1185,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     && method == "$/leap/workerSetup"
                 {
                     if let Ok(setup) = serde_json::from_value::<WorkerSetupParams>(params.clone()) {
-                        wd.refs.register_worker(
+                        wd.refs.write().unwrap().register_worker(
                             &setup.uri,
                             &setup.module_name,
                             &setup.src_search_path,
@@ -1037,11 +1200,12 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             wd.workspace_modules_requested = true;
                             let (tx, dir, lake_mode) = (wd.tx.clone(), std::path::PathBuf::from(&wd.workspace_dir), wd.lake_mode);
                             thread::spawn(move || {
-                                let modules = crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
+                                let (modules, ilean_dirs, src_dirs) =
+                                    crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
                                 // The workspace's plan was parsed whole to list its modules; the watchdog then mostly
                                 // waits, so its freed pages go back now.
                                 crate::elab::return_freed_memory();
-                                let _ = tx.send(Event::WorkspaceModules(modules));
+                                let _ = tx.send(Event::WorkspaceModules { modules, ilean_dirs, src_dirs });
                             });
                         }
                     }
@@ -1051,12 +1215,14 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     && method == "$/leap/headerChanged"
                 {
                     if let Ok(hc) = serde_json::from_value::<HeaderChangedParams>(params.clone()) {
-                        let build_mode = wd
-                            .workers
-                            .get(&uri)
-                            .map_or(DependencyBuildMode::Never, |w| w.dependency_build_mode);
-                        if let Err(e) = wd.spawn_worker(hc.uri, hc.version, hc.text, build_mode, true) {
+                        let (version, text, build_mode) = header_change_restart_target(wd.workers.get(&uri), hc);
+                        if let Err(e) = wd.spawn_worker(uri.clone(), version, text, build_mode, true) {
                             eprintln!("leap-lsp: failed to restart worker on header change for {uri}: {e}");
+                            wd.fail_pending_for_uri(
+                                &uri,
+                                ErrorCode::WorkerCrashed,
+                                &format!("Failed to restart file worker on header change for {uri}: {e}"),
+                            );
                         }
                     }
                     continue;
@@ -1065,18 +1231,181 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     && method == "$/leap/moduleRefs"
                 {
                     if let Ok(payload) = serde_json::from_value::<ModuleRefsNotification>(params.clone()) {
-                        let ver = payload.version;
-                        wd.refs.update_worker_refs(&uri, payload);
-                        if wd.flush_wait_for_ileans(&uri, ver).is_err() {
+                        wd.refs.write().unwrap().update_worker_refs(&uri, payload);
+                        if wd.flush_wait_for_ileans().is_err() {
                             wd.close_all_workers();
                             return 1;
                         }
                     }
                     continue;
                 }
-                match &msg {
-                    Message::Response { id, .. } | Message::ResponseError { id, .. } => {
+                match &mut msg {
+                    Message::Response { id, result } => {
+                        let is_code_action = wd.pending_requests.get(id).is_some_and(|req| {
+                            matches!(req.method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
+                        });
+                        if is_code_action
+                            && let Some(qm) = result.get("__leapQueryModule").cloned()
+                        {
+                            let req_id = id.clone();
+                            let (req_uri, req_params, was_cancelled) = {
+                                let req = wd.pending_requests.get(&req_id).expect("checked above");
+                                (req.uri.clone(), req.params.clone(), req.cancelled)
+                            };
+                            if was_cancelled {
+                                wd.pending_requests.remove(&req_id);
+                                if wd.write_client(&Message::error(req_id, ErrorCode::RequestCancelled, "")).is_err() {
+                                    wd.close_all_workers();
+                                    return 1;
+                                }
+                                continue;
+                            }
+                            let parsed: Result<(String, i64, Vec<crate::lsp::refs::LeanModuleQuery>, Option<(String, Value)>), String> = (|| {
+                                let phase = qm.get("phase").and_then(Value::as_str)
+                                    .ok_or_else(|| "missing or invalid __leapQueryModule.phase".to_owned())?;
+                                let version_u = qm.get("version").and_then(Value::as_u64)
+                                    .ok_or_else(|| "missing or invalid __leapQueryModule.version".to_owned())?;
+                                let version = i64::try_from(version_u)
+                                    .map_err(|_| "invalid __leapQueryModule.version".to_owned())?;
+                                let queries_val = qm.get("queries").cloned()
+                                    .ok_or_else(|| "missing __leapQueryModule.queries".to_owned())?;
+                                let queries: Vec<crate::lsp::refs::LeanModuleQuery> = serde_json::from_value(queries_val)
+                                    .map_err(|e| format!("invalid __leapQueryModule.queries: {e}"))?;
+                                match phase {
+                                    "codeAction" => {
+                                        let kind = qm.get("kind").and_then(Value::as_str)
+                                            .ok_or_else(|| "missing or invalid __leapQueryModule.kind".to_owned())?
+                                            .to_owned();
+                                        let base = qm.get("base").cloned()
+                                            .ok_or_else(|| "missing __leapQueryModule.base".to_owned())?;
+                                        Ok((phase.to_owned(), version, queries, Some((kind, base))))
+                                    }
+                                    "resolveImportAll" => Ok((phase.to_owned(), version, queries, None)),
+                                    other => Err(format!("unknown __leapQueryModule.phase '{other}'")),
+                                }
+                            })();
+                            let (phase, version, queries, ca_extra) = match parsed {
+                                Ok(v) => v,
+                                Err(err) => {
+                                    wd.pending_requests.remove(&req_id);
+                                    if let Some(w) = wd.workers.get_mut(&req_uri)
+                                        && w.generation == generation
+                                    {
+                                        let _ = w.send(&Message::notification("$/cancelRequest", json!({ "id": req_id })));
+                                    }
+                                    if wd.write_client(&Message::error(req_id, ErrorCode::InternalError, err)).is_err() {
+                                        wd.close_all_workers();
+                                        return 1;
+                                    }
+                                    continue;
+                                }
+                            };
+                            // Keep the original client request in `pending_requests` so a header-change
+                            // restart replays it cleanly into the fresh worker. Stock `checkCancelled`
+                            // ignores `didChange` (`Lean/Server/Requests.lean:179-182`), so a non-header
+                            // edit lets the query finish against the pre-edit document snapshot.
+                            let cancel = Arc::new(QueryCancel::default());
+                            if let Some((_, old)) =
+                                wd.query_cancels.insert(req_id.clone(), (req_uri.clone(), cancel.clone()))
+                            {
+                                old.cancel();
+                            }
+                            let refs = wd.refs.clone();
+                            let tx = wd.tx.clone();
+                            let delay = if phase == "codeAction" {
+                                // Match stock `FileWorker.lean:836-840`: wait 1s after typing stops
+                                // before running the expensive `.ilean` scan.
+                                Some(Duration::from_millis(1000))
+                            } else {
+                                None
+                            };
+                            thread::spawn(move || {
+                                if let Some(d) = delay
+                                    && cancel.sleep_cancellable(d)
+                                {
+                                    let _ = tx.send(Event::QueryModuleDone {
+                                        id: req_id,
+                                        uri: req_uri,
+                                        generation,
+                                        cancel,
+                                        finish_method: String::new(),
+                                        finish_params: Value::Null,
+                                        cancelled: true,
+                                    });
+                                    return;
+                                }
+                                let query_results =
+                                    crate::lsp::refs::query_module_with_lock(&refs, &queries, &cancel.flag);
+                                let Some(query_results) = query_results else {
+                                    let _ = tx.send(Event::QueryModuleDone {
+                                        id: req_id,
+                                        uri: req_uri,
+                                        generation,
+                                        cancel,
+                                        finish_method: String::new(),
+                                        finish_params: Value::Null,
+                                        cancelled: true,
+                                    });
+                                    return;
+                                };
+                                let (finish_method, finish_params) = match ca_extra {
+                                    Some((kind, base)) => (
+                                        "$/leap/finishCodeAction".to_owned(),
+                                        json!({
+                                            "params": req_params,
+                                            "version": version,
+                                            "kind": kind,
+                                            "base": base,
+                                            "queryResults": query_results,
+                                        }),
+                                    ),
+                                    None => (
+                                        "$/leap/finishCodeActionResolve".to_owned(),
+                                        json!({
+                                            "action": req_params,
+                                            "version": version,
+                                            "queryResults": query_results,
+                                        }),
+                                    ),
+                                };
+                                let _ = tx.send(Event::QueryModuleDone {
+                                    id: req_id,
+                                    uri: req_uri,
+                                    generation,
+                                    cancel,
+                                    finish_method,
+                                    finish_params,
+                                    cancelled: false,
+                                });
+                            });
+                            continue;
+                        }
+                        if let Some(req) = wd.pending_requests.remove(id)
+                            && matches!(
+                                req.method.as_str(),
+                                "textDocument/definition"
+                                    | "textDocument/declaration"
+                                    | "textDocument/typeDefinition"
+                            )
+                            && let Some(pos) = req
+                                .params
+                                .get("position")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value::<Position>(v).ok())
+                        {
+                            *result = wd.refs.read().unwrap().bend_location_links(
+                                &req.uri,
+                                pos,
+                                std::mem::take(result),
+                            );
+                        }
+                    }
+                    Message::ResponseError { id, .. } => {
                         wd.pending_requests.remove(id);
+                    }
+                    Message::Request { id, .. } => {
+                        *id = RequestId::Str(format!("leap_srv_{}", wd.next_server_req_id));
+                        wd.next_server_req_id += 1;
                     }
                     _ => {}
                 }
@@ -1085,8 +1414,56 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
-            Event::WorkspaceModules(modules) => {
-                wd.refs.add_workspace_modules(&modules);
+            Event::QueryModuleDone { id, uri, generation, cancel, finish_method, finish_params, cancelled } => {
+                remove_query_cancel_if_same(&mut wd.query_cancels, &id, &cancel);
+                if cancelled || !wd.pending_requests.contains_key(&id) {
+                    continue;
+                }
+                let Some(w) = wd.workers.get_mut(&uri) else {
+                    continue;
+                };
+                if w.generation != generation {
+                    continue;
+                }
+                // Ignore send errors (e.g. `BrokenPipe` from a racing `$/leap/headerChanged` exit):
+                // the original client request stays in `pending_requests`, so the restart replays
+                // it cleanly or `Event::WorkerEof` fails it if the worker crashed.
+                let _ = w.send(&Message::request(id, finish_method, finish_params));
+            }
+            Event::WorkspaceModules { modules, ilean_dirs, src_dirs } => {
+                let new_dirs = {
+                    let mut refs = wd.refs.write().unwrap();
+                    refs.add_workspace_modules(&modules);
+                    refs.add_src_search_dirs(src_dirs);
+                    refs.add_ilean_dirs(ilean_dirs)
+                };
+                if !new_dirs.is_empty() {
+                    let ilean_tx = wd.tx.clone();
+                    thread::spawn(move || {
+                        let loaded = load_ileans_from_dirs(&new_dirs);
+                        if !loaded.is_empty() {
+                            let _ = ilean_tx.send(Event::IleansAdded(loaded));
+                        }
+                    });
+                }
+            }
+            Event::IleansLoaded(modules) => {
+                {
+                    let mut refs = wd.refs.write().unwrap();
+                    refs.add_ileans(modules);
+                    refs.mark_ileans_loaded();
+                }
+                crate::elab::return_freed_memory();
+                if wd.flush_wait_for_ileans().is_err() {
+                    wd.close_all_workers();
+                    return 1;
+                }
+            }
+            Event::IleansAdded(modules) => {
+                // `$/lean/waitForILeans` releases after the initial search-path scan (`IleansLoaded`),
+                // while Lake plan-discovered directories (e.g. path dependencies) merge in asynchronously here.
+                wd.refs.write().unwrap().add_ileans(modules);
+                crate::elab::return_freed_memory();
             }
             Event::WorkerStream { uri, generation, reader_id, mut stream } => {
                 if let Some(w) = wd.workers.get_mut(&uri).filter(|w| w.generation == generation && w.reader_id == reader_id) {
@@ -1129,7 +1506,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             kind: LeanFileProgressKind::FatalError as u8,
                         }],
                     };
-                    wd.refs.update_worker_refs(&uri, ModuleRefsNotification {
+                    wd.refs.write().unwrap().update_worker_refs(&uri, ModuleRefsNotification {
                         module: module_name,
                         version,
                         is_setup_failure: true,
@@ -1137,7 +1514,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                         references: Default::default(),
                         decls: Default::default(),
                     });
-                    let _ = wd.flush_wait_for_ileans(&uri, version);
+                    let _ = wd.flush_wait_for_ileans();
                     if wd.write_client(&Message::notification(
                         "textDocument/publishDiagnostics",
                         serde_json::to_value(diag_params).expect("serialize PublishDiagnosticsParams"),
@@ -1172,7 +1549,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             kind: LeanFileProgressKind::FatalError as u8,
                         }],
                     };
-                    wd.refs.remove_worker(&uri);
+                    wd.refs.write().unwrap().remove_worker(&uri);
                     // A cache failure is no crash: the file reports it, and the user's remedy, as its error.
                     let failure_file = cache_failure_file(&uri, generation, reader_id);
                     let cache_failure = std::fs::read_to_string(&failure_file).ok()
@@ -1261,9 +1638,41 @@ fn cache_failure_file(uri: &str, generation: u64, reader_id: u64) -> std::path::
     std::env::temp_dir().join(format!("leap-lsp-{}-{uri}-{generation}-{reader_id}.cache-failure", std::process::id()))
 }
 
+/// Choose the document version, text, and build mode for a `$/leap/headerChanged` restart:
+/// if a newer `didChange` arrived at the watchdog while the old worker was exiting, start the
+/// replacement on the watchdog's newer document instead of reverting to `hc`.
+fn header_change_restart_target(
+    worker: Option<&WorkerHandle>,
+    hc: HeaderChangedParams,
+) -> (i64, String, DependencyBuildMode) {
+    match worker {
+        Some(w) if w.latest_version > hc.version => {
+            (w.latest_version, w.doc.text().to_owned(), w.dependency_build_mode)
+        }
+        Some(w) => (hc.version, hc.text, w.dependency_build_mode),
+        None => (hc.version, hc.text, DependencyBuildMode::Never),
+    }
+}
+
+/// Remove `id` from `cancels` only if the entry still points to the same `QueryCancel`
+/// handle, so a late `QueryModuleDone` from an older cancelled scan cannot clear the
+/// handle of a replayed successor scan with the same request id.
+fn remove_query_cancel_if_same(
+    cancels: &mut FxHashMap<RequestId, (String, Arc<QueryCancel>)>,
+    id: &RequestId,
+    cancel: &Arc<QueryCancel>,
+) {
+    if cancels.get(id).is_some_and(|(_, current)| Arc::ptr_eq(current, cancel)) {
+        cancels.remove(id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ImportData;
+    use super::{ImportData, QueryCancel, remove_query_cancel_if_same};
+    use crate::lsp::jsonrpc::RequestId;
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
 
     #[test]
     fn import_data_tracks_and_erases_dependents() {
@@ -1287,5 +1696,155 @@ mod tests {
         data.erase(doc_1);
         assert!(data.dependents_of(dep_b).is_empty());
         assert_eq!(data.dependents_of(dep_a), vec![doc_2]);
+    }
+
+    #[test]
+    fn stale_query_done_does_not_clear_successor_cancel_handle() {
+        let mut cancels: FxHashMap<RequestId, (String, Arc<QueryCancel>)> = FxHashMap::default();
+        let id = RequestId::Int(42);
+        let uri = "file:///ws/Main.lean".to_owned();
+        let first = Arc::new(QueryCancel::default());
+        let second = Arc::new(QueryCancel::default());
+
+        cancels.insert(id.clone(), (uri.clone(), first.clone()));
+        // Simulate a restart cancelling `first` and replaying the request with `second`.
+        first.cancel();
+        cancels.insert(id.clone(), (uri, second.clone()));
+
+        // A late QueryModuleDone for `first` must leave `second` registered and cancellable.
+        remove_query_cancel_if_same(&mut cancels, &id, &first);
+        let (_, active) = cancels.get(&id).expect("successor cancel handle preserved");
+        assert!(Arc::ptr_eq(active, &second));
+
+        // When `second` finishes, its own handle is removed.
+        remove_query_cancel_if_same(&mut cancels, &id, &second);
+        assert!(!cancels.contains_key(&id));
+    }
+
+    #[test]
+    fn query_cancel_wakes_sleep_before_timeout() {
+        let cancel = Arc::new(QueryCancel::default());
+        let bg = cancel.clone();
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let bg_ready = ready.clone();
+        let started = std::time::Instant::now();
+        let t = std::thread::spawn(move || {
+            bg_ready.wait();
+            bg.sleep_cancellable(std::time::Duration::from_secs(60))
+        });
+        ready.wait();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cancel.cancel();
+        assert!(t.join().unwrap(), "sleep_cancellable must report cancellation");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "cancel must wake sleep before full timeout");
+    }
+
+    #[test]
+    fn request_to_exiting_worker_with_broken_pipe_stays_pending_for_restart() {
+        use super::{
+            DependencyBuildMode, FileMap, HeaderChangedParams, ReferenceIndex, Watchdog,
+            WorkerHandle, WorkerSink, header_change_restart_target,
+        };
+        use serde_json::json;
+        use std::io::{BufWriter, Read, Seek, SeekFrom};
+        use std::os::unix::net::UnixStream;
+        use std::sync::{RwLock, mpsc};
+
+        let out_path = std::env::temp_dir().join(format!(
+            "leap-watchdog-epipe-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let out_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&out_path)
+            .expect("temp client output");
+        let _ = std::fs::remove_file(&out_path);
+        let mut reader = out_file.try_clone().expect("clone output");
+        let (tx, _rx) = mpsc::channel();
+        let uri = "file:///ws/Main.lean".to_owned();
+        let (sink_end, peer_end) = UnixStream::pair().expect("unix stream pair");
+        // Drop the peer so any write to the worker fails with BrokenPipe / EPIPE.
+        drop(peer_end);
+
+        let mut workers = FxHashMap::default();
+        workers.insert(
+            uri.clone(),
+            WorkerHandle {
+                uri: uri.clone(),
+                generation: 1,
+                reader_id: 0,
+                child: None,
+                sink: WorkerSink::Stream(BufWriter::new(sink_end)),
+                pending_handoff: None,
+                latest_version: 2,
+                dependency_build_mode: DependencyBuildMode::Always,
+                requested_build_mode: DependencyBuildMode::Always,
+                doc: FileMap::new("import Init\ndef v2 := 2\n"),
+                crashed: false,
+            },
+        );
+
+        let mut wd = Watchdog {
+            out: BufWriter::new(out_file),
+            tx,
+            workers,
+            import_data: ImportData::default(),
+            refs: Arc::new(RwLock::new(ReferenceIndex::default())),
+            pending_requests: FxHashMap::default(),
+            query_cancels: FxHashMap::default(),
+            pending_wait_for_ileans: Vec::new(),
+            next_gen: 2,
+            next_server_req_id: 1,
+            incremental_diagnostic_support: true,
+            silent_diagnostic_support: false,
+            has_widgets: false,
+            init_params_json: "{}".into(),
+            workspace_dir: "/tmp".into(),
+            lake_mode: false,
+            workspace_modules_requested: false,
+            cache_retried: FxHashMap::default(),
+        };
+
+        let id = RequestId::Int(7);
+        let shutdown = wd
+            .handle_client_request(
+                id.clone(),
+                "textDocument/waitForDiagnostics".into(),
+                json!({ "uri": uri, "version": 2 }),
+            )
+            .expect("handle_client_request must succeed on broken worker pipe");
+        assert!(!shutdown);
+        assert!(
+            wd.pending_requests.contains_key(&id),
+            "request must remain in pending_requests so header-change restart replays it"
+        );
+        let mut client_bytes = Vec::new();
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        reader.read_to_end(&mut client_bytes).unwrap();
+        assert!(
+            client_bytes.is_empty(),
+            "watchdog must not emit premature -32902 on broken worker pipe, got: {}",
+            String::from_utf8_lossy(&client_bytes)
+        );
+
+        // Verify a racing newer didChange is not overwritten by an older headerChanged payload.
+        let w = wd.workers.get_mut(&uri).unwrap();
+        w.doc = FileMap::new("import Init\ndef v3 := 3\n");
+        w.latest_version = 3;
+        let (ver, text, mode) = header_change_restart_target(
+            Some(w),
+            HeaderChangedParams {
+                uri: uri.clone(),
+                version: 2,
+                text: "import Init\ndef v2 := 2\n".into(),
+            },
+        );
+        assert_eq!(ver, 3);
+        assert_eq!(text, "import Init\ndef v3 := 3\n");
+        assert_eq!(mode, DependencyBuildMode::Always);
     }
 }

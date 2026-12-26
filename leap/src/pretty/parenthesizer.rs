@@ -184,7 +184,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
 
     /// The parenthesizer of parser `p`.
     fn run(&mut self, p: Pid) -> R<()> {
-        if let Some(d) = self.g().decl_node_get(p) {
+        if let Some((d, _, _)) = self.g().decl_node_get(p) {
             match self.names().display(d).as_str() {
                 // `declBody.parenthesizer`.
                 "Lean.Parser.Command.declBody" => {
@@ -425,7 +425,10 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             self.cats = self.ps.builtin.cats.keys().copied().collect();
         }
         let cats = self.cats.clone();
-        let (_, p) = self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no parenthesizer for kind {ks}: {e}")))?;
+        let (_, p) = match self.ps.cached_decl(self.src, decl) {
+            Some(r) => r,
+            None => self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no parenthesizer for kind {ks}: {e}")))?,
+        };
         self.run(p)
     }
 

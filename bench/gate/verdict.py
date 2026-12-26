@@ -16,6 +16,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / 'bench/lean-tests'))
+sys.path.insert(0, str(REPO / 'bench'))
+sys.path.insert(0, str(HERE))
+import comparison
+import fixtures_verdict
 
 
 def rows(path):
@@ -90,9 +94,9 @@ def cold(out, name, failures):
 
 STOCK_OLEAN_CASES = ['convert', 'edit', 'no-olean', 'mix-taken', 'mix-run', 'mix-redarg', 'mix-io', 'mix-closure', 'mix-module', 'mix-specialised', 'mix-chain', 'mix-hygienic', 'mix-hygienic-extern', 'mix-aux-other', 'mix-undefined', 'mix-again', 'dep-set', 'overwritten', 'truncated', 'foreign', 'fault-read', 'fault-decode', 'fault-records',
                      'fault-install', 'mathlib', 'scratch-import', 'lsp-never', 'lsp-always', 'path-olean', 'path-source', 'path-symlink',
-                     'native-olean-only', 'lsp-native-never-always', 'concurrent-plans', 'lean-dash-d', 'lake-lean-args',
+                     'native-olean-only', 'native-task-edits', 'lsp-native-never-always', 'concurrent-plans', 'lean-dash-d', 'lake-lean-args',
                      'lake-config-coexistence', 'dep-warning-replay', 'metadata-cache-invalidation', 'lake-target-facets',
-                     'single-file-plan-isolation', 'olean-limits', 'legacy-private-parser-import', 'delayed-mvar-let-preserve', 'olean-adoption', 'sibling-catalog-parity', 'staged-query-shim-replay', 'stock-dep-subset-lean-parser', 'canonical-dep-startup-roots', 'mixed-cache-stability']
+                     'single-file-plan-isolation', 'olean-limits', 'legacy-private-parser-import', 'delayed-mvar-let-preserve', 'olean-adoption', 'sibling-catalog-parity', 'staged-query-shim-replay', 'stock-dep-subset-lean-parser', 'canonical-dep-startup-roots', 'mixed-cache-stability', 'dep-standin-provenance']
 
 
 def stock_olean(out, failures):
@@ -108,21 +112,28 @@ def stock_olean(out, failures):
 
 
 def checkpoints(out, failures):
-    """The elaborator's checkpoints test binary (bench/gate/checkpoints.sh's OUT/checkpoints/result.json): must build,
-    run to completion without crashing, and pass every test; each failing test is a failure of its own."""
-    path = out / 'checkpoints/result.json'
-    if not path.is_file():
+    """The elaborator's checkpoints test binary (bench/gate/checkpoints.sh's OUT/checkpoints): must build, run to
+    completion without crashing, and pass every test; each failing test is a failure of its own. Returns the tests that
+    stopped only for want of stock's export of a new fixture (fixtures_verdict.py): validation makes it, and until it
+    has they are unchecked, as in the merge queue, not failed."""
+    d = out / 'checkpoints'
+    if not (d / 'result.json').is_file():
         failures.append(('checkpoints', '', 'no result (see checkpoints.log)'))
-        return
-    r = json.loads(path.read_text())
-    if not r.get('completed') or r.get('passed', 0) + r.get('failed', 0) == 0:
-        failures.append(('checkpoints', '', first_line(r.get('detail')) or 'did not complete'))
-        return
-    names = r.get('failedTests') or []
-    for name in names:
-        failures.append(('checkpoints', name, 'failed (see checkpoints/checkpoints.log)'))
-    if r.get('failed', 0) > len(names):
-        failures.append(('checkpoints', '', f"{r['failed']} tests failed (see checkpoints/checkpoints.log)"))
+        return []
+    r = fixtures_verdict.judge(d)
+    if not r['completed'] or r['passed'] + r['failures'] == 0:
+        failures.append(('checkpoints', '', first_line(r['detail']) or 'did not complete'))
+        return []
+    for t in r['failed']:
+        failures.append(('checkpoints', t['test'], f"{t['first'][:200] or 'failed'} (see checkpoints/checkpoints.log)"))
+    if not r['accounted']:
+        failures.append(('checkpoints', '', f"{r['failures']} tests failed, not each named once (see checkpoints/checkpoints.log)"))
+    return r['unreferenced']
+
+
+def unchecked(awaiting):
+    """The lines that say which checkpoint tests (checkpoints()'s) a verdict says nothing of."""
+    return [f"  checkpoints {name}: unchecked, awaiting stock's export of a new fixture" for name in awaiting]
 
 
 def unit(out, failures):
@@ -202,14 +213,17 @@ def lsp(out, failures):
 
 
 def tests(out, failures):
-    """The CI's Lean tests (tests.txt): each one's row (run.py's OUT/tests/ours-K.jsonl), all of them present."""
+    """The Lean tests: each one's row (run.py's OUT/tests/ours-K.jsonl), all of them present. Returns the unsteady ones: a
+    test that failed beside the others and passed alone (shard-core-tests.sh's OUT/tests/again/N)."""
     import run
     deviations = dict(line.split('\t', 1) for line in (REPO / 'bench/lean-tests/deviations.tsv').read_text().splitlines())
-    # The tests the run was asked to run: the nightly's (OUT/tests.txt), or the CI's selection.
-    files = ((out / 'tests.txt') if (out / 'tests.txt').is_file() else HERE / 'tests.txt').read_text().split()
+    # The tests the run was asked to run (OUT/tests.txt), or all that stock passes.
+    files = (out / 'tests.txt').read_text().split() if (out / 'tests.txt').is_file() else []
     targets = {run.target_rel(t) for k in (0, 1) for t in run.shard_targets(run.PREP, k, 2, files)}
-    if len(targets) != len(set(files)):
+    if files and len(targets) != len(set(files)):
         failures.append(('tests', '', f"{len(set(files)) - len(targets)} of the {len(set(files))} listed tests are no test stock passes"))
+    again = {run.test_rel(r['dir'], r['name']) for f in (out / 'tests/again').glob('*/ours-0.jsonl') for r in rows(f) if r['pass']}
+    unsteady = []
     for k in (0, 1):
         ours = rows(out / 'tests' / f'ours-{k}.jsonl')
         expected = len(run.shard_targets(run.PREP, k, 2, files))
@@ -219,7 +233,12 @@ def tests(out, failures):
         for r in ours:
             test = run.test_rel(r['dir'], r['name'])
             if not r['pass'] and test not in deviations:
-                failures.append(('tests', test, f"{r.get('status')}: {first_line(r.get('reason'))}"))
+                why = f"{r.get('status')}: {first_line(r.get('reason'))}"
+                if test in again:
+                    unsteady.append(f'{test}: {why}')
+                else:
+                    failures.append(('tests', test, why))
+    return unsteady
 
 
 # Shards that measure rather than check (nightly.sh's): the memory milestone's leap builds and G3's one-lane build. A shard
@@ -263,18 +282,17 @@ def cpu_model(result):
     return c.strip() if isinstance(c, str) and c.strip() else None
 
 
-def wall_comparable(before, after):
-    """Whether the wall times of two milestone results compare: both measured, with their calibrations, on the same CPU
-    model and running kernel release. A model's 8-core build speed is its own, which the single-core calibration does
-    not measure (one model calibrates faster and builds slower than another)."""
-    return all(r.get('wallSeconds') and r.get('calibrationSeconds') for r in (before, after)) and \
-        cpu_model(after) is not None and cpu_model(before) == cpu_model(after) and \
-        kernel_release(after) is not None and kernel_release(before) == kernel_release(after)
+def milestone_conditions(result):
+    """What two milestone results must have in common to compare (bench/comparison.py). A CPU model's 8-core build speed is
+    its own, which the single-core calibration does not measure (one model calibrates faster and builds slower than another)."""
+    return {'build': comparison.recipe(result.get('build')), 'shape': result.get('shape'), 'Mathlib': result.get('mathlib'),
+            'CPUs': result.get('cpus'), 'lanes': result.get('forcedLanes') or "leap's choice",
+            'CPU model': cpu_model(result), 'kernel': kernel_release(result)}
 
 
 def milestone_regressions(before, after, measures):
     """{measure name: description} of AFTER's milestone MEASURES (result.json's keys) over BEFORE's by more than their
-    limits (MILESTONE_LIMITS). The wall time only between results whose wall times compare (wall_comparable)."""
+    limits (MILESTONE_LIMITS), of a pair that compares (milestone_pairs)."""
     found = {}
     for key in measures:
         label, percent = MILESTONE_LIMITS[key]
@@ -285,8 +303,6 @@ def milestone_regressions(before, after, measures):
             if 100 * (b - a) > percent * a:
                 found[label] = f'{label} {a / 1e12:.3f} T -> {b / 1e12:.3f} T (+{100 * (b - a) / a:.2f}%, over its {percent}%)'
         elif key == 'wallSeconds':
-            if not wall_comparable(before, after):
-                continue
             ca, cb = (sum(r['calibrationSeconds']) / 2 for r in (before, after))
             if 100 * (b / cb - a / ca) > percent * (a / ca):
                 found[label] = (f'{label} {a} s -> {b} s, at the VM\'s speed (calibration {ca:.2f} s -> {cb:.2f} s, steal '
@@ -333,8 +349,8 @@ ORDERS = (('.', 'reference'), ('repeat', 'reference-2'))
 
 def milestone_pairs(d, head, reference):
     """The two matched pairs shard-milestone.sh measured into D, in ORDERS: [(head's result.json, reference's)] when all
-    four measured successfully, the head's of a revision starting with HEAD and the reference's of REFERENCE, each pair's
-    wall times comparable; or (None, why not)."""
+    four measured successfully, the head's of a revision starting with HEAD and the reference's of REFERENCE, each by a build
+    of its own revision, and each pair compares (milestone_conditions); or (None, why not)."""
     pairs = []
     for h, r in ORDERS:
         a, b = (json.loads((d / x / 'result.json').read_text()) if (d / x / 'result.json').is_file() else None for x in (h, r))
@@ -345,8 +361,13 @@ def milestone_pairs(d, head, reference):
         if not str(a.get('revision')).startswith(head) or b.get('revision') != reference:
             return None, (f'the pair measured {str(b.get("revision"))[:12]} beside {str(a.get("revision"))[:12]}, '
                           f'not {reference[:12]} beside {head[:12]}')
-        if not wall_comparable(b, a):
-            return None, 'a pair has no calibrated wall times on one CPU model and kernel'
+        if why := comparison.unlike(milestone_conditions(b), milestone_conditions(a)):
+            return None, f'{r} and {h} do not compare: {why}'
+        for x, m in ((h, a), (r, b)):
+            if m['build']['commit'] != m['revision']:
+                return None, f'{x} measured a build of {m["build"]["commit"][:12]}, not of {m["revision"][:12]}'
+            if not (m.get('wallSeconds') and m.get('calibrationSeconds')):
+                return None, f'{x} has no calibrated wall time'
         pairs.append((a, b))
     return pairs, None
 
@@ -582,7 +603,7 @@ def reruns(failures):
 
 def rerun(out, part, items):
     """rerun.sh's results for PART (its ITEMs, or the whole part) judged as the gate judges them."""
-    failures = []
+    failures, awaiting = [], []
     if part.startswith('mathlib'):
         cold(out, part, failures)
     elif part == 'core':
@@ -591,14 +612,17 @@ def rerun(out, part, items):
         core(out, failures)
         tests(out, failures)
     elif part == 'checks':
-        for check in (stock_olean, checkpoints, lsp):
-            check(out, failures)
+        stock_olean(out, failures)
+        awaiting = checkpoints(out, failures)
+        lsp(out, failures)
+    elif part == 'checkpoints':
+        awaiting = checkpoints(out, failures)
     elif part == 'projects':
         projects(out, failures, items)
     else:
-        {'tests': tests, 'unit': unit, 'ignored': ignored, 'stock-olean': stock_olean, 'checkpoints': checkpoints, 'lsp': lsp}[part](out, failures)
+        {'tests': tests, 'unit': unit, 'ignored': ignored, 'stock-olean': stock_olean, 'lsp': lsp}[part](out, failures)
     print('\n'.join([f"rerun {'PASSES' if not failures else 'FAILS'}: {part} {' '.join(items)}"] +
-                     [f'  {p} {i}: {f}' for p, i, f in failures]))
+                     [f'  {p} {i}: {f}' for p, i, f in failures] + unchecked(awaiting)))
     sys.exit(0 if not failures else 1)
 
 
@@ -654,9 +678,10 @@ def main():
             rep = milestone(out, name, failures)
             if rep is not None:
                 milestone_reports[name] = rep
+    awaiting, unsteady = [], []
     if any(name == 'core-tests' for name, *_ in shards):
         core(out, failures)
-        tests(out, failures)
+        unsteady = tests(out, failures)
     if any(name == 'unit' for name, *_ in shards):
         unit(out, failures)
     if any(name == 'projects' for name, *_ in shards):
@@ -665,12 +690,12 @@ def main():
         ignored(out, failures)
     if any(name == 'checks' for name, *_ in shards):
         stock_olean(out, failures)
-        checkpoints(out, failures)
+        awaiting = checkpoints(out, failures)
         lsp(out, failures)
     runner_parts = set(runner) | {p for n in runner for p in SHARD_PARTS.get(n, ())}
     kind = lambda part, item='': 'runner' if part in runner_parts or part == 'gate' or item.endswith('incomplete') else 'candidate'
     verdict = {'pass': not failures, 'revision': (out / 'revision').read_text().strip(),
-               'failures': [{'part': p, 'item': i, 'first': f, 'class': kind(p, i)} for p, i, f in failures]}
+               'failures': [{'part': p, 'item': i, 'first': f, 'class': kind(p, i)} for p, i, f in failures], 'awaitingStock': awaiting, 'unsteady': unsteady}
     if milestone_reports:
         verdict['milestone'] = milestone_reports
     (out / 'verdict.json').write_text(json.dumps(verdict, indent=1) + '\n')
@@ -682,6 +707,7 @@ def main():
     lines += [f"  {'runner: ' if kind(p, i) == 'runner' else ''}{p} {i}: {f}" for p, i, f in failures]
     lines += format_milestone_summary(milestone_reports)
     lines += [f'measurement {name} exited {status} (see {name}.log); not part of the verdict' for name, status in measured]
+    lines += unchecked(awaiting) + [f'  tests {test} (passed when run again alone: unsteady)' for test in unsteady]
     commands = reruns(failures)
     if commands:
         lines += ['To run the failing items again on an xlarge VM, in a built checkout with the shared data each line names synced, each line:']

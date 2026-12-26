@@ -242,9 +242,33 @@ pub(crate) fn bundled_startup_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Immutable read-only native slot sidecar roots shipped beside the executable (`<root>/programs/native-slots`)
+/// or inside `LEAP_TOOLCHAIN` (`$LEAP_TOOLCHAIN/native-slots`).
+pub(crate) fn bundled_native_slots_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = crate::cli::exe_root() {
+        let p = root.join("programs/native-slots");
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
+        let p = PathBuf::from(tc).join("native-slots");
+        if p.is_dir() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
 impl Lease {
     pub(super) fn reader(path: PathBuf, file: File) -> Self {
         Self { path, file: Some(file), writer: None, maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() }
+    }
+
+    /// Whether this lease points at an immutable bundled/read-only snapshot (`file` is `None`).
+    pub(crate) fn is_bundled(&self) -> bool {
+        self.file.is_none()
     }
 
     /// Acquire a read-only lease on a complete snapshot bundled in `<root>/programs/snapshots` or
@@ -261,6 +285,24 @@ impl Lease {
             }
         }
         None
+    }
+
+    /// Discard a kernel snapshot refused by the worker. Take the writer and
+    /// project locks while still a reader, so neither replacement nor pruning
+    /// can change the entry between releasing our lease and taking it exclusively.
+    /// Never wait for another build, which may itself need a lease we hold.
+    pub(super) fn discard_refused(mut self) -> io::Result<()> {
+        if self.is_bundled() {
+            return Err(io::Error::other("read-only bundled snapshot"));
+        }
+        let root = self.path.parent().unwrap();
+        let key = self.path.file_name().unwrap().to_str().unwrap();
+        let _writer = lock_exclusive_path(&root.join(format!("{key}.build")), true)?;
+        let _project = lock_exclusive_path(&root.join(".lock"), true)?;
+        drop(self.file.take());
+        let _exclusive = try_lock_existing_exclusive(&root.join(format!("{key}.lease")))?
+            .ok_or_else(|| io::Error::other("snapshot in use"))?;
+        fs::remove_dir_all(&self.path)
     }
 
     /// Acquire a writer lease, returning filesystem errors to the caller.

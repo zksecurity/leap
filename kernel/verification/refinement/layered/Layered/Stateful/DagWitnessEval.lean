@@ -1425,6 +1425,11 @@ private theorem quietEval_enter_module_view {p : Nat} {tls : ThreadLocal p} :
               std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default,
               std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default,
               rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault.default, bind_ok]; rfl))
+          apply QuietEval.bind (QuietEval.lift (v := (⟨emptyHashMap (U32 × U32) Bool,
+            emptyHashMap (U32 × U32) Bool, emptyHashMap U32 Bool⟩ : parse.views.TheoremPairs)) (by
+            simp [parse.views.TheoremPairs.Insts.CoreDefaultDefault.default,
+              std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default,
+              rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault.default, emptyHashMap, bind_ok]))
           apply QuietEval.bind (a := Sum.inr (viewsEntered, emptyMap U32 U32))
           · unfold Body.Kernel.parse.views.ModuleViews.select_all_loop
             apply QuietEval.ofMutual

@@ -16,6 +16,15 @@ use crate::meta::msg_data::MsgData;
 /// The goals of a tactic block, the main goal first.
 pub type Goals = Vec<u32>;
 
+/// The macro scopes that Lean's `evalTactic` takes for the nodes around the tactics `ts` of a sequence, one for each node: a
+/// native tactic takes them where Lean runs a macro's expansion (`take_macro_scopes`).
+pub(super) const SEQUENCE_SCOPES: usize = 2;
+/// Those of `(ts)`.
+pub(super) const PAREN_SCOPES: usize = 1 + SEQUENCE_SCOPES;
+/// Those of `t <;> u`, which is `focus (t; with_annotate_state <;> skip; all_goals u)`, up to `t`, and from there to the
+/// goals. For each of them `all_goals` runs `u` as a sequence.
+pub(super) const THEN_ALL_SCOPES: (usize, usize) = (2 + SEQUENCE_SCOPES, 3);
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ApplyNewGoals {
     #[default]
@@ -159,7 +168,7 @@ impl<C: Core> Elab<C> {
                     self.m.set_lctx(saved_lctx);
                     r?
                 };
-                self.m.set_assignment(mvar, e);
+                self.m.assign(mvar, e);
             }
             Ok(())
         })();
@@ -273,6 +282,19 @@ impl<C: Core> Elab<C> {
         let (ty, lctx) = (d.ty, d.lctx);
         self.m.set_lctx(lctx);
         self.m.instantiate_mvars(ty)
+    }
+
+    /// `try t` in a macro's expansion (`first | t | skip`), with `t` run by `f`.
+    pub(super) fn quoted_try(&mut self, goals: &mut Goals, f: impl FnOnce(&mut Self, &mut Goals) -> R<()>) -> R<()> {
+        self.take_macro_scopes(2 + SEQUENCE_SCOPES);
+        if self.backtracking(goals, f)?.is_err() { self.take_macro_scopes(SEQUENCE_SCOPES + 1); }
+        Ok(())
+    }
+
+    /// `with_reducible rfl` in a macro's expansion.
+    pub(super) fn with_reducible_rfl(&mut self, goals: &mut Goals) -> R<()> {
+        self.take_macro_scopes(1 + SEQUENCE_SCOPES);
+        self.with_transparency(T::Reducible, |me| me.tac_rfl(goals))
     }
 
     /// Lean's `evalTactic` on a tactic or a tactic sequence.
@@ -419,16 +441,16 @@ impl<C: Core> Elab<C> {
         }
         let k = stx.kind();
         let deprecated_tactic = if k != self.k.null && !stx.is_missing() {
-            let dep = self.deprecated_syntax_of(k)?.is_some();
-            if dep && self.check_deprecated {
-                self.check_deprecated_syntax(stx)?;
+            let dep = self.syntax_is_deprecated(k)?;
+            if dep {
+                self.lean_check_deprecated_syntax(stx)?;
             }
             dep
         } else {
             false
         };
         if deprecated_tactic {
-            return self.with_deprecation_context(true, |me| me.eval_tactic_body(stx, k, goals));
+            return self.with_deprecated_syntax_context(true, |me| me.eval_tactic_body(stx, k, goals));
         }
         self.eval_tactic_body(stx, k, goals)
     }
@@ -464,11 +486,16 @@ impl<C: Core> Elab<C> {
         }
         // The handler Lean's `expandEval` runs for the kind records its declaration: a macro once it expanded, a
         // tactic elaborator that is not builtin once it succeeded.
-        // A macro's record comes before its expansion runs; when the native elaborator does not take the kind, the
-        // handler search below records the macro that applies instead.
+        // A macro's record comes before its expansion runs; when a non-core macro or tactic elaborator applies,
+        // delegate to `lean_meta_tactic` so it runs before any native fast path.
         let handler = self.lean_tactic_handler(k)?;
+        if handler.has_non_core {
+            if let Some(result) = self.lean_meta_tactic(stx, goals) {
+                return result;
+            }
+        }
         let mut before_record = None;
-        if let Some((decl, true)) = handler
+        if let Some((decl, true)) = handler.record
             && self.adds_extra_mod_uses(decl, true)?
         {
             before_record = Some(self.save_elab());
@@ -486,7 +513,7 @@ impl<C: Core> Elab<C> {
             let msg = format!("Tactic `{}` has not been implemented", self.m.st_ref().names.display(k));
             return self.with_ref(stx, |_| err(msg));
         }
-        if let (Some((decl, false)), Ok(())) = (handler, &r) {
+        if let (Some((decl, false)), Ok(())) = (handler.record, &r) {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         r
@@ -512,8 +539,7 @@ impl<C: Core> Elab<C> {
             return self.tac_if(stx, k == kk.tactic_dep_if, goals);
         }
         if k == kk.tactic_calc {
-            let steps = stx.arg(1);
-            return self.with_ref(&stx.arg(0), |me| me.eval_calc(&steps, goals));
+            return self.eval_calc_stx(stx, None, goals);
         }
         if k == kk.tactic_refine || k == kk.tactic_refine_prime {
             return self.refine_core(&stx.arg(1), goals, k == kk.tactic_refine_prime);
@@ -547,14 +573,22 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.tactic_rw || k == kk.tactic_rewrite || k == kk.tactic_erw {
             let erw = k == kk.tactic_erw;
+            if k == kk.tactic_rewrite {
+                let cfg = self.rw_config(&stx.arg(1), goals)?;
+                return self.tac_rewrite(stx, &stx.arg(2), &stx.arg(3), &cfg, goals);
+            }
+            // `rw` is `(rewrite …; with_annotate_state ] (try (with_reducible rfl)))`, and `erw` is `rw` with a
+            // configuration.
+            if erw { self.take_macro_scopes(1); }
+            self.take_macro_scopes(PAREN_SCOPES + 1);
             let mut cfg = self.rw_config(&stx.arg(1), goals)?;
             if erw { cfg.transparency = T::Default; }
             self.tac_rewrite(stx, &stx.arg(2), &stx.arg(3), &cfg, goals)?;
-            if k != self.k.tactic_rewrite {
-                // `rw` is `rewrite` followed by `try (with_reducible rfl)`.
-                let _ = self.backtracking(goals, |me, gs| me.with_transparency(T::Reducible, |me| me.tac_rfl(gs)))?;
-            }
-            return Ok(());
+            self.take_macro_scopes(1 + PAREN_SCOPES);
+            return self.quoted_try(goals, |me, gs| {
+                me.take_macro_scopes(PAREN_SCOPES);
+                me.with_reducible_rfl(gs)
+            });
         }
         if k == kk.tactic_norm_cast {
             return self.tac_norm_cast(stx, goals);
@@ -596,6 +630,8 @@ impl<C: Core> Elab<C> {
                 rhs.arg(1)
             };
             let t = node(self.k.have_, vec![atom("have"), self.empty_let_config().quoted_at(info), decl, node(self.k.null, vec![]), body]);
+            // `expandSuffices`, a macro of a term of its own.
+            self.take_macro_scopes(2);
             return self.refine_lift(t, goals);
         }
         if k == kk.tactic_injection {
@@ -625,14 +661,14 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         if k == kk.tactic_exists {
-            // `exists xs,*` is `refine ⟨xs,*, ?_⟩; try trivial`.
+            // `exists xs,*` is `(refine ⟨xs,*, ?_⟩; try trivial)`.
+            self.take_macro_scopes(PAREN_SCOPES + 1);
             let mut items = stx.arg(1).args().to_vec();
             items.push(Syntax::atom(","));
             items.push(Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]));
             let t = Syntax::node(self.k.anonymous_ctor, vec![Syntax::atom("⟨"), Syntax::node(self.k.null, items), Syntax::atom("⟩")]);
             self.tac_refine(&t, goals)?;
-            let _ = self.backtracking(goals, |me, gs| me.tac_trivial(gs))?;
-            return Ok(());
+            return self.quoted_try(goals, |me, gs| me.tac_trivial(gs));
         }
         if k == kk.tactic_generalize {
             return self.tac_generalize(stx, goals);
@@ -646,7 +682,7 @@ impl<C: Core> Elab<C> {
             if self.macro_nodes_observed() && let Some(r) = self.lean_meta_tactic(stx, goals) {
                 return r;
             }
-            return self.tac_trivial(goals);
+            return self.tac_trivial_native(goals);
         }
         if k == kk.tactic_conv {
             return self.tac_conv(stx, goals);
@@ -851,8 +887,11 @@ impl<C: Core> Elab<C> {
             }
             let g = self.main_goal(goals)?;
             let mut inner = vec![g];
+            self.take_macro_scopes(THEN_ALL_SCOPES.0 - 1);
             self.eval_tactic(&stx.arg(0), &mut inner)?;
-            self.all_goals(&stx.arg(2), &mut inner)?;
+            self.take_macro_scopes(THEN_ALL_SCOPES.1);
+            let all = self.ds_tactic_seq(vec![stx.arg(2)]);
+            self.all_goals(&all, &mut inner)?;
             goals.splice(0..1, inner);
             return Ok(());
         }
@@ -868,7 +907,8 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.tactic_try {
             // `first | tac | skip`.
-            self.eval_tactic_alternative(&stx.arg(1), goals)?;
+            self.take_macro_scopes(1);
+            if !self.eval_tactic_alternative(&stx.arg(1), goals)? { self.take_macro_scopes(SEQUENCE_SCOPES + 1); }
             return Ok(());
         }
         if k == kk.tactic_all_goals {
@@ -925,6 +965,7 @@ impl<C: Core> Elab<C> {
                 return Ok(());
             }
             // `next xs => tac` is `case _ xs => tac`: the last inaccessible hypotheses named `xs`.
+            self.take_macro_scopes(1);
             if stx.arg(1).nargs() > 0 {
                 self.tac_rename_i(stx, goals)?;
             }
@@ -957,8 +998,7 @@ impl<C: Core> Elab<C> {
                 // would leave the exporting context for a proof).
                 // The macro's `body` is hygienic: each expansion's hole is its own.
                 let body_id = self.m.n("body");
-                let k = self.m.num_mvars() as u64;
-                let body_id = self.m.st().names.num(body_id, k);
+                let body_id = self.add_scope(body_id, self.command_scope);
                 // Quoted under `withRef haveTk`.
                 let info = stx.arg(0).synth_info();
                 let node = |k, args| Syntax::node(k, args).quoted_at(info);
@@ -974,11 +1014,15 @@ impl<C: Core> Elab<C> {
                 let t = node(self.k.have_, vec![atom("have"), stx.arg(1), let_decl, node(self.k.null, vec![]), rest]);
                 let t = node(self.k.no_implicit_lambda, vec![atom("no_implicit_lambda%"), t]);
                 let mut main = vec![self.main_goal(goals)?];
+                // The `have` term is in parentheses, a macro.
+                self.take_macro_scopes(1 + SEQUENCE_SCOPES + 1 + 2);
                 self.tac_refine(&t, &mut main)?;
+                self.take_macro_scopes(1 + SEQUENCE_SCOPES + 2);
                 // `case body =>%byTk with_annotate_state byTk (tacs)`, the `case` syntax at `by` (`withRef byTk`): the
                 // goal tagged `body`, untagged, closed by the tactics or admitted with their unsolved goals reported
                 // from `by` to the end of the tactics (`withCaseRef arr tac <| closeUsingOrAdmit`).
-                let i = self.find_tag(&main, body_id).ok_or_else(|| crate::meta::Ex::error("Case tag `body` not found."))?;
+                let body = self.m.n("body");
+                let i = self.find_tag(&main, body).ok_or_else(|| crate::meta::Ex::error("Case tag `body` not found."))?;
                 let g = main.remove(i);
                 self.m.set_mvar_user_name(g, Name::ANON);
                 let (by_tk, tacs) = (decl.arg(4).arg(0), decl.arg(4).arg(1));
@@ -1033,6 +1077,24 @@ impl<C: Core> Elab<C> {
         goals: &mut Goals,
         f: impl FnOnce(&mut Self, &mut Goals) -> R<T>,
     ) -> R<Result<T, crate::meta::Caught>> {
+        self.backtracking_core(goals, false, f)
+    }
+
+    /// Like `backtracking`, also restoring the info state (`SavedState.restore (restoreInfo := true)`).
+    pub(super) fn backtracking_info<T>(
+        &mut self,
+        goals: &mut Goals,
+        f: impl FnOnce(&mut Self, &mut Goals) -> R<T>,
+    ) -> R<Result<T, crate::meta::Caught>> {
+        self.backtracking_core(goals, true, f)
+    }
+
+    fn backtracking_core<T>(
+        &mut self,
+        goals: &mut Goals,
+        restore_info: bool,
+        f: impl FnOnce(&mut Self, &mut Goals) -> R<T>,
+    ) -> R<Result<T, crate::meta::Caught>> {
         let s = self.save_elab();
         let saved_goals = goals.clone();
         let lctx = self.m.lctx();
@@ -1048,7 +1110,11 @@ impl<C: Core> Elab<C> {
                 {
                     eprintln!("{:w$}backtracked over: {msg}", "", w = self.depth * 2);
                 }
-                self.restore_elab(&s);
+                if restore_info {
+                    self.restore_elab_info(&s);
+                } else {
+                    self.restore_elab(&s);
+                }
                 *goals = saved_goals;
                 self.m.set_lctx(lctx);
                 Ok(Err(caught))
@@ -1218,10 +1284,13 @@ impl<C: Core> Elab<C> {
     /// `refine_lift e`: `focus (refine no_implicit_lambda% e; rotate_right)`, the last new goal (the body's `?_`)
     /// first. The macro's quotation has the position of `e`, the quoted syntax of the tactic that expands to it.
     fn refine_lift(&mut self, e: Syntax, goals: &mut Goals) -> R<()> {
+        // `refine_lift e` is `focus (refine no_implicit_lambda% e; rotate_right)`.
+        self.take_macro_scopes(2 + SEQUENCE_SCOPES + PAREN_SCOPES + 1);
         let info = e.1;
         let t = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%").quoted_at(info), e]).quoted_at(info);
         let mut main = vec![self.main_goal(goals)?];
         self.tac_refine(&t, &mut main)?;
+        self.take_macro_scopes(1);
         if !main.is_empty() { main.rotate_right(1); }
         goals.splice(0..1, main);
         Ok(())
@@ -1280,7 +1349,16 @@ impl<C: Core> Elab<C> {
         Ok(new)
     }
 
-    fn eval_calc(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+    /// Elaborate a `Lean.calcTactic` node (`calc%$tk $steps:calcSteps`) under `tk`'s reference.
+    /// Native dispatch passes `elaborator = None` (recording `Lean.calcTactic`'s builtin elaborator);
+    /// calls through the `Tactic.evalCalc` override pass the caller's `Tactic.Context.elaborator` so
+    /// the `calcSteps` `TacticInfo` node records the enclosing wrapper's declaration, matching stock.
+    pub(super) fn eval_calc_stx(&mut self, stx: &Syntax, elaborator: Option<Name>, goals: &mut Goals) -> R<()> {
+        let steps = stx.arg(1);
+        self.with_ref(&stx.arg(0), |me| me.eval_calc(&steps, elaborator, goals))
+    }
+
+    pub(super) fn eval_calc(&mut self, stx: &Syntax, elaborator: Option<Name>, goals: &mut Goals) -> R<()> {
         let g = self.main_goal(goals)?;
         let mut target = self.enter_goal(g);
         while let E::MData(_, body) = self.m.st_ref().get(target) { target = body; }
@@ -1289,6 +1367,9 @@ impl<C: Core> Elab<C> {
         let mark = self.m.num_mvars() as u32;
         goals.remove(0);
         let res = self.with_tactic_info(stx, self.k.tactic_calc, goals, |me, goals| {
+            if let Some(decl) = elaborator && me.info.enabled && !stx.is_missing() {
+                me.info.tactic_elaborator = Some(decl);
+            }
             let steps = me.calc_steps(stx)?;
             let val = me.run_term_elab(Postpone::No, |me| me.calc_tactic_value(&steps, target, tag))?;
             let holes = me.collect_goal_holes(val, mark, tag, suffix, false)?;
@@ -1750,7 +1831,7 @@ impl<C: Core> Elab<C> {
         let e = match resolved {
             Some(e) => {
                 self.add_term_info(stx, e, None, None, super::info_tree::Elaborator::Anonymous, false);
-                self.check_term_deprecation(stx, e, None, true)?;
+                self.check_term_deprecation(stx, e, None, crate::elab::lean_meta::DeprecationHint::Ident)?;
                 e
             }
             None => return self.elab_tactic_term(stx, None, postpone),
@@ -1874,9 +1955,20 @@ impl<C: Core> Elab<C> {
         let m = self.mk_match_one(discr, t.clone(), hole);
         let m = Syntax::node(self.k.tactic_match, m.args().to_vec());
         let clear = Syntax::node(self.k.tactic_clear, vec![Syntax::atom("clear"), Syntax::node(self.k.null, vec![h])]);
+        let clear = self.ds_tactic_seq(vec![clear]);
         let clear = Syntax::node(self.k.tactic_try, vec![Syntax::atom("try"), clear]);
-        let tactic = self.ds_tactic_seq(vec![intro, m, clear]);
+        let tactic = self.quoted_tactics(vec![intro, m, clear]);
         self.eval_tactic(&tactic, goals)
+    }
+
+    /// The sequence that the quotation `(tactic| t₁; …; tₙ) makes, one node where a parsed sequence has two.
+    pub(super) fn quoted_tactics(&mut self, tactics: Vec<Syntax>) -> Syntax {
+        let mut items = Vec::with_capacity(2 * tactics.len());
+        for t in tactics {
+            if !items.is_empty() { items.push(Syntax::atom(";")); }
+            items.push(t);
+        }
+        Syntax::node(self.k.tactic_seq1_sep, vec![Syntax::node(self.k.null, items)])
     }
 
     /// `expandMatchAltsIntoMatchTactic` introduces each discriminant before matching all of them.
@@ -1893,9 +1985,11 @@ impl<C: Core> Elab<C> {
             discrs.push(Syntax::node(self.k.match_discr, vec![Syntax::node(self.k.null, vec![]), d]));
         }
         let empty = Syntax::node(self.k.null, vec![]);
-        intros.push(Syntax::node(self.k.tactic_match, vec![Syntax::atom("match"), empty.clone(), empty,
-            Syntax::node(self.k.null, discrs), Syntax::atom("with"), alts]));
-        let expanded = self.ds_tactic_seq(intros);
+        let mut expanded = Syntax::node(self.k.tactic_match, vec![Syntax::atom("match"), empty.clone(), empty,
+            Syntax::node(self.k.null, discrs), Syntax::atom("with"), alts]);
+        for intro in intros.into_iter().rev() {
+            expanded = self.quoted_tactics(vec![intro, expanded]);
+        }
         self.with_macro_expansion_info(stx, &expanded, |me| me.eval_tactic(&expanded, goals))
     }
 
@@ -1932,15 +2026,6 @@ impl<C: Core> Elab<C> {
             return vec![self.review(this, scopes)];
         }
         id.ident_name().into_iter().collect()
-    }
-
-    /// The given name, or an inaccessible one for none or `_` (Lean's `mkAuxNameImp`).
-    pub(super) fn intro_name(&mut self, given: Option<Name>, binder: Name) -> Name {
-        let underscore = self.m.n("_");
-        match given {
-            Some(n) if n != underscore => n,
-            _ => self.inaccessible(binder),
-        }
     }
 
     /// Run the `rfl` syntax with the macro alternatives registered in the current environment.
@@ -2184,6 +2269,7 @@ impl<C: Core> Elab<C> {
             None
         };
         let rfl = Syntax::node(self.k.tactic_rfl, vec![Syntax::atom("rfl")]);
+        let rfl = self.ds_tactic_seq(vec![rfl]);
         let rfl = Syntax::node(self.k.tactic_with_reducible, vec![Syntax::atom("with_reducible"), rfl]);
         let assumption = Syntax::node(self.k.tactic_assumption, vec![Syntax::atom("assumption")]);
         let try_tactic = |me: &mut Self, stx: &Syntax, gs: &mut Goals| {
@@ -2227,12 +2313,16 @@ impl<C: Core> Elab<C> {
             let rw = Syntax::node(self.k.tactic_rw, vec![Syntax::atom("rw"), cfg, rules, loc]);
             self.log_unnecessary_tactic(&initial, g, stx, rw, option, "rwa", "rw")?;
         }
+        // `all_goals (first | with_reducible rfl | assumption | skip)`.
+        self.take_macro_scopes(1);
         let mut remaining = Vec::new();
         for g in std::mem::take(goals) {
             if self.m.is_assigned(g) { continue; }
             let mut one = vec![g];
+            self.take_macro_scopes(SEQUENCE_SCOPES + PAREN_SCOPES + 1 + SEQUENCE_SCOPES);
             if try_tactic(self, &rfl, &mut one)?.is_err() {
-                let _ = try_tactic(self, &assumption, &mut one)?;
+                self.take_macro_scopes(SEQUENCE_SCOPES);
+                if try_tactic(self, &assumption, &mut one)?.is_err() { self.take_macro_scopes(SEQUENCE_SCOPES + 1); }
             }
             remaining.extend(one);
         }
@@ -2240,10 +2330,39 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// Whether `kind` has a module-local or non-core macro or tactic elaborator in the loaded meta layer,
+    /// so a native fast path that would otherwise run it directly must evaluate its syntax via `eval_tactic`.
+    pub(super) fn has_custom_tactic(&mut self, kind: Name) -> R<bool> {
+        Ok(self.meta_layer_loaded()
+            && (!self.module_macros_for(kind).is_empty() || self.lean_tactic_handler(kind)?.has_non_core))
+    }
+
+    /// Evaluate a zero-argument core tactic (`trivial`, `assumption`, `contradiction`, `decide`, `omega`,
+    /// `get_elem_tactic_extensible`) through `eval_tactic` when a module-local or non-core handler applies,
+    /// otherwise run its native fast path `native`.
+    pub(super) fn eval_or_native_tactic(
+        &mut self,
+        kind: Name,
+        atom: &str,
+        goals: &mut Goals,
+        native: impl FnOnce(&mut Self, &mut Goals) -> R<()>,
+    ) -> R<()> {
+        if self.has_custom_tactic(kind)? {
+            let stx = Syntax::node(kind, vec![Syntax::atom(atom)]);
+            return self.eval_tactic(&stx, goals);
+        }
+        self.take_macro_scopes(1);
+        native(self, goals)
+    }
+
     /// `get_elem_tactic`: `first | done | assumption | get_elem_tactic_extensible | fail`.
     fn tac_get_elem(&mut self, goals: &mut Goals) -> R<()> {
         self.prune(goals);
-        if goals.is_empty() || self.backtracking(goals, |me, gs| me.tac_assumption(gs))?.is_ok() {
+        if goals.is_empty()
+            || self.backtracking(goals, |me, gs| {
+                me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", gs, Self::tac_assumption)
+            })?.is_ok()
+        {
             return Ok(());
         }
         if self.backtracking(goals, |me, gs| me.get_elem_extensible(gs))?.is_ok() {
@@ -2260,10 +2379,11 @@ impl<C: Core> Elab<C> {
     /// alternatives (the syntax evaluated with all of them).
     fn get_elem_extensible(&mut self, goals: &mut Goals) -> R<()> {
         let ext = self.k.tactic_get_elem_extensible;
-        if !self.module_macros_for(ext).is_empty() {
-            let stx = Syntax::node(ext, vec![Syntax::atom("get_elem_tactic_extensible")]);
-            return self.eval_tactic(&stx, goals);
-        }
+        self.eval_or_native_tactic(ext, "get_elem_tactic_extensible", goals, |me, goals| me.get_elem_extensible_native(goals))
+    }
+
+    fn get_elem_extensible_native(&mut self, goals: &mut Goals) -> R<()> {
+        let ext = self.k.tactic_get_elem_extensible;
         let range = self.m.n("Init.Data.Range.Polymorphic.GetElemTactic");
         // Each alternative records the macro it is, declared in the module named, as it starts (`expandEval`).
         if self.m.visible_module_named(range) && self.backtracking(goals, |me, gs| {
@@ -2279,7 +2399,7 @@ impl<C: Core> Elab<C> {
             let mut main = vec![g];
             let lemma = me.m.n(lemma);
             me.apply_const_pub(lemma, &mut main)?;
-            me.tac_assumption(&mut main)?;
+            me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", &mut main, Self::tac_assumption)?;
             if rfl { me.tac_rfl(&mut main)? } else { me.tac_trivial(&mut main)? }
             me.prune(&mut main);
             if !main.is_empty() {
@@ -2337,10 +2457,18 @@ impl<C: Core> Elab<C> {
             me.record_macro_alternative(ext, "Init.Tactics")?;
             let g = me.main_goal(gs)?;
             let none = Syntax::node(me.k.null, vec![]);
-            let mut ctx = me.simp_ctx(false, &none, &none, super::simp_args::SimpKind::Simp, gs)?;
-            ctx.cfg.arith = true;
             let mut main = vec![g];
-            me.simp_location(&mut ctx, &none, &mut main)?;
+            if me.has_custom_tactic(me.k.tactic_simp)? {
+                let field = Syntax::ident(me.m.n("arith"));
+                let config = Syntax::node(me.k.pos_config_item, vec![Syntax::atom("+"), field]);
+                let config = Syntax::node(me.k.null, vec![Syntax::node(me.k.null, vec![Syntax::node(me.k.null, vec![config])])]);
+                let simp = Syntax::node(me.k.tactic_simp, vec![Syntax::atom("simp"), config, none.clone(), none.clone(), none.clone(), none]);
+                me.eval_tactic(&simp, &mut main)?;
+            } else {
+                let mut ctx = me.simp_ctx(false, &none, &none, super::simp_args::SimpKind::Simp, gs)?;
+                ctx.cfg.arith = true;
+                me.simp_location(&mut ctx, &none, &mut main)?;
+            }
             me.prune(&mut main);
             if !main.is_empty() {
                 return err("simp +arith left a goal");
@@ -2353,10 +2481,12 @@ impl<C: Core> Elab<C> {
         }
         self.backtracking(goals, |me, gs| {
             me.record_macro_alternative(ext, "Init.Tactics")?;
-            // `omegaTactic`: all of `Init.Omega` is a dependency.
-            let init_omega = me.m.n("Init.Omega");
-            me.record_extra_mod_use(init_omega, false)?;
-            me.tac_omega(gs, Default::default())
+            me.eval_or_native_tactic(me.k.tactic_omega, "omega", gs, |me, gs| {
+                // `omegaTactic`: all of `Init.Omega` is a dependency.
+                let init_omega = me.m.n("Init.Omega");
+                me.record_extra_mod_use(init_omega, false)?;
+                me.tac_omega(gs, Default::default())
+            })
         })?.map_err(crate::meta::Caught::raise)
     }
 
@@ -2387,14 +2517,18 @@ impl<C: Core> Elab<C> {
         let config = Syntax::node(self.k.null, vec![Syntax::node(self.k.null, vec![Syntax::node(self.k.null, vec![config])])]);
         let only = Syntax::node(self.k.null, vec![Syntax::atom("only")]);
         let dsimp = Syntax::node(self.k.tactic_dsimp, vec![Syntax::atom("dsimp"), config, none.clone(), only.clone(), dsimp_args, loc.clone()]);
-        let _ = self.backtracking(&mut main, |me, gs| me.tac_dsimp(&dsimp, gs))?;
+        let _ = self.backtracking(&mut main, |me, gs| {
+            if me.has_custom_tactic(dsimp.kind())? { me.eval_tactic(&dsimp, gs) } else { me.tac_dsimp(&dsimp, gs) }
+        })?;
         let simp_args = lemma_args(self, &[
             "Array.size_mkSlice_rco", "Array.size_mkSlice_rcc", "Array.size_mkSlice_rci",
             "Array.size_mkSlice_roo", "Array.size_mkSlice_roc", "Array.size_mkSlice_roi",
             "Array.size_mkSlice_rio", "Array.size_mkSlice_ric", "Array.size_mkSlice_rii",
         ]);
         let simp = Syntax::node(self.k.tactic_simp, vec![Syntax::atom("simp"), none.clone(), none.clone(), only, simp_args, none]);
-        let _ = self.backtracking(&mut main, |me, gs| me.tac_simp(&simp, gs))?;
+        let _ = self.backtracking(&mut main, |me, gs| {
+            if me.has_custom_tactic(simp.kind())? { me.eval_tactic(&simp, gs) } else { me.tac_simp(&simp, gs) }
+        })?;
         let omega = Syntax::node(self.k.tactic_omega, vec![Syntax::atom("omega")]);
         self.eval_tactic(&omega, &mut main)?;
         goals.splice(0..1, main);
@@ -2582,10 +2716,12 @@ impl<C: Core> Elab<C> {
         let ety = self.m.infer(e)?;
         let a_name = self.m.n("_a");
         let motive = self.m.st().lam(a_name, BI::Default, alpha, abst);
-        self.m.with_transparency(T::All, |m| m.check(motive)).map_err(|ex| match ex.into_error() {
-            Ok(msg) => Ex::error(self.with_rewrite_diagnostic(msg, "Leap.throwRewriteMotive", &[goal, motive])),
-            Err(other) => other,
-        })?;
+        if !self.check_rewrite_motive(alpha, abst) {
+            self.m.with_transparency(T::All, |m| m.check(motive)).map_err(|ex| match ex.into_error() {
+                Ok(msg) => Ex::error(self.with_rewrite_diagnostic(msg, "Leap.throwRewriteMotive", &[goal, motive])),
+                Err(other) => other,
+            })?;
+        }
         let saved = self.m.lctx();
         let a = self.m.push_local(a_name, alpha, None, BI::Default, false);
         let body = self.m.st().instantiate1(abst, a);
@@ -2612,6 +2748,155 @@ impl<C: Core> Elab<C> {
             }
         }
         Ok((e_new, prf, new))
+    }
+
+    /// Lean 4.37's `Lean.Meta.Rewrite.checkMotive?`: check whether `fun _a : alpha => e_abst` is type correct
+    /// by checking only subterms containing `_a`. Returns `false` if the check fails or encounters a binder whose
+    /// type or value contains `_a`, restoring the metavariable context so the caller falls back to `Meta.check`.
+    fn check_rewrite_motive(&mut self, alpha: Expr, e_abst: Expr) -> bool {
+        let saved = self.m.save();
+        let saved_lctx = self.m.lctx();
+        let a_name = self.m.n("_a");
+        let r = self.m.with_transparency(T::All, |m| {
+            let a = m.push_local(a_name, alpha, None, BI::Default, false);
+            let mut cache = rustc_hash::FxHashMap::default();
+            Self::check_rewrite_motive_visit(m, a, e_abst, &mut cache).map(|_| ())
+        });
+        self.m.set_lctx(saved_lctx);
+        if r.is_ok() {
+            true
+        } else {
+            self.m.restore(saved);
+            false
+        }
+    }
+
+    fn check_rewrite_motive_visit(
+        m: &mut C,
+        a: Expr,
+        e: Expr,
+        cache: &mut rustc_hash::FxHashMap<Expr, Expr>,
+    ) -> R<Expr> {
+        if m.st_ref().ex.lbr(e) == 0 {
+            return Ok(e);
+        }
+        if let Some(&r) = cache.get(&e) {
+            return Ok(r);
+        }
+        let r = match m.st_ref().get(e) {
+            E::BVar(_) => a,
+            E::App(..) => {
+                let (f, args) = m.st_ref().app_args(e);
+                let f_has_bvars = m.st_ref().ex.lbr(f) > 0;
+                let f_new = Self::check_rewrite_motive_visit(m, a, f, cache)?;
+                let mut args_new = Vec::with_capacity(args.len());
+                let mut f_type = if f_has_bvars { Some(m.infer(f_new)?) } else { None };
+                let mut j = 0usize;
+                for &arg in &args {
+                    let arg_has_bvars = m.st_ref().ex.lbr(arg) > 0;
+                    let arg_new = Self::check_rewrite_motive_visit(m, a, arg, cache)?;
+                    let i = args_new.len();
+                    if f_type.is_none() && arg_has_bvars {
+                        let partial = m.st().apps(f_new, &args_new);
+                        f_type = Some(m.infer(partial)?);
+                        j = i;
+                    }
+                    if let Some(mut ft) = f_type {
+                        if !matches!(m.st_ref().get(ft), E::Pi(..)) {
+                            let inst = m.st().instantiate_rev(ft, &args_new[j..i]);
+                            ft = m.whnf(inst)?;
+                            j = i;
+                        }
+                        let E::Pi(_, _, d, b) = m.st_ref().get(ft) else {
+                            return Err(Ex::error("function expected"));
+                        };
+                        let d_inst = m.st().instantiate_rev(d, &args_new[j..i]);
+                        let arg_ty = m.infer(arg_new)?;
+                        if !m.is_def_eq(d_inst, arg_ty)? {
+                            return Err(Ex::error("application type mismatch"));
+                        }
+                        f_type = Some(b);
+                    }
+                    args_new.push(arg_new);
+                }
+                m.st().apps(f_new, &args_new)
+            }
+            E::MData(d, b) => {
+                let b_new = Self::check_rewrite_motive_visit(m, a, b, cache)?;
+                m.st().mk(E::MData(d, b_new))
+            }
+            E::Proj(s, idx, b) => {
+                let b_new = Self::check_rewrite_motive_visit(m, a, b, cache)?;
+                let xt = m.infer(b_new)?;
+                let xt = m.whnf(xt)?;
+                let r = m.st().mk(E::Proj(s, idx, b_new));
+                let pt = m.infer(r)?;
+                if m.is_prop(xt)? && !m.is_prop(pt)? {
+                    return Err(Ex::error("invalid projection"));
+                }
+                r
+            }
+            E::Lam(..) | E::Pi(..) | E::Let(..) => {
+                let mut xs = Vec::new();
+                Self::check_rewrite_motive_binders(m, a, &mut xs, false, e, cache)?;
+                m.st().instantiate1(e, a)
+            }
+            _ => return Err(Ex::error("unexpected loose bound variable")),
+        };
+        cache.insert(e, r);
+        Ok(r)
+    }
+
+    fn check_rewrite_motive_binders(
+        m: &mut C,
+        a: Expr,
+        xs: &mut Vec<Expr>,
+        is_type: bool,
+        e: Expr,
+        cache: &mut rustc_hash::FxHashMap<Expr, Expr>,
+    ) -> R<()> {
+        match m.st_ref().get(e) {
+            E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
+                let is_forall = matches!(m.st_ref().get(e), E::Pi(..));
+                let d = m.st().instantiate_rev(d, xs);
+                if m.st_ref().ex.lbr(d) > 0 {
+                    return Err(Ex::error("unsupported binder"));
+                }
+                let saved = m.lctx();
+                let x = m.push_local(n, d, None, bi, false);
+                xs.push(x);
+                let r = Self::check_rewrite_motive_binders(m, a, xs, is_type || is_forall, b, cache);
+                xs.pop();
+                m.set_lctx(saved);
+                r
+            }
+            E::Let(n, t, v, b, nondep) => {
+                let t = m.st().instantiate_rev(t, xs);
+                let v = m.st().instantiate_rev(v, xs);
+                if m.st_ref().ex.lbr(t) > 0 || m.st_ref().ex.lbr(v) > 0 {
+                    return Err(Ex::error("unsupported binder"));
+                }
+                let saved = m.lctx();
+                let x = m.push_local(n, t, Some(v), BI::Default, nondep);
+                xs.push(x);
+                let r = Self::check_rewrite_motive_binders(m, a, xs, is_type, b, cache);
+                xs.pop();
+                m.set_lctx(saved);
+                r
+            }
+            _ => {
+                let inst = m.st().instantiate_rev(e, xs);
+                let b = Self::check_rewrite_motive_visit(m, a, inst, cache)?;
+                if is_type {
+                    let bt = m.infer(b)?;
+                    let bt = m.whnf(bt)?;
+                    if !matches!(m.st_ref().get(bt), E::Sort(_)) {
+                        return Err(Ex::error("type expected"));
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Proof side goals become synthetic opaque in place after term synthesis.

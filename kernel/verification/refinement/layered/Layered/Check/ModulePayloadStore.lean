@@ -167,18 +167,19 @@ theorem PayloadBlocksRead.preserves_store {cfgAt : Std.Usize → limits.Config} 
     (distinct : (declarations.flatten.map env.Decl.name).Nodup) :
     ImportTermsOK output.t ∧ TermCellsExtends input.t.scope output.t.scope ∧
       ArenaExtends input.t.u.levels output.t.u.levels ∧
-      (∀ key row, installedByKey declarations.flatten prior key = some row → TermClosed output.t row.ty) ∧
+      (∀ key row, lookupDeclInMap output.env.decls key = .ok (some row) → TermClosed output.t row.ty) ∧
       (∀ row ∈ declarations.flatten, ReplayDeclSyntaxOK output.t row) := by
   induction trace generalizing prior with
-  | nil => exact ⟨entry, fun _ _ h => h, .refl _, types, by simp⟩
+  | nil => exact ⟨entry, fun _ _ h => h, .refl _,
+      fun k d h => types k d (Result.ok_injective ((table.map k).symm.trans h)), by simp⟩
   | @cons _ _ input _ _ _ _ decoded _ complete next _ rest out _ _ _ _ _ read decodedAt publication _ _ ih =>
     have parts : (decoded.map env.Decl.name ++ rest.flatten.map env.Decl.name).Nodup := by
       simpa only [List.flatten_cons, List.map_append] using distinct
     obtain ⟨headKeys, restKeys, _⟩ := List.nodup_append.mp parts
     have published := (block_publication_calls publication).2
     have rowClosed := read.terms_closed entry.store
-    obtain ⟨nextRows, _, _⟩ := published.rows_frame table (by simpa only [decodedAt] using headKeys)
-    rw [decodedAt] at nextRows
+    obtain ⟨⟨actual, _, nextRows, sources⟩, _⟩ := published.rows_frame table (by simpa only [decodedAt] using headKeys)
+    rw [decodedAt] at sources
     obtain ⟨nextStore, nextNodes, nextLevels⟩ := published.preserves_terms table
       (P := fun t => ImportTermsOK t ∧ TermCellsExtends input.t.scope t.scope ∧
         ArenaExtends input.t.u.levels t.u.levels) ⟨entry, fun _ _ h => h, .refl _⟩ (by
@@ -195,22 +196,16 @@ theorem PayloadBlocksRead.preserves_store {cfgAt : Std.Usize → limits.Config} 
           quotient_sort_preserves_store ⟨store, levels, inst⟩ sorted
         rw [outputAt]
         exact ⟨finished, fun k v h => finalNodes k v (nodes.cells k v h), univs.trans finalLevels⟩)
-    have nextTypes key row (found : installedByKey decoded prior key = some row) : TermClosed next.t row.ty := by
+    have actualClosed := sources (TermClosed input.t) types (fun d h => (rowClosed d h).type)
+    have nextTypes key row (found : installedByKey actual prior key = some row) : TermClosed next.t row.ty := by
       apply closed_at_growing_nodes _ nextNodes
-      unfold installedByKey at found
-      cases selected : decoded.find? (fun d => d.name == key) with
-      | none => exact types key row (by simpa only [selected, Option.orElse_none] using found)
-      | some foundRow =>
-        have same : foundRow = row := Option.some.inj (by simpa only [selected, Option.orElse_some] using found)
-        subst foundRow
-        exact (rowClosed row (List.mem_of_find?_eq_some selected)).type
+      rcases installedByKey_origin found with old | new
+      · exact types key row old
+      · exact actualClosed row new
     obtain ⟨final, finalNodes, finalLevels, finalTypes, finalClosed⟩ := ih nextRows nextStore nextTypes restKeys
     have grow : TermCellsExtends input.t.scope out.t.scope :=
       fun key value atCell => finalNodes key value (nextNodes key value atCell)
-    refine ⟨final, grow, nextLevels.trans finalLevels, ?_, ?_⟩
-    · rw [← installedByKey_reverse prior distinct, List.flatten_cons, List.reverse_append,
-        installedByKey_append, installedByKey_reverse prior headKeys, installedByKey_reverse _ restKeys]
-      exact finalTypes
+    refine ⟨final, grow, nextLevels.trans finalLevels, finalTypes, ?_⟩
     · intro row member
       rcases List.mem_append.mp (show row ∈ decoded ++ rest.flatten from member) with here | later
       · exact (rowClosed row here).mono grow

@@ -282,6 +282,165 @@ def main : List String → IO UInt32
     }
 }
 
+/// Two concurrent `BaseIO.asTask` jobs running compiled native code (here `IO.Process.run`) from `lean --run` keep
+/// their own `NativeCtx.rt` and `NativeCtx.cell_context`: when the first task exits native code, the second task
+/// resuming into native callbacks still sees a live runtime pointer instead of null. The staggered sleep durations
+/// keep both tasks suspended inside native code at once so the first exits while the second is still suspended.
+#[test]
+fn run_main_concurrent_as_task_native_calls() {
+    use std::{fs, os::unix::fs::symlink};
+    let source = r#"def main : IO UInt32 := do
+  let t1 ← BaseIO.asTask (IO.Process.run { cmd := "sh", args := #["-c", "sleep 0.05; exit 1"] }).toBaseIO
+  let t2 ← BaseIO.asTask (IO.Process.run { cmd := "sh", args := #["-c", "sleep 0.1; exit 1"] }).toBaseIO
+  let r1 ← IO.wait t1
+  let r2 ← IO.wait t2
+  let tag : Except IO.Error String → String
+    | .ok _ => "ok"
+    | .error _ => "err"
+  IO.println s!"{tag r1},{tag r2}"
+  return 0
+"#;
+    let fixture = Project::temporary("as-task-native");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let lean = root.join("bin/lean");
+    symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    fs::write(root.join("Main.lean"), source).unwrap();
+    let mut command = Command::new(&lean);
+    command
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .current_dir(root)
+        .args(["--run", "Main.lean"]);
+    let output = run_fixture_command(&mut command);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "lean --run failed: status={:?}\nstdout={stdout}\nstderr={stderr}", output.status);
+    assert_eq!(stdout.trim(), "err,err", "stdout={stdout:?}\nstderr={stderr}");
+}
+
+/// Process operations inside a `Std.Internal.UV.Timer` synchronous callback (`IO.mapTask (sync := true)`):
+/// waiting on a running child and calling `IO.Process.output` both fail with the event-loop error instead of
+/// blocking or panicking (including while concurrent tasks spawn and pipe processes), `tryWait` on a child
+/// spawned in the same callback returns `none`, and waiting on a child already known to have exited succeeds.
+#[test]
+fn run_main_process_wait_and_output_in_timer_callback() {
+    use std::{fs, os::unix::fs::symlink};
+    let source = r#"import Std.Internal.UV
+
+open IO.Process
+
+def check (cond : Bool) (msg : String) : IO Unit :=
+  unless cond do throw <| IO.userError msg
+
+def onTimerCallback (act : IO α) : IO (Except IO.Error α) := do
+  let timer ← Std.Internal.UV.Timer.mk 50 false
+  let task ← IO.mapTask (sync := true) (t := (← timer.next).result!) fun _ => do
+    act.toBaseIO
+  for _ in [0:1000] do
+    if ← IO.hasFinished task then break
+    IO.sleep 10
+  unless ← IO.hasFinished task do
+    throw <| IO.userError "the event loop thread is blocked"
+  IO.ofExcept task.get
+
+def main : IO UInt32 := do
+  let child ← spawn { cmd := "cat", stdin := .piped }
+  match ← onTimerCallback child.wait with
+  | .ok code => throw <| IO.userError s!"`wait` returned {code}"
+  | .error e => IO.println s!"wait-running: {e}"
+  child.kill
+  let code ← child.wait
+  check (code == 137) s!"killed child exited with {code}"
+
+  let child2 ← spawn { cmd := "sh", args := #["-c", "exit 3"] }
+  check ((← child2.wait) == 3) "`wait`"
+  match ← onTimerCallback child2.wait with
+  | .ok code => check (code == 3) s!"exited wait returned {code}"
+  | .error e => throw e
+  IO.println "wait-exited: ok"
+
+  match ← onTimerCallback (output { cmd := "sh", args := #["-c", "exit 0"] }) with
+  | .ok out => throw <| IO.userError s!"`output` returned {out.exitCode}"
+  | .error e => IO.println s!"output-cb: {e}"
+
+  let spawned ← match ← onTimerCallback (do
+      let c ← spawn { cmd := "sh", args := #["-c", "exit 5"], stdout := .piped }
+      let _ ← c.stdout.readToEnd
+      let tw ← c.tryWait
+      return (c, tw)) with
+    | .ok r => pure r
+    | .error e => throw e
+  check spawned.2.isNone s!"tryWait in same callback returned {spawned.2}"
+  check ((← spawned.1.wait) == 5) "wait after callback failed"
+  IO.println "trywait-same-cb: ok"
+
+  let childKill ← spawn { cmd := "cat", stdin := .piped, stdout := .piped }
+  let (twKill, waitKill) ← match ← onTimerCallback (do
+      childKill.kill
+      let _ ← childKill.stdout.readToEnd
+      let tw ← childKill.tryWait
+      let w ← childKill.wait.toBaseIO
+      return (tw, w)) with
+    | .ok r => pure r
+    | .error e => throw e
+  check twKill.isNone s!"tryWait after kill in callback returned {twKill}"
+  match waitKill with
+  | .ok code => throw <| IO.userError s!"`wait` after kill in callback returned {code}"
+  | .error e => IO.println s!"kill-in-cb: {e}"
+  check ((← childKill.wait) == 137) "wait after kill callback failed"
+
+  let tasks ← (List.range 16).mapM fun i => IO.asTask (prio := .dedicated) do
+    let out ← output { cmd := "cat" } (input? := some s!"line {i}\n")
+    check (out.exitCode == 0 && out.stdout == s!"line {i}\n") s!"task {i} got {repr out.stdout}"
+  let child3 ← spawn { cmd := "cat", stdin := .piped }
+  match ← onTimerCallback child3.wait with
+  | .ok code => throw <| IO.userError s!"under load `wait` returned {code}"
+  | .error e => IO.println s!"wait-load: {e}"
+  child3.kill
+  let _ ← child3.wait
+  for t in tasks do
+    IO.ofExcept t.get
+  IO.println "load: ok"
+  return 0
+"#;
+    let fixture = Project::temporary("proc-timer-cb");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let lean = root.join("bin/lean");
+    symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    fs::write(root.join("Main.lean"), source).unwrap();
+    let mut command = Command::new(&lean);
+    command
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .current_dir(root)
+        .args(["--run", "Main.lean"]);
+    let output = run_fixture_command(&mut command);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "lean --run failed: status={:?}\nstdout={stdout}\nstderr={stderr}", output.status);
+    let expected = "\
+wait-running: cannot wait for a child process on the event loop thread
+wait-exited: ok
+output-cb: cannot wait for a child process on the event loop thread
+trywait-same-cb: ok
+kill-in-cb: cannot wait for a child process on the event loop thread
+wait-load: cannot wait for a child process on the event loop thread
+load: ok";
+    assert_eq!(stdout.trim(), expected, "stdout={stdout:?}\nstderr={stderr}");
+}
+
 /// Non-reducing `whnf` on stuck projections charges stock's light cost rather than a reducing step's, so `isDefEq` on
 /// deep `PProdN.proj` chains stays within stock's heartbeat budget.
 #[test]
@@ -694,8 +853,17 @@ fn duplicate_extension_registration_leaves_the_registry_unchanged() {
     ]);
 }
 
+/// Shared thunks retain heartbeat isolation through reference writes, task and promise results, and in-place updates.
 #[test]
-fn slice_trim_ascii_preserves_offsets() {
+fn task_thunk_sharing() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/task_thunk_edits.lean")),
+        ("CompPoly", include_str!("../fixtures/task_thunk_sharing.lean")),
+    ]);
+}
+
+#[test]
+fn trim_ascii_preserves_slice_offsets_and_shared_input() {
     check_project(&[("Aeneas", include_str!("../fixtures/slice_trim_ascii.lean"))]);
 }
 
@@ -1058,7 +1226,7 @@ run_cmd do
         "compiler generator _private.AeneasMeta.0 1 [32]",
         "compiler generator _private.AeneasMeta.0.distinct.match_1.splitter 1 [5]",
         "compiler generator _private.AeneasMeta.0 1 [35]",
-        "compiler generator _private.AeneasMeta.0.overlap.match_1.splitter 1 [4]",
+        "compiler generator _private.AeneasMeta.0.overlap.match_1.splitter 1 [5]",
         "compiler generator _private.AeneasMeta.0 1 [38]",
         "command generator _private.AeneasMeta.0 40 []",
         "compiler generator _private.AeneasMeta.0._eval 1 [2]",
@@ -1253,4 +1421,843 @@ fn dep_memo_small_workspace_uses_json_without_bin_when_unverified() {
     let out2 = run();
     assert!(out2.contains("Dependencies cached (1 module)."), "expected cached dependency set via JSON:\n{out2}");
     assert!(!app_dir.join(".lake/leap/dependency-set.bin").exists(), "warm small workspace must stay JSON-only");
+}
+
+/// A constant's message (`dbg_trace`, `panic!`) is part of each module that computes it, also through another constant,
+/// and also once a lane learned that other constant after its own module had the first one's value.
+#[test]
+fn messages_of_constants_reach_every_module_of_a_lanes_build() {
+    use std::fs;
+    let fixture = Project::temporary("constant-messages");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    let (dep_dir, app_dir) = (root.join("dep"), root.join("app"));
+    fs::create_dir_all(&dep_dir).unwrap();
+    fs::create_dir_all(app_dir.join("App")).unwrap();
+    for dir in [&dep_dir, &app_dir] { fs::write(dir.join("lean-toolchain"), toolchain).unwrap(); }
+    fs::write(dep_dir.join("lakefile.toml"), "name = \"dep\"\ndefaultTargets = [\"Dep\"]\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+    fs::write(app_dir.join("lakefile.toml"), "name = \"app\"\ndefaultTargets = [\"App\"]\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n[[lean_lib]]\nname = \"App\"\n").unwrap();
+    fs::write(dep_dir.join("Dep.lean"), "\
+def tracedInner : Nat := dbg_trace \"computing inner\"; 5
+def tracedOuter : Nat := tracedInner + 10
+def panicInner : Nat := panic! \"inner panicked\"
+def panicOuter : Nat := panicInner + 10
+").unwrap();
+    // `First` has the inner constants' values when it computes the outer ones. The last modules start after the lanes
+    // that built the ones before them ended.
+    let uses = "#eval tracedOuter\n#eval panicOuter\n";
+    let modules = [
+        ("First", format!("import Dep\n#eval tracedInner\n#eval panicInner\n{uses}")),
+        ("UseA", format!("import App.First\n{uses}")),
+        ("UseB", format!("import App.First\n{uses}")),
+        ("LateA", format!("import App.UseA\nimport App.UseB\n{uses}")),
+        ("LateB", format!("import App.UseA\nimport App.UseB\n{uses}")),
+    ];
+    fs::write(app_dir.join("App.lean"), "import App.LateA\nimport App.LateB\n").unwrap();
+    // The first build makes the dependency set; the second one's zygote has the constants' code from it.
+    for build in ["-- first\n", "-- second\n"] {
+        for (name, text) in &modules { fs::write(app_dir.join(format!("App/{name}.lean")), format!("{text}{build}")).unwrap(); }
+        let mut command = Command::new(&leap);
+        command
+            .env("HOME", &leap_home)
+            .env("XDG_CACHE_HOME", leap_home.join(".cache"))
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_LANES", "2")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .current_dir(&app_dir)
+            .args(["build"]);
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "leap build failed\n{text}");
+        for (name, _) in &modules {
+            for message in ["computing inner", "inner panicked"] {
+                assert!(text.lines().any(|l| l.contains(&format!("App/{name}.lean:")) && l.contains(message)),
+                    "{name} lost {message:?} in the build after {build:?}:\n{text}");
+            }
+        }
+    }
+}
+
+/// A folder of leap's own cache that cannot be written ends a build with one error that names it and says what to do,
+/// not with a crash.
+#[test]
+fn an_unwritable_cache_folder_is_a_plain_error() {
+    use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
+    let fixture = Project::temporary("cache-folder");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let cache = leap_home.join(".cache/leap");
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(app.join("lakefile.toml"), "name = \"app\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n").unwrap();
+    fs::write(app.join("App.lean"), "def one := 1\n").unwrap();
+    let run = |program: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(program);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1").env_remove("XDG_CACHE_HOME")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").current_dir(&app).args(args);
+        let out = run_fixture_command(&mut command);
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let refused = |(code, text): (Option<i32>, String), folder: &std::path::Path| {
+        assert!(code.is_some_and(|c| c != 0 && c < 128), "exit {code:?}\n{text}");
+        assert!(!text.contains("panicked"), "{text}");
+        assert_eq!(text.matches("cannot use leap's folder").count(), 1, "{text}");
+        assert!(text.contains(&format!("Make {} a folder your user can read and write, or remove it", folder.display())), "{text}");
+    };
+
+    let startup = cache.join("startup");
+    fs::create_dir(&startup).unwrap();
+    // One that cannot be written, and one that cannot be listed.
+    for mode in [0o500, 0o300] {
+        fs::set_permissions(&startup, fs::Permissions::from_mode(mode)).unwrap();
+        refused(run(&leap, &["build"]), &startup);
+    }
+    fs::set_permissions(&startup, fs::Permissions::from_mode(0o700)).unwrap();
+    // The last build made its own folder in there: one that cannot be opened, and one that cannot be filled.
+    let keys: Vec<_> = fs::read_dir(&startup).unwrap().map(|e| e.unwrap().path()).collect();
+    let [key] = &keys[..] else { panic!("one build's startup folder: {keys:?}") };
+    for mode in [0o000, 0o500] {
+        fs::set_permissions(key, fs::Permissions::from_mode(mode)).unwrap();
+        refused(run(&leap, &["build"]), key);
+    }
+    fs::set_permissions(key, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let native = cache.join("native");
+    fs::remove_file(&native).unwrap();
+    symlink(root.join("missing"), &native).unwrap();
+    let native_env = || run(std::path::Path::new(env!("CARGO_BIN_EXE_leap-elab")), &["native-env", "--cache"]);
+    refused(native_env(), &native);
+    // The folders the compiler writes in, below a cache that is otherwise fine.
+    fs::remove_file(&native).unwrap();
+    for (folder, broken) in [("objects", true), ("work", false)] {
+        let dir = native.join(folder);
+        fs::create_dir_all(&native).unwrap();
+        if broken { symlink(root.join("missing"), &dir).unwrap(); } else {
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        refused(native_env(), &dir);
+        if broken { fs::remove_file(&dir).unwrap(); }
+    }
+}
+
+/// An imported module's `initialize` runs inside the program's own process rather than before `run_module_main`
+/// forks: a child process spawned in an imported initializer can be communicated with and waited on from `main`
+/// (#746), initializer stdout/stderr appears in topological import order before `main`, a `BaseIO.asTask` started
+/// during initialization survives into `main`, and an uncaught initializer exception aborts before `main` with exit
+/// status 1 — matching stock `lake exe`.
+#[test]
+fn leap_exe_imported_initializer_child_process_matches_stock() {
+    use std::fs;
+    let fixture = Project::temporary("exe-init-child");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = "\
+name = \"repro\"
+[[lean_lib]]
+name = \"A\"
+[[lean_lib]]
+name = \"B\"
+[[lean_lib]]
+name = \"Dep\"
+[[lean_lib]]
+name = \"FailDep\"
+[[lean_exe]]
+name = \"repro\"
+root = \"Main\"
+[[lean_exe]]
+name = \"failrepro\"
+root = \"FailMain\"
+";
+    let mod_a = "initialize IO.println \"a-init\"\n";
+    let mod_b = "initialize IO.println \"b-init\"\n";
+    let dep = "\
+initialize IO.println \"dep-init\"
+
+initialize child : Option (IO.Process.Child { stdin := .piped }) ←
+  some <$> IO.Process.spawn { cmd := \"sh\", args := #[\"-c\", \"read line\"], stdin := .piped }
+
+initialize bgTask : Task (Except IO.Error Nat) ←
+  IO.asTask (do IO.sleep 20; return 7)
+";
+    let main = "\
+import B
+import A
+import Dep
+
+initialize IO.println \"main-init\"
+
+def main : IO Unit := do
+  let some p := child | throw <| IO.userError \"no child\"
+  p.stdin.putStrLn \"done\"
+  p.stdin.flush
+  IO.println (← p.wait)
+  IO.println (← IO.ofExcept (← IO.wait bgTask))
+";
+    let fail_dep = "\
+initialize do
+  if (← IO.getEnv \"FAIL_INIT\").isSome then
+    IO.println \"fail-dep-before\"
+    throw (IO.userError \"dep-boom\")
+";
+    let fail_main = "\
+import FailDep
+
+def main : IO Unit := IO.println \"unreachable\"
+";
+    let files = [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", lakefile),
+        ("A.lean", mod_a),
+        ("B.lean", mod_b),
+        ("Dep.lean", dep),
+        ("Main.lean", main),
+        ("FailDep.lean", fail_dep),
+        ("FailMain.lean", fail_main),
+    ];
+
+    let run_side = |dir: &std::path::Path, bin: &std::path::Path, is_leap: bool| {
+        fs::create_dir_all(dir).unwrap();
+        for (path, source) in files {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+            let mut cmd = Command::new(bin);
+            cmd.current_dir(dir)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("FAIL_INIT")
+                .args(args);
+            for &(k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            if is_leap {
+                cmd.env("LEAP_BUILD_CACHE", run_cache())
+                    .env("LEAP_BUILD_LANES", "1");
+            }
+            run_fixture_command(&mut cmd)
+        };
+        let build = run(&["build", "repro", "failrepro"], &[]);
+        assert!(
+            build.status.success(),
+            "build failed (is_leap={is_leap}):\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let ok = run(&["exe", "repro"], &[]);
+        let fail = run(&["exe", "failrepro"], &[("FAIL_INIT", "1")]);
+        (ok, fail)
+    };
+
+    let (stock_ok, stock_fail) = run_side(&root.join("stock"), &stock_lake, false);
+    let (leap_ok, leap_fail) = run_side(&root.join("leap"), &leap, true);
+
+    assert_eq!(leap_ok.status.code(), stock_ok.status.code(), "ok exit code mismatch");
+    assert!(leap_ok.status.success(), "repro failed: {}", String::from_utf8_lossy(&leap_ok.stderr));
+    let stock_ok_out = String::from_utf8_lossy(&stock_ok.stdout);
+    let leap_ok_out = String::from_utf8_lossy(&leap_ok.stdout);
+    assert_eq!(leap_ok_out, stock_ok_out, "repro output mismatch");
+    assert_eq!(leap_ok_out, "b-init\na-init\ndep-init\nmain-init\n0\n7\n");
+
+    assert_eq!(leap_fail.status.code(), stock_fail.status.code(), "fail exit code mismatch");
+    assert_eq!(leap_fail.status.code(), Some(1));
+    let combined = |o: &std::process::Output| {
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let stock_fail_text = combined(&stock_fail);
+    let leap_fail_text = combined(&leap_fail);
+    assert!(stock_fail_text.contains("fail-dep-before\n"), "stock fail output:\n{stock_fail_text}");
+    assert!(stock_fail_text.contains("uncaught exception: dep-boom"), "stock fail output:\n{stock_fail_text}");
+    assert!(!stock_fail_text.contains("unreachable"), "stock fail output:\n{stock_fail_text}");
+    assert!(leap_fail_text.contains("fail-dep-before\n"), "leap fail output:\n{leap_fail_text}");
+    assert!(leap_fail_text.contains("uncaught exception: dep-boom"), "leap fail output:\n{leap_fail_text}");
+    assert!(!leap_fail_text.contains("unreachable"), "leap fail output:\n{leap_fail_text}");
+}
+
+/// Under the module system (`module`), `leap exe` matches stock's `EmitC.emitInitFn (phases := .runtime)` and
+/// `EmitC.emitLegacyInitFn`: a `module` program skips `meta import`s and `meta initialize` declarations (while still
+/// running `public import` and `private import` runtime initializers), whereas a non-`module` program importing a
+/// `module` runs all imports and both runtime and `meta` initializers in `emitLegacyInitFn` order (#831).
+#[test]
+fn leap_exe_module_init_phases_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("exe-init-phases");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = "\
+name = \"phases\"
+[[lean_lib]]
+name = \"MetaDep\"
+[[lean_lib]]
+name = \"TransMetaDep\"
+[[lean_lib]]
+name = \"TransRuntimeDep\"
+[[lean_lib]]
+name = \"RuntimeDep\"
+[[lean_lib]]
+name = \"PrivDep\"
+[[lean_lib]]
+name = \"MetaOnlyDep\"
+[[lean_exe]]
+name = \"modexe\"
+root = \"ModMain\"
+[[lean_exe]]
+name = \"legacyexe\"
+root = \"LegacyMain\"
+[[lean_exe]]
+name = \"impmodexe\"
+root = \"ImpModMain\"
+supportInterpreter = true
+";
+    let meta_dep = "\
+module
+
+initialize IO.println \"meta-dep-rt\"
+meta initialize IO.println \"meta-dep-meta\"
+";
+    let trans_meta_dep = "\
+module
+
+initialize IO.println \"trans-meta-rt\"
+meta initialize IO.println \"trans-meta-meta\"
+";
+    let trans_runtime_dep = "\
+module
+
+initialize IO.println \"trans-rt-rt\"
+meta initialize IO.println \"trans-rt-meta\"
+";
+    let runtime_dep = "\
+module
+
+public import TransRuntimeDep
+meta import TransMetaDep
+
+initialize IO.println \"runtime-dep-rt\"
+meta initialize IO.println \"runtime-dep-meta\"
+public initialize rtVal : Nat ← do
+  IO.println \"runtime-dep-val\"
+  return 11
+public meta initialize metaVal : Nat ← do
+  IO.println \"runtime-dep-meta-val\"
+  return 22
+";
+    let priv_dep = "\
+module
+
+initialize IO.println \"priv-dep-rt\"
+meta initialize IO.println \"priv-dep-meta\"
+";
+    let meta_only_dep = "\
+module
+
+meta initialize IO.println \"meta-only-meta\"
+";
+    let mod_main = "\
+module
+
+meta import MetaDep
+public import RuntimeDep
+import PrivDep
+
+initialize IO.println \"mod-main-rt\"
+meta initialize IO.println \"mod-main-meta\"
+
+public def main : IO Unit := do
+  IO.println s!\"mod-main:{rtVal}\"
+";
+    let legacy_main = "\
+import RuntimeDep
+
+initialize IO.println \"legacy-main\"
+
+def main : IO Unit := do
+  IO.println s!\"legacy-main:{rtVal}\"
+";
+    let imp_mod_main = "\
+module
+
+public import Lean
+public import PrivDep
+public import MetaOnlyDep
+
+public unsafe def main : IO Unit := do
+  IO.println \"before-import\"
+  Lean.initSearchPath (← Lean.findSysroot)
+  Lean.enableInitializersExecution
+  let _ ← Lean.importModules #[{ module := `PrivDep }, { module := `MetaOnlyDep }] {} (loadExts := true)
+  IO.println \"between-imports\"
+  Lean.enableInitializersExecution
+  let _ ← Lean.importModules #[{ module := `PrivDep }, { module := `MetaOnlyDep }] {} (loadExts := true)
+  IO.println \"after-import\"
+";
+    let files = [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", lakefile),
+        ("MetaDep.lean", meta_dep),
+        ("TransMetaDep.lean", trans_meta_dep),
+        ("TransRuntimeDep.lean", trans_runtime_dep),
+        ("RuntimeDep.lean", runtime_dep),
+        ("PrivDep.lean", priv_dep),
+        ("MetaOnlyDep.lean", meta_only_dep),
+        ("ModMain.lean", mod_main),
+        ("LegacyMain.lean", legacy_main),
+        ("ImpModMain.lean", imp_mod_main),
+    ];
+
+    let run_side = |dir: &std::path::Path, bin: &std::path::Path, is_leap: bool| {
+        fs::create_dir_all(dir).unwrap();
+        for (path, source) in files {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new(bin);
+            cmd.current_dir(dir)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .args(args);
+            if is_leap {
+                cmd.env("LEAP_BUILD_CACHE", run_cache())
+                    .env("LEAP_BUILD_LANES", "1");
+            }
+            run_fixture_command(&mut cmd)
+        };
+        let build = run(&["build", "modexe", "legacyexe", "impmodexe"]);
+        assert!(
+            build.status.success(),
+            "build failed (is_leap={is_leap}):\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let mod_out = run(&["exe", "modexe"]);
+        let legacy_out = run(&["exe", "legacyexe"]);
+        let imp_mod_out = run(&["exe", "impmodexe"]);
+        (mod_out, legacy_out, imp_mod_out)
+    };
+
+    let (stock_mod, stock_legacy, stock_imp_mod) = run_side(&root.join("stock"), &stock_lake, false);
+    let (leap_mod, leap_legacy, leap_imp_mod) = run_side(&root.join("leap"), &leap, true);
+
+    assert!(stock_mod.status.success(), "stock modexe failed: {}", String::from_utf8_lossy(&stock_mod.stderr));
+    assert_eq!(leap_mod.status.code(), stock_mod.status.code(), "modexe exit code mismatch");
+    let stock_mod_out = String::from_utf8_lossy(&stock_mod.stdout);
+    let leap_mod_out = String::from_utf8_lossy(&leap_mod.stdout);
+    assert_eq!(leap_mod_out, stock_mod_out, "modexe output mismatch");
+    assert_eq!(
+        leap_mod_out,
+        "trans-rt-rt\nruntime-dep-rt\nruntime-dep-val\npriv-dep-rt\nmod-main-rt\nmod-main:11\n"
+    );
+
+    assert!(stock_legacy.status.success(), "stock legacyexe failed: {}", String::from_utf8_lossy(&stock_legacy.stderr));
+    assert_eq!(leap_legacy.status.code(), stock_legacy.status.code(), "legacyexe exit code mismatch");
+    let stock_legacy_out = String::from_utf8_lossy(&stock_legacy.stdout);
+    let leap_legacy_out = String::from_utf8_lossy(&leap_legacy.stdout);
+    assert_eq!(leap_legacy_out, stock_legacy_out, "legacyexe output mismatch");
+    assert_eq!(
+        leap_legacy_out,
+        "trans-rt-rt\ntrans-rt-meta\ntrans-meta-rt\ntrans-meta-meta\nruntime-dep-rt\nruntime-dep-val\nruntime-dep-meta\nruntime-dep-meta-val\nlegacy-main\nlegacy-main:11\n"
+    );
+
+    assert!(stock_imp_mod.status.success(), "stock impmodexe failed: {}", String::from_utf8_lossy(&stock_imp_mod.stderr));
+    assert_eq!(leap_imp_mod.status.code(), stock_imp_mod.status.code(), "impmodexe exit code mismatch");
+    let stock_imp_mod_out = String::from_utf8_lossy(&stock_imp_mod.stdout);
+    let leap_imp_mod_out = String::from_utf8_lossy(&leap_imp_mod.stdout);
+    assert_eq!(leap_imp_mod_out, stock_imp_mod_out, "impmodexe output mismatch");
+    assert_eq!(
+        leap_imp_mod_out,
+        "priv-dep-rt\nbefore-import\npriv-dep-meta\nmeta-only-meta\nbetween-imports\nafter-import\n"
+    );
+}
+
+#[test]
+fn kernel_shares_inference_under_distant_binders() {
+    check_project(&[("CompPoly", include_str!("../fixtures/shared_under_binders.lean"))]);
+}
+
+/// Ordinary Lean code in `modifyEnv fun env => …` takes `Core.State` out of its `ST.Ref` before invoking the closure;
+/// reading an extension whose imported state has not been built yet enters `build_module_environment`, which must
+/// succeed while the `Core.State` cell is empty and match stock Lean.
+#[test]
+fn modify_env_reads_unbuilt_extension_while_core_state_is_taken() {
+    use std::fs;
+    let fixture = Project::temporary("modify-env-unbuilt-ext");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let proj = root.join("proj");
+    fs::create_dir_all(proj.join("Proj")).unwrap();
+    fs::write(proj.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(proj.join("lakefile.toml"),
+        "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\n").unwrap();
+    fs::write(proj.join("Proj.lean"), "import Proj.Ext\nimport Proj.Mid\nimport Proj.Use\n").unwrap();
+    fs::write(proj.join("Proj/Ext.lean"), "\
+import Lean
+open Lean
+
+initialize myExt : SimplePersistentEnvExtension Name (Array Name) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := fun as => as.foldl (init := #[]) fun acc a => acc ++ a
+    addEntryFn := fun s n => s.push n
+    asyncMode := .local
+  }
+").unwrap();
+    fs::write(proj.join("Proj/Mid.lean"), "\
+import Lean
+import Proj.Ext
+open Lean Elab Command Meta Simp
+
+run_cmd liftCoreM do
+  modifyEnv fun env => myExt.addEntry env `fromMid
+
+def myTag (n : Nat) : Nat := n
+
+simproc_decl mySimproc (myTag _) := fun _ => do
+  let declName ← Lean.mkAuxDeclName `triggerClear
+  addDecl <| .defnDecl {
+    name := declName
+    levelParams := []
+    type := .const ``Nat []
+    value := .lit (.natVal 1)
+    hints := .regular 0
+    safety := .safe
+  }
+  modifyEnv fun env =>
+    let entries := myExt.getState env
+    myExt.addEntry (env.registerNamespace `ModifyEnvNs) (Name.mkSimple s!\"seen_{entries.size}\")
+  let env ← getEnv
+  let entries := myExt.getState env
+  logInfo m!\"entries={entries.toList} ns={env.isNamespace `ModifyEnvNs}\"
+  return .continue
+").unwrap();
+    fs::write(proj.join("Proj/Use.lean"), "\
+import Proj.Mid
+
+theorem use_modify_env (n : Nat) : myTag n = myTag n := by
+  simp only [mySimproc]
+").unwrap();
+
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let mut stock = Command::new(&stock_lake);
+    stock.env("ELAN_HOME", &elan).current_dir(&proj).args(["build", "Proj.Use"]);
+    let stock_out = run_fixture_command(&mut stock);
+    let stock_text = format!("{}\n{}", String::from_utf8_lossy(&stock_out.stdout), String::from_utf8_lossy(&stock_out.stderr));
+    assert!(stock_out.status.success(), "stock lake build failed\n{stock_text}");
+    assert!(stock_text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected stock output:\n{stock_text}");
+
+    fs::remove_dir_all(proj.join(".lake")).unwrap();
+    let mut cmd = Command::new(&leap);
+    cmd.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH")
+        .current_dir(&proj).args(["build", "--no-olean", "Proj.Use"]);
+    let out = run_fixture_command(&mut cmd);
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "leap build failed\n{text}");
+    assert!(text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected leap output:\n{text}");
+}
+
+/// `addDecl` from Lean code (`register_decl_name_prefixes`) inside a `Core.State` callback (`normalizeEqn` -> `simp`)
+/// must not empty the `Core.State` cell while `registerNamespace` builds `namespacesExt` via `build_module_environment`.
+#[test]
+fn add_decl_inside_eqns_normalize_does_not_hit_empty_core_state() {
+    check_project(&[(
+        "AeneasMeta",
+        r#"module
+import Lean
+public meta import Lean.Meta.Tactic.Refl
+import all Lean.Elab.PreDefinition.Eqns
+
+open Lean Meta Elab
+
+def literalMatcher (x : Nat) : Nat := match x with | 5 => 1 | _ => 2
+
+run_meta do
+  let info ← getConstInfoDefn ``literalMatcher
+  lambdaTelescope info.value fun xs body => do
+    withLocalDeclD `hx (mkNot (← mkEq xs[0]! (mkNatLit 5))) fun _ => do
+      let lhs ← mkFreshExprMVar (← inferType body)
+      let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq lhs body)
+      discard <| Lean.Elab.Eqns.normalizeEqn goal.mvarId!
+"#,
+    )]);
+}
+
+/// `evalConst` of a function of the running command gets the version that takes boxed arguments.
+#[test]
+fn eval_const_passes_boxed_arguments() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/eval_const_boxed.lean"))]);
+}
+
+/// The same once a name that ran was declared again, when the functions of an evaluation get names of their own.
+#[test]
+fn eval_const_passes_boxed_arguments_after_a_redeclaration() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/eval_const_boxed_redeclared.lean"))]);
+}
+
+/// `lean --githash` / `-g` and `lake env` (inside and outside a workspace, with and without a command,
+/// fetching pinned git deps, creating a missing manifest, `-d DIR`, and running workspace executables)
+/// must match stock Lean / Lake.
+#[test]
+fn lean_githash_and_lake_env_match_stock() {
+    use std::fs;
+    use std::path::Path;
+    let fixture = Project::temporary("leap-githash-lake-env");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let stock_bin = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let stock_lean = stock_bin.join("lean");
+    let stock_lake = stock_bin.join("lake");
+
+    // Set up a toolchain-style bin/ directory matching the release layout:
+    // `bin/leap-elab` alongside relative symlinks `bin/lean -> leap-elab` and `bin/lake -> leap-elab`.
+    let leap_tc = root.join("leap-tc");
+    let leap_bin = leap_tc.join("bin");
+    fs::create_dir_all(&leap_bin).unwrap();
+    let leap_elab_src = PathBuf::from(env!("CARGO_BIN_EXE_leap-elab"));
+    let leap_elab = leap_bin.join("leap-elab");
+    if fs::hard_link(&leap_elab_src, &leap_elab).is_err() {
+        fs::copy(&leap_elab_src, &leap_elab).unwrap();
+    }
+    let leap_lean = leap_bin.join("lean");
+    let leap_lake = leap_bin.join("lake");
+    std::os::unix::fs::symlink("leap-elab", &leap_lean).unwrap();
+    std::os::unix::fs::symlink("leap-elab", &leap_lake).unwrap();
+    let launch_src = leap_elab_src.with_file_name("leap-launch");
+    if launch_src.is_file() {
+        let launch_dst = leap_bin.join("leap-launch");
+        if fs::hard_link(&launch_src, &launch_dst).is_err() {
+            fs::copy(&launch_src, &launch_dst).unwrap();
+        }
+    }
+
+    let run = |bin: &Path, cwd: &Path, args: &[&str], is_leap: bool, extra_env: &[(&str, &str)]| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env_remove("ELAN_TOOLCHAIN")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAN_SRC_PATH")
+            .env_remove("LEAN_GITHASH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1");
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let parse_env_lines = |out: &[u8]| -> Vec<(String, String)> {
+        String::from_utf8_lossy(out)
+            .lines()
+            .map(|l| {
+                let (k, v) = l.split_once('=').unwrap_or_else(|| panic!("not KEY=VAL: {l:?}"));
+                (k.to_owned(), v.to_owned())
+            })
+            .collect()
+    };
+
+    // 1. `lean --githash` / `-g` and `lake env lean --githash` / `-g`.
+    let stock_gh = run(&stock_lean, root, &["--githash"], false, &[]);
+    assert!(stock_gh.status.success());
+    let expected_gh = String::from_utf8_lossy(&stock_gh.stdout).into_owned();
+    assert!(!expected_gh.trim().is_empty());
+    for (bin, args) in [
+        (&leap_lean, &["--githash"][..]),
+        (&leap_lean, &["-g"][..]),
+        (&leap_lake, &["env", "lean", "--githash"][..]),
+        (&leap_lake, &["env", "lean", "-g"][..]),
+    ] {
+        let out = run(bin, root, args, true, &[]);
+        assert!(out.status.success(), "{args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected_gh, "{args:?} mismatch");
+    }
+
+    // 2. `lake env` outside a Lake workspace (no command + `printenv LEAN_GITHASH`).
+    let empty_dir = root.join("empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let stock_base_out = run(&stock_lake, &empty_dir, &["env"], false, &[]);
+    let leap_base_out = run(&leap_lake, &empty_dir, &["env"], true, &[]);
+    assert!(stock_base_out.status.success());
+    assert!(leap_base_out.status.success(), "leap lake env outside ws failed: {}", String::from_utf8_lossy(&leap_base_out.stderr));
+    let stock_base = parse_env_lines(&stock_base_out.stdout);
+    let leap_base = parse_env_lines(&leap_base_out.stdout);
+    let stock_keys: Vec<&str> = stock_base.iter().map(|(k, _)| k.as_str()).collect();
+    let leap_keys: Vec<&str> = leap_base.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(leap_keys, stock_keys, "outside-workspace env keys differ");
+    fn get<'a>(rows: &'a [(String, String)], k: &str) -> &'a str {
+        rows.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap()
+    }
+    assert_eq!(get(&leap_base, "LEAN_GITHASH"), expected_gh.trim());
+    assert_eq!(get(&leap_base, "LEAN_SYSROOT"), leap_tc.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LAKE_HOME"), leap_tc.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LEAN"), leap_lean.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LAKE"), leap_lake.to_str().unwrap());
+    assert!(get(&leap_base, "PATH").split(':').next() == Some(leap_bin.to_str().unwrap()));
+    assert!(!get(&leap_base, "LEAN_PATH").is_empty());
+
+    // 3. Local git dependency repository to test `lake env true` fetching and `LEAN_PATH` ordering.
+    let dep_repo = root.join("dep-repo");
+    fs::create_dir_all(dep_repo.join("Dep")).unwrap();
+    fs::write(dep_repo.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    fs::write(dep_repo.join("lakefile.toml"), "name = \"dep\"\n\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+    fs::write(dep_repo.join("Dep.lean"), "def depVal : Nat := 42\n").unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&dep_repo, &["init", "-b", "main"]);
+    git(&dep_repo, &["add", "."]);
+    git(&dep_repo, &["commit", "-m", "init"]);
+    let dep_rev = git(&dep_repo, &["rev-parse", "HEAD"]);
+
+    let setup_ws = |ws: &Path| {
+        fs::create_dir_all(ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+        fs::write(
+            ws.join("lakefile.toml"),
+            format!(
+                "name = \"app\"\n\n[[require]]\nname = \"dep\"\ngit = \"{}\"\nrev = \"main\"\n\n[[lean_lib]]\nname = \"App\"\n\n[[lean_exe]]\nname = \"appbin\"\nroot = \"Main\"\n",
+                dep_repo.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            ws.join("lake-manifest.json"),
+            format!(
+                "{{\"version\":\"1.1.0\",\"packagesDir\":\".lake/packages\",\"packages\":[{{\"type\":\"git\",\"url\":\"{}\",\"subDir\":null,\"scope\":\"\",\"rev\":\"{}\",\"name\":\"dep\",\"manifestFile\":\"lake-manifest.json\",\"inputRev\":\"main\",\"inherited\":false,\"configFile\":\"lakefile.toml\"}}],\"name\":\"app\",\"lakeDir\":\".lake\"}}",
+                dep_repo.display(),
+                dep_rev
+            ),
+        )
+        .unwrap();
+        fs::write(ws.join("App.lean"), "import Dep\ndef appVal : Nat := depVal + 1\n").unwrap();
+        fs::write(ws.join("Main.lean"), "import App\ndef main : IO Unit := IO.println s!\"app={appVal}\"\n").unwrap();
+    };
+
+    let stock_ws = root.join("stock-ws");
+    let leap_ws = root.join("leap-ws");
+    setup_ws(&stock_ws);
+    setup_ws(&leap_ws);
+
+    // 3a. `lake env true` fetches the pinned git dependency.
+    assert!(!leap_ws.join(".lake/packages/dep").exists());
+    let stock_fetch = run(&stock_lake, &stock_ws, &["env", "true"], false, &[]);
+    let leap_fetch = run(&leap_lake, &leap_ws, &["env", "true"], true, &[]);
+    assert!(stock_fetch.status.success(), "stock lake env true failed: {}", String::from_utf8_lossy(&stock_fetch.stderr));
+    assert!(leap_fetch.status.success(), "leap lake env true failed: {}", String::from_utf8_lossy(&leap_fetch.stderr));
+    assert!(leap_ws.join(".lake/packages/dep/Dep.lean").is_file(), "leap `lake env true` did not fetch dep");
+
+    // 3b. `lake env` (no cmd) and `lake env printenv LEAN_PATH` / `LEAN_SRC_PATH` / `LEAN_GITHASH`.
+    let stock_ws_env_out = run(&stock_lake, &stock_ws, &["env"], false, &[]);
+    let leap_ws_env_out = run(&leap_lake, &leap_ws, &["env"], true, &[]);
+    assert!(stock_ws_env_out.status.success());
+    assert!(leap_ws_env_out.status.success(), "leap lake env in ws failed: {}", String::from_utf8_lossy(&leap_ws_env_out.stderr));
+    let stock_ws_env = parse_env_lines(&stock_ws_env_out.stdout);
+    let leap_ws_env = parse_env_lines(&leap_ws_env_out.stdout);
+    assert_eq!(
+        leap_ws_env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        stock_ws_env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        "workspace env keys differ"
+    );
+    let norm_ws = |s: &str, ws: &Path| s.replace(ws.to_str().unwrap(), "<WS>");
+    let stock_lp = run(&stock_lake, &stock_ws, &["env", "printenv", "LEAN_PATH"], false, &[]);
+    let leap_lp = run(&leap_lake, &leap_ws, &["env", "printenv", "LEAN_PATH"], true, &[]);
+    assert!(stock_lp.status.success());
+    assert!(leap_lp.status.success(), "leap printenv LEAN_PATH failed: {}", String::from_utf8_lossy(&leap_lp.stderr));
+    let stock_lp_ws: Vec<String> = String::from_utf8_lossy(&stock_lp.stdout)
+        .trim()
+        .split(':')
+        .take(2)
+        .map(|p| norm_ws(p, &stock_ws))
+        .collect();
+    let leap_lp_ws: Vec<String> = String::from_utf8_lossy(&leap_lp.stdout)
+        .trim()
+        .split(':')
+        .take(2)
+        .map(|p| norm_ws(p, &leap_ws))
+        .collect();
+    assert_eq!(leap_lp_ws, stock_lp_ws, "workspace LEAN_PATH entries differ");
+    assert_eq!(
+        leap_lp_ws,
+        vec!["<WS>/.lake/packages/dep/.lake/build/lib/lean", "<WS>/.lake/build/lib/lean"]
+    );
+
+    let leap_gh_env = run(&leap_lake, &leap_ws, &["env", "printenv", "LEAN_GITHASH"], true, &[]);
+    assert_eq!(String::from_utf8_lossy(&leap_gh_env.stdout), expected_gh);
+    let leap_gh_override = run(
+        &leap_lake,
+        &leap_ws,
+        &["env", "printenv", "LEAN_GITHASH"],
+        true,
+        &[("LEAN_GITHASH", "custom-override")],
+    );
+    assert_eq!(String::from_utf8_lossy(&leap_gh_override.stdout).trim(), "custom-override");
+
+    // 3c. `lake -d <ws> env pwd` keeps caller's cwd while exporting <ws>'s LEAN_PATH.
+    let stock_pwd = run(&stock_lake, &empty_dir, &["-d", stock_ws.to_str().unwrap(), "env", "pwd"], false, &[]);
+    let leap_pwd = run(&leap_lake, &empty_dir, &["-d", leap_ws.to_str().unwrap(), "env", "pwd"], true, &[]);
+    assert_eq!(String::from_utf8_lossy(&leap_pwd.stdout), String::from_utf8_lossy(&stock_pwd.stdout));
+    let leap_d_lp = run(
+        &leap_lake,
+        &empty_dir,
+        &["-d", leap_ws.to_str().unwrap(), "env", "printenv", "LEAN_PATH"],
+        true,
+        &[],
+    );
+    assert!(String::from_utf8_lossy(&leap_d_lp.stdout).contains(leap_ws.join(".lake/build/lib/lean").to_str().unwrap()));
+
+    // 3d. `lake env` in a workspace with a dependency and no `lake-manifest.json` creates it and fetches the dep.
+    let noman_ws = root.join("noman-ws");
+    fs::create_dir_all(&noman_ws).unwrap();
+    fs::write(noman_ws.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    fs::write(
+        noman_ws.join("lakefile.toml"),
+        format!(
+            "name = \"noman\"\n\n[[require]]\nname = \"dep\"\ngit = \"{}\"\nrev = \"main\"\n",
+            dep_repo.display()
+        ),
+    )
+    .unwrap();
+    assert!(!noman_ws.join("lake-manifest.json").exists());
+    let noman_out = run(&leap_lake, &noman_ws, &["env", "true"], true, &[]);
+    assert!(noman_out.status.success(), "lake env true without manifest failed: {}", String::from_utf8_lossy(&noman_out.stderr));
+    assert!(noman_ws.join("lake-manifest.json").is_file(), "lake env did not create missing lake-manifest.json");
+    assert!(noman_ws.join(".lake/packages/dep/Dep.lean").is_file(), "lake env did not materialize dep");
+
+    // 3e. `lake env <workspace-exe>` finds a built executable via augmented PATH.
+    if launch_src.is_file() {
+        let build = run(&leap_lake, &leap_ws, &["build", "--no-olean", "appbin"], true, &[]);
+        assert!(build.status.success(), "leap build appbin failed: {}", String::from_utf8_lossy(&build.stderr));
+        let run_exe = run(&leap_lake, &leap_ws, &["env", "appbin"], true, &[]);
+        assert!(run_exe.status.success(), "leap lake env appbin failed: {}", String::from_utf8_lossy(&run_exe.stderr));
+        assert_eq!(String::from_utf8_lossy(&run_exe.stdout), "app=43\n");
+    }
 }

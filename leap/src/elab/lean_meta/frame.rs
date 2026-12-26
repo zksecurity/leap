@@ -65,21 +65,64 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opts = super::options::caller(rt)?;
     let module_n = rt.elab().module;
     // Lean code's `mainModule` is its quotation context.
-    let qctx = crate::elab::hygiene::quot_context(&mut rt.elab().m.st().names, module_n);
+    let qctx = crate::elab::hygiene::quot_context(module_n);
     let main_module = syntax::lean_name_owned(&mut rt.host, qctx);
     let ns = rt.elab().command.scope.ns;
     let ns = syntax::lean_name_owned(&mut rt.host, ns);
     let opens = rt.elab().command.scope.opens.clone();
     let opens = super::scopes::open_decls_cached(&mut rt.host, &opens);
     let (curr, next) = scope.current_and_next();
-    // Diagnostic/linter frames use a disjoint run-ID space so whether they run in-place or deferred
-    // never shifts elaboration `rt.host.runs` (and thus `_uniq` IDs persisted in extensions like Verso docstrings).
+    // Diagnostic/linter frames, isolated realization scopes, and top-level async theorem proof bodies each use a
+    // disjoint run-ID space so neither deferred vs sync linting, on-demand realizations, nor inline vs proof-reader
+    // scheduling shifts elaboration `rt.host.runs` or a proof body's own `_uniq` names.
     let lmvars = rt.elab().m.num_lmvars() as u32;
     let run_id = if rt.host.in_diagnostic_run > 0 {
         rt.host.diagnostic_runs += 1;
         let id = DIAGNOSTIC_RUN_BASE + rt.host.diagnostic_runs;
-        assert!(id < DIAGNOSTIC_RUN_LIMIT, "diagnostic Lean run counter overflow");
+        assert!(id < REALIZE_RUN_BASE, "diagnostic Lean run counter overflow");
         rt.host.diagnostic_run_lmvar_counts.push(lmvars);
+        id
+    } else if let Some(scope) = rt.host.realize_scope.as_ref() {
+        let (depth, local) = {
+            let mut scope = scope.borrow_mut();
+            scope.runs += 1;
+            let depth = scope.depth;
+            let local = scope.runs;
+            if depth <= REALIZE_MAX_DEPTH && local <= REALIZE_DEPTH_STRIDE {
+                scope.lmvar_counts.push(lmvars);
+            }
+            (depth, local)
+        };
+        if depth <= REALIZE_MAX_DEPTH && local <= REALIZE_DEPTH_STRIDE {
+            REALIZE_RUN_BASE + (depth - 1) * REALIZE_DEPTH_STRIDE + (local - 1)
+        } else {
+            rt.host.realize_overflow_runs += 1;
+            if rt.host.realize_overflow_runs == 1 {
+                eprintln!("warning: isolated-scope Lean run ID overflow (depth={depth}, local={local}); falling back to shared overflow range");
+            }
+            let id = REALIZE_OVERFLOW_BASE + rt.host.realize_overflow_runs - 1;
+            assert!(id < PROOF_RUN_BASE, "realization Lean run counter overflow");
+            rt.host.proof_run_lmvar_counts.insert(id, lmvars);
+            id
+        }
+    } else if let Some(epoch) = rt.host.proof_run_epoch {
+        let local = {
+            let count = rt.host.proof_run_counts.entry(epoch).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let id = if (epoch as usize) <= PROOF_RUN_MAX_EPOCHS && local <= PROOF_RUN_STRIDE {
+            PROOF_RUN_BASE + (epoch as usize - 1) * PROOF_RUN_STRIDE + (local - 1)
+        } else {
+            rt.host.proof_overflow_runs += 1;
+            if rt.host.proof_overflow_runs == 1 {
+                eprintln!("warning: proof-body Lean run ID overflow (epoch={epoch}, local={local}); falling back to shared overflow range");
+            }
+            let id = PROOF_RUN_OVERFLOW_BASE + rt.host.proof_overflow_runs - 1;
+            assert!(id < PROOF_RUN_LIMIT, "proof Lean run counter overflow");
+            id
+        };
+        rt.host.proof_run_lmvar_counts.insert(id, lmvars);
         id
     } else {
         rt.host.runs += 1;
@@ -117,7 +160,8 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
         .map(|(n, e)| Obj::pair(syntax::lean_name_owned(&mut rt.host, n), super::boundary::lean_expr(&mut rt.host, e))).collect::<Vec<_>>().into_iter());
     let (var_decls, var_uids) = section_variables(rt);
     let e = rt.elab();
-    let flags = [e.may_postpone, e.err_to_sorry, e.heed_elab_as_elim, e.save_rec_app_syntax, e.in_pattern, e.command.scope.noncomputable, e.command.scope.meta, e.command.scope.public, e.command.scope.expose, e.exporting(), e.check_deprecated,
+    let flags = [e.may_postpone, e.err_to_sorry, e.heed_elab_as_elim, e.save_rec_app_syntax, e.in_pattern, e.command.scope.noncomputable, e.command.scope.meta, e.command.scope.public, e.command.scope.expose, e.exporting(),
+        e.check_deprecated != crate::elab::DeprecationCheck::None, e.check_deprecated == crate::elab::DeprecationCheck::UserWritten,
         e.ignore_tc_failures, e.holes_as_synthetic_opaque];
     let env = super::env::environment(rt, module_n)?.into_obj();
     // SAFETY: the trace classes and the frame's reference syntax, owned.
@@ -137,11 +181,11 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let max_depth = depth.limit.map_or(Obj::none(), |n| Obj::some(Obj::<Nat>::of_u64(n)));
     let postponed = if input.command { Vec::new() } else { rt.elab().m.postponed_levels().to_vec() };
     let postponed = super::postponed::encode(rt, &postponed, None)?;
-    let [p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, tc, ho] = flags;
-    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::small(curr), Obj::<Nat>::small(next), prefix,
+    let [p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, cu, tc, ho] = flags;
+    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::of_u64(curr), Obj::<Nat>::of_u64(next), prefix,
         Obj::<Nat>::small(first_name), ref_stx, lctx, insts, mctx, config_key, decl_name, levels, autos, section, var_decls, var_uids,
         macro_stack, fixed, header, includes, omits, outer, Obj::<Nat>::of_u64(depth.current), max_depth, postponed,
-        p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, tc, ho)
+        p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, cu, tc, ho)
 }
 
 /// The names `ns`, as a Lean list in their order.
@@ -239,27 +283,26 @@ impl<T> Ran<T> {
 
 /// The `_uniq` indices of each Lean run: run `R` names from `R * RUN_NAMES`.
 pub(super) const RUN_NAMES: usize = 1 << 32;
-/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, DIAGNOSTIC_RUN_LIMIT)` for diagnostic/linter frames,
-/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`) and below info-conversion names (`>= 2^62`).
+/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, REALIZE_RUN_BASE)` for diagnostic/linter frames,
+/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`).
 pub(super) const DIAGNOSTIC_RUN_BASE: usize = 1 << 28;
-const DIAGNOSTIC_RUN_LIMIT: usize = 1 << 30;
-
-/// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
-pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    super::advance_macro_scope(state.get_owned().borrow().next_macro_scope())
-}
-
-pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    let next = Obj::<lean_rt::view::Nat>::small(crate::elab::hygiene::next_scope() as usize);
-    if state.get_owned().borrow().next_macro_scope().same(next.borrow()) {
-        return Ok(());
-    }
-    state.modify(rt, |st| {
-        let mut st = st.into_mut();
-        st.set_next_macro_scope(next);
-        (st.into_obj(), ())
-    })
-}
+/// Disjoint run-ID range `[REALIZE_RUN_BASE, PROOF_RUN_BASE)` (`2^27` IDs) for isolated realization scopes:
+/// - `[REALIZE_RUN_BASE, REALIZE_OVERFLOW_BASE)` (`2^26` IDs): partitioned by nesting depth
+///   (`REALIZE_MAX_DEPTH = 1_024` × `REALIZE_DEPTH_STRIDE = 2^16`), with each scope owning an `Rc<RefCell<_>>`
+///   counter shared with tasks it spawns so neither earlier realizations nor nested scopes shift or repeat IDs.
+/// - `[REALIZE_OVERFLOW_BASE, PROOF_RUN_BASE)` (`2^26` IDs): shared overflow tail logged on first hit.
+pub(super) const REALIZE_RUN_BASE: usize = (1 << 28) + (1 << 27);
+pub(super) const REALIZE_DEPTH_STRIDE: usize = 1 << 16;
+const REALIZE_MAX_DEPTH: usize = 1 << 10;
+pub(super) const REALIZE_OVERFLOW_BASE: usize = REALIZE_RUN_BASE + REALIZE_MAX_DEPTH * REALIZE_DEPTH_STRIDE;
+/// Disjoint run-ID range `[PROOF_RUN_BASE, PROOF_RUN_LIMIT)` for top-level asynchronous theorem proof bodies,
+/// keeping `(id * RUN_NAMES)` below info-conversion names (`>= 2^62`) and independent of inline vs proof-reader
+/// scheduling.
+pub(super) const PROOF_RUN_BASE: usize = 1 << 29;
+pub(super) const PROOF_RUN_STRIDE: usize = 1 << 14;
+pub(super) const PROOF_RUN_MAX_EPOCHS: usize = 32_000;
+const PROOF_RUN_OVERFLOW_BASE: usize = PROOF_RUN_BASE + PROOF_RUN_MAX_EPOCHS * PROOF_RUN_STRIDE;
+const PROOF_RUN_LIMIT: usize = 1 << 30;
 
 /// Take up the `EST.Out.ok (Out α)` a runner returns (`r`, owned) of a run that started in environment `env0` and at
 /// constants epoch `epoch0`: the next macro scope, the constants the run dropped, what the run's Lean code changed in the
@@ -270,6 +313,7 @@ pub(super) fn finish<C: Core, T>(
     rt: &mut Rt<H<C>>, env0: &super::env::State,
     r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize,
 ) -> R<Ran<T>> {
+    super::scopes::drop_ended_states(rt);
     let out = match r.borrow().view() {
         EstOutView::Ok(v) => v.field0().to_owned(),
         EstOutView::Error(v) => {
@@ -281,7 +325,7 @@ pub(super) fn finish<C: Core, T>(
     };
     drop(r);
     let out_ref = out.borrow();
-    super::advance_macro_scope(out_ref.next_macro_scope())?;
+    super::set_macro_scope(out_ref.next_macro_scope())?;
     finish_environment(rt, env0, out_ref.env(), epoch0)?;
     state::sync(rt, out_ref.mctx())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;
@@ -353,6 +397,7 @@ pub(super) fn exception<C: Core>(rt: &mut Rt<H<C>>, ex: Ref<'_>) -> R<crate::met
         4 => Ex::abort(),
         6 => Ex::abort_tactic(),
         7 => Ex::abort_term(),
+        11 => Ex::string_lit_to_ctor(),
         _ => match calls::is_auto_bound_implicit_local_exception(rt, ex)?.borrow().get() {
             None => Ex::internal(super::InternalException { value: super::env::retain_value(rt, ex)?, name: text() }),
             Some(n) => Ex::auto_bound(syntax::native_name_ref(&mut rt.host, n)),

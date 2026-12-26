@@ -1464,6 +1464,14 @@ impl<'e> ToMonoCtx<'e> {
                                     false,
                                 )
                             }
+                            b"USize" => {
+                                return self.cases_single_alt_let(
+                                    rt,
+                                    cases,
+                                    mk_name_2("USize", "toBitVec"),
+                                    false,
+                                )
+                            }
                             b"Array" => {
                                 return self.cases_single_alt_let(
                                     rt,
@@ -1658,7 +1666,7 @@ lean_rt::prim! {
         );
         let save_res = lean_rt::calls::lcnf_decl_save_mono(rt, new_decl.clone(), core_ctx, core_st, Erased)?;
         if matches!(save_res.borrow().view(), EstOutView::Error(_)) {
-            return Ok(save_res.erase().downcast().map_err(Trap)?);
+            return Ok(save_res.rethrow());
         }
         Ok(Obj::<EstOut<Any, Any, LcnfDecl>>::ok(new_decl))
     }
@@ -2474,7 +2482,7 @@ lean_rt::prim! {
             )?;
             match elim.borrow().view() {
                 EstOutView::Ok(ok) => out_decl = ok.field0().to_owned(),
-                EstOutView::Error(_) => return Ok(elim.erase().downcast().map_err(Trap)?),
+                EstOutView::Error(_) => return Ok(elim.rethrow()),
             }
         }
         let mut res_decls = ctx.decls;

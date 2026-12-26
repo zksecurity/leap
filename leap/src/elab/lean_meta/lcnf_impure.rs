@@ -591,7 +591,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
     ) -> R<Obj<Expr>> {
         match lit.view() {
             LcnfLitValueView::Nat(n) => {
-                if n.val().to_machine::<u64>().is_some_and(|v| v < (1u64 << 32)) {
+                if n.val().to_machine::<u64>().is_some_and(|v| v < (1u64 << 31)) {
                     self.consts.tagged(rt)
                 } else {
                     self.consts.tobject(rt)
@@ -1332,7 +1332,7 @@ lean_rt::prim! {
             Erased,
         )?;
         if matches!(save_res.borrow().view(), EstOutView::Error(_)) {
-            return Ok(save_res.erase().downcast().map_err(Trap)?);
+            return Ok(save_res.rethrow());
         }
         Ok(Obj::<EstOut<Any, Any, LcnfDecl>>::ok(new_decl))
     }
@@ -1732,7 +1732,7 @@ lean_rt::prim! {
 // ---------------------------------------------------------------------------
 
 const CLOSURE_MAX_ARGS: usize = 16;
-const MAX_SMALL_NAT: u64 = u64::MAX >> 1;
+const MAX_TAGGED_NAT: u64 = (1u64 << 31) - 1;
 
 #[inline]
 fn types_eqv_for_boxing(a: ImpKind, b: ImpKind) -> bool {
@@ -1830,7 +1830,9 @@ impl<'a> ExplicitBoxingCtx<'a> {
             let x2_fv = x2.borrow().fvar_id().to_owned();
             let body = Obj::<LcnfCode>::let_(x1, Obj::<LcnfCode>::let_(x2, Obj::<LcnfCode>::return_(x2_fv)));
             let suffix = format!("_boxed_const_{}", self.next_aux_idx);
-            let aux_name = Obj::<Name>::str(self.curr_decl.clone(), Obj::string_of(&suffix));
+            // `Name.append`: before the macro scopes of a hygienic name.
+            let suffix = Obj::<Name>::str(Obj::anonymous_impl(), Obj::string_of(&suffix));
+            let aux_name = lean_rt::calls::append_name(rt, self.curr_decl.clone(), suffix)?;
             let aux_sig = Obj::<LcnfSignature>::new(
                 aux_name.clone(),
                 Obj::list_of(std::iter::empty()),
@@ -2000,7 +2002,7 @@ impl<'a> ExplicitBoxingCtx<'a> {
             LcnfLetValueView::Erased => Ok(self.consts.tagged(rt)?),
             LcnfLetValueView::Lit(l) => match l.value().view() {
                 LcnfLitValueView::Nat(n) => {
-                    if n.val().to_machine::<u64>().is_some_and(|v| v <= MAX_SMALL_NAT) {
+                    if n.val().to_machine::<u64>().is_some_and(|v| v <= MAX_TAGGED_NAT) {
                         Ok(self.consts.tagged(rt)?)
                     } else {
                         Ok(cur_ty.to_owned())
@@ -2624,7 +2626,7 @@ lean_rt::prim! {
                 )?;
                 let final_decl = match elim.borrow().view() {
                     EstOutView::Ok(ok) => ok.field0().to_owned(),
-                    EstOutView::Error(_) => return Ok(elim.erase().downcast().map_err(Trap)?),
+                    EstOutView::Error(_) => return Ok(elim.rethrow()),
                 };
                 new_decls.push(final_decl);
             } else {
@@ -2640,7 +2642,7 @@ lean_rt::prim! {
                 Erased,
             )?;
             if matches!(save.borrow().view(), EstOutView::Error(_)) {
-                return Ok(save.erase().downcast().map_err(Trap)?);
+                return Ok(save.rethrow());
             }
             new_decls.push(bdecl);
         }

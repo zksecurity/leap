@@ -67,8 +67,32 @@ cd "$work/root"
 printf '\n#guard Dep.lookup Lean.SMap.empty 1 == 0\n' >> Root.lean
 (exec -a leap "$leap" build Root) > "$work/packed.log" 2>&1 || { cat "$work/packed.log" >&2; exit 1; }
 grep -q 'Built Root ' "$work/packed.log" || { cat "$work/packed.log" >&2; exit 1; }
+# The edit builds over a complete dependency set without a startup-only pass. Its parser
+# base must carry compiled entries for the next edit, just like a prewarmed snapshot.
+python3 -B "$repo/bench/parser-state.py" .lake/leap/build/deps/snap > "$work/parsers.json"
+python3 -B - "$work/parsers.json" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as f:
+    [table] = json.load(f)
+if not 0 < table['compiled'] <= table['modules']:
+    sys.exit(f"leap-build smoke: missing compiled dependency parsers in {table}")
+PYTHON
 find "$libs" -name '*.so' | sort > "$work/packed-libs"
 diff -u "$work/first-libs" "$work/packed-libs"
+# A theorem changes Dep's artifact but leaves its executable code alone. Check
+# that the importer sees the theorem and that neither objects nor libraries are replaced.
+native_files() {
+  find "$libs" "$libs/../objects" \( -name '*.so' -o -name '*.o' \) -printf '%p %i\n' | sort
+}
+native_files > "$work/packed-native"
+printf '\ntheorem Dep.answer_eq : Dep.answer = 41 := rfl\n' >> "$work/dep/Dep.lean"
+printf '\nexample : Dep.answer = 41 := Dep.answer_eq\n' >> Root.lean
+(exec -a leap "$leap" build Root) > "$work/proof.log" 2>&1 || { cat "$work/proof.log" >&2; exit 1; }
+grep -q 'Built Dep ' "$work/proof.log" || { cat "$work/proof.log" >&2; exit 1; }
+native_files > "$work/proof-native"
+diff -u "$work/packed-native" "$work/proof-native"
+# Dep has executable code and an export. Its proof-only import needs no library.
+[ "$(grep -vc '\.exports\.so$' "$work/packed-libs")" = 1 ] || { cat "$work/packed-libs" >&2; exit 1; }
 # Changing the exported implementation must invalidate the module library.
 sed -i 's/getD 0/getD 3/' "$work/dep/Dep.lean"
 sed -i 's/empty 1 == 0/empty 1 == 3/' Root.lean

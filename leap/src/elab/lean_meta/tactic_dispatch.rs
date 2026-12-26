@@ -32,8 +32,6 @@ impl<C: Core> Meta<C> {
     }
 
     fn tactic_handler(&mut self, kind: &str, f: u32, core: bool, stx: &Stx, goals: &mut Goals) -> R<Option<R<()>>> {
-        let core_state = self.rt.host.core_state();
-        if let Some(s) = &core_state { frame::take_macro_scope(s.borrow()).map_err(|Trap(s)| Ex::error(s))?; }
         let caller = self.rt.host.sync.suspend();
         let tactic = syntax::to_lean_owned(&mut self.rt.host, stx);
         let reference = if stx.head_pos().is_some() {
@@ -52,7 +50,6 @@ impl<C: Core> Meta<C> {
         el.m.set_level_floor(floor);
         el.m.set_transparency(transparency);
         el.m.set_lctx(lctx);
-        if let Some(s) = &core_state { frame::give_macro_scope(&mut self.rt, s.borrow()).map_err(crate::meta::Ex::trap)?; }
         Ok(result?.map(|out| {
             *goals = out.goals;
             out.result
@@ -98,7 +95,6 @@ impl<C: Core> Meta<C> {
         let base_goals = goals.clone();
         let base_lctx = el.m.lctx();
         let tree_start = el.info.trees.len();
-        let holes = el.info.assignment.clone();
         let mut last = None;
         let mut entries = entries.into_iter().peekable();
         while let Some((decl, h)) = entries.next() {
@@ -124,11 +120,9 @@ impl<C: Core> Meta<C> {
                 None => {}
             }
             let el = self.rt.elab();
-            el.restore_elab(&base);
+            el.restore_elab_info(&base);
             goals.clone_from(&base_goals);
             el.m.set_lctx(base_lctx);
-            el.info.trees.truncate(tree_start);
-            el.info.assignment = holes.clone();
         }
         if let Some(failed) = last {
             let el = self.rt.elab();
@@ -139,7 +133,9 @@ impl<C: Core> Meta<C> {
             el.info.assignment = failed.holes;
             return Err(failed.exception);
         }
-        err(format!("Unexpected syntax\n  {kind}"))
+        // `throwExs`' `throwNotAccepted m!"Unexpected syntax{indentD stx}"`.
+        use crate::meta::msg_data::MsgData;
+        self.rt.elab().with_ref(stx, |el| el.throw_msg(crate::md!["Unexpected syntax", MsgData::Nest(2, Box::new(crate::md![MsgData::Line, MsgData::Syntax(stx.clone())]))]))
     }
 
     /// A declined handler leaves no failure for throwExs. Runtime faults in the bridge
@@ -237,26 +233,22 @@ impl<C: Core> Elab<C> {
         Ok(entries)
     }
 
-    /// `deprecatedSyntaxExt`'s entry for syntax kind `kind`: `None` when `kind` is not deprecated, else its deprecation
-    /// text; without the meta layer no syntax is deprecated.
-    pub(in crate::elab) fn deprecated_syntax_of(&mut self, kind: Name) -> R<Option<Option<Rc<str>>>> {
+    /// `isDeprecatedSyntax` tests just the kind. The warning itself reads the entry from Lean.
+    pub(in crate::elab) fn syntax_is_deprecated(&mut self, kind: Name) -> R<bool> {
         if self.deprecated_syntax.is_none() {
-            let entries = self.deprecated_syntax_entries()?;
-            self.deprecated_syntax = Some(entries);
+            let kinds = self.deprecated_syntax_kinds()?;
+            self.deprecated_syntax = Some(kinds);
         }
-        Ok(self.deprecated_syntax.as_ref().and_then(|m| m.get(&kind)).cloned())
+        Ok(self.deprecated_syntax.as_ref().is_some_and(|kinds| kinds.contains(&kind)))
     }
 
-    fn deprecated_syntax_entries(&mut self) -> R<rustc_hash::FxHashMap<Name, Option<Rc<str>>>> {
+    fn deprecated_syntax_kinds(&mut self) -> R<rustc_hash::FxHashSet<Name>> {
         let module = self.module;
         let Some(mut meta) = Meta::enter(self) else { return Ok(Default::default()) };
         let rt = &mut meta.rt;
         let env = env::environment(rt, module).map_err(Ex::trap)?;
-        let out = lean_rt::calls::deprecated_syntax_entries(rt, env.into_obj()).map_err(Ex::trap)?;
-        Ok(out.borrow().iter().map(|pair| {
-            let text = pair.snd().get().map(|t| Rc::from(t.as_str()));
-            (syntax::native_name_ref(&mut rt.host, pair.fst()), text)
-        }).collect())
+        let kinds = lean_rt::calls::deprecated_syntax_kinds(rt, env.into_obj()).map_err(Ex::trap)?;
+        Ok(kinds.borrow().iter().map(|kind| syntax::native_name_ref(&mut rt.host, kind)).collect())
     }
 
     /// The module's `deprecated_syntax` entries change.

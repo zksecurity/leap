@@ -164,6 +164,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.views.ModuleViews.canonical_ranks_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.views.ModuleViews.release_dependents_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.views.ModuleViews.select_opaque_mask
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.views.TheoremPairs.all_theorems_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.views.bootstrap.Input.bootstrap_layout_matches
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.quotient.first_constructor
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.may_contain_atom

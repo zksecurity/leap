@@ -195,3 +195,68 @@ impl<C: Core> Elab<C> {
         Ok((head, args))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Const, Env, Kind, Store};
+    use crate::meta::Meta;
+
+    /// `mkAppM` overwrites an instance metavariable that explicit-argument unification already assigned
+    /// (`Lean.Meta.mkAppMFinal` calls `mvarId.assign mvarVal` unconditionally after synthesizing).
+    #[test]
+    fn mk_app_m_overwrites_instance_mvar_assigned_by_arg_unification() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let nat_n = m.n("MyNat");
+        m.env.push(Const { name: nat_n, lparams: vec![], ty: type0, kind: Kind::Axiom, unsafe_: false });
+        let nat_e = m.st.cnst(nat_n, &[]);
+
+        let cls_n = m.n("MyC");
+        let cls_ty = m.st.pi(Name::ANON, BI::Default, type0, type0);
+        m.env.push(Const { name: cls_n, lparams: vec![], ty: cls_ty, kind: Kind::Axiom, unsafe_: false });
+        m.info.classes.insert(cls_n, crate::info::ClassInfo::default());
+        let cls_e = m.st.cnst(cls_n, &[]);
+        let cls_nat = m.st.app(cls_e, nat_e);
+
+        let inst1_n = m.n("inst1");
+        let inst1_e = m.push_local(inst1_n, cls_nat, None, BI::Inst, false);
+        let inst2_n = m.n("inst2");
+        m.env.push(Const { name: inst2_n, lparams: vec![], ty: cls_nat, kind: Kind::Axiom, unsafe_: false });
+        let inst2_e = m.st.cnst(inst2_n, &[]);
+
+        let box_n = m.n("Box");
+        let box_ty = {
+            let b0 = m.st.bvar(0);
+            let cls_b0 = m.st.app(cls_e, b0);
+            let inner = m.st.pi(Name::ANON, BI::Default, cls_b0, type0);
+            m.st.pi(Name::ANON, BI::Default, type0, inner)
+        };
+        m.env.push(Const { name: box_n, lparams: vec![], ty: box_ty, kind: Kind::Axiom, unsafe_: false });
+        let box_e = m.st.cnst(box_n, &[]);
+
+        let x_n = m.n("boxOfInst2");
+        let x_ty = m.st.apps(box_e, &[nat_e, inst2_e]);
+        m.env.push(Const { name: x_n, lparams: vec![], ty: x_ty, kind: Kind::Axiom, unsafe_: false });
+        let x_e = m.st.cnst(x_n, &[]);
+
+        let use_n = m.n("useBox");
+        // `useBox {α : Type} [i : MyC α] (_ : Box α i) : MyNat`
+        let use_ty = {
+            let b1 = m.st.bvar(1);
+            let b0 = m.st.bvar(0);
+            let box_a_i = m.st.apps(box_e, &[b1, b0]);
+            let p2 = m.st.pi(Name::ANON, BI::Default, box_a_i, nat_e);
+            let cls_a = m.st.app(cls_e, b0);
+            let p1 = m.st.pi(Name::ANON, BI::Inst, cls_a, p2);
+            m.st.pi(Name::ANON, BI::Implicit, type0, p1)
+        };
+        m.env.push(Const { name: use_n, lparams: vec![], ty: use_ty, kind: Kind::Axiom, unsafe_: false });
+
+        let mut el = Elab::new(m);
+        let app = el.mk_app_m("useBox", &[x_e]).unwrap();
+        let (_, args) = el.m.st().app_args(app);
+        assert_eq!(args.as_slice(), &[nat_e, inst1_e, x_e]);
+    }
+}

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # bench/bolt.sh OUT plain|pgo: BOLT's profile of leap's measured build (bench/measure-build.sh), plain or
-# with profile-guided optimisation (the shared data's pgo/leap.profdata): the build linked with its relocations
+# with profile-guided optimisation (leap/pgo): the build linked with its relocations
 # (--emit-relocs, which BOLT needs to move functions), trained on Mathlib's slice as a user's dependency (memory-milestone/run.sh
-# leap slice, as bench/pgo.sh trains) under perf's cycle sampling (no branch stacks: Boat's VMs expose no LBR), the
+# leap slice) under perf's cycle sampling (no branch stacks: Boat's VMs expose no LBR), the
 # samples of every process of the build (perf follows the forked workers) converted for BOLT (perf2bolt -nl) into
 # OUT/leap-VARIANT.fdata (perf2bolt by that name: it aggregates only when called so). Then BOLT applied to that binary with it, as a candidate's build would (OUT/bolt.log: its
 # dyno statistics), and the result run once (as `lean --version`) as a check. Publish OUT/leap-VARIANT.fdata as the
@@ -14,12 +14,20 @@ mkdir -p "$out"
 [ -x /usr/lib/llvm-18/bin/perf2bolt ] || sudo -n apt-get install -y -q bolt-18 > "$out/apt.log" 2>&1
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
 flags="-Ctarget-cpu=x86-64-v3 -Clink-arg=-Wl,--emit-relocs"
-case $variant in
-  plain) ;;
-  pgo) flags+=" -Cprofile-use=/home/agent/code/leap-scratch/pgo/leap.profdata -Cllvm-args=-no-pgo-warn-mismatch" ;;
-  *) echo "bolt.sh OUT plain|pgo" >&2; exit 2 ;;
-esac
-(cd "$repo/leap" && RUSTFLAGS=$flags cargo build --profile measure -q --bin leap-elab --bin leap-launch && cd lean-meta && lake build -q)
+(
+  cd "$repo/leap"
+  cargo_args=(build --profile measure -q --bin leap-elab --bin leap-launch)
+  source pgo/profile.sh
+  pgo_kernel
+  case $variant in
+    plain) ;;
+    pgo) profile=$(pgo_profile target); flags+=" -Cprofile-use=$profile" ;;
+    *) echo "bolt.sh OUT plain|pgo" >&2; exit 2 ;;
+  esac
+  RUSTFLAGS=$flags cargo "${cargo_args[@]}"
+  cd lean-meta
+  lake build -q
+)
 bin=$repo/leap/target/measure/leap-elab
 # run.sh runs from the checkout's top and copies the binary it measures from target/measure.
 (cd "$repo" && perf record -q -e cycles:u -F 1999 -o "$out/perf.data" -- bench/memory-milestone/run.sh leap slice "$out/train")

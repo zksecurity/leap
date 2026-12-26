@@ -93,8 +93,11 @@ theorem whnf_loop {loop reduce} (spec : WhnfWalkLoop0Spec W loop)
             exact .inl (Result.ok_injective hs2).symm
     rcases check with rfl | ⟨ans, rfl, done⟩
     case inr => cases Result.ok_injective call; exact done
-    obtain ⟨⟨mid, nodes, x, y⟩, reset, call⟩ := bind_eq_ok call
-    obtain ⟨H, now, prior'⟩ := resume_whnf state read live prior reset
+    obtain ⟨action, reset, call⟩ := bind_eq_ok call
+    rcases resume_whnf state read live prior reset with
+      ⟨J, dst, f, kept, rfl, walk, grows, fail⟩ | ⟨H, mid, nodes, x, y, rfl, now, prior'⟩
+    · cases Result.ok_injective call
+      exact ⟨J, walk, grows, fail⟩
     apply WalkResult.copy (next := x) (H := H) _ now.grows now.left.1
     have current := now.left.read read
     have tag : a.IsNeutral := read.isNeutral_of_slot (head := hd) (spine := sp)

@@ -86,7 +86,7 @@ impl<C: Core> Elab<C> {
         let id = stx.arg(2).ident_name().unwrap_or(Name::ANON);
         let id = if stx.arg(1).nargs() == 0 { id } else { self.m.st().names.append(self.command.scope.ns, id) };
         let saved = std::mem::replace(&mut self.decl_name, id);
-        let r = self.with_aux_name_base(id, |e| e.elab(&stx.arg(3), expected));
+        let r = self.with_save_parent_decl_info_context(id, |e| e.with_aux_name_base(id, |e| e.elab(&stx.arg(3), expected)));
         self.decl_name = saved;
         r
     }
@@ -108,7 +108,7 @@ impl<C: Core> Elab<C> {
             }
             None => (1, 0),
         };
-        let module = self.m.st_ref().names.display(self.module).to_string();
+        let module = self.m.st_ref().names.module_text(self.module);
         let arg = stx.arg(1);
         let (line, col) = (self.ds_num(line as u64), self.ds_num(col as u64));
         let m = self.ds_str(&module);

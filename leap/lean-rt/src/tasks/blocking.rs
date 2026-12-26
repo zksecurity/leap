@@ -63,9 +63,13 @@ impl<T> WorkReceiver<T> {
                 return trap("a synchronous callback started a second blocking I/O request");
             }
             *active = Some(Rc::clone(&self.delivered));
-            let waited = block(rt);
+            while !self.delivered.get() {
+                if let Err(err) = block(rt) {
+                    rt.tasks.sched.fibers[fiber].as_mut().unwrap().io_request = None;
+                    return Err(err);
+                }
+            }
             rt.tasks.sched.fibers[fiber].as_mut().unwrap().io_request = None;
-            waited?;
         }
         let outcome = self.outcome.lock().unwrap().take().expect("the event loop delivered the work result");
         match outcome {

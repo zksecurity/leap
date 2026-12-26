@@ -32,6 +32,60 @@ impl St {
     }
 }
 
+/// An enclosing binder traversed while `!st.check()`, kept uninstantiated until a dependent `let` is reached.
+struct DeferredBinder {
+    name: Name,
+    bi: BI,
+    ty: Expr,
+    val: Option<Expr>,
+    nondep: bool,
+    saved_lctx: Option<super::Ctx>,
+}
+
+/// Stack of deferred binders during unchecked traversal.
+///
+/// Outside any dependent `let`, entering `Lam`/`Pi`/`have` pushes onto `binders` without instantiating the body.
+/// Only when a dependent `let` referring to these binders is reached are the pending prefix entries materialized
+/// into `Meta`'s local context once, and restored as those binders are popped.
+#[derive(Default)]
+struct DeferredScope {
+    binders: Vec<DeferredBinder>,
+    fvars: Vec<Expr>,
+    ids: Vec<u32>,
+    next_id: u64,
+    open_results: FxHashMap<(u64, Expr), Expr>,
+}
+
+impl DeferredScope {
+    fn push(&mut self, name: Name, bi: BI, ty: Expr, val: Option<Expr>, nondep: bool) -> u64 {
+        self.binders.push(DeferredBinder { name, bi, ty, val, nondep, saved_lctx: None });
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn pop(&mut self, meta: &mut Meta) {
+        let b = self.binders.pop().expect("balanced deferred binder");
+        if let Some(saved) = b.saved_lctx {
+            meta.set_lctx(saved);
+            self.fvars.pop();
+            self.ids.pop();
+        }
+    }
+
+    fn materialize(&mut self, meta: &mut Meta) {
+        for i in self.fvars.len()..self.binders.len() {
+            let saved = meta.lctx();
+            let b = &mut self.binders[i];
+            let ty = meta.st().instantiate_rev(b.ty, &self.fvars);
+            let val = b.val.map(|v| meta.st().instantiate_rev(v, &self.fvars));
+            let x = meta.push_local(b.name, ty, val, b.bi, b.nondep);
+            b.saved_lctx = Some(saved);
+            self.ids.push(meta.fvar_id(x));
+            self.fvars.push(x);
+        }
+    }
+}
+
 impl Meta {
     /// Lean's `letToHave`: `e` with its nondependent `let`s made `have`s.
     pub fn let_to_have(&mut self, e: Expr) -> R<Expr> {
@@ -245,9 +299,121 @@ impl Meta {
 
     fn lth_visit(&mut self, e: Expr, st: &mut St) -> R<Res> {
         let check = st.check();
+        if !check && !self.opts.trace_meta.enabled(Class::LetToHaveDebug) {
+            return self.lth_visit_unchecked_root(e, st);
+        }
         self.trace_action(Class::LetToHaveDebug, |me| me.lth_visit_core(e, st), |_, _| {
             (crate::md![format!("visit (check := {check})"), MsgData::Indent(e)], true)
         })
+    }
+
+    /// Unchecked traversal (`!st.check()`) with deferred binders: avoids `instantiate_rev`/`abstract_fvars` at each
+    /// enclosing `Lam`/`Pi`/`have` until a dependent `let` is actually reached.
+    fn lth_visit_unchecked_root(&mut self, e: Expr, st: &mut St) -> R<Res> {
+        let saved = self.lctx();
+        let mut ds = DeferredScope::default();
+        let r = self.lth_visit_unchecked(e, &mut ds, 0, st);
+        self.set_lctx(saved);
+        Ok(Res { expr: r?, ty: None })
+    }
+
+    fn lth_visit_unchecked(&mut self, e: Expr, ds: &mut DeferredScope, scope_id: u64, st: &mut St) -> R<Expr> {
+        let lbr = self.st_ref().ex.lbr(e);
+        if self.st_ref().ex.flags(e) & crate::expr::F_LET == 0 && (lbr as usize) <= ds.binders.len() {
+            return Ok(e);
+        }
+        let closed_wrt_ds = lbr == 0;
+        let can_global = closed_wrt_ds
+            && !self.st.ex.has_fvar(e)
+            && !self.st.ex.has_any_mvar(e)
+            && self.zeta_delta_set.is_empty()
+            && self.can_unfold_custom.is_none()
+            && !self.opts.diagnostics
+            && !self.cfg.no_proof_irrel
+            && !self.opts.trace_meta.enabled(Class::LetToHave)
+            && !self.opts.trace_meta.enabled(Class::LetToHaveDebug);
+        if closed_wrt_ds {
+            if let Some(&r) = st.results.get(&e) {
+                return Ok(r.expr);
+            }
+            if can_global {
+                self.sync_reducibility();
+                if let Some(&cached) = self.closed_let_to_have.get(&e) {
+                    st.results.insert(e, Res { expr: cached, ty: None });
+                    return Ok(cached);
+                }
+            }
+        } else if let Some(&cached) = ds.open_results.get(&(scope_id, e)) {
+            return Ok(cached);
+        }
+        let out = match self.st_ref().get(e) {
+            E::BVar(i) => {
+                if (i as usize) < ds.binders.len() {
+                    e
+                } else {
+                    return err("unexpected bound variable");
+                }
+            }
+            E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Const(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) => e,
+            E::App(f, a) => {
+                let f2 = self.lth_visit_unchecked(f, ds, scope_id, st)?;
+                let a2 = self.lth_visit_unchecked(a, ds, scope_id, st)?;
+                if f2 == f && a2 == a { e } else { self.st().app(f2, a2) }
+            }
+            E::MData(kv, x) => {
+                let x2 = self.lth_visit_unchecked(x, ds, scope_id, st)?;
+                if x2 == x { e } else { self.st().mdata(kv, x2) }
+            }
+            E::Proj(s, i, x) => {
+                let x2 = self.lth_visit_unchecked(x, ds, scope_id, st)?;
+                if x2 == x { e } else { self.st().mk(E::Proj(s, i, x2)) }
+            }
+            E::Pi(n, bi, t, b) => {
+                let t2 = self.lth_visit_unchecked(t, ds, scope_id, st)?;
+                let child_scope = ds.push(n, bi, t2, None, false);
+                let b2 = self.lth_visit_unchecked(b, ds, child_scope, st);
+                ds.pop(self);
+                let b2 = b2?;
+                if t2 == t && b2 == b { e } else { self.st().pi(n, bi, t2, b2) }
+            }
+            E::Lam(n, bi, t, b) => {
+                let t2 = self.lth_visit_unchecked(t, ds, scope_id, st)?;
+                let child_scope = ds.push(n, bi, t2, None, false);
+                let b2 = self.lth_visit_unchecked(b, ds, child_scope, st);
+                ds.pop(self);
+                let b2 = b2?;
+                if t2 == t && b2 == b { e } else { self.st().lam(n, bi, t2, b2) }
+            }
+            E::Let(n, t, v, b, true) => {
+                let t2 = self.lth_visit_unchecked(t, ds, scope_id, st)?;
+                let v2 = self.lth_visit_unchecked(v, ds, scope_id, st)?;
+                let child_scope = ds.push(n, BI::Default, t2, Some(v2), true);
+                let b2 = self.lth_visit_unchecked(b, ds, child_scope, st);
+                ds.pop(self);
+                let b2 = b2?;
+                if t2 == t && v2 == v && b2 == b { e } else { self.st().mk(E::Let(n, t2, v2, b2, true)) }
+            }
+            E::Let(_, _, _, _, false) => {
+                if closed_wrt_ds {
+                    self.lth_visit_lambda_let(e, st)?.expr
+                } else {
+                    ds.materialize(self);
+                    let inst_e = self.st().instantiate_rev(e, &ds.fvars);
+                    let res = self.lth_cached(inst_e, st, |me, st| me.lth_visit_lambda_let(inst_e, st))?;
+                    self.st().abstract_fvars(res.expr, &ds.ids)
+                }
+            }
+        };
+        if closed_wrt_ds {
+            if can_global && (self.st.ex.flags(e) & crate::expr::F_LET != 0) {
+                self.closed_let_to_have.insert(e, out);
+                self.closed_let_to_have.insert(out, out);
+            }
+            st.results.insert(e, Res { expr: out, ty: None });
+        } else {
+            ds.open_results.insert((scope_id, e), out);
+        }
+        Ok(out)
     }
 
     fn lth_visit_core(&mut self, e: Expr, st: &mut St) -> R<Res> {
@@ -535,5 +701,203 @@ impl Meta {
         }
         let last = self.cleanup_annotations(last);
         Ok(Res { expr, ty: Some(last) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Const, Env, Kind};
+    use crate::meta::Store;
+
+    fn add_axiom(m: &mut Meta, name: &str, ty: Expr) -> Expr {
+        let n = m.n(name);
+        m.env.push(Const { name: n, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
+        m.st.cnst(n, &[])
+    }
+
+    /// Deep chain `f (fun x_0 : A => f (fun x_1 : A => ... => let r : A := add (... add x_0 ...) x_{n-1}; r))`
+    /// converts the inner `let` to `have` in linear store/traverse work rather than O(n^2) instantiate/abstract.
+    #[test]
+    fn deep_lambdas_around_let_stay_linear() {
+        let mut m = Meta::new(Store::empty(), Env::new(vec![]), Default::default());
+        let one = m.st.lv.of_nat(1);
+        let type0 = m.st.sort(one);
+        let a_ty = add_axiom(&mut m, "A", type0);
+        let a_to_a = m.st.pi(Name::ANON, BI::Default, a_ty, a_ty);
+        let wrap_ty = m.st.pi(Name::ANON, BI::Default, a_to_a, a_ty);
+        let wrap = add_axiom(&mut m, "wrap", wrap_ty);
+        let add_ty = m.st.pi(Name::ANON, BI::Default, a_ty, a_to_a);
+        let add = add_axiom(&mut m, "add", add_ty);
+        let x_n = m.n("x");
+        let r_n = m.n("r");
+
+        let build = |m: &mut Meta, n: usize| -> Expr {
+            // `add (... (add #(n-1) #(n-2)) ...) #0`
+            let mut sum = m.st.bvar((n - 1) as u32);
+            for i in (0..n - 1).rev() {
+                let bv = m.st.bvar(i as u32);
+                sum = m.st.apps(add, &[sum, bv]);
+            }
+            let b0 = m.st.bvar(0);
+            let mut cur = m.st.mk(E::Let(r_n, a_ty, sum, b0, false));
+            for _ in 0..n {
+                let lam = m.st.lam(x_n, BI::Default, a_ty, cur);
+                cur = m.st.app(wrap, lam);
+            }
+            cur
+        };
+
+        let run = |m: &mut Meta, n: usize| -> (Expr, u64) {
+            let e = build(m, n);
+            let before = crate::units::by_path()[crate::units::Path::Store as usize];
+            let out = m.let_to_have(e).unwrap();
+            let after = crate::units::by_path()[crate::units::Path::Store as usize];
+            (out, after - before)
+        };
+
+        let (_out50, s50) = run(&mut m, 50);
+        let (out200, s200) = run(&mut m, 200);
+        // Walk down 200 `wrap (fun x => ...)` layers and verify `let r` became `have r` (nondep = true).
+        let mut cur = out200;
+        for _ in 0..200 {
+            let E::App(_, lam) = m.st.get(cur) else { panic!("expected wrap app") };
+            let E::Lam(_, _, _, body) = m.st.get(lam) else { panic!("expected lam") };
+            cur = body;
+        }
+        match m.st.get(cur) {
+            E::Let(_, _, _, _, nondep) => assert!(nondep, "inner nondependent let should become have"),
+            other => panic!("expected let/have at leaf, got {other:?}"),
+        }
+        // 4x size must stay well below quadratic (16x); linear is ~4x.
+        assert!(
+            s200 < s50 * 7,
+            "let_to_have store work grew superlinearly: n=50 -> {s50}, n=200 -> {s200}"
+        );
+    }
+
+    /// Deferred binders preserve dependent-let detection, domain `let`s, sibling `let`s, and loose-bvar errors.
+    #[test]
+    fn deferred_binders_preserve_dependency_domain_siblings_and_errors() {
+        let mut m = Meta::new(Store::empty(), Env::new(vec![]), Default::default());
+        let one = m.st.lv.of_nat(1);
+        let type0 = m.st.sort(one);
+        let a_ty = add_axiom(&mut m, "A", type0);
+        let a_to_type = m.st.pi(Name::ANON, BI::Default, a_ty, type0);
+        let fam = add_axiom(&mut m, "Fam", a_to_type);
+        let b0 = m.st.bvar(0);
+        let fam_b0 = m.st.app(fam, b0);
+        let mk_fam_ty = m.st.pi(Name::ANON, BI::Default, a_ty, fam_b0);
+        let mk_fam = add_axiom(&mut m, "mkFam", mk_fam_ty);
+        // `useFam : (x : A) → Fam x → A`
+        let b1 = m.st.bvar(1);
+        let fam_b0_2 = m.st.app(fam, b0);
+        let use_inner = m.st.pi(Name::ANON, BI::Default, fam_b0_2, a_ty);
+        let use_fam_ty = m.st.pi(Name::ANON, BI::Default, a_ty, use_inner);
+        let use_fam = add_axiom(&mut m, "useFam", use_fam_ty);
+        let a_to_a = m.st.pi(Name::ANON, BI::Default, a_ty, a_ty);
+        let pair_ty = m.st.pi(Name::ANON, BI::Default, a_ty, a_to_a);
+        let pair = add_axiom(&mut m, "pair", pair_ty);
+        let id_ty = m.st.pi(Name::ANON, BI::Default, a_ty, a_ty);
+        let id_a = add_axiom(&mut m, "idA", id_ty);
+        let x_n = m.n("x");
+        let y_n = m.n("y");
+        let t_n = m.n("T");
+
+        // 1. Domain has a nondependent `let T : Type := A; T`, body has two sibling `let`s:
+        //    - left: `let y : A := x; useFam x (mkFam y)` (dependent: `y` is unfolded to match `Fam x`)
+        //    - right: `let y : A := x; idA y` (nondependent: becomes `have`)
+        let dom_let = m.st.mk(E::Let(t_n, type0, a_ty, b0, false));
+        let mk_y = m.st.app(mk_fam, b0);
+        let dep_body = m.st.apps(use_fam, &[b1, mk_y]);
+        let dep_let = m.st.mk(E::Let(y_n, a_ty, b0, dep_body, false));
+        let nondep_body = m.st.app(id_a, b0);
+        let nondep_let = m.st.mk(E::Let(y_n, a_ty, b0, nondep_body, false));
+        let body = m.st.apps(pair, &[dep_let, nondep_let]);
+        let expr = m.st.lam(x_n, BI::Default, dom_let, body);
+
+        let out = m.let_to_have(expr).unwrap();
+        let E::Lam(_, _, out_dom, out_body) = m.st.get(out) else { panic!("expected lam") };
+        match m.st.get(out_dom) {
+            E::Let(_, _, _, _, nondep) => assert!(nondep, "domain let should become have"),
+            other => panic!("expected domain let, got {other:?}"),
+        }
+        let (_, args) = m.st.app_args(out_body);
+        assert_eq!(args.len(), 2);
+        match m.st.get(args[0]) {
+            E::Let(_, _, _, _, nondep) => assert!(!nondep, "dependent let must stay let"),
+            other => panic!("expected dep let, got {other:?}"),
+        }
+        match m.st.get(args[1]) {
+            E::Let(_, _, _, _, nondep) => assert!(nondep, "sibling nondependent let should become have"),
+            other => panic!("expected nondep let, got {other:?}"),
+        }
+
+        // 2. Out-of-range loose bound variable inside a lambda with a `let` still fails cleanly.
+        let bad_bv = m.st.bvar(5);
+        let bad_app = m.st.apps(pair, &[nondep_let, bad_bv]);
+        let bad = m.st.lam(x_n, BI::Default, a_ty, bad_app);
+        assert!(m.let_to_have(bad).is_err(), "loose bound variable must still error");
+    }
+
+    /// Deferred unchecked traversal produces identical results to the eager `lth_visit_core`
+    /// path (exercised when `Class::LetToHaveDebug` tracing is enabled).
+    #[test]
+    fn deferred_and_debug_eager_paths_match() {
+        let mut m = Meta::new(Store::empty(), Env::new(vec![]), Default::default());
+        let one = m.st.lv.of_nat(1);
+        let type0 = m.st.sort(one);
+        let a_ty = add_axiom(&mut m, "A", type0);
+        let a_to_type = m.st.pi(Name::ANON, BI::Default, a_ty, type0);
+        let fam = add_axiom(&mut m, "Fam", a_to_type);
+        let b0 = m.st.bvar(0);
+        let b1 = m.st.bvar(1);
+        let fam_b0 = m.st.app(fam, b0);
+        let mk_fam_ty = m.st.pi(Name::ANON, BI::Default, a_ty, fam_b0);
+        let mk_fam = add_axiom(&mut m, "mkFam", mk_fam_ty);
+        let use_inner = m.st.pi(Name::ANON, BI::Default, fam_b0, a_ty);
+        let use_fam_ty = m.st.pi(Name::ANON, BI::Default, a_ty, use_inner);
+        let use_fam = add_axiom(&mut m, "useFam", use_fam_ty);
+        let a_to_a = m.st.pi(Name::ANON, BI::Default, a_ty, a_ty);
+        let pair_ty = m.st.pi(Name::ANON, BI::Default, a_ty, a_to_a);
+        let pair = add_axiom(&mut m, "pair", pair_ty);
+        let id_a = add_axiom(&mut m, "idA", a_to_a);
+        let x_n = m.n("x");
+        let y_n = m.n("y");
+        let h_n = m.n("h");
+        let t_n = m.n("T");
+
+        // Case 1: domain let + sibling dependent & nondependent lets under lambda
+        let dom_let = m.st.mk(E::Let(t_n, type0, a_ty, b0, false));
+        let mk_y = m.st.app(mk_fam, b0);
+        let dep_body = m.st.apps(use_fam, &[b1, mk_y]);
+        let dep_let = m.st.mk(E::Let(y_n, a_ty, b0, dep_body, false));
+        let nondep_body = m.st.app(id_a, b0);
+        let nondep_let = m.st.mk(E::Let(y_n, a_ty, b0, nondep_body, false));
+        let e1_body = m.st.apps(pair, &[dep_let, nondep_let]);
+        let e1 = m.st.lam(x_n, BI::Default, dom_let, e1_body);
+
+        // Case 2: enclosing `have` + nested `let`
+        let inner_body = m.st.apps(pair, &[b1, b0]);
+        let inner_let = m.st.mk(E::Let(y_n, a_ty, b0, inner_body, false));
+        let with_have = m.st.mk(E::Let(h_n, a_ty, b0, inner_let, true));
+        let e2 = m.st.lam(x_n, BI::Default, a_ty, with_have);
+
+        // Case 3: `Pi` with a nondependent `let` in its codomain
+        let pi_body = m.st.mk(E::Let(t_n, type0, a_ty, b0, false));
+        let e3 = m.st.pi(x_n, BI::Default, a_ty, pi_body);
+
+        // Case 4: shared open subterm under the same binders
+        let e4_body = m.st.apps(pair, &[nondep_let, nondep_let]);
+        let e4 = m.st.lam(x_n, BI::Default, a_ty, e4_body);
+
+        let cases = [e1, e2, e3, e4];
+        let outs_def: Vec<Expr> = cases.iter().map(|&e| m.let_to_have(e).unwrap()).collect();
+        m.opts.trace_meta.set("Meta.letToHave.debug", true);
+        assert!(m.opts.trace_meta.enabled(Class::LetToHaveDebug));
+        let outs_dbg: Vec<Expr> = cases.iter().map(|&e| m.let_to_have(e).unwrap()).collect();
+        for (i, (&a, &b)) in outs_def.iter().zip(&outs_dbg).enumerate() {
+            assert_eq!(a, b, "case {i} differed between deferred and debug-eager paths");
+        }
     }
 }

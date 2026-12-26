@@ -132,6 +132,18 @@ impl<T: Clone> LocalEntries<T> {
         self.layers = Arc::new(layers);
     }
 
+    /// Discard entries appended after saved position `n`.
+    pub(super) fn truncate(&mut self, n: usize) {
+        if n >= self.mark() {
+            return;
+        }
+        let mut out = Self::default();
+        for entry in self.entries().take(n) {
+            out.push_in_view(entry.item, entry.layer, entry.visible);
+        }
+        *self = out;
+    }
+
     pub(super) fn settle_layers(&mut self) { self.journal = None; }
 }
 
@@ -177,12 +189,48 @@ impl<C: crate::core::Core> super::Elab<C> {
     pub(crate) fn select_syntax_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> Result<(), String> {
         self.command.module_macros.select_layers(visibility);
         self.effects.parser.retain(|p| visibility(p.layer()) != Some(false));
+        self.environment_scopes.select_layers(visibility);
         let Some(mut frontend) = self.parser_frontend.take() else { return Ok(()) };
         let r = frontend.select_layers(self, visibility);
         self.parser_frontend = Some(frontend);
         r
     }
 
+    /// The syntax and scopes of the environment now, for `syntax_since` and `restore_syntax`.
+    pub(super) fn syntax_mark(&self) -> SyntaxMark {
+        SyntaxMark { parser: self.parser_frontend.as_ref().map_or(0, |f| f.mark()), scopes: self.environment_scopes.mark() }
+    }
+
+    /// The parser effects applied and the scopes changed since `mark`, for `resume_syntax`.
+    pub(super) fn syntax_since(&self, mark: SyntaxMark) -> (Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges) {
+        (self.parser_frontend.as_ref().map_or_else(Vec::new, |f| f.since(mark.parser)), self.environment_scopes.since(mark.scopes))
+    }
+
+    /// Go back to the syntax and scopes at `mark`, dropping those of an environment that ends.
+    pub(super) fn restore_syntax(&mut self, mark: SyntaxMark) {
+        self.environment_scopes.truncate(mark.scopes);
+        let Some(mut frontend) = self.parser_frontend.take() else { return };
+        let restored = frontend.restore(self, mark.parser);
+        self.parser_frontend = Some(frontend);
+        restored.expect("parser effects that were applied before");
+    }
+
+    /// Take up the syntax and scopes of an alternative that was dropped and is chosen (`syntax_since`).
+    pub(super) fn resume_syntax(&mut self, (effects, scopes): &(Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges)) {
+        self.environment_scopes.extend(scopes);
+        if effects.is_empty() { return; }
+        let mut frontend = self.parser_frontend.take().expect("the parser the effects were applied to");
+        let applied = frontend.apply(self, effects.clone());
+        self.parser_frontend = Some(frontend);
+        applied.expect("parser effects that were applied before");
+    }
+}
+
+/// `Elab::syntax_mark`.
+#[derive(Clone, Copy)]
+pub(super) struct SyntaxMark {
+    parser: usize,
+    scopes: usize,
 }
 
 #[cfg(test)]

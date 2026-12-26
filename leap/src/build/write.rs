@@ -165,11 +165,11 @@ impl<'a> Writer<'a> {
     }
 
     /// Like [`Writer::module`], resolving lazy theorem proofs through `env` if any constant in `cs` is lazy.
-    pub fn module_in(st: &'a Store, env: &'a Env, cs: &[&Const], structural: &FxHashMap<Name, crate::env::StructuralEqnInfo>) -> Vec<u8> {
+    pub fn module_in(st: &'a Store, env: &'a Env, cs: &[&Const], module: Option<u32>) -> Vec<u8> {
         let mut w = Writer::with_env(st, env);
         w.constants(cs, |_| {});
         for c in cs {
-            if let Some(info) = structural.get(&c.name) { w.structural_eqn(c.name, info); }
+            if let Some(info) = env.structural_get_in(st, c.name, module) { w.structural_eqn(c.name, info); }
         }
         w.out
     }
@@ -178,6 +178,10 @@ impl<'a> Writer<'a> {
     /// layout (`const_section`) with non-proof nodes partitioned ahead of theorem-proof-only nodes.
     pub(crate) fn checkpoint(st: &'a Store, cs: &[&Const], env: &crate::env::Env) -> Vec<u8> {
         super::const_section::write(st, cs, env)
+    }
+
+    pub(crate) fn checkpoint_in(st: &'a Store, cs: &[&Const], env: &crate::env::Env, module: Option<u32>) -> Vec<u8> {
+        super::const_section::write_in(st, cs, env, module)
     }
 
     fn wf_eqn(&mut self, name: Name, info: &crate::env::WfEqnInfo) {

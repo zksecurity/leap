@@ -31,7 +31,9 @@ def probe(target, *expected):
                 while True:
                     assert child.poll() is None and time.monotonic() < deadline, target
                     if target == "warm":
-                        if list(programs.glob("*/set/modules.txt")):
+                        # Its place, not the staging directory beside it: stopped before that is published, the
+                        # next template would build the program again, and lose that build's kernel worker instead.
+                        if any(".tmp." not in p.parts[-3] for p in programs.glob("*/set/modules.txt")):
                             return
                     else:
                         try:

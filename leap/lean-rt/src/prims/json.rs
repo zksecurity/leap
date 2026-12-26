@@ -126,7 +126,7 @@ mod tests {
         let f = rt.find_str("Lean.Json.Parser.strCore").unwrap();
         // Keep all recursive calls on the reference IR, including when the builtin is installed: its code is decoded,
         // its calls resolved by name, before it is renamed out of the builtin's reach.
-        rt.code_of(f);
+        assert!(rt.try_code_of(f));
         let saved_name = rt.fns[f as usize].name();
         let reference_name = Obj::<crate::views::Name>::of_str("JsonStringReference").persist();
         rt.fns[f as usize].set_name(reference_name);

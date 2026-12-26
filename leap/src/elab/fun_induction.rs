@@ -170,16 +170,7 @@ impl<C: Core> Elab<C> {
         let Some(induct_name) = self.get_fun_induct(unfolding, cases, fun_name)? else {
             return Ok(None);
         };
-        if let Some(info) = self.command.definitions.fun_ind_infos.get(&induct_name) {
-            return Ok(Some(info.clone()));
-        }
-        let found = self.lean_meta_fun_ind_info(induct_name)?;
-        if let Some(ref info) = found
-            && self.m.module_of(induct_name).is_some()
-        {
-            self.command.definitions.fun_ind_infos.insert(induct_name, info.clone());
-        }
-        Ok(found)
+        self.lookup_fun_ind_info(induct_name)
     }
 
     fn throw_no_fun_ind_theorem<T>(&mut self, cases: bool, fn_name: Name) -> R<T> {
@@ -216,11 +207,15 @@ impl<C: Core> Elab<C> {
             }
             return Ok(candidates[0]);
         }
-        let e = if self.tactic_recover {
-            self.with_synthesize(|el| el.elab_term(stx, None, true, true))?
-        } else {
-            self.without_err_to_sorry(|el| el.with_synthesize(|el| el.elab_term(stx, None, true, true)))?
-        };
+        // Lean 4.37 `elabFunTargetCall`: the call is already in the goal, so deprecated constants
+        // are not reported (`Term.withoutCheckDeprecated <| elabTerm stx none`).
+        let e = self.with_deprecation_context(true, |me| {
+            if me.tactic_recover {
+                me.with_synthesize(|el| el.elab_term(stx, None, true, true))
+            } else {
+                me.without_err_to_sorry(|el| el.with_synthesize(|el| el.elab_term(stx, None, true, true)))
+            }
+        })?;
         Ok(self.m.instantiate_mvars(e))
     }
 
@@ -311,7 +306,7 @@ impl<C: Core> Elab<C> {
         })();
         self.tac_incremental = incremental;
         let (info, targets) = setup?;
-        self.eval_induction_core(stx, info, targets, 2, 3, goals)
+        self.eval_induction_core(stx, info, targets, &[], 2, 3, goals)
     }
 
     /// `fun_cases f ... (with alts)?` (Lean's `evalFunCases`).
@@ -326,6 +321,6 @@ impl<C: Core> Elab<C> {
         })();
         self.tac_incremental = incremental;
         let (info, targets) = setup?;
-        self.eval_cases_core(stx, info, targets, 2, goals)
+        self.eval_cases_core(stx, info, targets, &[], 2, goals)
     }
 }

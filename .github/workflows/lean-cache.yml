@@ -1,0 +1,37 @@
+# The cache of elan and the stock Lean toolchain that the checks' runs restore (.github/actions/lean). GitHub gives a
+# pull request's run and a merge group's the caches of main and of their base branch, not one another's, so it is made
+# here, on the branches themselves: when what it holds changes, and for main also each day, as GitHub drops a cache it
+# needs the room of. Schedules run on main alone: where next pins another toolchain, a dropped cache of next's comes back
+# with the next such change there, and its checks download meanwhile.
+name: Lean cache
+on:
+  push:
+    branches: [main, next]
+    paths:
+      - bench/ci/elan.sh
+      - leap/lean-meta/lean-toolchain
+      - .github/actions/lean/action.yml
+      - .github/workflows/lean-cache.yml
+  schedule:
+    - cron: "40 2 * * *"
+permissions:
+  contents: read
+concurrency:
+  group: lean-cache-${{ github.ref }}
+jobs:
+  cache:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # Restores the cache, and saves it after the job when there was none.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.arch }}-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
+      - run: bash bench/ci/elan.sh

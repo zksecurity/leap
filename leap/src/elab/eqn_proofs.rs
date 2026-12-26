@@ -90,7 +90,11 @@ impl<C: Core> Elab<C> {
     /// Whether `n` is a constant of an imported module: of another module of the build, or of the dependencies'
     /// snapshot.
     pub(in crate::elab) fn is_imported_const(&self, n: Name) -> bool {
-        self.m.module_of(n).is_some() || self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+        if self.m.installed_modules().is_some() {
+            self.m.module_of(n).is_some()
+        } else {
+            self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+        }
     }
 
     pub(super) fn check_realization_owner(&self, owner: Name, const_name: Option<Name>) -> R<()> {
@@ -133,10 +137,12 @@ impl<C: Core> Elab<C> {
                 Kind::Def { value, hints, .. } => (value, super::decl::AuxKind::Def(hints)),
                 _ => return err("a realized constant is a theorem or a definition"),
             };
-            // `realizeConst` adds it in a context of its own: the declaration's name generator does not move.
+            // `realizeConst` adds it in a context of its own: the declaration's name generator does not move,
+            // and its prefixes do not become module namespaces (matching `publish_realized_const`).
             let idx = self.aux_name_idx;
             self.branch_decls.insert(name);
-            self.push_aux_decl(super::decl::AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported, unsafe_: c.unsafe_, partial: false, check_limit, kernel_replacement: None, all: crate::env::Block::Alone }, None, None);
+            self.queue_aux_decl(super::decl::AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported, unsafe_: c.unsafe_, partial: false, check_limit, kernel_replacement: None, all: crate::env::Block::Alone });
+            self.lean_code_aux(name);
             self.aux_name_idx = idx;
         } else {
             self.publish_realized_const(c, exported)?;
@@ -150,22 +156,44 @@ impl<C: Core> Elab<C> {
     /// module's environment has where available.
     pub(super) fn publish_realized_const(&mut self, c: Const, exported: Exported) -> R<()> {
         let name = c.name;
+        // A realization already committed on the current module's main branch keeps its main-branch
+        // export view (`asyncConstsMap.public` shadows `allRealizations` in Lean).
+        let existing_main_export = if self.async_proof.is_some() && !self.command.dropped_realized.contains(&name) && !self.command.async_realized.contains(&name) {
+            self.m.loaded_copy(name).and_then(|i| {
+                let modules = self.m.engine().modules.as_ref()?;
+                modules.exported_form(modules.current?, i)
+            })
+        } else {
+            None
+        };
+        let exported = existing_main_export.unwrap_or(exported);
         // Our own modules' realizations are identical; a stock stand-in's is taken when ours equals it up to
         // binder names (a measurement on stand-ins).
         if self.m.branch_hides(name) || self.m.loaded_copy(name).is_none() {
             self.install_const(c, exported)?;
-        } else if !self.m.adopt_const(&c, exported) && !self.m.adopt_stand_in_realization(&c, exported) {
-            return err(format!("{} differs from the one another module realized", self.m.st_ref().names.display(name)));
+            let added = self.realized_installation(name);
+            self.effects.consts.push(added);
+        } else {
+            let added = self.adopt_realized_const(&c, exported)?;
+            self.effects.consts.push(added);
         }
-        let added = {
-            let mut added = self.m.env_get(name).cloned().expect("a realized constant");
-            if let Some(exact_ty) = self.m.current_adopted_exact_ty(name) {
-                added.ty = exact_ty;
-            }
-            added
-        };
-        self.effects.consts.push(added);
         Ok(())
+    }
+
+    /// The installation of a realization equal to `c`, which the module holds in the form `exported` from now on.
+    pub(super) fn adopt_realized_const(&mut self, c: &Const, exported: Exported) -> R<Const> {
+        if !self.m.adopt_const(c, exported) && !self.m.adopt_stand_in_realization(c, exported) {
+            return err(format!("{} differs from the one another module realized", self.m.st_ref().names.display(c.name)));
+        }
+        Ok(self.realized_installation(c.name))
+    }
+
+    fn realized_installation(&self, name: Name) -> Const {
+        let mut added = self.m.env_get(name).cloned().expect("a realized constant");
+        if let Some(exact_ty) = self.m.current_adopted_exact_ty(name) {
+            added.ty = exact_ty;
+        }
+        added
     }
 
     /// Hand this command's proof realizations to its linters. Later commands start with their own empty set.
@@ -257,7 +285,15 @@ impl<C: Core> Elab<C> {
         let mut added_projection = false;
         self.branch_realized.insert(n);
         if self.async_proof.is_some() {
-            self.command.async_realized.insert(n);
+            let on_main = !self.command.dropped_realized.contains(&n)
+                && !self.command.async_realized.contains(&n)
+                && self.m.loaded_copy(n).and_then(|i| {
+                    let modules = self.m.engine().modules.as_ref()?;
+                    modules.exported_form(modules.current?, i)
+                }).is_some();
+            if !on_main {
+                self.command.async_realized.insert(n);
+            }
             self.unlinted_realizations.insert(n);
         } else if !self.in_example && self.projected_realization(n) {
             added_projection = self.command.main_projections.insert(n).is_none();
@@ -383,14 +419,15 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// A matcher's equation `name : ty` (`∀ xs, hs → m … = alt …`): in a file build a constant of the module proved as
-    /// `proveCondEqThm` proves it, otherwise realized as its statement.
-    pub(in crate::elab) fn add_match_eqn(&mut self, for_const: Name, name: Name, lparams: Vec<Name>, ty: Expr) -> R<()> {
+    /// A matcher's equation `name : ty` (`∀ xs, hs → m … = alt …`): in a file build proved by `proveEqThm`
+    /// (`rfl`, else via `m.congr_eq_{alt_idx+1}`), otherwise realized as its statement.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::elab) fn add_match_eqn(&mut self, for_const: Name, alt_idx: usize, num_discrs: usize, num_overlaps: usize, name: Name, lparams: Vec<Name>, ty: Expr) -> R<()> {
         if !self.in_file {
             self.add_realized(Const { name, lparams, ty, kind: Kind::Axiom, unsafe_: false });
             return Ok(());
         }
-        let value = self.prove_cond_eq_thm(for_const, ty, 0, 0)?;
+        let value = self.prove_match_eqn(for_const, alt_idx, num_discrs, num_overlaps, ty)?;
         self.add_realized_const(for_const, Const { name, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
         self.fork_on_add(super::decl::AuxKind::Thm, false);
         Ok(())
@@ -791,7 +828,7 @@ pub(in crate::elab) enum Reserved {
     UnfoldEqn(Name),
     ConstUnfoldEqn(Name),
     MatchEqn(Name),
-    MatchCongrEq(Name),
+    MatchCongrEq(Name, usize),
     FunInd(Name, bool),
     FunCases(Name, bool),
     /// A lattice-theoretic fixpoint's (co)induction principle: its function, whether the clique's, whether strong.
@@ -860,10 +897,10 @@ impl<C: Core> Elab<C> {
         if s == "else_eq" {
             return self.m.info().sparse_cases_on.contains_key(&p).then_some(Reserved::SparseCasesOnEq(p));
         }
-        if s.strip_prefix("congr_eq_").is_some_and(|k| super::lean_meta::reserved::is_lean_nat(k.as_bytes())) {
-            return self.m.info().matchers.contains_key(&p).then_some(Reserved::MatchCongrEq(p));
+        if let Some(idx) = s.strip_prefix("congr_eq_").and_then(slice_to_nat) {
+            return self.m.info().matchers.contains_key(&p).then_some(Reserved::MatchCongrEq(p, idx));
         }
-        let eqn = s.strip_prefix("eq_").is_some_and(|idx| super::lean_meta::reserved::is_lean_nat(idx.as_bytes()));
+        let eqn = s.strip_prefix("eq_").is_some_and(|idx| slice_to_nat(idx).is_some());
         if !eqn && !matches!(s.as_str(), "eq_def" | "eq_unfold" | "splitter") {
             return None;
         }
@@ -927,8 +964,12 @@ impl<C: Core> Elab<C> {
             Some(Reserved::MatchEqn(m)) => {
                 self.match_eqns(m)?;
             }
-            Some(Reserved::MatchCongrEq(m)) => {
-                self.match_congr_eqns(m)?;
+            Some(Reserved::MatchCongrEq(m, idx)) => {
+                // `registerReservedNameAction`'s: a name past the matcher's alternatives is not realized.
+                let num_alts = self.m.info().matchers.get(&m).map_or(0, |mi| mi.alt_num_params.len());
+                if 0 < idx && idx <= num_alts {
+                    self.match_congr_eqn(m, idx - 1)?;
+                }
             }
             Some(Reserved::FunInd(d, unfolding)) => {
                 self.derive_induction(unfolding, d)?;
@@ -961,5 +1002,71 @@ impl<C: Core> Elab<C> {
             None => {}
         }
         Ok(())
+    }
+}
+
+/// Lean's `String.Slice.toNat?`: decimal digits with `_` separators between them, the separators ignored. A value
+/// past `usize` saturates, which no index reaches.
+fn slice_to_nat(s: &str) -> Option<usize> {
+    let mut last_was_digit = false;
+    let mut n: usize = 0;
+    for c in s.chars() {
+        if c == '_' {
+            if !last_was_digit {
+                return None;
+            }
+            last_was_digit = false;
+        } else if let Some(d) = c.to_digit(10) {
+            last_was_digit = true;
+            n = n.saturating_mul(10).saturating_add(d as usize);
+        } else {
+            return None;
+        }
+    }
+    last_was_digit.then_some(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_realized_const_does_not_register_namespaces_outside_realization() {
+        let mut st = crate::env::Store::empty();
+        let owner = st.names.of("Demo.Owner");
+        let pending_aux = st.names.of("Demo.PendingAux");
+        let realized = st.names.of("Demo.Owner.eq_1");
+        let owner_ns = st.names.of("Demo.Owner");
+        let prop = st.prop();
+        let mut env = crate::env::Env::new(vec![]);
+        env.push(Const { name: owner, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        let mut e = Elab::new(crate::meta::Meta::new(st, env, Default::default()));
+        e.in_file = true;
+        e.enable_realizations(owner);
+        e.queue_aux_decl(super::super::decl::AuxDecl {
+            name: pending_aux,
+            lparams: vec![],
+            ty: prop,
+            value: prop,
+            kind: super::super::decl::AuxKind::Axiom,
+            exported: Exported::AsIs,
+            unsafe_: false,
+            partial: false,
+            check_limit: None,
+            kernel_replacement: None,
+            all: crate::env::Block::Alone,
+        });
+        let aux_ref = e.m.st().cnst(pending_aux, &[]);
+        let realized_const = Const {
+            name: realized,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Thm { value: aux_ref.into(), all: crate::env::Block::Alone },
+            unsafe_: false,
+        };
+        assert!(e.realizing.is_empty());
+        e.add_realized_const(owner, realized_const).unwrap();
+        assert!(!e.command.file_namespaces.contains(&owner_ns));
+        assert!(!e.effects.entries.iter().any(|r| matches!(r, crate::record::Record::Tag(crate::record::Tag::Namespace, n) if *n == owner_ns)));
     }
 }

@@ -35,6 +35,7 @@ structure Frame (P : nbe.Engine → Prop) (T N : U32 → Prop) : Prop where
   push : ∀ {e v w out}, nbe.Engine.push e v = ok (w, out) → P e → valOK T N v → P out
   neutral : ∀ {e h args w out}, nbe.Engine.neutral_apply_head e h args = ok (w, out) →
     P e → headOK N h → P out
+  frameStart : ∀ {e r out}, nbe.Engine.frame_start e = ok (r, out) → P e → P out
   intern : ∀ {e sb m args w out}, nbe.Engine.intern_frame e sb m args = ok (w, out) → P e → P out
   sparse : ∀ {e p l sb m a v w out}, nbe.Engine.sparse_frame e p l sb m a v = ok (w, out) → P e → P out
   red : ∀ {e v w out}, nbe.region.Engine.set_red e v w = ok out → P e → P out
@@ -45,7 +46,7 @@ structure Frame (P : nbe.Engine → Prop) (T N : U32 → Prop) : Prop where
     nbe.region.Engine.insert_closure e pi d env b v = ok out → P e → P out
   subst : ∀ {e key id out}, nbe.region.Engine.insert_subst_id e key id = ok out → P e → P out
   cut : ∀ {e frame out}, nbe.region.Engine.truncate_to_frame e frame = ok out → P e → P out
-  stamp : ∀ {iter e vs out}, nbe.region.Engine.reinstall_plan_loop1 iter e vs = ok out → P e → P out
+  stamp : ∀ {iter e vs out}, nbe.region.Engine.reinstall_plan_loop0_loop0 iter e vs = ok out → P e → P out
   whnf : ∀ {iter e vs pos out n},
     nbe.region.Engine.transfer_region_loop3 iter e vs pos = ok (out, n) → P e → P out
   unfolded : ∀ {iter e vs pos out},
@@ -131,20 +132,18 @@ theorem Frame.value (F : Frame P T N) {v item w}
       exact ⟨rfl, F.nat put (F.push alloc (F.keep kept rfl) valid)⟩
 
 theorem Frame.item (F : Frame P T N) {v0 e0 k0 env ctx stamps refs count}
-    {idx : Usize} {ws fs ts : alloc.vec.Vec U32} {x item}
+    {idx : Usize} {action : InstallAction} {x item}
     (slots : ∀ (i : Nat) (slot : nbe.Slot), src.store.vals.val[i]? = some slot → valOK T N slot.val)
     (plan : Item src ns.val xs x item) (kept : P e)
     (call : installOne e ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx item =
-      ok (out, ws, fs, ts, rest)) : rest = iter ∧ P out := by
+      ok action) : InstallStep (fun dst _ _ _ => P dst) (fun exit => P exit.2) iter action := by
   cases plan with
   | @val v slot ev stuck _ stored value _ =>
     unfold installOne at call
     obtain ⟨⟨dst, tail, w⟩, alloc, call⟩ := bind_eq_ok call
     obtain ⟨⟨_, _⟩, mark, call⟩ := bind_eq_ok call
     obtain ⟨⟨_, _⟩, _, call⟩ := bind_eq_ok call
-    have eq := Result.ok_injective call
-    simp only [Prod.mk.injEq] at eq
-    obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := eq
+    cases Result.ok_injective call
     obtain ⟨pos, valid⟩ := F.value value (slots _ _ stored) kept alloc
     refine ⟨pos, ?_⟩
     split at mark
@@ -168,36 +167,58 @@ theorem Frame.item (F : Frame P T N) {v0 e0 k0 env ctx stamps refs count}
       exact ⟨rfl, F.keep kept rfl⟩
     | dense =>
       unfold installOne at call
-      iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨_, loop, call⟩ := bind_eq_ok call
-      obtain ⟨_, _, rfl, _⟩ := dense_values _ _ _ loop
-      iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨⟨_, _⟩, _, call⟩ := bind_eq_ok call
-      cases Result.ok_injective call
-      exact ⟨rfl, F.keep kept rfl⟩
+      obtain ⟨_, _, call⟩ := bind_eq_ok call
+      obtain ⟨⟨r, dst⟩, loc, call⟩ := bind_eq_ok call
+      have valid := F.frameStart loc kept
+      cases r with
+      | Err => cases Result.ok_injective call; exact valid
+      | Ok =>
+        obtain ⟨_, _, call⟩ := bind_eq_ok call
+        obtain ⟨_, loop, call⟩ := bind_eq_ok call
+        obtain ⟨_, _, rfl, _⟩ := dense_values _ _ _ loop
+        iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
+        obtain ⟨⟨_, _⟩, _, call⟩ := bind_eq_ok call
+        cases Result.ok_injective call
+        exact ⟨rfl, F.keep valid rfl⟩
     | pruned =>
       unfold installOne at call
       iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨⟨_, _⟩, choice, call⟩ := bind_eq_ok call
-      obtain ⟨⟨_, _⟩, _, call⟩ := bind_eq_ok call
-      cases Result.ok_injective call
-      refine ⟨rfl, ?_⟩
-      split at choice
-      · obtain ⟨⟨_, _⟩, intern, choice⟩ := bind_eq_ok choice
-        cases Result.ok_injective choice
-        exact F.intern intern kept
-      · obtain ⟨pow, _, choice⟩ := bind_eq_ok choice
-        obtain ⟨⟨_, _, _⟩, pack, choice⟩ := bind_eq_ok choice
-        obtain ⟨⟨_, _⟩, sparse, choice⟩ := bind_eq_ok choice
-        cases Result.ok_injective choice
-        apply F.sparse sparse
-        cases pow
-        · iterate 2 obtain ⟨_, _, pack⟩ := bind_eq_ok pack
-          cases Result.ok_injective pack
-          exact F.keep kept rfl
-        · obtain ⟨_, _, pack⟩ := bind_eq_ok pack
-          cases Result.ok_injective pack
-          exact kept
+      obtain ⟨result, choice, call⟩ := bind_eq_ok call
+      have valid : match result with
+          | .inl (dst, _) => P dst
+          | .inr exit => P exit.2 := by
+        split at choice
+        · obtain ⟨⟨r, _⟩, intern, choice⟩ := bind_eq_ok choice
+          cases r <;> cases Result.ok_injective choice <;> exact F.intern intern kept
+        · obtain ⟨pow, _, choice⟩ := bind_eq_ok choice
+          obtain ⟨pack, run, choice⟩ := bind_eq_ok choice
+          cases pow with
+          | false =>
+            obtain ⟨⟨r, dst⟩, loc, run⟩ := bind_eq_ok run
+            have safe := F.frameStart loc kept
+            cases r with
+            | Err =>
+              cases Result.ok_injective run
+              cases Result.ok_injective choice
+              exact safe
+            | Ok =>
+              obtain ⟨_, _, run⟩ := bind_eq_ok run
+              cases Result.ok_injective run
+              obtain ⟨⟨_, _⟩, sparse, choice⟩ := bind_eq_ok choice
+              cases Result.ok_injective choice
+              exact F.sparse sparse (F.keep safe rfl)
+          | true =>
+            obtain ⟨_, _, run⟩ := bind_eq_ok run
+            cases Result.ok_injective run
+            obtain ⟨⟨_, _⟩, sparse, choice⟩ := bind_eq_ok choice
+            cases Result.ok_injective choice
+            exact F.sparse sparse kept
+      rcases result with ⟨dst, f⟩ | exit
+      · obtain ⟨⟨_, _⟩, _, call⟩ := bind_eq_ok call
+        cases Result.ok_injective call
+        exact ⟨rfl, valid⟩
+      · cases Result.ok_injective call
+        exact valid
   | subst =>
     unfold installOne at call
     obtain ⟨opt, _, call⟩ := bind_eq_ok call
@@ -224,10 +245,13 @@ theorem Frame.reinstall (F : Frame P T N) {plan : nbe.region.EvacPlan} {moved}
   cases Result.ok_injective init
   obtain ⟨_, enumerate, call⟩ := bind_eq_ok call
   cases Result.ok_injective enumerate
-  obtain ⟨⟨_, _⟩, loop, call⟩ := bind_eq_ok call
-  obtain ⟨_, _, valid⟩ := install_induction (fun _ en _ _ _ => P en)
-    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ h witness _ step => F.item slots witness h step)
-    _ _ _ _ _ _ loop [] xs trace rfl kept
+  rcases install_induction (fun _ en _ _ _ => P en) (fun exit => P exit.2)
+    (fun _ _ _ _ _ _ _ _ _ _ h witness _ step => F.item slots witness h step)
+    _ _ _ _ _ _ call [] xs trace rfl kept with valid | ⟨_, _, _, _, valid, finish⟩
+  · exact valid
+  clear call
+  have call := finish
+  unfold finishInstall at call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, marked, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -250,28 +274,31 @@ theorem Frame.transfer (F : Frame P T N) {frame live resume moved}
     · iterate 4 obtain ⟨_, _, openFrame⟩ := bind_eq_ok openFrame
       exact (Prod.mk.inj (Result.ok_injective openFrame)).2.symm
   subst plan'
-  obtain ⟨⟨_, copied⟩, install, call⟩ := bind_eq_ok call
+  obtain ⟨⟨r, copied⟩, install, call⟩ := bind_eq_ok call
   obtain ⟨_, trace, _, _⟩ := evacuate_trace build
   have valid : P copied := by
     refine F.reinstall ?_ trace ?_ install
     · exact fun i slot read => F.slot kept read
     · exact F.keep (F.cut cut (F.keep kept rfl)) rfl
-  obtain ⟨⟨store, _⟩, pins, call⟩ := bind_eq_ok call
-  have eq : store = copied.s := by
-    split at pins
-    · exact (Prod.mk.inj (Result.ok_injective pins)).1.symm
-    · iterate 3 obtain ⟨_, _, pins⟩ := bind_eq_ok pins
-      obtain ⟨⟨_, _⟩, loop, pins⟩ := bind_eq_ok pins
-      cases Result.ok_injective pins
-      exact (pins_loop _ _ _ _ _ loop).1
-  subst store
-  obtain ⟨_, _, call⟩ := bind_eq_ok call
-  obtain ⟨⟨_, _⟩, whnf, call⟩ := bind_eq_ok call
-  obtain ⟨_, _, call⟩ := bind_eq_ok call
-  obtain ⟨_, unfolded, call⟩ := bind_eq_ok call
-  iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
-  cases Result.ok_injective call
-  exact F.unfolded unfolded (F.whnf whnf (F.keep valid rfl))
+  cases r with
+  | Err => cases Result.ok_injective call; exact valid
+  | Ok =>
+    obtain ⟨⟨store, _⟩, pins, call⟩ := bind_eq_ok call
+    have eq : store = copied.s := by
+      split at pins
+      · exact (Prod.mk.inj (Result.ok_injective pins)).1.symm
+      · iterate 3 obtain ⟨_, _, pins⟩ := bind_eq_ok pins
+        obtain ⟨⟨_, _⟩, loop, pins⟩ := bind_eq_ok pins
+        cases Result.ok_injective pins
+        exact (pins_loop _ _ _ _ _ loop).1
+    subst store
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
+    obtain ⟨⟨_, _⟩, whnf, call⟩ := bind_eq_ok call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
+    obtain ⟨_, unfolded, call⟩ := bind_eq_ok call
+    iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    exact F.unfolded unfolded (F.whnf whnf (F.keep valid rfl))
 
 theorem truncate_slots {frame} {V : nbe.Val → Prop}
     (call : nbe.region.Engine.truncate_to_frame e frame = ok out)

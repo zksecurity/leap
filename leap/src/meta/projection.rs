@@ -581,13 +581,13 @@ mod tests {
         let branch = m.save();
         m.assign(id, local1);
         let with_local = TacticVersion::capture(&mut m);
-        m.set_assignment(id, prop);
+        m.assign(id, prop);
         let without_local = TacticVersion::capture(&mut m);
         m.restore(branch);
         let before = TacticVersion::capture(&mut m);
         m.reassign_pub(live_id, local2);
         let live_with_local2 = TacticVersion::capture(&mut m);
-        m.set_assignment(live_id, prop);
+        m.assign(live_id, prop);
         let live_without_local = TacticVersion::capture(&mut m);
 
         let mut history = History::default();
@@ -644,7 +644,7 @@ mod tests {
         m.assign(ids[1], prop);
         let one = m.st.lv.succ(Level(0));
         let sort1 = m.st.sort(one);
-        m.set_assignment(ids[1], sort1);
+        m.assign(ids[1], sort1);
         let v2 = TacticVersion::capture(&mut m);
         versions.push(v2.clone());
         let map_v2 = v2.project(&mut m, &mut inc, vec![], &[]).fvar_assignments;
@@ -655,10 +655,10 @@ mod tests {
         m.assign(ids[2], local1);
         let v_mid = TacticVersion::capture(&mut m);
         versions.push(v_mid);
-        m.set_assignment(ids[2], local2);
+        m.assign(ids[2], local2);
         m.reassign_pub(ids[2], prop);
         m.assign(ids[3], prop);
-        m.set_assignment(ids[3], local2);
+        m.assign(ids[3], local2);
         let v3 = TacticVersion::capture(&mut m);
         versions.push(v3);
         check_all(&mut m, &mut inc, &versions);

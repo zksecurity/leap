@@ -3,7 +3,7 @@
 use crate::meta::kabstract::Occurrences;
 use super::Elab;
 use super::goal::FVarSubst;
-use super::tactic::Goals;
+use super::tactic::{Goals, PAREN_SCOPES, SEQUENCE_SCOPES, THEN_ALL_SCOPES};
 use super::stx_tmpl::Bind::One;
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
@@ -363,7 +363,7 @@ impl<C: Core> Elab<C> {
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(tag)])
                 } else {
                     let name = self.macro_scoped("rhs");
-                    cases.push((name, rhs.clone()));
+                    cases.push((name, [alt.arg(0), alt.arg(2)], rhs.clone()));
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(name)])
                 };
                 let mut args = alt.args().to_vec();
@@ -377,11 +377,22 @@ impl<C: Core> Elab<C> {
         let term = Syntax::node(self.k.match_, args);
         let term = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term]);
         let refine = Syntax::node(self.k.tactic_refine, vec![Syntax::atom("refine"), term]);
+        // The node of `refine` and the `case`s.
+        self.take_macro_scopes(1);
         self.eval_tactic(&refine, goals)?;
         let (case_arg, binder_ident) = (self.m.st().names.of("Lean.Parser.Tactic.caseArg"), self.m.st().names.of("Lean.binderIdent"));
-        for (name, tac) in cases {
+        let info = stx.synth_info();
+        for (name, tokens, tac) in cases {
+            // `case rhs => with_annotate_state $[| =>] skip; tac`, its body quoted under the tactic's syntax.
+            let arrow = tokens[1].clone();
+            let skip = Syntax::node(self.k.tactic_skip, vec![Syntax::atom("skip").quoted_at(info)]).quoted_at(info);
+            let state = Syntax::node(self.k.tactic_with_annotate_state, vec![
+                Syntax::atom("with_annotate_state").quoted_at(info), Syntax::node(self.k.null, tokens.to_vec()), skip]).quoted_at(info);
+            let tac = self.ds_tactic_seq(vec![state, tac]).quoted_at(info);
             let arg = Syntax::node(case_arg, vec![Syntax::node(binder_ident, vec![Syntax::ident(name)]), Syntax::node(Name::ANON, vec![])]);
-            let case = Syntax::node(self.k.tactic_case, vec![Syntax::atom("case"), Syntax::node(Name::ANON, vec![arg]), Syntax::atom("=>"), tac]);
+            let case = Syntax::node(self.k.tactic_case, vec![Syntax::atom("case"), Syntax::node(Name::ANON, vec![arg]), arrow, tac]);
+            // The `case` itself.
+            self.take_macro_scopes(1);
             self.tac_case(&case, goals, true)?;
         }
         Ok(())
@@ -637,6 +648,8 @@ impl<C: Core> Elab<C> {
 
     /// `exfalso`: `refine @False.elim _ ?_`.
     pub(super) fn tac_exfalso(&mut self, goals: &mut Goals) -> R<()> {
+        // `refine False.elim ?_`, whose term and hole take a scope each.
+        self.take_macro_scopes(3);
         let g = self.main_goal_pub(goals)?;
         let t = self.goal_type(g);
         let u = self.m.get_level(t)?;
@@ -656,7 +669,7 @@ impl<C: Core> Elab<C> {
             |_, _| err("`change` tactic failed"))
     }
 
-    /// `show` elaborates against each goal in order, restoring the elaboration state between attempts.
+    /// `show` elaborates against each goal in order, restoring the elaboration and info state between attempts.
     pub(super) fn tac_show(&mut self, t_stx: &Syntax, goals: &mut Goals) -> R<()> {
         self.main_goal_pub(goals)?;
         let simple = ChangeError::Show;
@@ -664,7 +677,7 @@ impl<C: Core> Elab<C> {
             let mut candidate = vec![goals[i]];
             let probe = i + 1 < goals.len() || (i > 0 && self.tactic_recover);
             let ok = if probe {
-                self.discarding(|el| el.backtracking(&mut candidate, |el, gs| {
+                self.discarding(|el| el.backtracking_info(&mut candidate, |el, gs| {
                     el.without_recover(|el| el.change_at(t_stx, None, gs, simple))
                 }))?.is_ok()
             } else {
@@ -745,8 +758,11 @@ impl<C: Core> Elab<C> {
         let g = self.main_goal_pub(goals)?;
         let h = match stx.arg(1).nargs() {
             0 => {
+                // `by_cases h : e`, with the macro's `h`.
                 let h = self.m.n("h");
-                Syntax::ident(self.inaccessible(h))
+                let h = self.add_scope(h, self.command_scope);
+                self.command_scope = self.fresh_macro_scope();
+                Syntax::ident(h)
             }
             _ => {
                 let b = stx.arg(1).arg(0);
@@ -754,7 +770,7 @@ impl<C: Core> Elab<C> {
             }
         };
         // The macro's `?pos` and `?neg`, hygienic: each expansion's holes are its own.
-        let scope = self.fresh_macro_scope();
+        let scope = self.command_scope;
         let pos = self.scoped_hole("pos", scope);
         let neg = self.scoped_hole("neg", scope);
         let new = self.classical_cases(g, &stx.arg(2), h, pos, neg)?;
@@ -848,15 +864,15 @@ impl<C: Core> Elab<C> {
             Some(b) => b,
             None => {
                 let h = self.m.n("h");
-                Syntax::ident(self.inaccessible(h))
+                Syntax::ident(self.add_scope(h, self.command_scope))
             }
         };
         // Lean's `expandIfThenElse`: a branch that is a synthetic hole stays one, `_` becomes `?pos` (`?neg`), and a
         // tactic block becomes a fresh hole that `case` then solves with it.
         let mut cases = Vec::new();
         let mut holes = Vec::new();
-        let scope = self.fresh_macro_scope();
-        for (branch, tag) in [(stx.arg(a + 2), "pos"), (stx.arg(a + 4), "neg")] {
+        let scope = self.command_scope;
+        for (token, branch, tag) in [(stx.arg(a + 1), stx.arg(a + 2), "pos"), (stx.arg(a + 3), stx.arg(a + 4), "neg")] {
             if branch.kind() == self.k.synthetic_hole {
                 holes.push(branch);
             } else if branch.kind() == self.k.hole {
@@ -864,23 +880,26 @@ impl<C: Core> Elab<C> {
             } else {
                 let fresh = self.fresh_macro_scope();
                 let hole = self.scoped_hole(tag, fresh);
-                cases.push((hole.arg(1).ident_name().expect("a hole's name"), branch));
+                cases.push((hole.arg(1).ident_name().expect("a hole's name"), token, branch));
                 holes.push(hole);
             }
         }
         let neg = holes.pop().unwrap();
         let pos = holes.pop().unwrap();
+        // `((open Classical in refine …); case pos => …; case neg => …)`.
+        self.take_macro_scopes(2 * PAREN_SCOPES);
         let mut new = self.classical_cases(g, &stx.arg(a), h, pos, neg)?;
-        for (tag, branch) in cases {
+        for (tag, token, branch) in cases {
             let Some(i) = new.iter().position(|&x| self.m.mdecl(x).user_name == tag) else {
                 return err("Case tag not found");
             };
-            let mut gs: Goals = vec![new.remove(i)];
-            self.eval_tactic(&branch, &mut gs)?;
-            self.prune(&mut gs);
-            if !gs.is_empty() {
-                return self.throw_msg(crate::md!["unsolved goals\n", crate::meta::msg_data::MsgData::goals(&gs)]);
-            }
+            // `case tag => with_annotate_state token skip; (branch)`, the `=>` at `then` or `else`.
+            self.take_macro_scopes(1 + SEQUENCE_SCOPES + 3);
+            let g = new.remove(i);
+            self.m.set_mvar_user_name(g, Name::ANON);
+            let mut gs: Goals = vec![g];
+            let r = Syntax::node(self.k.null, vec![token, branch.clone()]);
+            self.with_ref(&r, |me| me.close_using_or_admit(&mut gs, |me, gs| me.eval_tactic(&branch, gs)))?;
         }
         goals.splice(0..1, new);
         Ok(())
@@ -899,8 +918,8 @@ impl<C: Core> Elab<C> {
         // The macros' `Classical`, as their quotation makes it: hygienic and preresolved to the root namespace, so a
         // namespace `Classical` inside the current one does not take its place.
         let n = self.m.n("Classical");
-        let scope = self.fresh_macro_scope();
-        let scoped = self.add_scope(n, scope);
+        let scoped = self.add_scope(n, self.command_scope);
+        self.take_macro_scopes(1 + SEQUENCE_SCOPES + 1);
         let id = Syntax::of_node(crate::syntax::Node::Ident(scoped, vec![crate::syntax::Pre::Namespace(n)]));
         let classical = Syntax::node(self.k.open_simple, vec![Syntax::node(self.k.null, vec![id])]);
         let term = self.ds_dep_if(h, c.clone(), pos, neg);
@@ -1030,8 +1049,9 @@ impl<C: Core> Elab<C> {
             let n = self.mk_aux_lemma_kind(lps.clone(), p, v, "_proof", true, false, false)?;
             // `mkAuxLemma` under `Elab.async := false`: the kernel's verdict on a new lemma is the tactic's.
             // Check the actual queued `AuxDecl` (never `m.find`, which may return an exported axiom or provisional
-            // overlay). For a closed, safe, standalone theorem, keep the checked lemma in an owned pending tentative
-            // layer so identical publication consumes it without re-checking.
+            // overlay). For a closed, safe, standalone theorem with no un-submitted auxiliary dependencies, keep the
+            // checked lemma in an owned pending tentative layer so identical publication consumes it without re-checking;
+            // otherwise probe via `check_staged_aux` so staged auxiliary dependencies are visible without leaking.
             if self.module_aux_lemmas.len() > made {
                 let a = self.aux_decls.last().filter(|a| a.name == n)
                     .expect("new aux lemma must be queued at the end of aux_decls")
@@ -1061,12 +1081,12 @@ impl<C: Core> Elab<C> {
                 let verdict = if !a.unsafe_
                     && a.kind == super::decl::AuxKind::Thm
                     && a.kernel_replacement.is_none()
+                    && !self.has_staged_aux_dep(&c)
                 {
                     self.m.check_pending_decide(&c)
                 } else {
-                    let verdict = self.m.check_declarations(&[&c]);
-                    self.m.retract_declarations(&[n])?;
-                    verdict
+                    let limits = crate::kernel::worker::Limits::from_options(self.m.opts());
+                    self.check_staged_aux(&[&c], false, &limits)
                 };
                 if let Err(e) = verdict {
                     let report = self.m.take_kernel_report();
@@ -1084,7 +1104,7 @@ impl<C: Core> Elab<C> {
     /// `doKernel`'s error when the kernel refuses the lemma: the kernel's exception when the elaborator reduces the
     /// instance to `true`, else `decide`'s diagnosis of the reduction.
     fn decide_kernel_failure<A>(
-        &mut self, g: u32, d: Expr, ex: crate::meta::Ex, report: Option<&crate::kernel::report::Report>,
+        &mut self, g: u32, d: Expr, ex: crate::meta::Ex, report: Option<&crate::core::KernelReport>,
     ) -> R<A> {
         use crate::meta::Ex;
 
@@ -1177,10 +1197,12 @@ impl<C: Core> Elab<C> {
     /// `classical tacs` (Lean's `Elab.Tactic.classical`): `tacs` with `Classical.propDecidable` a
     /// local instance at priority 10.
     pub(super) fn tac_classical(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
-        let saved = self.command.scope.instance_scope.clone();
         let instance = self.m.n("Classical.propDecidable");
+        let record = self.instance_record(instance, 10.into())?;
+        let saved = self.command.scope.instance_scope.clone();
         // The tactic's own, gone when it ends.
-        self.command.scope.instance_event(self.m.info(), crate::info::InstanceScopeAction::Local(instance, 10.into()), crate::record::MODULE_LAYER);
+        let action = crate::info::InstanceScopeAction::Local(super::instances::local_instance(&record));
+        self.command.scope.instance_event(self.m.info(), action, crate::record::MODULE_LAYER);
         self.command.scope.sync(&mut self.m);
         let r = self.eval_tactic(&stx.arg(1), goals);
         self.command.scope.instance_scope = saved;
@@ -1192,14 +1214,22 @@ impl<C: Core> Elab<C> {
     /// `apply And.intro <;> trivial`, `apply True.intro`, `decide`, `contradiction`, `rfl`,
     /// `assumption`.
     pub(super) fn tac_trivial(&mut self, goals: &mut Goals) -> R<()> {
+        let k = self.k.tactic_trivial;
+        self.eval_or_native_tactic(k, "trivial", goals, Self::tac_trivial_native)
+    }
+
+    pub(super) fn tac_trivial_native(&mut self, goals: &mut Goals) -> R<()> {
         let and_intro = self.m.n("And.intro");
         let Err(and) = self.backtracking(goals, |me, gs| {
             let g = me.main_goal_pub(gs)?;
             let mut inner = vec![g];
+            me.take_macro_scopes(THEN_ALL_SCOPES.0 + 1);
             me.apply_const_pub(and_intro, &mut inner)?;
+            me.take_macro_scopes(THEN_ALL_SCOPES.1);
             let mut out = Vec::new();
             for h in inner {
                 let mut one = vec![h];
+                me.take_macro_scopes(SEQUENCE_SCOPES);
                 me.tac_trivial(&mut one)?;
                 out.extend(one);
             }
@@ -1210,11 +1240,12 @@ impl<C: Core> Elab<C> {
         };
         let true_intro = self.m.n("True.intro");
         let alts: [fn(&mut Self, &mut Goals) -> R<()>; 4] = [
-            |me, gs| me.decide_core("decide", DecideConfig::default(), gs),
-            |me, gs| me.tac_contradiction(gs),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_decide, "decide", gs, |me, gs| me.decide_core("decide", DecideConfig::default(), gs)),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_contradiction, "contradiction", gs, Self::tac_contradiction),
             |me, gs| me.tac_rfl(gs),
-            |me, gs| me.tac_assumption_pub(gs),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", gs, Self::tac_assumption_pub),
         ];
+        self.take_macro_scopes(1);
         if self.backtracking(goals, |me, gs| me.apply_const_pub(true_intro, gs))?.is_ok() {
             return Ok(());
         }
@@ -1234,10 +1265,33 @@ impl<C: Core> Elab<C> {
     pub(super) fn tac_contradiction(&mut self, goals: &mut Goals) -> R<()> {
         let g = self.main_goal_pub(goals)?;
         if !self.contradiction_core(g)? {
-            return err("contradiction: failed");
+            return self.throw_tactic_ex("contradiction", g, MsgData::Text(String::new()));
         }
         goals.remove(0);
         Ok(())
+    }
+
+    /// Lean's `MVarId.closeIfDistinctFloatLits`.
+    pub(super) fn close_if_distinct_float_lits(&mut self, g: u32, h_fvar: u32, lhs: Expr, rhs: Expr) -> R<bool> {
+        if self.m.float_lit_values_eq(lhs, rhs)? != Some(false) {
+            return Ok(false);
+        }
+        let target = self.goal_type(g);
+        let eq = self.mk_eq(lhs, rhs)?;
+        let not_eq = self.mk_const_app("Not", &[], &[eq]);
+        let hne = self.decide_proof(not_eq)?;
+        let u = self.m.get_level(target)?;
+        let h = self.m.st().fvar(h_fvar);
+        let h_ty = self.m.fdecl(h_fvar).ty;
+        let h_eq = if let Some((a, l, _b, r)) = self.match_heq(h_ty)? {
+            let ua = self.m.get_level(a)?;
+            self.mk_const_app("eq_of_heq", &[ua], &[a, l, r, h])
+        } else {
+            h
+        };
+        let v = self.mk_const_app("absurd", &[u], &[eq, target, h_eq, hne]);
+        self.m.assign(g, v);
+        Ok(true)
     }
 
     /// Lean's `MVarId.contradictionCore` with the default configuration: whether `g` was closed.
@@ -1246,6 +1300,10 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn contradiction_with_gen_diseq(&mut self, g: u32, gen_diseq: bool) -> R<bool> {
+        self.contradiction_with_opts(g, true, true, gen_diseq)
+    }
+
+    pub(super) fn contradiction_with_opts(&mut self, g: u32, use_decide: bool, empty_type: bool, gen_diseq: bool) -> R<bool> {
         let target = self.goal_type(g);
         let u = self.m.get_level(target)?;
         if let Some(p) = self.nested_false_elim(target) {
@@ -1298,7 +1356,7 @@ impl<C: Core> Elab<C> {
                 return Ok(true);
             }
             // `(h : p)` with `decide p` evaluating to `false`.
-            if !self.m.st_ref().has_fvar(t) && !self.m.st_ref().has_mvar(t) && self.m.is_prop(t)? {
+            if use_decide && !self.m.st_ref().has_fvar(t) && !self.m.st_ref().has_mvar(t) && self.m.is_prop(t)? {
                 let dec = self.mk_const_app("Decidable", &[], &[t]);
                 if let Ok(Some(inst)) = self.m.synth_instance(dec) {
                     let d = self.mk_const_app("Decidable.decide", &[], &[t, inst]);
@@ -1336,7 +1394,7 @@ impl<C: Core> Elab<C> {
                 return Ok(true);
             }
             // `(h : T)` for an inductive `T` without constructors or with indices.
-            if !is_eq && !is_heq && self.elim_empty_candidate(t)? {
+            if empty_type && !is_eq && !is_heq && self.elim_empty_candidate(t)? {
                 let s = self.save_elab();
                 let g2 = self.exfalso_goal(g)?;
                 let mut fuel = 16;
@@ -1351,7 +1409,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Instantiate a generalized disequality, using reflexivity only for equalities without forward dependencies.
-    fn process_gen_diseq(&mut self, h: Expr, ty: Expr) -> R<Option<Expr>> {
+    pub(super) fn process_gen_diseq(&mut self, h: Expr, ty: Expr) -> R<Option<Expr>> {
         let (args, _) = self.forall_meta_telescope(ty);
         let mut ty = ty;
         for &arg in &args {
@@ -1376,7 +1434,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `ElimEmptyInductive.elim`: `cases` on `x` leaves only goals with a field that is itself eliminated.
-    fn elim_empty_inductive(&mut self, g: u32, x: u32, fuel: &mut usize) -> R<bool> {
+    pub(super) fn elim_empty_inductive(&mut self, g: u32, x: u32, fuel: &mut usize) -> R<bool> {
         if *fuel == 0 {
             return Ok(false);
         }
@@ -1441,20 +1499,26 @@ impl<C: Core> Elab<C> {
         Ok(Some(self.mk_const_app("Nat.eq_of_beq_eq_true", &[], &[lhs, rhs, rfl])))
     }
 
-    /// Lean's `nestedFalseElim`: the proof `p` of some `False.elim p` in `e` without loose bound
-    /// variables.
+    /// Lean's `nestedFalseElim`: `Expr.find?` visits a shared subterm once, in preorder,
+    /// including partial applications. The proof must be independent of enclosing binders.
     fn nested_false_elim(&mut self, e: Expr) -> Option<Expr> {
         let fe = self.m.n("False.elim");
+        let st = self.m.st_ref();
+        let mut seen = rustc_hash::FxHashSet::default();
         let mut stack = vec![e];
         while let Some(e) = stack.pop() {
-            let (f, args) = self.m.st_ref().app_args(e);
-            if self.m.st_ref().const_name(f) == Some(fe) && args.len() == 2 && self.m.st_ref().ex.lbr(args[1]) == 0 {
-                return Some(args[1]);
-            }
-            match self.m.st_ref().get(e) {
-                E::App(f, a) => stack.extend([f, a]),
-                E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => stack.extend([d, b]),
-                E::Let(_, t, v, b, _) => stack.extend([t, v, b]),
+            if !seen.insert(e) { continue; }
+            match st.get(e) {
+                E::App(f, a) => {
+                    if let E::App(head, _) = st.get(f)
+                        && st.is_const_of(head, fe) && st.ex.lbr(a) == 0
+                    {
+                        return Some(a);
+                    }
+                    stack.extend([a, f]);
+                }
+                E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => stack.extend([b, d]),
+                E::Let(_, t, v, b, _) => stack.extend([b, v, t]),
                 E::Proj(_, _, x) | E::MData(_, x) => stack.push(x),
                 _ => {}
             }
@@ -1494,7 +1558,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `matchNe?`: `a ≠ b` or `¬ a = b`, as `(α, a, b)`, of `t` or its weak head normal form.
-    fn match_ne(&mut self, t: Expr) -> R<Option<(Expr, Expr, Expr)>> {
+    pub(super) fn match_ne(&mut self, t: Expr) -> R<Option<(Expr, Expr, Expr)>> {
         let w = self.m.whnf(t)?;
         for e in [t, w] {
             let (f, args) = self.m.st_ref().app_args(e);
@@ -1518,7 +1582,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `isElimEmptyInductiveCandidate`: an inductive type without constructors, or with
     /// indices.
-    fn elim_empty_candidate(&mut self, t: Expr) -> R<bool> {
+    pub(super) fn elim_empty_candidate(&mut self, t: Expr) -> R<bool> {
         let t = self.m.with_transparency(T::Default, |m| m.whnf(t))?;
         let f = self.m.st_ref().app_fn(t);
         let Some(c) = self.m.st_ref().const_name(f) else { return Ok(false) };
@@ -1529,9 +1593,13 @@ impl<C: Core> Elab<C> {
     pub(super) fn tac_funext(&mut self, names: &Syntax, goals: &mut Goals) -> R<()> {
         let funext = self.m.n("funext");
         if names.nargs() == 0 {
+            // `repeat (apply funext; intro)`.
+            self.take_macro_scopes(1);
             while self
                 .backtracking(goals, |me, goals| {
+                    me.take_macro_scopes(SEQUENCE_SCOPES + PAREN_SCOPES + 1);
                     me.apply_const_pub(funext, goals)?;
+                    me.take_macro_scopes(1);
                     let g = me.main_goal_pub(goals)?;
                     goals[0] = me.intro1(g, None)?;
                     Ok(())
@@ -1540,11 +1608,12 @@ impl<C: Core> Elab<C> {
             {}
             return Ok(());
         }
-        // `apply funext; intro $x:term` for each, a pattern matched as `intro` matches it.
-        for x in names.args() {
+        // `apply funext; intro $x:term` for each, a pattern matched as `intro` matches it, the rest as `funext $xs*`.
+        for (i, x) in names.args().iter().enumerate() {
+            self.take_macro_scopes(if i == 0 { 2 } else { 3 });
             self.apply_const_pub(funext, goals)?;
             let intro = self.ds_tac_intro(x.clone());
-            self.tac_intro(&intro, goals)?;
+            self.eval_tactic(&intro, goals)?;
         }
         Ok(())
     }
@@ -1572,5 +1641,35 @@ impl<C: Core> Elab<C> {
         let new = self.apply_core(g, ctor)?;
         goals.splice(0..1, new);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Env, Store};
+    use crate::meta::Meta;
+
+    #[test]
+    fn nested_false_elim_uses_the_first_closed_proof() {
+        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(vec![]), Default::default()));
+        let prop = e.m.st.prop();
+        let one = e.m.st.lv.one();
+        let fls = e.mk_const_app("False", &[], &[]);
+        let x = e.m.n("x");
+        let p = e.m.push_local(x, fls, None, BI::Default, false);
+        let q = e.m.push_local(x, fls, None, BI::Default, false);
+        let bvar = e.m.st.bvar(0);
+        let body = e.mk_const_app("False.elim", &[one], &[prop, bvar]);
+        let bound = e.m.st.pi(x, BI::Default, fls, body);
+        let left = e.mk_const_app("False.elim", &[one], &[prop, p]);
+        let right = e.mk_const_app("False.elim", &[one], &[prop, q]);
+        let both = e.mk_const_app("And", &[], &[left, right]);
+        let mut shared = bound;
+        for _ in 0..24 {
+            shared = e.mk_const_app("And", &[], &[shared, shared]);
+        }
+        let target = e.mk_const_app("And", &[], &[shared, both]);
+        assert_eq!(e.nested_false_elim(target), Some(p));
     }
 }

@@ -132,27 +132,35 @@ pub fn m1_initialize_result() -> InitializeResult {
                         "keyword", "variable", "property", "function", "namespace", "type", "class",
                         "enum", "interface", "struct", "typeParameter", "parameter", "enumMember",
                         "event", "method", "macro", "modifier", "comment", "string", "number",
-                        "regexp", "operator", "decorator", "leanSorryLike"
+                        "regexp", "operator", "decorator", "leanSorryLike",
+                        "markupText", "markupHeading", "markupQuote", "markupList",
+                        "markupInlineCode", "markupCodeBlock", "markupUrl", "markupCrossReference"
                     ],
                     "tokenModifiers": [
                         "declaration", "definition", "readonly", "static", "deprecated", "abstract",
-                        "async", "modification", "documentation", "defaultLibrary"
+                        "async", "modification", "documentation", "defaultLibrary",
+                        "markupBold", "markupItalic", "markupSyntax"
                     ]
                 },
                 "full": true,
                 "range": true
             }),
             code_action_provider: serde_json::json!({
+                "workDoneProgress": false,
                 "resolveProvider": true,
                 "codeActionKinds": ["quickfix", "refactor", "source.organizeImports"]
             }),
             inlay_hint_provider: serde_json::json!({
+                "workDoneProgress": false,
                 "resolveProvider": false
             }),
             signature_help_provider: serde_json::json!({
+                "workDoneProgress": false,
                 "triggerCharacters": [" "]
             }),
-            color_provider: serde_json::json!({}),
+            color_provider: serde_json::json!({
+                "workDoneProgress": false
+            }),
             experimental: serde_json::json!({
                 "moduleHierarchyProvider": {},
                 "rpcProvider": {

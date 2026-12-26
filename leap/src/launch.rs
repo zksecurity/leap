@@ -55,7 +55,7 @@ pub fn run_program_with_env(exe: &Path, args: &[String], env: &[(String, Option<
 /// cache.
 fn program_set(exe: &Path, toolchain: &DependencySet, modules: &str, base_layer: usize) -> PathBuf {
     let listed: Vec<(String, Hash)> = modules.lines().map(|line| {
-        let (module, hash) = line.split_once(' ').unwrap_or_else(|| fail(&format!("{}: a malformed module list", exe.display())));
+        let (module, hash) = line.rsplit_once(' ').unwrap_or_else(|| fail(&format!("{}: a malformed module list", exe.display())));
         (module.to_owned(), of_hex(hash).unwrap_or_else(|e| fail(&format!("{}: {module}'s artifact hash: {e}", exe.display()))))
     }).collect();
     let base: Vec<(String, Hash)> = toolchain.modules.iter().map(|m| (m.header.module.clone(), m.hash)).collect();

@@ -340,7 +340,7 @@ impl Input {
 
 #[path = "declaration/identical.rs"]
 mod identical;
-pub(crate) use identical::fingerprint_of;
+pub(crate) use identical::{fingerprint_of, same_replay_type};
 pub(crate) use identical::Fingerprints;
 
 #[cfg(test)]

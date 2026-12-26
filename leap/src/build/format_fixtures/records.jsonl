@@ -35,6 +35,7 @@
 {"matcherLike":["Lean","Compiler","LCNF","LetValue","match_on_same_ctor","het","_@","Lean","Compiler","LCNF","Basic",4164288206,"_hygCtx","_hyg",273]}
 {"meta":["termℕ"]}
 {"namespace":["GE"]}
+{"namespace":[]}
 {"noncomputable":["selfZPow"]}
 {"partialFixpoint":["Std","BundledIterM","Equiv"]}
 {"protected":["Nat","le"]}

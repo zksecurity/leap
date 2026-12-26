@@ -160,6 +160,10 @@ impl<C: Core> Elab<C> {
             self.fresh_macro_scope();
             return Some(Ok(self.do_if_macro(stx)));
         }
+        if k == self.k.do_for {
+            let sc = self.fresh_macro_scope();
+            return Some(self.do_for_macro(stx, sc));
+        }
         let kind = self.m.st_ref().names.display(k);
         if let Some(&(_, elab, atom, f)) = OPERATORS.iter().find(|o| o.0 == kind) {
             let sc = self.fresh_macro_scope();
@@ -182,10 +186,9 @@ impl<C: Core> Elab<C> {
         }
         let expand: fn(&mut Self, &Syntax, u64) -> Syntax = match kind.as_str() {
             "term[_]" => Self::list_literal_macro,
-            "term%[_|_]" => Self::list_tail_macro,
             "termIfThenElse" => Self::if_then_else_macro,
             "termDepIfThenElse" => Self::dep_if_then_else_macro,
-            "term__[_]" => Self::get_elem_macro,
+            "term__[_]" => return self.get_elem_macro(stx),
             "term#[_,]" => Self::array_literal_macro,
             "Lean.termThrowError__" => Self::throw_error_macro,
             "Lean.termThrowErrorAt___" => Self::throw_error_macro,
@@ -346,6 +349,151 @@ impl<C: Core> Elab<C> {
         Some(e)
     }
 
+    /// Lean's `expandDoFor` (`Lean/Elab/BuiltinDo/For.lean`): a single-collection `for [h :] x in xs do body`
+    /// is already in target form (`Ok(None)`); patterns, holes and multi-collection `for` loops desugar to
+    /// nested `match`es and `Std.toStream`/`Std.Stream.next?` loops.
+    fn do_for_macro(&mut self, stx: &Syntax, sc: u64) -> R<Option<Syntax>> {
+        let [for_kw, decls_sep, inv_opt, dec_opt, do_kw, body] = stx.args() else { return Ok(None) };
+        if for_kw.atom_val() != Some("for") || do_kw.atom_val() != Some("do") {
+            return Ok(None);
+        }
+        let decls: Vec<Syntax> = decls_sep.args().iter().filter(|a| a.atom_val().is_none()).cloned().collect();
+        let Some(first) = decls.first() else { return Ok(None) };
+        if first.kind() != self.k.do_for_decl || first.nargs() != 4 || first.arg(2).atom_val() != Some("in") {
+            return Ok(None);
+        }
+        let h0_opt = first.arg(0);
+        let pat0 = first.arg(1);
+        let xs0 = first.arg(3);
+        let h0_ok = match h0_opt.args() {
+            [] => true,
+            [h, colon] => h.is_ident() && colon.atom_val() == Some(":"),
+            _ => false,
+        };
+        if !h0_ok {
+            return Ok(None);
+        }
+        // Target form: single collection with an identifier pattern, handled directly by `elabDoFor`.
+        if decls.len() == 1 && pat0.is_ident() {
+            return Ok(None);
+        }
+        if inv_opt.nargs() > 0 && decls.len() > 1 {
+            return self.with_ref(&inv_opt.arg(0), |_| crate::meta::err("The `invariant` clause takes a `for` loop over a single collection."));
+        }
+        let null = |me: &Self, v: Vec<Syntax>| Syntax::node(me.k.null, v);
+        let seq = |me: &Self, items: Vec<Syntax>| {
+            let wrapped = items.into_iter().map(|e| Syntax::node(me.k.do_seq_item, vec![e, null(me, vec![])])).collect();
+            Syntax::node(me.k.do_seq_indent, vec![null(me, wrapped)])
+        };
+        let alt = |me: &Self, p: Syntax, rhs: Syntax| {
+            Syntax::node(me.k.match_alt, vec![Syntax::atom("|"), null(me, vec![null(me, vec![p])]), Syntax::atom("=>"), rhs])
+        };
+        let mut do_elems: Vec<Syntax> = Vec::new();
+        let mut body = body.clone();
+        let x = if pat0.is_ident() {
+            pat0
+        } else if pat0.kind() == self.k.hole {
+            let fsc = self.fresh_macro_scope();
+            let xn = self.m.n("x");
+            Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), Vec::new()), pat0.synth_info())
+        } else {
+            let fsc = self.fresh_macro_scope();
+            let xn = self.m.n("x");
+            let x = Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), Vec::new()), pat0.synth_info());
+            let alts = Syntax::node(self.k.match_alts, vec![null(self, vec![alt(self, pat0, body)])]);
+            let discr = Syntax::node(self.k.match_discr, vec![null(self, vec![]), x.clone()]);
+            let m = Syntax::node(self.k.do_match, vec![
+                Syntax::atom("match"),
+                null(self, vec![]),
+                null(self, vec![]),
+                null(self, vec![]),
+                null(self, vec![discr]),
+                Syntax::atom("with"),
+                alts,
+            ]);
+            body = seq(self, vec![m]);
+            x
+        };
+        let hole = |me: &Self| Syntax::node(me.k.hole, vec![Syntax::atom("_")]);
+        for decl in &decls[1..] {
+            if decl.kind() != self.k.do_for_decl || decl.nargs() != 4 || decl.arg(2).atom_val() != Some("in") {
+                return Ok(None);
+            }
+            let (h_opt, y, ys) = (decl.arg(0), decl.arg(1), decl.arg(3));
+            if h_opt.nargs() > 0 {
+                return self.with_ref(&h_opt.arg(0), |_| crate::meta::err("The proof annotation here has not been implemented yet."));
+            }
+            let to_stream_fn = Syntax::node(
+                self.k.explicit,
+                vec![Syntax::atom("@"), self.core_macro_global_as(sc, "Std.toStream", "Std.ToStream.toStream")],
+            );
+            let to_stream_app = self
+                .core_macro_app(to_stream_fn, vec![hole(self), hole(self), hole(self), ys.clone()])
+                .with_quotation_info(ys.synth_info(), &ys);
+            let ssc = self.fresh_macro_scope();
+            let sn = self.m.n("__s");
+            let s = Syntax::with_info(Node::Ident(self.add_scope(sn, ssc), Vec::new()), ys.synth_info());
+            let let_id = Syntax::node(self.k.let_id, vec![s.clone()]);
+            let let_id_decl = Syntax::node(self.k.let_id_decl, vec![let_id, null(self, vec![]), null(self, vec![]), Syntax::atom(":="), to_stream_app]);
+            let let_decl = Syntax::node(self.k.let_decl, vec![let_id_decl]);
+            let let_mut = Syntax::node(self.k.do_let, vec![
+                Syntax::atom("let"),
+                null(self, vec![Syntax::atom("mut")]),
+                self.empty_let_config(),
+                let_decl,
+            ]);
+            do_elems.push(let_mut);
+
+            let next_fn = Syntax::node(self.k.explicit, vec![Syntax::atom("@"), self.core_macro_global(sc, "Std.Stream.next?")]);
+            let next_app = self.core_macro_app(next_fn, vec![hole(self), hole(self), hole(self), s.clone()]);
+            let none_pat = self.core_macro_global_as(sc, "none", "Option.none");
+            let brk = seq(self, vec![Syntax::node(self.k.do_break, vec![Syntax::atom("break")])]);
+            let spn = self.m.n("s'");
+            let s_prime = Syntax::ident(self.add_scope(spn, sc));
+            let pair_pat = Syntax::node(self.k.tuple, vec![
+                self.hygienic_lparen_in(sc),
+                null(self, vec![y, Syntax::atom(","), null(self, vec![s_prime.clone()])]),
+                Syntax::atom(")"),
+            ]);
+            let some_fn = self.core_macro_global_as(sc, "some", "Option.some");
+            let some_pat = self.core_macro_app(some_fn, vec![pair_pat]);
+            let reassign_id = Syntax::node(self.k.let_id, vec![s]);
+            let reassign_decl = Syntax::node(self.k.let_id_decl_no_binders, vec![
+                reassign_id,
+                null(self, vec![]),
+                null(self, vec![]),
+                Syntax::atom(":="),
+                s_prime,
+            ]);
+            let reassign = Syntax::node(self.k.do_reassign, vec![reassign_decl]);
+            let nested_body = Syntax::node(self.k.do_nested, vec![Syntax::atom("do"), body]);
+            let some_rhs = seq(self, vec![reassign, nested_body]);
+            let alts = Syntax::node(self.k.match_alts, vec![null(self, vec![alt(self, none_pat, brk), alt(self, some_pat, some_rhs)])]);
+            let discr = Syntax::node(self.k.match_discr, vec![null(self, vec![]), next_app]);
+            let m = Syntax::node(self.k.do_match, vec![
+                Syntax::atom("match"),
+                null(self, vec![]),
+                null(self, vec![]),
+                null(self, vec![]),
+                null(self, vec![discr]),
+                Syntax::atom("with"),
+                alts,
+            ]);
+            body = seq(self, vec![m]);
+        }
+        let first_decl = Syntax::node(self.k.do_for_decl, vec![h0_opt, x, Syntax::atom("in"), xs0]);
+        let for_elem = Syntax::node(self.k.do_for, vec![
+            for_kw.clone(),
+            null(self, vec![first_decl]),
+            inv_opt.clone(),
+            dec_opt.clone(),
+            Syntax::atom("do"),
+            body,
+        ]);
+        do_elems.push(for_elem);
+        Ok(Some(Syntax::node(self.k.do_nested, vec![Syntax::atom("do"), seq(self, do_elems)])))
+    }
+
     /// Lean's `expandExplicitFun`: `@fun | alts` is `expandMatchAltsIntoMatch` with `@fun`s.
     pub(super) fn explicit_fun_macro(&mut self, stx: &Syntax) -> Option<Syntax> {
         let f = stx.arg(1);
@@ -482,15 +630,31 @@ impl<C: Core> Elab<C> {
     }
 
     /// `xs[i]`: `getElem xs i (by get_elem_tactic)`; `xs[r]` for a range `r` is Init's slice notation
-    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on).
-    fn get_elem_macro(&mut self, stx: &Syntax, sc: u64) -> Syntax {
-        if let Some(s) = self.slice_macro(stx, sc) {
-            return s;
+    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on). Each imported macro on `term__[_]`
+    /// is tried in candidate order, taking one fresh macro scope per attempt, so slice notation applies only when
+    /// `Init.Data.Slice.Notation`'s macro is among the candidates.
+    fn get_elem_macro(&mut self, stx: &Syntax) -> Option<R<Option<Syntax>>> {
+        let candidates = self.macro_candidates(stx.kind());
+        let slice_decl = self.k.slice_macro_decl;
+        let get_elem_decl = self.k.get_elem_macro_decl;
+        if !candidates.iter().all(|&(_, _, decl)| decl == slice_decl || decl == get_elem_decl) {
+            return None;
         }
-        let f = self.core_macro_global(sc, "GetElem.getElem");
-        let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
-        let by = self.ds_by(vec![tac]);
-        self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by])
+        for &(_, _, decl) in candidates.iter() {
+            let sc = self.fresh_macro_scope();
+            if decl == slice_decl {
+                if let Some(s) = self.slice_macro(stx, sc) {
+                    return Some(Ok(Some(s)));
+                }
+            } else {
+                let f = self.core_macro_global(sc, "GetElem.getElem");
+                let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
+                let by = self.ds_by(vec![tac]);
+                let by = self.core_macro_paren(sc, by);
+                return Some(Ok(Some(self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by]))));
+            }
+        }
+        Some(Ok(None))
     }
 
     /// Init's slice notation (`Std`'s `macro_rules` on `c[r]`, tried before `getElem`'s): `c[r]` for a range `r` is
@@ -549,9 +713,15 @@ impl<C: Core> Elab<C> {
 
     /// An identifier of a macro's quotation naming the global `full`, with the expansion's scope.
     pub(super) fn core_macro_global(&mut self, sc: u64, full: &str) -> Syntax {
-        let n = self.m.st().names.of(full);
-        let scoped = self.add_scope(n, sc);
-        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(n, Vec::new())]))
+        self.core_macro_global_as(sc, full, full)
+    }
+
+    /// An identifier of a macro's quotation written as `raw` and preresolved to `full`, with the expansion's scope.
+    pub(super) fn core_macro_global_as(&mut self, sc: u64, raw: &str, full: &str) -> Syntax {
+        let raw_n = self.m.st().names.of(raw);
+        let full_n = self.m.st().names.of(full);
+        let scoped = self.add_scope(raw_n, sc);
+        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(full_n, Vec::new())]))
     }
 
     fn core_macro_app(&mut self, f: Syntax, args: Vec<Syntax>) -> Syntax {
@@ -559,56 +729,17 @@ impl<C: Core> Elab<C> {
     }
 
     /// `[ elems,* ]`: `List.cons e₁ (… (List.cons eₙ List.nil))` below 64 elements and separators, else
-    /// `%[ elems,* | List.nil ]`.
+    /// `%[ elems,* ]` (`listTreeLit`, `Init/Data/List/Notation.lean:45-62`).
     fn list_literal_macro(&mut self, stx: &Syntax, sc: u64) -> Syntax {
         let elems_and_seps: Vec<Syntax> = stx.arg(1).args().to_vec();
-        let nil = self.core_macro_global(sc, "List.nil");
         if elems_and_seps.len() < 64 {
-            let mut result = nil;
+            let mut result = self.core_macro_global(sc, "List.nil");
             for e in elems_and_seps.iter().rev().filter(|a| a.atom_val() != Some(",")) {
                 let cons = self.core_macro_global(sc, "List.cons");
                 result = self.core_macro_app(cons, vec![e.clone(), result]);
             }
             return result;
         }
-        let kind = self.m.st().names.of("term%[_|_]");
-        Syntax::node(kind, vec![Syntax::atom("%["), stx.arg(1), Syntax::atom("|"), nil, Syntax::atom("]")])
-    }
-
-    /// `%[ xs,* | k ]`: `List.cons` folded over `xs` below 8 elements, else `let y := %[ ys | k ]; %[ zs | y ]` for
-    /// the halves `zs ++ ys`.
-    fn list_tail_macro(&mut self, stx: &Syntax, sc: u64) -> Syntax {
-        let xs: Vec<Syntax> = stx.arg(1).args().iter().filter(|a| a.atom_val() != Some(",")).cloned().collect();
-        let k = stx.arg(3);
-        if xs.len() < 8 {
-            let mut result = k;
-            for x in xs.into_iter().rev() {
-                let cons = self.core_macro_global(sc, "List.cons");
-                result = self.core_macro_app(cons, vec![x, result]);
-            }
-            return result;
-        }
-        let m = xs.len() / 2;
-        let sep = |me: &Self, v: &[Syntax]| {
-            let mut out = Vec::new();
-            for (i, e) in v.iter().enumerate() {
-                if i > 0 {
-                    out.push(Syntax::atom(","));
-                }
-                out.push(e.clone());
-            }
-            Syntax::node(me.k.null, out)
-        };
-        let kind = stx.kind();
-        let y = {
-            let n: Name = self.m.st().names.of("y");
-            Syntax::ident(self.add_scope(n, sc))
-        };
-        let inner = Syntax::node(kind, vec![Syntax::atom("%["), sep(self, &xs[m..]), Syntax::atom("|"), k, Syntax::atom("]")]);
-        let outer = Syntax::node(kind, vec![Syntax::atom("%["), sep(self, &xs[..m]), Syntax::atom("|"), y.clone(), Syntax::atom("]")]);
-        self.stx(
-            r#"(Lean.Parser.Term.let "let" (Lean.Parser.Term.letConfig (null)) (Lean.Parser.Term.letDecl (Lean.Parser.Term.letIdDecl (Lean.Parser.Term.letId $y) (null) (null) ":=" $v)) ";" $b)"#,
-            &[("y", super::stx_tmpl::Bind::One(y)), ("v", super::stx_tmpl::Bind::One(inner)), ("b", super::stx_tmpl::Bind::One(outer))],
-        )
+        Syntax::node(self.k.list_tree_lit, vec![Syntax::atom("%["), stx.arg(1), Syntax::atom("]")])
     }
 }

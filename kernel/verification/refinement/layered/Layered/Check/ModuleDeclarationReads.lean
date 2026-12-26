@@ -1951,8 +1951,9 @@ private theorem singleton_insert {dir : parse.artifact.decls.Directory}
       0#usize = Result.ok out) :
     match out with
     | .inl (after, tail) =>
-      tail = reader ∧ ∃ inserted display,
-        parse.Input.insert_decl before row = Result.ok (core.result.Result.Ok (), inserted) ∧
+      tail = reader ∧ ∃ inserted display actual,
+        parse.views.Input.share_replayed_type before row display = Result.ok actual ∧
+        parse.Input.insert_decl before actual = Result.ok (core.result.Result.Ok (), inserted) ∧
         alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) dir.display start = Result.ok display ∧
         parse.views.Input.register_artifact_declaration inserted
           row.name display = Result.ok after
@@ -1967,14 +1968,15 @@ private theorem singleton_insert {dir : parse.artifact.decls.Directory}
     rw [← hrestEq, alloc.vec.Vec.from_val, onlyRow]
     rfl
   subst hpop
+  simp only [lift, usize_wrapping_add_zero, bind_ok] at call
+  obtain ⟨display, hdisp, call⟩ := bind_eq_ok call
+  obtain ⟨actual, shared, call⟩ := bind_eq_ok call
   obtain ⟨⟨r1, inserted⟩, hins, call⟩ := bind_eq_ok call
   cases r1 with
   | Err err =>
     cases Result.ok_injective call
     trivial
   | Ok _ =>
-    simp only [lift, usize_wrapping_add_zero, bind_ok] at call
-    obtain ⟨display, hdisp, call⟩ := bind_eq_ok call
     obtain ⟨after, hreg, call⟩ := bind_eq_ok call
     rw [parse.artifact.decls.BlockReader.read_block_loop0_loop1] at call
     obtain ⟨⟨o2, rest2⟩, popped2, call⟩ := bind_eq_ok call
@@ -1983,11 +1985,11 @@ private theorem singleton_insert {dir : parse.artifact.decls.Directory}
     have hpop2 : o2 = none := by rw [← ho2, hrest]; rfl
     subst hpop2
     cases Result.ok_injective call
-    exact ⟨rfl, inserted, display, hins, hdisp, hreg⟩
+    exact ⟨rfl, inserted, display, actual, shared, hins, hdisp, hreg⟩
 
 -- The single-member specialization eliminates the other generated group branches.
 /-- Replay reads the member once, validates a quotient with the directory display slot
-and inserts and registers that same row. -/
+and registers the decoded name after publishing the selected row. -/
 theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.BlockReader} {before after : parse.Input}
     {reader tail : parse.artifact.wire.Reader} {start : Usize}
     (call : readBlockAt cfg block before reader .Single 1#usize start = Result.ok (.Ok (), after, tail)) :
@@ -1997,7 +1999,8 @@ theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.B
       (∀ tag, row.kind = .Quot tag →
         row.unsafe_ = false ∧ row.«partial» = false ∧ row.identity = none ∧
         quotientReplayedAt cfg before row display = Result.ok (.Ok (), checked)) ∧
-      parse.Input.insert_decl { checked with count } row = Result.ok (core.result.Result.Ok (), inserted) ∧
+      (∃ actual, parse.views.Input.share_replayed_type { checked with count } row display = Result.ok actual ∧
+        parse.Input.insert_decl { checked with count } actual = Result.ok (core.result.Result.Ok (), inserted)) ∧
       parse.views.Input.register_artifact_declaration inserted
         row.name display = Result.ok after := by
   unfold readBlockAt at call
@@ -2079,8 +2082,8 @@ theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.B
       | inl success =>
         rcases success with ⟨out, rest⟩
         cases Result.ok_injective call
-        obtain ⟨rfl, env', display, inserted, displayAt, registered⟩ := installed
-        refine ⟨row, checked, count, env', display, decoded, displayAt, ?_, inserted, registered⟩
+        obtain ⟨rfl, env', display, actual, shared, inserted, displayAt, registered⟩ := installed
+        refine ⟨row, checked, count, env', display, decoded, displayAt, ?_, ⟨actual, shared, inserted⟩, registered⟩
         intro tag tagged
         obtain ⟨other, otherAt, checked⟩ := checkQuot tag tagged
         rw [displayAt] at otherAt

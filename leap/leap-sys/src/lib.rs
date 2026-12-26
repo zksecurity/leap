@@ -6,6 +6,7 @@ pub mod allocator;
 pub mod fs;
 pub mod lent;
 pub mod libm;
+pub mod memory;
 pub mod mmap;
 pub mod perf;
 pub mod process;

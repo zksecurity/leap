@@ -10,6 +10,23 @@ use crate::modules::Exported;
 use lean_rt::typed::Value;
 
 #[test]
+fn found_allocates_on_insert_and_clones_keep_their_own_names() {
+    let a = Obj::<lean_rt::views::Name>::of_str("found");
+    let b = Obj::<lean_rt::views::Name>::of_str("found");
+    let mut found = Found::default();
+    assert!(!found.contains(a.borrow().erase()));
+    assert!(found.0.is_none());
+    found.insert(a.borrow().erase());
+    let saved = found.clone();
+    assert!(saved.contains(b.borrow().erase()));
+    found.clear();
+    assert!(!found.contains(a.borrow().erase()));
+    assert!(saved.contains(a.borrow().erase()));
+    drop(a);
+    assert!(saved.contains(b.borrow().erase()));
+}
+
+#[test]
 fn sparse_image_entries_preserve_module_order_and_visibility() {
     let array = Some(Persistent::empty_array());
     let entries = [(0, [array, None]), (63, [None, array]), (64, [array; 2]), (202, [array, None])];
@@ -32,11 +49,11 @@ fn wide_inductive_parameter_counts_cannot_wrap() {
     std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
         super::super::set_imports(&["Lean".into()]);
         let mut layer = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
-        for count in [1u128 << 32, 1u128 << 64] {
+        for (count, small) in [(1u128 << 32, true), (1u128 << 64, false)] {
             let count = Obj::of_big(num_bigint::BigInt::from(count)).erase();
             let declaration = Obj::ctor(6, [Obj::scalar(0), count, Obj::scalar(0)], 1);
             let (_, nparams, _, _) = decode_inductive(&mut layer.rt, declaration.borrow()).unwrap();
-            assert!(nparams.is_none());
+            assert!(matches!(nparams, InductParams::Wide { small: s } if s == small));
         }
     }).unwrap().join().unwrap();
 }
@@ -234,7 +251,7 @@ fn check_attribute_declarations() {
             lctx: crate::meta::Ctx(0), roots: &[], ref_stx: Obj::<lean_rt::views::Syntax>::missing(), command: true,
         }).unwrap();
         let out = lean_rt::calls::frame_spec_core_context(rt, spec.clone(), Erased).unwrap();
-        let core_ctx: Obj<lean::CoreContext> = est_value_obj(rt, out.erase(), "core context").unwrap().downcast().unwrap();
+        let core_ctx: Obj<lean::CoreContext> = super::super::io_value(rt, out, "core context").unwrap();
         let mut core = lean_rt::calls::frame_spec_core_state(rt, spec.borrow(), Erased).unwrap().erase().unshared();
         let env_root = environment(rt, Name(0)).unwrap();
         core.set(0, env_root.ref_handle().to_owned());
@@ -355,16 +372,14 @@ fn parametric_attribute_queries_match_lean_for_both_export_orders() {
                 let init = super::super::fun(rt, attr_name);
                 let attr = rt.call_objs(init, Vec::new()).unwrap();
                 let ext = attr.borrow().field(1).to_owned();
-                let ver = exts_version(crate::elab::lean_meta::env::Env::of(env_root.ref_handle()).unwrap().exts()).unwrap();
-                let st = state(rt, ext.borrow().field(0), ver).unwrap();
-                let modules = st.ref_handle().field(0);
+                let table = image_entry_table(rt, attr_name).unwrap();
                 let mut names = vec![local.clone(), absent.clone()];
                 rt.host.exts.extra_owners.insert(NameKey::from_any(absent.borrow()), 0);
-                for (position, (source, _)) in sources.iter().enumerate() {
+                for (source, _) in &sources {
                     let Src::Image(image) = source else { continue };
-                    let entries = modules.array_get(position);
-                    for i in 0..entries.array_size().min(2) {
-                        let name = entries.array_get(i).field(0);
+                    let Some(entries) = visible_image_entries(rt, *image as usize, &table) else { continue };
+                    for i in 0..entries.get().array_size().min(2) {
+                        let name = entries.get().array_get(i).field(0);
                         rt.host.exts.extra_owners.insert(NameKey::from_any(name), *image as usize);
                         names.push(name.to_owned());
                         present += 1;
@@ -452,16 +467,21 @@ fn ordered_entries_share_only_closed_empty_fields_and_preserve_reader_updates() 
     assert_eq!(local.borrow().ref_count(), 1);
 }
 
+fn local_constants(exts: &Exts, epoch: usize) -> Obj {
+    let imported = imported_consts_handle(exts, Persistent::empty_array().get());
+    constants_object_with_extra(exts, epoch, &exts.added_at, imported, None, None)
+}
+
 #[test]
 fn forwarding_an_installation_keeps_the_inner_snapshot_and_reuse_gets_a_new_binding() {
     let mut exts = Exts::default();
     let name = Name(42);
-    let root = State::from(constants_object(&exts, 0, &exts.added_at));
+    let root = State::from(local_constants(&exts, 0));
     let inner_epoch = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
-    let inner = State::from(constants_object(&exts, inner_epoch, &exts.added_at));
+    let inner = State::from(local_constants(&exts, inner_epoch));
     let inner_binding = exts.added_at[&name.0].clone();
     let outer_epoch = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
-    let outer = State::from(constants_object(&exts, outer_epoch, &exts.added_at));
+    let outer = State::from(local_constants(&exts, outer_epoch));
     let outer_binding = exts.added_at.remove(name.0).unwrap();
     assert!(std::sync::Arc::ptr_eq(&inner_binding.identity, &outer_binding.identity));
     let reused = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
@@ -481,13 +501,13 @@ fn an_earlier_modules_branch_binding_is_not_hidden_from_the_next_module() {
     let main = exts.enter_constants_epoch(earlier, 0, &[]);
     let branch = exts.enter_constants_epoch(earlier, 0, &[(name, Some(7))]);
     let end = exts.enter_constants_epoch(earlier, main, &[]);
-    assert!(exts.hidden_at(constants_object(&exts, end, &exts.added_at).borrow(), name));
+    assert!(exts.hidden_at(local_constants(&exts, end).borrow(), name));
     assert!(exts.hidden_from(end).get(&name).is_some());
     exts.epochs.begin_module();
     let start = exts.enter_constants_epoch(next, end, &[]);
     let fork = exts.enter_constants_epoch(next, end, &[]);
     for epoch in [start, fork] {
-        assert!(!exts.hidden_at(constants_object(&exts, epoch, &exts.added_at).borrow(), name));
+        assert!(!exts.hidden_at(local_constants(&exts, epoch).borrow(), name));
         assert!(exts.hidden_from(epoch).get(&name).is_none());
     }
     assert!(!exts.sees_epoch(fork, start) && exts.sees_epoch(fork, branch));
@@ -498,13 +518,13 @@ fn discarding_realization_aliases_preserves_live_installations() {
     let mut exts = Exts::default();
     let module = Name(2);
     let (native, earlier, speculative) = (Name(10), Name(11), Name(12));
-    let root = State::from(constants_object(&exts, 0, &exts.added_at));
+    let root = State::from(local_constants(&exts, 0));
     let restored = root.ref_handle().external::<Constants>().unwrap().get();
     let prior = exts.enter_constants_epoch(module, 0, &[(earlier, None)]);
     let fork = exts.enter_constants_epoch_with_ownership(
         module, 0, [(native, false, None), (earlier, false, None), (speculative, true, None)],
     );
-    let branch = State::from(constants_object(&exts, fork, &exts.added_at));
+    let branch = State::from(local_constants(&exts, fork));
     assert!(!exts.hidden_at(branch.ref_handle(), native));
     assert!(exts.hidden_at(root.ref_handle(), native));
     assert!(exts.retract_binding(native.0, prior, restored).is_none());
@@ -532,7 +552,7 @@ fn retracting_unseen_bindings_matches_a_full_scan() {
     let module = Name(2);
     let mut exts = Exts::default();
     // The constants of the environment at each epoch, by epoch.
-    let mut envs = vec![State::from(constants_object(&exts, 0, &exts.added_at))];
+    let mut envs = vec![State::from(local_constants(&exts, 0))];
     for _ in 0..4000 {
         let last = exts.newest_epoch();
         let recent = |below: &mut dyn FnMut(usize) -> usize| match below(4) {
@@ -559,7 +579,7 @@ fn retracting_unseen_bindings_matches_a_full_scan() {
             let names: Vec<Name> = (0..1 + below(3)).map(|_| Name(10 + below(300) as u32)).collect();
             let names: Vec<(Name, Option<u32>)> = names.into_iter().map(|n| (n, None)).collect();
             let epoch = exts.enter_constants_epoch(module, parent, &names);
-            envs.push(State::from(constants_object(&exts, epoch, &exts.added_at)));
+            envs.push(State::from(local_constants(&exts, epoch)));
         }
     }
 }
@@ -611,7 +631,7 @@ fn check_diagnostic_records(outside: bool) {
             crate::record::Record::Tag(crate::record::Tag::AuxRecursor, name)
         };
         let log = |rt: &mut Rt<H<Native>>, r: &crate::record::Record| {
-            let name = rt.elab().m.st_ref().names.display(module).to_string();
+            let name = rt.elab().m.st_ref().names.module_text(module);
             super::super::log_record(|| name, r, crate::record::MODULE_LAYER);
         };
         let holds = |rt: &mut Rt<H<Native>>, env: Ref<'_>, name: &str| {
@@ -664,7 +684,7 @@ fn check_replaced_descriptor() {
         let log = |rt: &mut Rt<H<Native>>, name: &str| {
             let name = rt.elab().m.st().names.of(name);
             let r = crate::record::Record::Tag(crate::record::Tag::AuxRecursor, name);
-            let module = rt.elab().m.st_ref().names.display(module).to_string();
+            let module = rt.elab().m.st_ref().names.module_text(module);
             super::super::log_record(|| module, &r, crate::record::MODULE_LAYER);
         };
         let holds = |rt: &mut Rt<H<Native>>, env: Ref<'_>, name: &str| {
@@ -801,16 +821,16 @@ fn stage_two_order_is_the_trie_fold() {
 #[test]
 fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     let exts = Exts::default();
-    let base = State::from(constants_object(&exts, 0, &exts.added_at));
+    let base = State::from(local_constants(&exts, 0));
     let v1 = Obj::ctor(0, [], 0);
     let v2 = Obj::ctor(1, [], 0);
     let (a1, a2) = (v1.borrow().addr(), v2.borrow().addr());
     let mut map1 = ExtraConsts::default();
     map1.insert(10, std::rc::Rc::new(ExtraConst(Some(v1), exts.retired_objects.clone())));
-    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map1.clone())));
+    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map1.clone()), None));
     let mut map2 = map1;
     map2.insert(20, std::rc::Rc::new(ExtraConst(Some(v2), exts.retired_objects.clone())));
-    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map2)));
+    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map2), None));
     assert_eq!(extra_constant(base.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), None);
     assert_eq!(extra_constant(c1.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), Some(a1));
     assert_eq!(extra_constant(c1.ref_handle(), Name(20)).map(|s| s.ref_handle().addr()), None);
@@ -901,7 +921,8 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             // An environment with `extra` erasing `Nat` must bypass `found_imported` / `found_imported_public`.
             let mut extra = ExtraConsts::default();
             extra.insert(nat_id.0, std::rc::Rc::new(ExtraConst(None, rt.host.exts.retired_objects.clone())));
-            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, Some(extra));
+            let imported = imported_projection(super::Env::of(env_priv.borrow()).unwrap());
+            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported, Some(extra), None);
             let env_erased_priv = with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env_priv.borrow(), erased_consts);
             let mut env_erased_pub = env_erased_priv.borrow().copy_ctor();
             env_erased_pub.set_scalar_field::<u8>(13, 0, 1);
@@ -910,6 +931,22 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             // Original environments still hit cleanly.
             assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
             assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
+
+            // `resolve_environment` builds an environment with `with_async_consts = false`, leaving
+            // `Environment.ofKernelEnv`'s empty `AsyncConsts`: it must report `has_lean_async == false`
+            // on both private and exporting views so fast paths (`FastParserDecoder`, etc.) stay active.
+            let cur_mod = rt.elab().module;
+            let (res_env_priv, fresh) = build_module_environment(rt, cur_mod, false).unwrap();
+            assert!(fresh, "test expects a fresh resolve_environment without active realization");
+            let res_env_priv = res_env_priv.into_obj();
+            assert!(!res_env_priv.borrow().field(3).field(0).is_external(),
+                "with_async_consts = false must leave Lean's empty AsyncConsts (not a View)");
+            let mut res_env_pub = res_env_priv.borrow().copy_ctor();
+            res_env_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(!has_lean_async(super::Env::of(res_env_priv.borrow()).unwrap()),
+                "resolve_environment (empty AsyncConsts) must report has_lean_async == false");
+            assert!(!has_lean_async(super::Env::of(res_env_pub.borrow()).unwrap()),
+                "exporting view of resolve_environment must report has_lean_async == false");
 
             // Real Lean `asyncConstsMap` (`has_lean_async(env) == true` via `Lean.Environment.addConstAsync`):
             // imported hits stay fast, Lean-only async constants are found, misses stay false,
@@ -941,22 +978,254 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
                 }
             }
 
-            // Erased `extra` overlay on top of the Lean `asyncConstsMap` environment.
+            // `extra` overlay (from `constants_insert` / `Kernel.Environment.add`) on top of the Lean `asyncConstsMap`
+            // environment: `no_extra == false` and `no_lean_async == false`, so repeated lookups exercise both the
+            // overlay and Lean's `asyncConstsMap` fallback (Lean 4.37 `ConstMap.map₁` is an immutable `ImportedConsts`
+            // radix trie and cannot erase imported constants).
+            let extra_only_id = rt.elab().m.n("ContainsTest.extraOnly");
+            let extra_only_name = Obj::<lean::Name>::of_str("ContainsTest.extraOnly").erase();
+            let nat_ci = constant_info_in::<_, true>(&mut rt.host, nat_id).expect("Nat ConstantInfo").into_obj();
             let mut extra_async = ExtraConsts::default();
-            extra_async.insert(nat_id.0, std::rc::Rc::new(ExtraConst(None, rt.host.exts.retired_objects.clone())));
-            let erased_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, Some(extra_async));
-            let env_async_erased_priv = with_env_constants(
-                &mut rt.host.exts, rt.tasks.owner_id(), env_async_priv.borrow(), erased_async_consts,
+            extra_async.insert(extra_only_id.0, std::rc::Rc::new(ExtraConst(Some(nat_ci), rt.host.exts.retired_objects.clone())));
+            let imported_async = imported_projection(super::Env::of(env_async_priv.borrow()).unwrap());
+            let extra_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported_async, Some(extra_async), None);
+            let env_async_extra_priv = with_env_constants(
+                &mut rt.host.exts, rt.tasks.owner_id(), env_async_priv.borrow(), extra_async_consts,
             );
-            let mut env_async_erased_pub = env_async_erased_priv.borrow().copy_ctor();
-            env_async_erased_pub.set_scalar_field::<u8>(13, 0, 1);
-            assert!(has_lean_async(super::Env::of(env_async_erased_priv.borrow()).unwrap()));
-            for env_erased in [&env_async_erased_priv, &env_async_erased_pub] {
+            let mut env_async_extra_pub = env_async_extra_priv.borrow().copy_ctor();
+            env_async_extra_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(has_lean_async(super::Env::of(env_async_extra_priv.borrow()).unwrap()));
+            for env_extra in [&env_async_extra_priv, &env_async_extra_pub] {
                 for _ in 0..2 {
-                    assert_eq!(call_contains(rt, env_erased, &nat_name, 1), 0);
-                    assert_eq!(call_contains(rt, env_erased, &lean_async_name, 1), 1);
-                    assert_eq!(call_contains(rt, env_erased, &missing_name, 1), 0);
+                    assert_eq!(call_contains(rt, env_extra, &nat_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_extra, &extra_only_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_extra, &lean_async_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_extra, &missing_name, 1), 0);
                 }
+            }
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn scoped_evaluation_checks_imported_callees_in_a_lane() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        elab.module = elab.m.n("Consumer");
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            rt.host.exts.layer_for_lane();
+            let module = rt.elab().module;
+            let env = environment(rt, module).unwrap();
+            let env = env.ref_handle();
+            let decl = |rt: &mut Rt<H<Native>>, n: Ref<'_, lean::Name>| {
+                let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), n.to_owned()).unwrap();
+                d.borrow().get().unwrap().to_owned()
+            };
+            let root = Obj::<lean::Name>::of_str("Lean.IR.collectUsedDecls").persist();
+            let f = rt.fun_id_of(root);
+            let caller = decl(rt, root);
+            let uses = lean_rt::calls::ir_uses(rt, env, caller.clone()).unwrap();
+            let callee = uses.borrow().iter().find(|&m| rt.fun_id_of(m) != f).expect("a direct call");
+            assert!(is_imported_for_eval(rt, env, callee).unwrap());
+            let body = decl(rt, callee);
+            let g = rt.fun_id_of(callee);
+            // Model a runtime populated by a different environment. The caller
+            // needs a private name, and the callee does only if its IR differs.
+            let previous = caller.borrow().copy_ctor();
+            rt.host.exts.resolved_ir.insert(f, previous.borrow().addr());
+            rt.host.exts.resolved_ir.insert(g, body.borrow().addr());
+            let first = load_reachable(rt, env, root).unwrap().expect("scoped root");
+            assert!(!first.same(root));
+            assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr()])));
+            let alternate = body.borrow().copy_ctor();
+            rt.host.exts.resolved_ir.insert(g, alternate.borrow().addr());
+            let second = load_reachable(rt, env, root).unwrap().expect("scoped root");
+            assert!(!second.same(first));
+            assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr(), body.borrow().addr()])));
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn anonymous_async_extension_reads_accept_engine_states_in_lean_environments() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let base = environment(rt, Name::ANON).unwrap();
+            let kernel = super::Env::of(base.ref_handle()).unwrap().kernel();
+            // The collections are Lean's. The extension states in the kernel environment are the engine's.
+            let kernel = kernel.downcast::<lean::KernelEnvironment>().unwrap().to_owned();
+            let empty_env = lean_rt::calls::environment_of_kernel_env(rt, kernel.clone()).unwrap();
+            {
+                let empty_checked = super::Env::of(empty_env.borrow()).unwrap();
+                assert!(!has_lean_async(empty_checked));
+                assert!(!lean_states(empty_checked.exts()));
+            }
+
+            // Populate `allRealizations` so the `reported == true` (`has_lean_async`) path with
+            // engine extension states is also exercised on anonymous async reads.
+            let owner = rt.tasks.owner_id();
+            let rname = Obj::<lean::Name>::of_str("Test.anonAsyncRealized");
+            let ty = rt.elab().m.st().prop();
+            let cv = Obj::ctor(0, [rname.clone().erase(), Obj::scalar(0), expr(&mut rt.host, ty)], 0);
+            let ci = Obj::ctor(0, [Obj::ctor(0, [cv], 1)], 0);
+            let info = async_constant_info(owner, &Constant::from(State::from(ci)));
+            let mut entry = Obj::ctor(0, [info, Obj::scalar(0), Obj::completed_task(Obj::scalar(0), owner)], 1);
+            entry.set_scalar_field::<u8>(3, 0, 1);
+            type Tree = Obj<lean::TreeImpl<lean::Name, Any>>;
+            let all = Tree::inner(Obj::<lean_rt::view::Nat>::small(1), rname, entry, Tree::leaf(), Tree::leaf());
+            let mut realized_env = empty_env.borrow().erase().copy_ctor();
+            realized_env.set(7, Obj::completed_task(all.erase(), owner));
+            {
+                let realized_checked = super::Env::of(realized_env.borrow()).unwrap();
+                assert!(has_lean_async(realized_checked));
+                assert!(!lean_states(realized_checked.exts()));
+            }
+
+            for env in [empty_env.erase(), realized_env] {
+                let checked = super::Env::of(env.borrow()).unwrap();
+                for tag in ["Lean.defeqAttr", "Lean.backwardDefeqAttr"] {
+                    let init = super::super::fun(rt, tag);
+                    let attr = rt.call_objs(init, Vec::new()).unwrap();
+                    let ext = attr.borrow().field(1).field(0);
+                    let mode = ext.field(2);
+                    assert!(!mode.is_scalar());
+                    let expected = state_from_array(rt, ext, checked.exts()).unwrap();
+                    for suffix in ["", "._redArg"] {
+                        let name = format!("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe{suffix}");
+                        let f = super::super::fun(rt, &name);
+                        let mut args = vec![
+                            Value::Obj(Obj::scalar(0)),
+                            Value::Obj(ext.to_owned()),
+                            Value::Obj(env.clone()),
+                            Value::Obj(mode.to_owned()),
+                            Value::Obj(Obj::scalar(0)),
+                            Value::Scalar(0),
+                        ];
+                        if suffix.is_empty() { args.insert(0, Value::Scalar(0)); }
+                        let actual = rt.call_values(f, args).unwrap();
+                        assert!(actual.borrow().same(expected.ref_handle()), "{tag} via {name}");
+                    }
+                }
+            }
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn async_extension_reads_use_the_exported_constants_and_selected_task_states() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let base = environment(rt, Name::ANON).unwrap();
+            let kernel = super::Env::of(base.ref_handle()).unwrap().kernel();
+            let env = lean_rt::calls::environment_of_kernel_env(rt, kernel.downcast().unwrap().to_owned()).unwrap();
+            let init = super::super::fun(rt, "Lean.defeqAttr");
+            let attr = rt.call_objs(init, Vec::new()).unwrap();
+            let ext = attr.borrow().field(1).field(0);
+            let mode = ext.field(2);
+            let idx = ext_idx(ext);
+            let reported = state_from_array(rt, ext, kernel.field(3)).unwrap();
+            let local = reported.ref_handle().copy_ctor();
+            let array = Obj::array((0..idx + 1).map(|_| local.clone()));
+            // The private base has the declaration in its extra constants. The public base
+            // can only find its extension states via the realization task.
+            let name = Obj::<lean::Name>::of_str("Test.privateRealization");
+            let ty = rt.elab().m.st().prop();
+            let cv = Obj::ctor(0, [name.clone().erase(), Obj::scalar(0), expr(&mut rt.host, ty)], 0);
+            let axiom = Obj::ctor(0, [cv], 1);
+            let ci = Obj::ctor(0, [axiom], 0);
+            let consts = constants_insert(rt, kernel.field(0), name.borrow().erase(), ci.borrow());
+            let private = replace_field(kernel, 0, consts);
+            let private = replace_field(private.borrow(), 3, array.clone());
+            let public = replace_field(kernel, 3, array);
+            let visibility = Obj::ctor(0, [private, public], 0);
+            let mut env = replace_field(env.borrow().erase(), 0, visibility);
+            let owner = rt.tasks.owner_id();
+            let task = Obj::completed_task(kernel.field(3).to_owned(), owner);
+            let info = async_constant_info(owner, &Constant::from(State::from(ci.clone())));
+            let mut entry = Obj::ctor(0, [info, some_obj(task), Obj::completed_task(Obj::scalar(0), owner)], 1);
+            entry.set_scalar_field::<u8>(3, 0, 1);
+            type Tree = Obj<lean::TreeImpl<lean::Name, Any>>;
+            let all = Tree::inner(Obj::<lean_rt::view::Nat>::small(1), name.clone(), entry, Tree::leaf(), Tree::leaf());
+            env.set(7, Obj::completed_task(all.erase(), owner));
+            for exporting in [false, true] {
+                env.set_scalar_field::<u8>(13, 0, exporting.into());
+                assert!(has_lean_async(super::Env::of(env.borrow()).unwrap()));
+                let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, env.clone(), mode, name.clone().erase(), 0).unwrap();
+                assert!(got.borrow().same(if exporting { reported.ref_handle() } else { local.borrow() }));
+            }
+
+            // Engine extension states (`!lean_states(exts)`) with non-empty `allRealizations` on
+            // both an `ofKernelEnv` environment (empty `AsyncConsts`) and an engine `View`
+            // environment (`base == None`): exporting view must still read the realization task's
+            // extension state rather than skipping `async_extension_task`.
+            let task_reported = Obj::completed_task(Obj::array((0..idx + 1).map(|_| local.clone())), owner);
+            let info2 = async_constant_info(owner, &Constant::from(State::from(ci.clone())));
+            let mut entry2 = Obj::ctor(0, [info2, some_obj(task_reported), Obj::completed_task(Obj::scalar(0), owner)], 1);
+            entry2.set_scalar_field::<u8>(3, 0, 1);
+            let all2 = Tree::inner(Obj::<lean_rt::view::Nat>::small(1), name.clone(), entry2, Tree::leaf(), Tree::leaf());
+            let base_priv_const = constants_insert(rt, kernel.field(0), name.borrow().erase(), ci.borrow());
+            let eng_vis = Obj::ctor(0, [replace_field(kernel, 0, base_priv_const), kernel.to_owned()], 0);
+            let kenv_owned = kernel.downcast::<lean::KernelEnvironment>().unwrap().to_owned();
+            let of_kenv = lean_rt::calls::environment_of_kernel_env(rt, kenv_owned).unwrap();
+            for mut eng_env in [
+                replace_field(of_kenv.borrow().erase(), 0, eng_vis.clone()),
+                replace_field(base.ref_handle(), 0, eng_vis),
+            ] {
+                eng_env.set(7, Obj::completed_task(all2.clone().erase(), owner));
+                for exporting in [false, true] {
+                    eng_env.set_scalar_field::<u8>(13, 0, exporting.into());
+                    let checked = super::Env::of(eng_env.borrow()).unwrap();
+                    assert!(!lean_states(checked.exts()));
+                    assert!(has_lean_async(checked));
+                    let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, eng_env.clone(), mode, name.clone().erase(), 0).unwrap();
+                    assert!(got.borrow().same(if exporting { local.borrow() } else { reported.ref_handle() }));
+                }
+            }
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn anonymous_async_read_checks_generation_before_accessing_external_states() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let base = environment(rt, Name::ANON).unwrap();
+            let kernel = super::Env::of(base.ref_handle()).unwrap().kernel();
+            let env = lean_rt::calls::environment_of_kernel_env(rt, kernel.downcast().unwrap().to_owned()).unwrap();
+            let mut env = env.borrow().erase().copy_ctor();
+            env.set_scalar_field::<u8>(13, 1, 1);
+            let init = super::super::fun(rt, "Lean.backwardDefeqAttr");
+            let attr = rt.call_objs(init, Vec::new()).unwrap();
+            let ext = replace_field(attr.borrow().field(1).field(0), 5, some_obj(Obj::scalar(0)));
+            let mode = ext.borrow().field(2);
+            let expected = state_from_array(rt, ext.borrow(), kernel.field(3)).unwrap();
+            let default = expected.ref_handle().copy_ctor();
+            let f = super::super::fun(rt, "_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe._redArg");
+            for recorded in [false, true] {
+                let actual = rt.call_values(f, vec![
+                    Value::Obj(default.clone()), Value::Obj(ext.clone()), Value::Obj(env.clone()),
+                    Value::Obj(mode.to_owned()), Value::Obj(Obj::scalar(0)), Value::Scalar(recorded.into()),
+                ]).unwrap();
+                assert!(actual.borrow().same(if recorded { expected.ref_handle() } else { default.borrow() }));
             }
         });
     }).unwrap().join().unwrap();
@@ -988,7 +1257,10 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         rt.elab().realize_const(owner, key, |me| {
             let ty = me.m.st().prop();
             let c = Const { name: key, lparams: vec![], ty, kind: crate::env::Kind::Thm { value: ty.into(), all: crate::env::Block::Alone }, unsafe_: false };
-            me.add_realized_const(owner, c)
+            me.add_realized_const(owner, c)?;
+            me.set_inline(key, 0);
+            me.queue_realization_compile(vec![key], crate::elab::CompileErrors::Ignore, owner);
+            Ok(())
         }).unwrap();
         assert_eq!(rt.elab().aux_name_idx, 2);
         assert!(!core_ref.borrow().with_value(rt, |st| hidden(rt, super::Env::lean(st.env()), key)));
@@ -1024,6 +1296,8 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         let epoch0 = super::Env::of(env0.borrow()).unwrap().epoch();
         super::super::frame::finish_environment(rt, &env0_state, env0.borrow(), epoch0).unwrap();
         assert!(rt.elab().command.held_realizations.contains_key(&key));
+        assert!(rt.elab().compile_queue.is_empty());
+        assert!(rt.elab().inline_marks.is_empty());
         assert!(!rt.elab().contains_on_branch(key));
         assert!(rt.host.exts.added_at.get(&key.0).is_some_and(|b| !rt.host.exts.sees_epoch(rt.host.exts.current_epoch, b.epoch)));
 
@@ -1031,7 +1305,11 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         let saved_native = rt.elab().save_env();
         rt.elab().realize_const(owner, key, |_| panic!("speculative held replay must not re-run closure")).unwrap();
         assert!(rt.elab().contains_on_branch(key));
+        assert_eq!(rt.elab().compile_queue.len(), 1);
+        assert_eq!(rt.elab().inline_marks, [(key, 0, false)]);
         rt.elab().restore_env(&saved_native);
+        assert!(rt.elab().compile_queue.is_empty());
+        assert!(rt.elab().inline_marks.is_empty());
         assert!(rt.elab().command.held_realizations.contains_key(&key));
         assert!(!rt.elab().contains_on_branch(key));
         // Reset `aux_name_idx` back to 3 and roll back `exts.current_epoch` to `epoch0` before the kept replay.
@@ -1049,6 +1327,9 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         // Repeating in native mode does not advance again or re-run the closure.
         rt.elab().realize_const(owner, key, |_| panic!("post-native-replay must not re-run closure")).unwrap();
         assert_eq!(rt.elab().aux_name_idx, 4);
+        assert_eq!(rt.elab().compile_queue.len(), 1);
+        assert_eq!(rt.elab().compile_queue[0].names, [key]);
+        assert_eq!(rt.elab().inline_marks, [(key, 0, false)]);
 
         // Two-declaration parity check: even when a held entry was empty (no constants re-added to
         // `effects.consts`), `take_effects` drops held entries that were replayed onto `branch_realized`.
@@ -1068,43 +1349,90 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
 
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
-fn scoped_evaluation_checks_imported_callees_in_a_lane() {
+fn ignored_and_spec_cache_extension_names_are_registered() {
     std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
         type Native = crate::meta::Meta;
         super::super::set_imports(&["Lean".into()]);
         let mut layer = super::super::Meta::<Native>::load().expect("meta image");
         let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
-        elab.module = elab.m.n("Consumer");
         layer.rt.with_test_elab(&mut elab, |rt| {
-            rt.host.exts.layer_for_lane();
-            let module = rt.elab().module;
-            let env = environment(rt, module).unwrap();
-            let env = env.ref_handle();
-            let decl = |rt: &mut Rt<H<Native>>, n: Ref<'_, lean::Name>| {
-                let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), n.to_owned()).unwrap();
-                d.borrow().get().unwrap().to_owned()
-            };
-            let root = Obj::<lean::Name>::of_str("Lean.IR.collectUsedDecls").persist();
-            let f = rt.fun_id_of(root);
-            let caller = decl(rt, root);
-            let uses = lean_rt::calls::ir_uses(rt, env, caller.clone()).unwrap();
-            let callee = uses.borrow().iter().find(|&m| rt.fun_id_of(m) != f).expect("a direct call");
-            assert!(is_imported_for_eval(rt, env, callee).unwrap());
-            let body = decl(rt, callee);
-            let g = rt.fun_id_of(callee);
-            // Model a runtime populated by a different environment. The caller
-            // needs a private name, and the callee does only if its IR differs.
-            let previous = caller.borrow().copy_ctor();
-            rt.host.exts.resolved_ir.insert(f, previous.borrow().addr());
-            rt.host.exts.resolved_ir.insert(g, body.borrow().addr());
-            let first = load_reachable(rt, env, root).unwrap();
-            assert!(!first.same(root));
-            assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr()])));
-            let alternate = body.borrow().copy_ctor();
-            rt.host.exts.resolved_ir.insert(g, alternate.borrow().addr());
-            let second = load_reachable(rt, env, root).unwrap();
-            assert!(!second.same(first));
-            assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr(), body.borrow().addr()])));
+            let mut len = 0;
+            let mut map = rustc_hash::FxHashMap::default();
+            sync_pext_names(rt, &mut len, &mut map).unwrap();
+            let registered: rustc_hash::FxHashSet<&str> = map.values().map(|(s, _)| s.as_str()).collect();
+            assert!(registered.contains(SPEC_CACHE_EXT), "missing registered extension: {SPEC_CACHE_EXT}");
+            for &name in super::import_tests::VERIFIED_IGNORED_IMPORT_EXTS {
+                assert!(ignores_imported_entries(name), "not ignored: {name}");
+                assert!(registered.contains(name), "missing registered extension: {name}");
+            }
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn sync_command_roots_and_resolve_preserve_heartbeats_with_prior_workspace_modules() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut meta = Native::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let mod_a = meta.n("ModA");
+        let mod_b = meta.n("ModB");
+        let c_a = meta.n("ModA.prior");
+        let c_b = meta.n("ModB.local");
+        let prop = meta.st.prop();
+        let mk_const = |name| Const { name, lparams: vec![], ty: prop, kind: crate::env::Kind::Axiom, unsafe_: false };
+        let mut modules = crate::modules::Modules::empty();
+        let a_id = modules.add_module(mod_a, &[], false);
+        modules.add_module(mod_b, &[(a_id, true, false, false)], false);
+        meta.modules = Some(modules);
+        meta.enter_module(mod_a);
+        meta.add_const(mk_const(c_a), Exported::AsIs);
+        meta.enter_module(mod_b);
+        let mut elab = Elab::new(meta);
+        elab.module = mod_b;
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let env = environment(rt, mod_b).unwrap();
+            let gen0 = env.ref_handle().field(12).downcast::<lean_rt::view::Nat>().unwrap().to_machine::<usize>().unwrap();
+            assert_eq!(gen0, 0, "prior workspace module constants must not bump constGen");
+            let synced = sync_command_roots(rt, mod_b, env.clone());
+            assert!(synced.ref_handle().same(env.ref_handle()), "sync_command_roots must not allocate at local_len == 0");
+
+            let ln_a = super::super::syntax::lean_name_owned(&mut rt.host, c_a);
+            assert_eq!(native_const_added_gen(rt, env.ref_handle(), ln_a.borrow().erase()).unwrap(), 0);
+
+            rt.elab().m.add_const(mk_const(c_b), Exported::AsIs);
+            let synced1 = sync_command_roots(rt, mod_b, env.clone());
+            let gen1 = synced1.ref_handle().field(12).downcast::<lean_rt::view::Nat>().unwrap().to_machine::<usize>().unwrap();
+            assert_eq!(gen1, 1);
+            let ln_b = super::super::syntax::lean_name_owned(&mut rt.host, c_b);
+            assert_eq!(native_const_added_gen(rt, synced1.ref_handle(), ln_b.borrow().erase()).unwrap(), 1);
+
+            // `Host::resolve` on an uncached module must not populate `exts.envs` or leak entries into
+            // `async_views`/`versions`/`checked_views`/`realizations`, and must reuse `resolve_env` across calls.
+            rt.host.exts.clear_envs();
+            let before = (
+                rt.host.exts.async_views.len(),
+                rt.host.exts.versions.len(),
+                rt.host.exts.checked_views.len(),
+                rt.host.exts.realizations.retained_contexts(),
+            );
+            let missing1 = rt.fun_id_of(Obj::<lean::Name>::of_str("NoSuchDeclForResolveTest1").borrow());
+            let _ = <H<Native> as lean_rt::interp::Host>::resolve(rt, missing1).unwrap();
+            assert!(!rt.host.exts.envs.contains_key(&mod_b.0));
+            let first_resolve_addr = rt.host.exts.resolve_env.as_ref().expect("resolve_env cached").1.addr();
+            let missing2 = rt.fun_id_of(Obj::<lean::Name>::of_str("NoSuchDeclForResolveTest2").borrow());
+            let _ = <H<Native> as lean_rt::interp::Host>::resolve(rt, missing2).unwrap();
+            assert!(!rt.host.exts.envs.contains_key(&mod_b.0));
+            assert_eq!(rt.host.exts.resolve_env.as_ref().expect("resolve_env reused").1.addr(), first_resolve_addr);
+            let after = (
+                rt.host.exts.async_views.len(),
+                rt.host.exts.versions.len(),
+                rt.host.exts.checked_views.len(),
+                rt.host.exts.realizations.retained_contexts(),
+            );
+            assert_eq!(before, after, "resolve_environment must leave no entries behind in exts");
         });
     }).unwrap().join().unwrap();
 }

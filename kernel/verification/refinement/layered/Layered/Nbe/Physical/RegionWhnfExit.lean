@@ -133,17 +133,22 @@ theorem exit_whnf {a : CVal} {result answer : core.result.Result nbe.V nbe.Fail}
       obtain ⟨_, one, call⟩ := bind_eq_ok call
       cases Result.ok_injective one
       obtain ⟨⟨moved, mid⟩, transfer, call⟩ := bind_eq_ok call
-      obtain ⟨remapped, atZero, call⟩ := bind_eq_ok call
-      obtain ⟨_, iter, call⟩ := bind_eq_ok call
-      cases Result.ok_injective iter
-      obtain ⟨_, stamp, call⟩ := bind_eq_ok call
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
       obtain ⟨H, after, grows, copies⟩ := owner.transfer (resume := false)
-        (live := Array.to_slice (Array.make 1#usize [val])) (moved := moved) (out := mid) transfer
-      have root := single_root (v := val) copies atZero
-      have done := retained_stamps _ _ _ stamp after.inv (after.effect.idle idle)
-        (retained_entry read steps root (owner.kept after) grows)
-      exact ⟨H, (before.trans after).trans done, b, (root.read read).mono done.ext,
-        scope, by rw [root.1]; exact use, ev.mono_locals grows⟩
+        (live := Array.to_slice (Array.make 1#usize [val])) (result := moved) (out := mid) transfer
+      cases moved with
+      | Err f =>
+        cases Result.ok_injective call
+        exact ⟨H, before.trans after, copies⟩
+      | Ok moved =>
+        obtain ⟨remapped, atZero, call⟩ := bind_eq_ok call
+        obtain ⟨_, iter, call⟩ := bind_eq_ok call
+        cases Result.ok_injective iter
+        obtain ⟨_, stamp, call⟩ := bind_eq_ok call
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
+        have root := single_root (v := val) copies atZero
+        have done := retained_stamps _ _ _ stamp after.inv (after.effect.idle idle)
+          (retained_entry read steps root (owner.kept after) grows)
+        exact ⟨H, (before.trans after).trans done, b, (root.read read).mono done.ext,
+          scope, by rw [root.1]; exact use, ev.mono_locals grows⟩
 
 end Layered.Nbe.Physical.Region

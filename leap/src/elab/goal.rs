@@ -244,6 +244,11 @@ impl<C: Core> Elab<C> {
 
     /// `MVarId.intros`: every leading binder of the target introduced, with inaccessible names.
     pub(super) fn intros(&mut self, g: u32) -> R<u32> {
+        Ok(self.intros_fvars(g)?.1)
+    }
+
+    /// `MVarId.intros`, returning the introduced free variable ids with the resulting goal.
+    pub(super) fn intros_fvars(&mut self, g: u32) -> R<(Vec<u32>, u32)> {
         let mut t = self.m.instantiate_mvars(self.m.mdecl(g).ty);
         let mut n = 0;
         loop {
@@ -256,7 +261,7 @@ impl<C: Core> Elab<C> {
                 _ => break,
             }
         }
-        Ok(self.intro_n(g, n, &[], false, false)?.1)
+        self.intro_n(g, n, &[], false, false)
     }
 
     /// Lean's `introNCore`: introduce `n` binders of the goal, named by `names` in order (for the
@@ -361,10 +366,10 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `x._@._hyg.N`: an inaccessible name based on a binder name (Lean's `mkFreshUserName`).
+    /// Lean's `mkFreshUserName`: `n`, with the macro scopes it has, and a fresh one.
     pub(super) fn inaccessible(&mut self, n: Name) -> Name {
-        let base = if n.is_anon() { "a".to_string() } else { self.m.st_ref().names.display(self.m.st_ref().names.erase_macro_scopes(n)) };
-        self.macro_scoped(&base)
+        let k = self.fresh_macro_scope();
+        self.add_scope(n, k)
     }
 
     /// Lean's `MVarId.clear`: the new goal's type is `g`'s as it is, its metavariables uninstantiated (an `induction`

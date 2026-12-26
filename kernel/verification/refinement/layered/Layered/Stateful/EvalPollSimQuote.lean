@@ -1261,11 +1261,11 @@ private theorem lookup_frame {en : nbe.Engine} {env1 : nbe.EnvId} {i : U32}
     fun strict hr => hr.of_eq hrm.2.1 hrm.2.2.1 hrm.2.2.2.1 hrm.2.2.2.2⟩
 
 private theorem exact_vars_frame {en en' : nbe.Engine} {e : U32}
-    (hwf : EvalTransferWF en) (h : nbe.Engine.exact_vars en e = Result.ok en') :
+    (hwf : EvalTransferWF en) (h : nbe.Engine.exact_vars en e false = Result.ok en') :
     EvalTransferWF en' ∧ EngineStepFrame en en' ∧
       (∀ strict, HasRecMode strict en → HasRecMode strict en') := by
-  have hte := WF.nbe.Engine.exact_vars.teuc_wf en.t en.env en.context en e en' (teuc_of_evalTransferWF hwf) h
-  have hrm := Rec.nbe.Engine.exact_vars.rec_mode en.native en.wanted en.aborted en.probe en e en' ⟨rfl, rfl, rfl, rfl⟩ h
+  have hte := WF.nbe.Engine.exact_vars.teuc_wf en.t en.env en.context en e false en' (teuc_of_evalTransferWF hwf) h
+  have hrm := Rec.nbe.Engine.exact_vars.rec_mode en.native en.wanted en.aborted en.probe en e false en' ⟨rfl, rfl, rfl, rfl⟩ h
   exact ⟨evalTransferWF_of_teuc_from hwf hte, engineStepFrame_of_teuc hte,
     fun strict hr => hr.of_eq hrm.1 hrm.2.1 hrm.2.2.1 hrm.2.2.2⟩
 
@@ -2823,8 +2823,8 @@ private theorem diagnostic_expr_false_poll_sim
   obtain ⟨vars, hvars, run⟩ := body_bind_lift_ok run
   obtain ⟨o0, ho0, run⟩ := body_bind_lift_ok run
   obtain ⟨b0, hb0, run⟩ := body_bind_lift_ok run
-  have hex' : nbe.Engine.exact_vars (withToken tok₀ en) e = Result.ok (withToken tok₀ en1) :=
-    Pure.nbe.Engine.exact_vars.tok_ok tok₀ en e en1 hex
+  have hex' : nbe.Engine.exact_vars (withToken tok₀ en) e false = Result.ok (withToken tok₀ en1) :=
+    Pure.nbe.Engine.exact_vars.tok_ok tok₀ en e false en1 hex
   erw [hi0, bind_ok, henvn, bind_ok, hex', bind_ok, hv0, bind_ok, hvars, bind_ok]
   dsimp only
   rw [ho0, bind_ok, hb0, bind_ok]

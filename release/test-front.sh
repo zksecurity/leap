@@ -10,6 +10,7 @@ elab=$(realpath "$1")
 launch=$(dirname "$elab")/leap-launch
 [ -x "$launch" ] || { echo "release/test-front.sh: missing leap-launch beside $elab" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
+platform=linux-$(uname -m)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 site=$tmp/site
@@ -25,7 +26,7 @@ expect() { [ "$1" = "$2" ] || fail "$3: got '$1', expected '$2'"; }
 # A stub release, published and listed: its commands print their name, their release's tag and their arguments;
 # `leap`'s `update` and `toolchain` run LEAP_ELAB.
 stub() {
-  local tag=$1 lean=$2 name=leap-$1-linux-x86_64
+  local tag=$1 lean=$2 name=leap-$1-$platform
   local root=$tmp/build/$name dir=$site/download/$tag
   mkdir -p "$root/bin" "$root/toolchain" "$dir"
   cat > "$root/bin/leap" <<'STUB'
@@ -48,22 +49,31 @@ STUB
   cp "$root/bin/leap" "$root/bin/lake"
   cp "$launch" "$root/bin/leap-launch"
   tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
-  (cd "$dir" && sha256sum "$name.tar.gz" > SHA256SUMS)
+  printf 'debug info for %s\n' "$name" > "$dir/$name.debug"
+  (cd "$dir" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
+  # Neither installation nor update needs to fetch this asset.
+  rm "$dir/$name.debug"
   bash "$here/index.sh" "$site/release" "$tag" "$lean"
 }
 project() { mkdir -p "$tmp/$1/sub" && echo "leanprover/lean4:v$2" > "$tmp/$1/lean-toolchain"; }
 
+active=$(sed -n 's/^leanprover\/lean4:v//p' "$here/../leap/lean-meta/lean-toolchain")
+[ -n "$active" ] || fail "could not read Lean version from leap/lean-meta/lean-toolchain"
+active_series=${active%.*}
+
+# Publish the active Lean version first so release/index.sh's active-release check passes on every stub.
+stub "$active_series-0.6" "$active"
 stub v0.1.5 4.35.0
 stub 4.35-0.6 4.35.0
-stub 4.36-0.6 4.36.0
+bash "$here/test-install-commit.sh" "$site/install.sh" 4.35-0.6 "$active_series-0.6"
 project p35 4.35.0
-project p36 4.36.0
+project p_active "$active"
 project p30 4.30.0
 
 # An install of the layout before the Lean version was in it: releases/TAG, bin/leap a link into current.
 mkdir -p "$HOME/.leap/releases" "$HOME/.leap/bin" "$HOME/.cache/leap/toolchains"
-tar -C "$HOME/.leap/releases" -xzf "$site/download/v0.1.5/leap-v0.1.5-linux-x86_64.tar.gz"
-mv "$HOME/.leap/releases/leap-v0.1.5-linux-x86_64" "$HOME/.leap/releases/v0.1.5"
+tar -C "$HOME/.leap/releases" -xzf "$site/download/v0.1.5/leap-v0.1.5-$platform.tar.gz"
+mv "$HOME/.leap/releases/leap-v0.1.5-$platform" "$HOME/.leap/releases/v0.1.5"
 ln -s releases/v0.1.5 "$HOME/.leap/current"
 ln -s ../current/bin/leap "$HOME/.leap/bin/leap"
 
@@ -87,28 +97,28 @@ expect "$(cd "$tmp" && "$leap" -q --dir=p35/sub build)" "leap 4.35-0.6 -q --dir=
 expect "$(cd "$tmp" && "$leap" --version)" "leap 4.35-0.6 --version" "leap outside a project"
 
 # A Lean version without its toolchain installed: installed on first use. Its line is newer: current moves to it.
-expect "$(cd "$tmp/p35" && "$leap" -j 4 -d ../p36 build 2> /dev/null)" "leap 4.36-0.6 -j 4 -d ../p36 build" "first use of Lean 4.36.0"
-expect "$(readlink "$HOME/.leap/current")" toolchains/4.36.0/4.36-0.6 "current after installing Lean 4.36.0"
-expect "$(readlink "$HOME/.cache/leap/toolchains/leanprover--lean4---v4.36.0")" "$HOME/.leap/toolchains/4.36.0/4.36-0.6/toolchain" "toolchain link"
+expect "$(cd "$tmp/p35" && "$leap" -j 4 -d ../p_active build 2> /dev/null)" "leap $active_series-0.6 -j 4 -d ../p_active build" "first use of Lean $active"
+expect "$(readlink "$HOME/.leap/current")" "toolchains/$active/$active_series-0.6" "current after installing Lean $active"
+expect "$(readlink "$HOME/.cache/leap/toolchains/leanprover--lean4---v$active")" "$HOME/.leap/toolchains/$active/$active_series-0.6/toolchain" "toolchain link"
 
 # A Lean version leap has no release for: refused with the ones it has.
 if out=$(cd "$tmp/p30" && "$leap" build 2>&1); then fail "Lean 4.30.0 was not refused: $out"; fi
-case $out in *"leap has no release for Lean 4.30.0: it supports Lean 4.35.0, 4.36.0"*) ;; *) fail "refusal: $out" ;; esac
+case $out in *"leap has no release for Lean 4.30.0: it supports Lean 4.35.0, $active"*) ;; *) fail "refusal: $out" ;; esac
 
 # `leap update` updates each installed Lean version; `--prune` keeps the newest of each and current.
 stub 4.35-0.7 4.35.0
 out=$(cd "$tmp/p35" && "$leap" update)
-case $out in *"Lean 4.35.0: updated leap from 4.35-0.6 to 4.35-0.7."*"Lean 4.36.0: leap is up to date (4.36-0.6)."*) ;; *) fail "update: $out" ;; esac
-expect "$(readlink "$HOME/.leap/current")" toolchains/4.36.0/4.36-0.6 "current after the update of Lean 4.35.0"
+case $out in *"Lean 4.35.0: updated leap from 4.35-0.6 to 4.35-0.7."*"Lean $active: leap is up to date ($active_series-0.6)."*) ;; *) fail "update: $out" ;; esac
+expect "$(readlink "$HOME/.leap/current")" "toolchains/$active/$active_series-0.6" "current after the update of Lean 4.35.0"
 expect "$(cd "$tmp/p35" && "$leap" build)" "leap 4.35-0.7 build" "leap after the update"
 "$leap" update --prune > /dev/null
 expect "$(ls "$HOME/.leap/toolchains/4.35.0")" 4.35-0.7 "Lean 4.35.0 after --prune"
 
 # `leap toolchain remove` of current's Lean version moves current to the newest left.
 out=$("$leap" toolchain list)
-case $out in *"Lean 4.35.0: 4.35-0.7"*"Lean 4.36.0: 4.36-0.6 (current)"*"Lean 4.36.0: 4.36-0.6 (active)"*) ;; *) fail "list: $out" ;; esac
-"$leap" toolchain remove 4.36.0 > /dev/null
-expect "$(readlink "$HOME/.leap/current")" toolchains/4.35.0/4.35-0.7 "current after removing Lean 4.36.0"
+case $out in *"Lean 4.35.0: 4.35-0.7"*"Lean $active: $active_series-0.6 (current)"*"Lean $active: $active_series-0.6 (active)"*) ;; *) fail "list: $out" ;; esac
+"$leap" toolchain remove "$active" > /dev/null
+expect "$(readlink "$HOME/.leap/current")" toolchains/4.35.0/4.35-0.7 "current after removing Lean $active"
 expect "$(cd "$tmp" && "$leap" --version)" "leap 4.35-0.7 --version" "leap outside a project after the removal"
 if "$leap" toolchain remove 4.35.0 2> /dev/null; then fail "the only Lean version was removed"; fi
 echo "release/test-front.sh: ok"

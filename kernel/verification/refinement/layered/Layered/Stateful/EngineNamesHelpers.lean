@@ -74,10 +74,10 @@ theorem Kernel.nbe.region.Engine.stamp_region_whnf_on_exit.names_kept :
     obtain ⟨ht, he, hp, hx, hs, hf⟩ := kept
     exact ⟨ht, he, hp, hx, ⟨hs.1, SlotNamesIn.update hs.2 idx rfl⟩, hf⟩
   · cases Result.ok_injective call; exact kept
-derive_names_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
-helper_names_type Kernel.nbe.region.Engine.reinstall_plan_loop1
-theorem Kernel.nbe.region.Engine.reinstall_plan_loop1.names_kept :
-    Kernel.nbe.region.Engine.reinstall_plan_loop1.NamesFrame := by
+derive_names_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
+helper_names_type Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
+theorem Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.names_kept :
+    Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.NamesFrame := by
   intro c vs iter e out call ht hk kept
   exact RegionBounds.stamps (P := fun en => KeepsNames.keeps c (en : nbe.Engine))
     (fun e v w out h => nbe.region.Engine.set_whnf.names_kept c e v w out h ht hk)

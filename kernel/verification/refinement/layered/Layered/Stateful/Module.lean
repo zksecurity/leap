@@ -4398,9 +4398,10 @@ theorem restore_partial_definitions_sim {mv mv' : parse.views.ModuleViews}
   exact ⟨h1, h3, nameKeysOK_congr hkeys h1 h2 h3 h4, hEnvRows, hdrained⟩
 
 /-- View helper V3a (`parse.views.subsumes`): read-only structural/safety subsumption test
-between two installed copies `a`, `b` (`same_structure` + `prop_cheap`). -/
-theorem subsumes_read_only {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)} {t : term.Terms} {ev : env.Environment} {a b : U32} {res : Bool}
-    (hcall : parse.views.subsumes t ev mask a b = .ok res) :
+between installed copies. The memo tables are private to the selection pass. -/
+theorem subsumes_read_only {mv : parse.views.ModuleViews}
+    {pairs pairs' : parse.views.TheoremPairs} {t : term.Terms} {ev : env.Environment} {a b : U32} {res : Bool}
+    (hcall : parse.views.subsumes t ev mv pairs a b = .ok (res, pairs')) :
     res = true → ∃ da db, env.Environment.get ev a = .ok (.Ok da) ∧
       env.Environment.get ev b = .ok (.Ok db) ∧ da.params = db.params := by
   intro hres
@@ -4409,18 +4410,18 @@ theorem subsumes_read_only {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)}
   obtain ⟨r2, h2, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
   cases r1 with
   | Err e =>
-    rw [(Result.ok_injective hcall).symm] at hres
+    rw [(Prod.mk.inj (Result.ok_injective hcall)).1.symm] at hres
     cases hres
   | Ok da =>
     cases r2 with
     | Err e =>
-      rw [(Result.ok_injective hcall).symm] at hres
+      rw [(Prod.mk.inj (Result.ok_injective hcall)).1.symm] at hres
       cases hres
     | Ok db =>
       obtain ⟨b2, hb2, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
       cases b2 with
       | true =>
-        rw [(Result.ok_injective hcall).symm] at hres
+        rw [(Prod.mk.inj (Result.ok_injective hcall)).1.symm] at hres
         cases hres
       | false =>
         exact ⟨da, db, h1, h2,
@@ -4512,139 +4513,210 @@ private theorem copies_index_lookup {mv : parse.views.ModuleViews} {display : U3
     cases Result.ok_injective hexp
     exact hget
 
-private theorem select_loop_mem (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
+namespace EnterViewProof
+
+open Leap.Refinement.Fixpoint (bind_eq_ok)
+
+theorem select_loop_mem_vis (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
     (display : U32) (copies : alloc.vec.Vec U32) :
-    ∀ (ranks : Option (alloc.vec.Vec Usize)) (chosen : Option U32) (i : Usize)
+    ∀ (ranks : Option (alloc.vec.Vec Usize)) (pairs : parse.views.TheoremPairs) (chosen : Option U32) (i : Usize)
       (r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic))
-      (ranks' : Option (alloc.vec.Vec Usize)),
-      parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen i =
-        Result.ok (r, ranks') →
-      (∀ c, chosen = some c → c ∈ copies.val) →
-      ∀ c, r = core.result.Result.Ok (some c) → c ∈ copies.val := by
+      (ranks' : Option (alloc.vec.Vec Usize)) (pairs' : parse.views.TheoremPairs),
+      parse.views.ModuleViews.select_loop mv t env1 display ranks pairs copies chosen i =
+        Result.ok (r, ranks', pairs') →
+      (∀ c, chosen = some c → c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true) →
+      ∀ c, r = core.result.Result.Ok (some c) →
+        c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true := by
   partial_induct parse.views.ModuleViews.select_loop
-  intro loop ih ranks chosen i r ranks' h hinv c hres
+  intro loop ih ranks pairs chosen i r ranks' pairs' h hinv c hres
   dsimp only at h
   split at h
-  · obtain ⟨c0, hc0raw, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  · obtain ⟨c0, hc0raw, h⟩ := bind_eq_ok h
     have hc0 : alloc.vec.Vec.index_usize copies i = Result.ok c0 := by
-      simp only [alloc.vec.Vec.index_slice_index] at hc0raw
-      exact hc0raw
-    obtain ⟨i2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨b, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+      simp only [alloc.vec.Vec.index_slice_index] at hc0raw; exact hc0raw
+    obtain ⟨i2, -, h⟩ := bind_eq_ok h
+    obtain ⟨b, hb, h⟩ := bind_eq_ok h
     have hmem : c0 ∈ copies.val := by
       obtain ⟨hbound, hval⟩ := Leap.Refinement.Models.vec_index_val hc0
       exact hval ▸ List.getElem_mem hbound
-    by_cases hb : b = true
-    · simp only [hb, ↓reduceIte] at h
+    by_cases hbt : b = true
+    · simp only [hbt, ↓reduceIte] at h
+      have hvis : parse.views.ModuleViews.visible mv c0 = Result.ok true := hbt ▸ hb
       cases chosen with
       | none =>
-        exact ih ranks (some c0) i2 r ranks' h
-          (fun c' hc' => by cases hc'; exact hmem) c hres
+        exact ih ranks _ (some c0) i2 r ranks' pairs' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
       | some prev =>
-        obtain ⟨b1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+        obtain ⟨⟨b1, _⟩, -, h⟩ := bind_eq_ok h
         by_cases hb1 : b1 = true
-        · simp only [hb1, ↓reduceIte] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            obtain ⟨ranks1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            iterate 4 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            split at h
-            · exact ih ranks1 (some c0) i2 r ranks' h
-                (fun c' hc' => by cases hc'; exact hmem) c hres
-            · exact ih ranks1 (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            exact ih ranks (some c0) i2 r ranks' h
-              (fun c' hc' => by cases hc'; exact hmem) c hres
         · simp only [hb1] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+          obtain ⟨⟨b2, _⟩, -, h⟩ := bind_eq_ok h
           by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            exact ih ranks (some prev) i2 r ranks' h hinv c hres
           · simp only [hb2] at h
-            iterate 8 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+            obtain ⟨ranks1, -, h⟩ := bind_eq_ok h
+            iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
+            split at h
+            · exact ih ranks1 _ (some c0) i2 r ranks' pairs' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
+            · exact ih ranks1 _ (some prev) i2 r ranks' pairs' h hinv c hres
+          · simp only [hb2] at h
+            exact ih ranks _ (some c0) i2 r ranks' pairs' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
+        · simp only [hb1] at h
+          obtain ⟨⟨b2, _⟩, -, h⟩ := bind_eq_ok h
+          by_cases hb2 : b2 = true
+          · simp only [hb2] at h
+            exact ih ranks _ (some prev) i2 r ranks' pairs' h hinv c hres
+          · simp only [hb2] at h
+            iterate 8 obtain ⟨_, -, h⟩ := bind_eq_ok h
+            obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective h)
             cases hres
-    · simp only [hb] at h
-      exact ih ranks chosen i2 r ranks' h hinv c hres
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    · simp only [hbt] at h
+      exact ih ranks pairs chosen i2 r ranks' pairs' h hinv c hres
+  · obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective h)
     exact hinv c (by injection hres)
+
+theorem select_one_mem_vis {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
+    {display : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
+    {pairs pairs' : parse.views.TheoremPairs}
+    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic)}
+    (hcall : parse.views.ModuleViews.select mv t ev display ranks pairs = Result.ok (r, ranks', pairs')) :
+    ∀ chosen, r = .Ok (some chosen) →
+      ∃ cs, lookupCopiesMap mv.copies display = Result.ok (some cs) ∧
+        chosen ∈ cs.val ∧ parse.views.ModuleViews.visible mv chosen = Result.ok true := by
+  unfold parse.views.ModuleViews.select at hcall
+  obtain ⟨copies, hidx, hcall⟩ := bind_eq_ok hcall
+  have hlookup := copies_index_lookup hidx
+  intro chosen hres
+  obtain ⟨hmem, hvis⟩ := select_loop_mem_vis mv t ev display copies ranks pairs none 0#usize r ranks' pairs'
+    hcall (fun _ hc => by cases hc) chosen hres
+  exact ⟨copies, hlookup, hmem, hvis⟩
+
+theorem select_all_loop_full (mv : parse.views.ModuleViews) (t : term.Terms) (ev : env.Environment) :
+    ∀ (localMap : storage.Map U32 U32) (i : Usize) (ranks : Option (alloc.vec.Vec Usize))
+      (pairs : parse.views.TheoremPairs) (result : Sum ((core.result.Result Unit (error_ast.Error error.Diagnostic)) × parse.views.ModuleViews)
+        (parse.views.ModuleViews × storage.Map U32 U32)),
+      localMap.flat = none →
+      (∀ disp actual, lookupModU32 localMap disp = Result.ok (some actual) →
+        ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
+          actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true) →
+      parse.views.ModuleViews.select_all_loop mv t ev localMap i ranks pairs = Result.ok result →
+      match result with
+      | Sum.inl p => p.2 = mv ∧ ∃ e, p.1 = .Err e
+      | Sum.inr q => q.1 = mv ∧ q.2.flat = none ∧
+          ∀ disp actual, lookupModU32 q.2 disp = Result.ok (some actual) →
+            ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
+              actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true := by
+  partial_induct parse.views.ModuleViews.select_all_loop
+  intro loop ih localMap i ranks pairs result hflat hinv call
+  dsimp only at call
+  obtain ⟨_, -, call⟩ := bind_eq_ok call
+  split at call
+  · obtain ⟨display, -, call⟩ := bind_eq_ok call
+    obtain ⟨⟨r, ranks1, pairs1⟩, hsel, call⟩ := bind_eq_ok call
+    cases r with
+    | Err e => cases Result.ok_injective call; exact ⟨rfl, e, rfl⟩
+    | Ok val =>
+      obtain ⟨local1, hloc1, call⟩ := bind_eq_ok call
+      have hflat1 : local1.flat = none := by
+        cases val with
+        | none => cases Result.ok_injective hloc1; exact hflat
+        | some chosen =>
+          dsimp only at hloc1
+          split at hloc1
+          · exact (map_insert_flat hloc1).trans hflat
+          · cases Result.ok_injective hloc1; exact hflat
+      have hinv1 : ∀ disp actual, lookupModU32 local1 disp = Result.ok (some actual) →
+          ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
+            actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true := by
+        intro disp actual hget
+        cases val with
+        | none => cases Result.ok_injective hloc1; exact hinv disp actual hget
+        | some chosen =>
+          dsimp only at hloc1
+          split at hloc1
+          · unfold lookupModU32 at hget
+            rw [map_get_insert U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+              U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+              PairU32U32.Insts.Leap_kernelStoragePageRecord core.clone.CloneU32 lawfulEq_u32
+              (B := core.borrow.Borrow.Blanket U32) (f := id) (fun _ => rfl) lawfulEq_u32 hloc1 disp] at hget
+            by_cases hde : disp = display
+            · subst hde
+              simp only [id_eq, ↓reduceIte] at hget
+              cases Option.some.inj (Result.ok_injective hget)
+              exact select_one_mem_vis hsel actual rfl
+            · simp only [id_eq, hde, ↓reduceIte] at hget
+              exact hinv disp actual hget
+          · cases Result.ok_injective hloc1; exact hinv disp actual hget
+      simp only [lift, bind_ok] at call
+      exact ih local1 _ ranks1 pairs1 result hflat1 hinv1 call
+  · cases Result.ok_injective call
+    exact ⟨rfl, hflat, hinv⟩
+
+theorem select_all_full {mv mv' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (hcall : parse.views.ModuleViews.select_all mv t ev = Result.ok (r, mv')) :
+    (∀ e, r = .Err e → mv' = mv) ∧
+    (r = .Ok () →
+      mv' = { mv with «local» := mv'.«local», generation := mv'.generation } ∧
+      mv'.«local».flat = none ∧
+      ∀ disp actual, lookupModU32 mv'.«local» disp = Result.ok (some actual) →
+        ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
+          actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true) := by
+  unfold parse.views.ModuleViews.select_all at hcall
+  obtain ⟨localMap, hdef, hcall⟩ := bind_eq_ok hcall
+  have empty := (mapEmpty_default hdef).1
+  have hinv0 : ∀ disp actual, lookupModU32 localMap disp = Result.ok (some actual) →
+      ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
+        actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true := by
+    intro disp actual hget
+    have absent : lookupModU32 localMap disp = .ok none := empty.get disp
+    rw [absent] at hget
+    cases Result.ok_injective hget
+  obtain ⟨pairs, _, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨result, hloop, hcall2⟩ := bind_eq_ok hcall
+  have hres := select_all_loop_full mv t ev localMap 0#usize none pairs result empty.1 hinv0 hloop
+  cases result with
+  | inl p =>
+    obtain ⟨rfl, e, he⟩ := hres
+    obtain ⟨hr, hmv'⟩ := Prod.mk.inj (Result.ok_injective hcall2)
+    rw [← hr, ← hmv']
+    exact ⟨fun _ _ => rfl, fun hok => by rw [he] at hok; cases hok⟩
+  | inr q =>
+    obtain ⟨rfl, hflat, hinv⟩ := hres
+    dsimp only at hcall2
+    obtain ⟨_, _, hcall2⟩ := bind_eq_ok hcall2
+    split at hcall2
+    · simp only [lift, bind_ok] at hcall2
+      obtain ⟨_, _, hcall2⟩ := bind_eq_ok hcall2
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall2)
+      exact ⟨(fun _ h => by cases h), fun _ => ⟨rfl, hflat, hinv⟩⟩
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall2)
+      exact ⟨(fun _ h => by cases h), fun _ => ⟨rfl, hflat, hinv⟩⟩
+
+end EnterViewProof
 
 /-- View helper V3c (`ModuleViews.select`): read-only deterministic selection of the visible copy
 for one repeated display name `display`, using `subsumes` and `canonical_ranks`, preserving the
 copy-membership arena bound from `RepViews.displayRouting`. -/
 theorem select_one_sim {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
     {display : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
+    {pairs pairs' : parse.views.TheoremPairs}
     {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic)}
     (hcopies : ∀ d cs, lookupCopiesMap mv.copies d = .ok (some cs) →
       ∀ h ∈ cs.val, h.val < arenaLen ev.names)
-    (hcall : parse.views.ModuleViews.select mv t ev display ranks = .ok (r, ranks')) :
+    (hcall : parse.views.ModuleViews.select mv t ev display ranks pairs = .ok (r, ranks', pairs')) :
     ∀ chosen, r = .Ok (some chosen) → chosen.val < arenaLen ev.names := by
-  unfold parse.views.ModuleViews.select at hcall
-  obtain ⟨copies, hidx, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-  have hlookup := copies_index_lookup hidx
   intro chosen hres
-  exact hcopies display copies hlookup chosen
-    (select_loop_mem mv t ev display copies ranks none 0#usize r ranks' hcall
-      (fun c hc => by cases hc) chosen hres)
+  obtain ⟨copies, lookup, member, _⟩ := EnterViewProof.select_one_mem_vis hcall chosen hres
+  exact hcopies display copies lookup chosen member
 
-/-- The `select_all` loop returns its input views unchanged. -/
-private theorem select_all_loop_frame (views : parse.views.ModuleViews) (terms : term.Terms)
-    (environment : env.Environment) :
-    ∀ (localMap : storage.Map U32 U32) (i : Usize) (ranks : Option (alloc.vec.Vec Usize))
-      (result : Sum ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-        parse.views.ModuleViews) (parse.views.ModuleViews × storage.Map U32 U32)),
-      parse.views.ModuleViews.select_all_loop views terms environment localMap i ranks =
-        Result.ok result →
-      (match result with
-        | Sum.inl p => p.2 = views
-        | Sum.inr q => q.1 = views) := by
-  partial_induct parse.views.ModuleViews.select_all_loop
-  intro loop ih localMap i ranks result call
-  dsimp only at call
-  obtain ⟨n, -, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-  split at call
-  · obtain ⟨display, -, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-    obtain ⟨pair, -, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-    obtain ⟨r, ranks1⟩ := pair
-    cases r with
-    | Err e => cases Result.ok_injective call; rfl
-    | Ok val =>
-      obtain ⟨local1, -, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-      simp only [lift, bind_ok] at call
-      exact ih local1 _ ranks1 _ call
-  · cases Result.ok_injective call; rfl
-
-/-- View helper V3 (`ModuleViews.select_all`): chains `select_one_sim` over `mv.repeated` without
-mutating `t` or `env`, establishing deterministic `local` routing and `EqRouteImmutable`. -/
+/-- Selecting visible copies preserves the active module and partial definitions. -/
 theorem select_all_sim {mv mv' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hcall : parse.views.ModuleViews.select_all mv t ev = .ok (r, mv')) :
     mv'.current = mv.current ∧ mv'.partial_definitions = mv.partial_definitions := by
-  unfold parse.views.ModuleViews.select_all at hcall
-  obtain ⟨localMap, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-  obtain ⟨result, hloop, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-  have frame := select_all_loop_frame mv t ev localMap 0#usize none result hloop
-  cases result with
-  | inl p =>
-    obtain ⟨status, after⟩ := p
-    have frame' : after = mv := frame
-    cases frame'
-    obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
-    exact ⟨rfl, rfl⟩
-  | inr q =>
-    obtain ⟨after, lm⟩ := q
-    have frame' : after = mv := frame
-    cases frame'
-    dsimp only at hcall
-    obtain ⟨n, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-    split at hcall
-    · simp only [lift, bind_ok] at hcall
-      obtain ⟨i1, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
-      exact ⟨rfl, rfl⟩
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
-      exact ⟨rfl, rfl⟩
+  obtain ⟨error, success⟩ := EnterViewProof.select_all_full hcall
+  cases r with
+  | Err e => rw [error e rfl]; exact ⟨rfl, rfl⟩
+  | Ok u => rw [(success rfl).1]; exact ⟨rfl, rfl⟩
 
 /-- Step-level `Eq`-route immutability (`views.rs:451, 712, 717, 888`):
 while a view remains open, any display name `` `Eq `` that already resolved to an installed visible
@@ -5949,196 +6021,6 @@ theorem restore_partial_definitions_full {mv mv' : parse.views.ModuleViews}
     exact ⟨masked, hm⟩
   obtain ⟨hnd, hj, hlen⟩ := restore_partial_definitions_loop_full iter ev ev2 hloop rows hrows hdom
   exact ⟨hsim.2.2.2.1, hnd, hsim.2.2.1, hj, hlen, hsim.2.2.2.2, rfl⟩
-
-/-! ### 5. Full `select_all` spec (`local` displayRouting + field frame) -/
-
-theorem select_loop_mem_vis (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
-    (display : U32) (copies : alloc.vec.Vec U32) :
-    ∀ (ranks : Option (alloc.vec.Vec Usize)) (chosen : Option U32) (i : Usize)
-      (r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic))
-      (ranks' : Option (alloc.vec.Vec Usize)),
-      parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen i =
-        Result.ok (r, ranks') →
-      (∀ c, chosen = some c → c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true) →
-      ∀ c, r = core.result.Result.Ok (some c) →
-        c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true := by
-  partial_induct parse.views.ModuleViews.select_loop
-  intro loop ih ranks chosen i r ranks' h hinv c hres
-  dsimp only at h
-  split at h
-  · obtain ⟨c0, hc0raw, h⟩ := bind_eq_ok h
-    have hc0 : alloc.vec.Vec.index_usize copies i = Result.ok c0 := by
-      simp only [alloc.vec.Vec.index_slice_index] at hc0raw; exact hc0raw
-    obtain ⟨i2, -, h⟩ := bind_eq_ok h
-    obtain ⟨b, hb, h⟩ := bind_eq_ok h
-    have hmem : c0 ∈ copies.val := by
-      obtain ⟨hbound, hval⟩ := Leap.Refinement.Models.vec_index_val hc0
-      exact hval ▸ List.getElem_mem hbound
-    by_cases hbt : b = true
-    · simp only [hbt, ↓reduceIte] at h
-      have hvis : parse.views.ModuleViews.visible mv c0 = Result.ok true := hbt ▸ hb
-      cases chosen with
-      | none =>
-        exact ih ranks (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
-      | some prev =>
-        obtain ⟨b1, -, h⟩ := bind_eq_ok h
-        by_cases hb1 : b1 = true
-        · simp only [hb1, ↓reduceIte] at h
-          obtain ⟨b2, -, h⟩ := bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            obtain ⟨ranks1, -, h⟩ := bind_eq_ok h
-            iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
-            split at h
-            · exact ih ranks1 (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
-            · exact ih ranks1 (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            exact ih ranks (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
-        · simp only [hb1] at h
-          obtain ⟨b2, -, h⟩ := bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            exact ih ranks (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            iterate 8 obtain ⟨_, -, h⟩ := bind_eq_ok h
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            cases hres
-    · simp only [hbt] at h
-      exact ih ranks chosen i2 r ranks' h hinv c hres
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hinv c (by injection hres)
-
-theorem select_one_mem_vis {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
-    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic)}
-    (hcall : parse.views.ModuleViews.select mv t ev display ranks = Result.ok (r, ranks')) :
-    ∀ chosen, r = .Ok (some chosen) →
-      ∃ cs, lookupCopiesMap mv.copies display = Result.ok (some cs) ∧
-        chosen ∈ cs.val ∧ parse.views.ModuleViews.visible mv chosen = Result.ok true := by
-  unfold parse.views.ModuleViews.select at hcall
-  obtain ⟨copies, hidx, hcall⟩ := bind_eq_ok hcall
-  have hlookup : lookupCopiesMap mv.copies display = Result.ok (some copies) := by
-    unfold storage.Map.Insts.CoreOpsIndexIndexShared0QV.index at hidx
-    obtain ⟨o, hget, hexp⟩ := bind_eq_ok hidx
-    cases o with
-    | none => simp [core.option.Option.expect, Result.ofOption] at hexp
-    | some v =>
-      simp only [core.option.Option.expect, Result.ofOption] at hexp
-      cases Result.ok_injective hexp
-      exact hget
-  intro chosen hres
-  obtain ⟨hmem, hvis⟩ := select_loop_mem_vis mv t ev display copies ranks none 0#usize r ranks'
-    hcall (fun _ hc => by cases hc) chosen hres
-  exact ⟨copies, hlookup, hmem, hvis⟩
-
-theorem select_all_loop_full (mv : parse.views.ModuleViews) (t : term.Terms) (ev : env.Environment) :
-    ∀ (localMap : storage.Map U32 U32) (i : Usize) (ranks : Option (alloc.vec.Vec Usize))
-      (result : Sum ((core.result.Result Unit (error_ast.Error error.Diagnostic)) × parse.views.ModuleViews)
-        (parse.views.ModuleViews × storage.Map U32 U32)),
-      localMap.flat = none →
-      (∀ disp actual, lookupModU32 localMap disp = Result.ok (some actual) →
-        ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
-          actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true) →
-      parse.views.ModuleViews.select_all_loop mv t ev localMap i ranks = Result.ok result →
-      match result with
-      | Sum.inl p => p.2 = mv ∧ ∃ e, p.1 = .Err e
-      | Sum.inr q => q.1 = mv ∧ q.2.flat = none ∧
-          ∀ disp actual, lookupModU32 q.2 disp = Result.ok (some actual) →
-            ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
-              actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true := by
-  partial_induct parse.views.ModuleViews.select_all_loop
-  intro loop ih localMap i ranks result hflat hinv call
-  dsimp only at call
-  obtain ⟨_, -, call⟩ := bind_eq_ok call
-  split at call
-  · obtain ⟨display, -, call⟩ := bind_eq_ok call
-    obtain ⟨⟨r, ranks1⟩, hsel, call⟩ := bind_eq_ok call
-    cases r with
-    | Err e => cases Result.ok_injective call; exact ⟨rfl, e, rfl⟩
-    | Ok val =>
-      obtain ⟨local1, hloc1, call⟩ := bind_eq_ok call
-      have hflat1 : local1.flat = none := by
-        cases val with
-        | none => cases Result.ok_injective hloc1; exact hflat
-        | some chosen =>
-          dsimp only at hloc1
-          split at hloc1
-          · exact (map_insert_flat hloc1).trans hflat
-          · cases Result.ok_injective hloc1; exact hflat
-      have hinv1 : ∀ disp actual, lookupModU32 local1 disp = Result.ok (some actual) →
-          ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
-            actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true := by
-        intro disp actual hget
-        cases val with
-        | none => cases Result.ok_injective hloc1; exact hinv disp actual hget
-        | some chosen =>
-          dsimp only at hloc1
-          split at hloc1
-          · unfold lookupModU32 at hget
-            rw [map_get_insert U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
-              U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
-              PairU32U32.Insts.Leap_kernelStoragePageRecord core.clone.CloneU32 lawfulEq_u32
-              (B := core.borrow.Borrow.Blanket U32) (f := id) (fun _ => rfl) lawfulEq_u32 hloc1 disp] at hget
-            by_cases hde : disp = display
-            · subst hde
-              simp only [id_eq, ↓reduceIte] at hget
-              cases Option.some.inj (Result.ok_injective hget)
-              exact select_one_mem_vis hsel actual rfl
-            · simp only [id_eq, hde, ↓reduceIte] at hget
-              exact hinv disp actual hget
-          · cases Result.ok_injective hloc1; exact hinv disp actual hget
-      simp only [lift, bind_ok] at call
-      exact ih local1 _ ranks1 result hflat1 hinv1 call
-  · cases Result.ok_injective call
-    exact ⟨rfl, hflat, hinv⟩
-
-theorem select_all_full {mv mv' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hcall : parse.views.ModuleViews.select_all mv t ev = Result.ok (r, mv')) :
-    (∀ e, r = .Err e → mv' = mv) ∧
-    (r = .Ok () →
-      mv' = { mv with «local» := mv'.«local», generation := mv'.generation } ∧
-      mv'.«local».flat = none ∧
-      ∀ disp actual, lookupModU32 mv'.«local» disp = Result.ok (some actual) →
-        ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
-          actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true) := by
-  unfold parse.views.ModuleViews.select_all at hcall
-  obtain ⟨localMap, hdef, hcall⟩ := bind_eq_ok hcall
-  have hdef' : localMap.flat = none ∧ localMap.«local».contents.entries = [] := by
-    unfold storage.Map.Insts.CoreDefaultDefault.default at hdef
-    obtain ⟨hm, hhm, hdef⟩ := bind_eq_ok hdef
-    obtain ⟨_, _, hdef⟩ := bind_eq_ok hdef
-    cases Result.ok_injective hdef
-    unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
-    obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
-    cases Result.ok_injective hhm
-    exact ⟨rfl, rfl⟩
-  have hinv0 : ∀ disp actual, lookupModU32 localMap disp = Result.ok (some actual) →
-      ∃ cs, lookupCopiesMap mv.copies disp = Result.ok (some cs) ∧
-        actual ∈ cs.val ∧ parse.views.ModuleViews.visible mv actual = Result.ok true := by
-    intro disp actual hget
-    unfold lookupModU32 at hget
-    rw [map_get_overlay U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash lawfulEq_u32] at hget
-    simp [hdef'.1, fmLook, hdef'.2] at hget
-  obtain ⟨result, hloop, hcall2⟩ := bind_eq_ok hcall
-  have hres := select_all_loop_full mv t ev localMap 0#usize none result hdef'.1 hinv0 hloop
-  cases result with
-  | inl p =>
-    obtain ⟨rfl, e, he⟩ := hres
-    obtain ⟨hr, hmv'⟩ := Prod.mk.inj (Result.ok_injective hcall2)
-    rw [← hr, ← hmv']
-    exact ⟨fun _ _ => rfl, fun hok => by rw [he] at hok; cases hok⟩
-  | inr q =>
-    obtain ⟨rfl, hflat, hinv⟩ := hres
-    dsimp only at hcall2
-    obtain ⟨_, _, hcall2⟩ := bind_eq_ok hcall2
-    split at hcall2
-    · simp only [lift, bind_ok] at hcall2
-      obtain ⟨_, _, hcall2⟩ := bind_eq_ok hcall2
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall2)
-      exact ⟨(fun _ h => by cases h), fun _ => ⟨rfl, hflat, hinv⟩⟩
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall2)
-      exact ⟨(fun _ h => by cases h), fun _ => ⟨rfl, hflat, hinv⟩⟩
 
 /-! ### 6. Shared transport lemmas and error-rollback preservation -/
 
@@ -25180,23 +25062,8 @@ private theorem restorePackedCaches {s out : parse.Input} {k savedModel : Model.
 private theorem selectAllLocalShape {before after : parse.views.ModuleViews}
     {terms : term.Terms} {environment : env.Environment}
     (call : before.select_all terms environment = .ok (.Ok (), after)) :
-    after = { before with «local» := after.local, generation := after.generation } := by
-  unfold parse.views.ModuleViews.select_all at call
-  obtain ⟨localMap, _, call⟩ := bind_eq_ok call
-  obtain ⟨result, loop, call⟩ := bind_eq_ok call
-  have kept := select_all_loop_frame before terms environment localMap 0#usize none result loop
-  cases result with
-  | inl stopped =>
-    obtain ⟨_, mid⟩ := stopped
-    change mid = before at kept
-    obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
-    rw [kept]
-  | inr continued =>
-    obtain ⟨mid, loc⟩ := continued
-    change mid = before at kept
-    subst mid
-    unwind call
-    all_goals cases Result.ok_injective call; rfl
+    after = { before with «local» := after.local, generation := after.generation } :=
+  ((EnterViewProof.select_all_full call).2 rfl).1
 
 private structure ViewRollbackTrace (before after : parse.views.ModuleViews)
     (terms : term.Terms) (ev : env.Environment) (mark : parse.views.ViewsMark) : Prop where
@@ -26091,154 +25958,20 @@ private theorem restorePackedMarks {s out : parse.Input} {k : Model.KM} {ctr : N
     rw [rollbackModel_twice le hmkArt leArt]
     exact frame
 
-private theorem selectLoopVisibleCopy (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
-    (display : U32) (copies : alloc.vec.Vec U32) :
-    ∀ (ranks : Option (alloc.vec.Vec Usize)) (chosen : Option U32) (i : Usize)
-      (r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic))
-      (ranks' : Option (alloc.vec.Vec Usize)),
-      parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen i =
-        Result.ok (r, ranks') →
-      (∀ c, chosen = some c → c ∈ copies.val ∧ mv.visible c = .ok true) →
-      ∀ c, r = core.result.Result.Ok (some c) → c ∈ copies.val ∧ mv.visible c = .ok true := by
-  partial_induct parse.views.ModuleViews.select_loop
-  intro loop ih ranks chosen i r ranks' h hinv c hres
-  dsimp only at h
-  split at h
-  · obtain ⟨c0, hc0raw, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    have hc0 : alloc.vec.Vec.index_usize copies i = Result.ok c0 := by
-      simp only [alloc.vec.Vec.index_slice_index] at hc0raw
-      exact hc0raw
-    obtain ⟨i2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨b, visible, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    have hmem : c0 ∈ copies.val := by
-      obtain ⟨hbound, hval⟩ := Leap.Refinement.Models.vec_index_val hc0
-      exact hval ▸ List.getElem_mem hbound
-    by_cases hb : b = true
-    · simp only [hb, ↓reduceIte] at h
-      rw [hb] at visible
-      cases chosen with
-      | none =>
-        exact ih ranks (some c0) i2 r ranks' h
-          (fun c' hc' => by cases hc'; exact ⟨hmem, visible⟩) c hres
-      | some prev =>
-        obtain ⟨b1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-        by_cases hb1 : b1 = true
-        · simp only [hb1, ↓reduceIte] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            obtain ⟨ranks1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            iterate 4 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            split at h
-            · exact ih ranks1 (some c0) i2 r ranks' h
-                (fun c' hc' => by cases hc'; exact ⟨hmem, visible⟩) c hres
-            · exact ih ranks1 (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            exact ih ranks (some c0) i2 r ranks' h
-              (fun c' hc' => by cases hc'; exact ⟨hmem, visible⟩) c hres
-        · simp only [hb1] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            exact ih ranks (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            iterate 8 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            cases hres
-    · simp only [hb] at h
-      exact ih ranks chosen i2 r ranks' h hinv c hres
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hinv c (by injection hres)
-
 private def SelectedViewLocal (views : parse.views.ModuleViews) (m : storage.Map U32 U32) : Prop :=
   m.flat = none ∧
   ∀ d c, lookupModU32 m d = .ok (some c) →
     ∃ cs, lookupCopiesMap views.copies d = .ok (some cs) ∧ c ∈ cs.val ∧ views.visible c = .ok true
 
-private theorem selectVisibleCopy {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display copy : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
-    (call : mv.select t ev display ranks = .ok (.Ok (some copy), ranks')) :
-    ∃ cs, lookupCopiesMap mv.copies display = .ok (some cs) ∧ copy ∈ cs.val ∧ mv.visible copy = .ok true := by
-  unfold parse.views.ModuleViews.select at call
-  obtain ⟨copies, indexed, loop⟩ := bind_eq_ok call
-  exact ⟨copies, copies_index_lookup indexed,
-    selectLoopVisibleCopy mv t ev display copies _ _ _ _ _ loop (fun _ bad => by cases bad) copy rfl⟩
-
-private theorem selectAllLoopLocal {views : parse.views.ModuleViews} {terms : term.Terms}
-    {ev : env.Environment} :
-    ∀ loc i ranks result, SelectedViewLocal views loc →
-      views.select_all_loop terms ev loc i ranks = .ok result →
-      match result with
-      | .inl (status, _) => status ≠ .Ok ()
-      | .inr (out, loc') => out = views ∧ SelectedViewLocal views loc' := by
-  partial_induct parse.views.ModuleViews.select_all_loop
-  intro loop ih loc i ranks result inv call
-  dsimp only at call
-  obtain ⟨_, _, call⟩ := bind_eq_ok call
-  split at call
-  · obtain ⟨display, _, call⟩ := bind_eq_ok call
-    obtain ⟨⟨verdict, ranks'⟩, select, call⟩ := bind_eq_ok call
-    cases verdict with
-    | Err _ =>
-      cases Result.ok_injective call
-      intro impossible
-      cases impossible
-    | Ok value =>
-      obtain ⟨next, nextAt, call⟩ := bind_eq_ok call
-      simp only [lift, bind_ok] at call
-      apply ih _ _ _ _ _ call
-      cases value with
-      | none =>
-        cases Result.ok_injective nextAt
-        exact inv
-      | some copy =>
-        dsimp only at nextAt
-        split at nextAt
-        · refine ⟨(map_insert_flat nextAt).trans inv.1, ?_⟩
-          intro d c read
-          have lookup (k : U32) : lookupModU32 next k =
-              if k = display then .ok (some copy) else lookupModU32 loc k :=
-            map_get_insert _ _ _ _ _ _ _ core.clone.CloneU32 lawfulEq_u32
-              (B := core.borrow.Borrow.Blanket U32) (f := id) (fun _ => rfl) lawfulEq_u32 nextAt k
-          rw [lookup] at read
-          by_cases eq : d = display
-          · subst d
-            rw [ite_eq_left rfl] at read
-            cases Option.some.inj (Result.ok_injective read)
-            exact selectVisibleCopy select
-          · rw [ite_eq_right eq] at read
-            exact inv.2 _ _ read
-        · cases Result.ok_injective nextAt
-          exact inv
-  · cases Result.ok_injective call
-    exact ⟨rfl, inv⟩
-
 private theorem selectAllLocalFromCopies {views out : parse.views.ModuleViews} {terms : term.Terms}
     {ev : env.Environment}
     (call : views.select_all terms ev = .ok (.Ok (), out)) :
-    SelectedViewLocal views out.local := by
-  unfold parse.views.ModuleViews.select_all at call
-  obtain ⟨loc, fresh, call⟩ := bind_eq_ok call
-  obtain ⟨result, loop, call⟩ := bind_eq_ok call
-  have inv : SelectedViewLocal views loc := by
-    refine ⟨(mapEmpty_default fresh).1.1, ?_⟩
-    intro d c read
-    have absent : lookupModU32 loc d = .ok none := (mapEmpty_default fresh).1.get d
-    rw [absent] at read
-    cases Result.ok_injective read
-  have routed := selectAllLoopLocal _ _ _ _ inv loop
-  cases result with
-  | inl pair =>
-    obtain ⟨verdict, _⟩ := pair
-    exact (routed (Prod.mk.inj (Result.ok_injective call)).1).elim
-  | inr pair =>
-    obtain ⟨_, _⟩ := pair
-    unwind call
-    all_goals (cases Result.ok_injective call; exact routed.2)
+    SelectedViewLocal views out.local :=
+  ((EnterViewProof.select_all_full call).2 rfl).2
 
-private theorem subsumes_closure_false_of_ne_opaque {d : env.Decl} (hne : d.kind ≠ .Opaque) :
-    parse.views.subsumes.closure.Insts.CoreOpsFunctionFnTupleShared0DeclBool.call () d = .ok false := by
-  unfold parse.views.subsumes.closure.Insts.CoreOpsFunctionFnTupleShared0DeclBool.call
+private theorem is_theorem_false {d : env.Decl} (hne : d.kind ≠ .Opaque) :
+    parse.views.is_theorem d = .ok false := by
+  unfold parse.views.is_theorem
   cases hk : d.kind with
   | Opaque => exact (hne hk).elim
   | Axiom | Definition _ _ | Inductive _ _ _ _ _ _ _ _ | Constructor _ _ _ | Recursor _ _ _ _ _ _ _ | Quot _ =>
@@ -26253,73 +25986,51 @@ private theorem axiom_form_false {d : env.Decl} (h : NotAxiomOrDefinition d.kind
   | Definition value hints => exact (h.2 value hints hk).elim
   | _ => simp
 
-private theorem subsumes_false_left_of_nonAxiom_nonOpaque {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)} {t : term.Terms} {ev : env.Environment}
+private theorem subsumes_false_left_of_nonAxiom_nonOpaque {mv : parse.views.ModuleViews}
+    {pairs pairs' : parse.views.TheoremPairs} {t : term.Terms} {ev : env.Environment}
     {a b : U32} {da : env.Decl}
     (hget : env.Environment.get ev a = .ok (.Ok da))
     (hnoAx : NotAxiomOrDefinition da.kind) (hnoOp : da.kind ≠ .Opaque)
-    (hcall : parse.views.subsumes t ev mask a b = .ok true) : False := by
+    (hcall : parse.views.subsumes t ev mv pairs a b = .ok (true, pairs')) : False := by
   unfold parse.views.subsumes at hcall
   rw [hget, bind_ok] at hcall
-  obtain ⟨r1, -, hcall⟩ := bind_eq_ok hcall
-  cases r1 with
+  obtain ⟨r, _, hcall⟩ := bind_eq_ok hcall
+  cases r with
   | Err _ => cases Result.ok_injective hcall
-  | Ok b1 =>
-    obtain ⟨b2, -, hcall⟩ := bind_eq_ok hcall
-    cases b2 with
-    | true => cases Result.ok_injective hcall
-    | false =>
-      obtain ⟨b3, -, hcall⟩ := bind_eq_ok hcall
-      cases b3 with
-      | false => cases Result.ok_injective hcall
-      | true =>
-        rw [subsumes_closure_false_of_ne_opaque hnoOp, bind_ok] at hcall
-        rw [axiom_form_false hnoAx, bind_ok] at hcall
-        cases Result.ok_injective hcall
+  | Ok other =>
+    simp only [is_theorem_false hnoOp, bind_ok, Bool.false_eq_true, ↓reduceIte,
+      axiom_form_false hnoAx] at hcall
+    unwind hcall
+    all_goals cases Result.ok_injective hcall
 
-private theorem subsumes_false_right_of_nonAxiom_nonOpaque {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)} {t : term.Terms} {ev : env.Environment}
+private theorem subsumes_false_right_of_nonAxiom_nonOpaque {mv : parse.views.ModuleViews}
+    {pairs pairs' : parse.views.TheoremPairs} {t : term.Terms} {ev : env.Environment}
     {a b : U32} {db : env.Decl}
     (hget : env.Environment.get ev b = .ok (.Ok db))
     (hnoAx : NotAxiomOrDefinition db.kind) (hnoOp : db.kind ≠ .Opaque)
-    (hcall : parse.views.subsumes t ev mask a b = .ok true) : False := by
+    (hcall : parse.views.subsumes t ev mv pairs a b = .ok (true, pairs')) : False := by
   unfold parse.views.subsumes at hcall
-  obtain ⟨r, -, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨r, _, hcall⟩ := bind_eq_ok hcall
   rw [hget, bind_ok] at hcall
   cases r with
   | Err _ => cases Result.ok_injective hcall
-  | Ok a1 =>
-    obtain ⟨b2, -, hcall⟩ := bind_eq_ok hcall
-    cases b2 with
-    | true => cases Result.ok_injective hcall
-    | false =>
-      obtain ⟨b3, -, hcall⟩ := bind_eq_ok hcall
-      cases b3 with
-      | false => cases Result.ok_injective hcall
-      | true =>
-        obtain ⟨b4, -, hcall⟩ := bind_eq_ok hcall
-        cases b4 with
-        | true =>
-          rw [subsumes_closure_false_of_ne_opaque hnoOp, bind_ok] at hcall
-          rw [axiom_form_false hnoAx, bind_ok] at hcall
-          cases Result.ok_injective hcall
-        | false =>
-          obtain ⟨left, _, hcall⟩ := bind_eq_ok hcall
-          cases left with
-          | false => cases Result.ok_injective hcall
-          | true =>
-            rw [axiom_form_false hnoAx, bind_ok] at hcall
-            cases Result.ok_injective hcall
+  | Ok other =>
+    simp only [is_theorem_false hnoOp, bind_ok, Bool.false_eq_true, ↓reduceIte,
+      axiom_form_false hnoAx] at hcall
+    unwind hcall
+    all_goals cases Result.ok_injective hcall
 
 private theorem selectLoopUniqueNonAxiomNonOpaque {mv : parse.views.ModuleViews} {t : term.Terms}
     {ev : env.Environment} {display key : U32} {dKey : env.Decl}
     (hget : env.Environment.get ev key = .ok (.Ok dKey))
     (hnoAx : NotAxiomOrDefinition dKey.kind) (hnoOp : dKey.kind ≠ .Opaque)
     (hvis : mv.visible key = .ok true) (copies : alloc.vec.Vec U32) :
-    ∀ ranks chosen i out ranks',
-      parse.views.ModuleViews.select_loop mv t ev display ranks copies chosen i = .ok (.Ok out, ranks') →
+    ∀ ranks pairs chosen i out ranks' pairs',
+      parse.views.ModuleViews.select_loop mv t ev display ranks pairs copies chosen i = .ok (.Ok out, ranks', pairs') →
       (chosen = some key → out = some key) ∧
       ((∃ j, i.val ≤ j ∧ copies.val[j]? = some key) → chosen = none ∧ out = some key) := by
   partial_induct parse.views.ModuleViews.select_loop
-  intro loop ih ranks chosen i out ranks' hcall
+  intro loop ih ranks pairs chosen i out ranks' pairs' hcall
   dsimp only at hcall
   split at hcall
   next hlt =>
@@ -26343,7 +26054,7 @@ private theorem selectLoopUniqueNonAxiomNonOpaque {mv : parse.views.ModuleViews}
       · exact .inr ⟨by omega, hj⟩
     cases visC with
     | false =>
-      obtain ⟨ihKeep, ihFound⟩ := ih ranks chosen i2 out ranks' hcall
+      obtain ⟨ihKeep, ihFound⟩ := ih ranks pairs chosen i2 out ranks' pairs' hcall
       refine ⟨ihKeep, fun ⟨j, hge, hj⟩ => ?_⟩
       rcases hmemTail j hge hj with ⟨_, rfl⟩ | htail
       · cases Result.ok_injective (hvisC.symm.trans hvis)
@@ -26351,39 +26062,40 @@ private theorem selectLoopUniqueNonAxiomNonOpaque {mv : parse.views.ModuleViews}
     | true =>
       cases chosen with
       | none =>
-        obtain ⟨ihKeep, ihFound⟩ := ih ranks (some c) i2 out ranks' hcall
+        obtain ⟨ihKeep, ihFound⟩ := ih ranks _ (some c) i2 out ranks' pairs' hcall
         refine ⟨fun h => (by cases h), fun ⟨j, hge, hj⟩ => ?_⟩
         rcases hmemTail j hge hj with ⟨_, rfl⟩ | htail
         · exact ⟨rfl, ihKeep rfl⟩
         · exact absurd (ihFound ⟨j, htail⟩).1 (by simp)
       | some prev =>
-        obtain ⟨b1, hb1, hcall⟩ := bind_eq_ok hcall
-        have hnotBothFalse : b1 = true ∨ parse.views.subsumes t ev mv.current_opaque prev c = .ok true := by
+        obtain ⟨⟨b1, afterFirst⟩, hb1, hcall⟩ := bind_eq_ok hcall
+        have hnotBothFalse : b1 = true ∨
+            ∃ p, parse.views.subsumes t ev mv afterFirst prev c = .ok (true, p) := by
           cases b1 with
           | true => exact .inl rfl
           | false =>
-            obtain ⟨b2, hb2, hcall⟩ := bind_eq_ok hcall
+            obtain ⟨⟨b2, afterSecond⟩, hb2, hcall⟩ := bind_eq_ok hcall
             cases b2 with
-            | true => exact .inr hb2
+            | true => exact .inr ⟨afterSecond, hb2⟩
             | false =>
               iterate 8 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
               have hres := (Prod.mk.inj (Result.ok_injective hcall)).1
               cases hres
         refine ⟨fun hprev => ?_, fun ⟨j, hge, hj⟩ => ?_⟩
         · cases Option.some.inj hprev
-          rcases hnotBothFalse with rfl | hb2
+          rcases hnotBothFalse with rfl | ⟨_, hb2⟩
           · exact (subsumes_false_right_of_nonAxiom_nonOpaque hget hnoAx hnoOp hb1).elim
           · exact (subsumes_false_left_of_nonAxiom_nonOpaque hget hnoAx hnoOp hb2).elim
         · exfalso
           rcases hmemTail j hge hj with ⟨_, rfl⟩ | htail
-          · rcases hnotBothFalse with rfl | hb2
+          · rcases hnotBothFalse with rfl | ⟨_, hb2⟩
             · exact subsumes_false_left_of_nonAxiom_nonOpaque hget hnoAx hnoOp hb1
             · exact subsumes_false_right_of_nonAxiom_nonOpaque hget hnoAx hnoOp hb2
           · cases b1 with
             | true =>
-              obtain ⟨b2, -, hcall⟩ := bind_eq_ok hcall
+              obtain ⟨⟨b2, _⟩, -, hcall⟩ := bind_eq_ok hcall
               cases b2 with
-              | false => exact absurd ((ih ranks (some c) i2 out ranks' hcall).2 ⟨j, htail⟩).1 (by simp)
+              | false => exact absurd ((ih ranks _ (some c) i2 out ranks' pairs' hcall).2 ⟨j, htail⟩).1 (by simp)
               | true =>
                 obtain ⟨ranks1, -, hcall⟩ := bind_eq_ok hcall
                 obtain ⟨_, -, hcall⟩ := bind_eq_ok hcall
@@ -26391,12 +26103,12 @@ private theorem selectLoopUniqueNonAxiomNonOpaque {mv : parse.views.ModuleViews}
                 obtain ⟨_, -, hcall⟩ := bind_eq_ok hcall
                 obtain ⟨_, -, hcall⟩ := bind_eq_ok hcall
                 split at hcall
-                · exact absurd ((ih ranks1 (some c) i2 out ranks' hcall).2 ⟨j, htail⟩).1 (by simp)
-                · exact absurd ((ih ranks1 (some prev) i2 out ranks' hcall).2 ⟨j, htail⟩).1 (by simp)
+                · exact absurd ((ih ranks1 _ (some c) i2 out ranks' pairs' hcall).2 ⟨j, htail⟩).1 (by simp)
+                · exact absurd ((ih ranks1 _ (some prev) i2 out ranks' pairs' hcall).2 ⟨j, htail⟩).1 (by simp)
             | false =>
-              obtain ⟨b2, -, hcall⟩ := bind_eq_ok hcall
+              obtain ⟨⟨b2, _⟩, -, hcall⟩ := bind_eq_ok hcall
               cases b2 with
-              | true => exact absurd ((ih ranks (some prev) i2 out ranks' hcall).2 ⟨j, htail⟩).1 (by simp)
+              | true => exact absurd ((ih ranks _ (some prev) i2 out ranks' pairs' hcall).2 ⟨j, htail⟩).1 (by simp)
               | false =>
                 iterate 8 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
                 cases (Prod.mk.inj (Result.ok_injective hcall)).1
@@ -26411,19 +26123,20 @@ private theorem selectLoopUniqueNonAxiomNonOpaque {mv : parse.views.ModuleViews}
 
 private theorem selectUniqueNonAxiomNonOpaque {mv : parse.views.ModuleViews} {t : term.Terms}
     {ev : env.Environment} {display key : U32} {dKey : env.Decl} {cs : alloc.vec.Vec U32}
-    {ranks ranks' : Option (alloc.vec.Vec Usize)} {out : Option U32}
+    {ranks ranks' : Option (alloc.vec.Vec Usize)}
+    {pairs pairs' : parse.views.TheoremPairs} {out : Option U32}
     (hget : env.Environment.get ev key = .ok (.Ok dKey))
     (hnoAx : NotAxiomOrDefinition dKey.kind) (hnoOp : dKey.kind ≠ .Opaque)
     (hvis : mv.visible key = .ok true)
     (hcopies : lookupCopiesMap mv.copies display = .ok (some cs)) (hmem : key ∈ cs.val)
-    (hcall : mv.select t ev display ranks = .ok (.Ok out, ranks')) :
+    (hcall : mv.select t ev display ranks pairs = .ok (.Ok out, ranks', pairs')) :
     out = some key := by
   unfold parse.views.ModuleViews.select at hcall
   obtain ⟨copies, indexed, loop⟩ := bind_eq_ok hcall
   have hcsEq : copies = cs := Option.some.inj (Result.ok_injective ((copies_index_lookup indexed).symm.trans hcopies))
   subst hcsEq
   obtain ⟨j, hjLt, rfl⟩ := List.getElem_of_mem hmem
-  exact ((selectLoopUniqueNonAxiomNonOpaque hget hnoAx hnoOp hvis copies ranks none 0#usize out ranks' loop).2
+  exact ((selectLoopUniqueNonAxiomNonOpaque hget hnoAx hnoOp hvis copies ranks pairs none 0#usize out ranks' pairs' loop).2
     ⟨j, Nat.zero_le _, List.getElem?_eq_getElem hjLt⟩).2
 
 private theorem selectAllLoopPicksUnique {views : parse.views.ModuleViews} {terms : term.Terms}
@@ -26432,8 +26145,8 @@ private theorem selectAllLoopPicksUnique {views : parse.views.ModuleViews} {term
     (hnoAx : NotAxiomOrDefinition dKey.kind) (hnoOp : dKey.kind ≠ .Opaque)
     (hvis : views.visible key = .ok true)
     (hcsMem : ∀ cs, lookupCopiesMap views.copies disp = .ok (some cs) → key ∈ cs.val) :
-    ∀ loc i ranks out loc',
-      views.select_all_loop terms ev loc i ranks = .ok (.inr (out, loc')) →
+    ∀ loc i ranks pairs out loc',
+      views.select_all_loop terms ev loc i ranks pairs = .ok (.inr (out, loc')) →
       (key = disp → lookupModU32 loc disp = .ok none → lookupModU32 loc' disp = .ok none) ∧
       (key ≠ disp →
         (lookupModU32 loc disp = .ok (some key) ∨
@@ -26442,7 +26155,7 @@ private theorem selectAllLoopPicksUnique {views : parse.views.ModuleViews} {term
               ⟨BitVec.ofNat System.Platform.numBits idx⟩ = .ok (some disp)) →
         lookupModU32 loc' disp = .ok (some key)) := by
   partial_induct parse.views.ModuleViews.select_all_loop
-  intro loop ih loc i ranks out loc' hcall
+  intro loop ih loc i ranks pairs out loc' hcall
   dsimp only at hcall
   obtain ⟨lenR, hlenR, hcall⟩ := bind_eq_ok hcall
   have hlenEq : lenR = views.repeated.len :=
@@ -26451,7 +26164,7 @@ private theorem selectAllLoopPicksUnique {views : parse.views.ModuleViews} {term
   split at hcall
   next hlt =>
     obtain ⟨display, hdispIdx, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨⟨verdict, ranks'⟩, hsel, hcall⟩ := bind_eq_ok hcall
+    obtain ⟨⟨verdict, ranks', pairs'⟩, hsel, hcall⟩ := bind_eq_ok hcall
     cases verdict with
     | Err _ => cases Result.ok_injective hcall
     | Ok value =>
@@ -26472,7 +26185,7 @@ private theorem selectAllLoopPicksUnique {views : parse.views.ModuleViews} {term
           exact ⟨copies, copies_index_lookup indexed⟩
         obtain ⟨cs, hcs⟩ := hcs
         exact selectUniqueNonAxiomNonOpaque hget hnoAx hnoOp hvis hcs (hcsMem cs hcs) hsel
-      obtain ⟨ihEq, ihNe⟩ := ih next i2 ranks' out loc' hcall
+      obtain ⟨ihEq, ihNe⟩ := ih next i2 ranks' pairs' out loc' hcall
       have hnextDisp : ∀ hne : display ≠ disp, lookupModU32 next disp = lookupModU32 loc disp := by
         intro hne
         cases value with
@@ -26548,18 +26261,20 @@ private theorem selectAllPicksUnique {views out : parse.views.ModuleViews} {term
       lookupModU32 out.«local» disp = .ok (some key)) := by
   unfold parse.views.ModuleViews.select_all at call
   obtain ⟨loc, fresh, call⟩ := bind_eq_ok call
+  obtain ⟨pairs, _, call⟩ := bind_eq_ok call
   obtain ⟨result, loop, call⟩ := bind_eq_ok call
   cases result with
   | inl pair =>
     obtain ⟨verdict, _⟩ := pair
-    have routed := selectAllLoopLocal _ _ _ _
-      ⟨(mapEmpty_default fresh).1.1, fun d _ read => by
+    have routed := EnterViewProof.select_all_loop_full views terms ev loc 0#usize none pairs _
+      (mapEmpty_default fresh).1.1 (fun d _ read => by
         have absent : lookupModU32 loc d = .ok none := (mapEmpty_default fresh).1.get d
-        rw [absent] at read; cases Result.ok_injective read⟩ loop
-    exact (routed (Prod.mk.inj (Result.ok_injective call)).1).elim
+        rw [absent] at read; cases Result.ok_injective read) loop
+    obtain ⟨_, e, failed⟩ := routed
+    cases failed.symm.trans (Prod.mk.inj (Result.ok_injective call)).1
   | inr pair =>
     obtain ⟨out', loc'⟩ := pair
-    obtain ⟨hEq, hNe⟩ := selectAllLoopPicksUnique hget hnoAx hnoOp hvis hcsMem loc 0#usize none out' loc' loop
+    obtain ⟨hEq, hNe⟩ := selectAllLoopPicksUnique hget hnoAx hnoOp hvis hcsMem loc 0#usize none pairs out' loc' loop
     have hlocEmpty : lookupModU32 loc disp = .ok none := (mapEmpty_default fresh).1.get disp
     unwind call
     all_goals

@@ -52,11 +52,11 @@ impl CompilerMemo {
     }
 }
 
-pub(super) type SimpEnvCacheKey = (Name, usize, usize, usize, usize, bool, bool);
-pub(super) type SimpDeclCacheKey = (SimpEnvCacheKey, u8, u64);
-
 /// Imported compiler entry arrays (`baseExt`, `monoExt`, `impureSigExt`, `specExtension`, `declMapExt`)
 /// are sorted by `Name.quickLt`, so lookups binary-search them in place without faulting untouched pages.
+/// Imported entry arrays are immutable. Retaining them also makes their addresses stable cache keys.
+pub(super) type SimpEnvCacheKey = (Name, usize, usize, usize, usize, bool, bool);
+pub(super) type SimpDeclCacheKey = (SimpEnvCacheKey, u8, u64);
 #[derive(Default)]
 pub(super) struct Entries {
     mod_key: Option<Name>,
@@ -312,8 +312,12 @@ fn lookup_ext<C: Core>(
     // branch has work pending.
     let ei = ext_idx(env_ext);
     let active_scope = checked_env.scope() == 0 || rt.host.exts.realizations.active() == checked_env.scope();
+    // While the scoped `leanir` self-import view is active (only under `compiler.postponeCompile`),
+    // bypass `imported_memo` and `kept_query` so self-imported entries stay isolated from the
+    // normal module caches and can resolve through `lean_ir_self_entries`.
+    let self_view_active = rt.host.exts.lean_ir_self.as_ref().is_some_and(|v| !v.suspended);
     let memo_key = (ei << 1) | sig as usize;
-    let imported: Obj = if active_scope && !name.is_scalar() {
+    let imported: Obj = if active_scope && !name.is_scalar() && !self_view_active {
         let current = rt.elab().module;
         if rt.host.exts.compiler_entries.mod_key != Some(current) {
             rt.host.exts.compiler_entries.clear_module_cache();
@@ -376,6 +380,7 @@ fn lookup_ext<C: Core>(
             }
         }
     } else {
+        let exporting = checked_env.exporting() && checked_env.is_module();
         let imported_entry = |rt: &mut Rt<H<C>>| -> R<Obj> {
             if let Some(module) = lean_module_idx(rt, name)? {
                 let current = rt.elab().module;
@@ -417,10 +422,19 @@ fn lookup_ext<C: Core>(
                 if let Some(entry) = found {
                     return Ok(some_obj(entry));
                 }
+            } else if super::lean_ir_self_matches(rt, name, exporting) {
+                let self_arr = super::lean_ir_self_entries(rt, ei, ext)?;
+                if let Some(entry) = Entries::find_sorted(self_arr.borrow(), name, sig) {
+                    return Ok(some_obj(entry));
+                }
             }
             Ok(Obj::scalar(0))
         };
-        kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
+        if self_view_active {
+            imported_entry(rt)?
+        } else {
+            kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
+        }
     };
     if !imported.borrow().is_scalar() { return Ok(Some(imported)); }
 
@@ -889,6 +903,22 @@ pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
     Ok(Some((folders, builtin_only)))
 }
 
+pub(super) fn cached_ir_decl_map_ext<C: Core>(rt: &Rt<H<C>>) -> Option<Ref<'static>> {
+    rt.host.exts.compiler_entries.ir_decl_map_ext
+}
+
+pub(super) fn ir_decl_map_ext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    if let Some(ext) = rt.host.exts.compiler_entries.ir_decl_map_ext {
+        return Ok(Some(ext));
+    }
+    let Some(f) = rt.find_str("Lean.IR.declMapExt") else {
+        return Ok(None);
+    };
+    let p = rt.call_values(f, Vec::new())?.persist();
+    rt.host.exts.compiler_entries.ir_decl_map_ext = Some(p);
+    Ok(Some(p))
+}
+
 pub(in crate::elab::lean_meta) fn lookup_ir_decl_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
@@ -1140,6 +1170,28 @@ mod tests {
     use lean_rt::typed::Value;
 
     #[test]
+    fn compiler_memo_shares_equal_names_and_checks_hash_collisions() {
+        let name = || lean_rt::name::mk_str(Obj::<lean::Name>::anonymous_impl(), "decl");
+        let (a, b) = (name(), name());
+        assert!(!a.borrow().same(b.borrow()));
+        let collision = Obj::<lean::Name>::str_impl(a.borrow().hash(), Obj::<lean::Name>::anonymous_impl(),
+            Obj::<lean_rt::view::Str>::string_of("other"));
+        let (a, b, collision) = (a.borrow().erase(), b.borrow().erase(), collision.borrow().erase());
+        let mut memo = CompilerMemo::default();
+        let entry = State::from(some_obj(a.to_owned()));
+        memo.insert(a, 2, Some(entry.clone()));
+        assert!(memo.get(b, 2).flatten() == Some(&entry));
+        assert!(memo.get(b, 3).is_none());
+        assert_eq!(CompilerMemo::slot(a, 2), CompilerMemo::slot(collision, 2));
+        assert!(memo.get(collision, 2).is_none());
+        memo.insert(collision, 2, None);
+        assert!(matches!(memo.get(collision, 2), Some(None)));
+        assert!(memo.get(a, 2).is_none());
+        memo.clear();
+        assert!(memo.get(collision, 2).is_none());
+    }
+
+    #[test]
     fn find_sorted_matches_name_quick_cmp_for_sig_and_decl_entries() {
         let mk_name = |parts: &[&str]| -> Obj {
             let mut n = Obj::<lean::Name>::anonymous_impl();
@@ -1185,28 +1237,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn compiler_memo_shares_equal_names_and_checks_hash_collisions() {
-        let name = || lean_rt::name::mk_str(Obj::<lean::Name>::anonymous_impl(), "decl");
-        let (a, b) = (name(), name());
-        assert!(!a.borrow().same(b.borrow()));
-        let collision = Obj::<lean::Name>::str_impl(a.borrow().hash(), Obj::<lean::Name>::anonymous_impl(),
-            Obj::<lean_rt::view::Str>::string_of("other"));
-        let (a, b, collision) = (a.borrow().erase(), b.borrow().erase(), collision.borrow().erase());
-        let mut memo = CompilerMemo::default();
-        let entry = State::from(some_obj(a.to_owned()));
-        memo.insert(a, 2, Some(entry.clone()));
-        assert!(memo.get(b, 2).flatten() == Some(&entry));
-        assert!(memo.get(b, 3).is_none());
-        assert_eq!(CompilerMemo::slot(a, 2), CompilerMemo::slot(collision, 2));
-        assert!(memo.get(collision, 2).is_none());
-        memo.insert(collision, 2, None);
-        assert!(matches!(memo.get(collision, 2), Some(None)));
-        assert!(memo.get(a, 2).is_none());
-        memo.clear();
-        assert!(memo.get(collision, 2).is_none());
     }
 
     #[test]
@@ -1273,18 +1303,18 @@ mod tests {
             use crate::env::{Env, Store};
             use crate::info::Info;
             let fresh = || Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
-            lean_meta::set_imports(&["Batteries".into()]);
+            lean_meta::set_imports(&["RealizeTests".into()]);
             let mut owner = fresh();
             let runtime = lean_meta::CommandRuntime::capture(&mut owner).unwrap();
             let mut main = Layer::enter(&mut owner).unwrap();
             let expected = extension_names(&mut main.rt).unwrap();
             let registry = lean_rt::calls::pexts_ref(&mut main.rt).unwrap().borrow().addr();
-            let ignore = "Batteries.Linter.UnreachableTactic.ignoreTacticKindsRef";
-            let ignore_fn = main.rt.find_str(ignore).unwrap();
-            let ignore_ref = main.rt.call_values(ignore_fn, Vec::new()).unwrap();
-            let ignore_ref_addr = ignore_ref.borrow().addr();
-            let ignore_value = ignore_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr();
-            assert!(!expected.is_empty());
+            let kinds = "Leap.RealizeTests.importedKinds";
+            let kinds_fn = main.rt.find_str(kinds).unwrap();
+            let kinds_ref = main.rt.call_values(kinds_fn, Vec::new()).unwrap();
+            let kinds_ref_addr = kinds_ref.borrow().addr();
+            let kinds_value = kinds_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr();
+            assert!(expected.values().any(|name| name == "Leap.RealizeTests.importedNames"), "{expected:?}");
             let modules = main.rt.host.im.modules().as_ptr() as usize;
             let worker = CommandWorker::start_native(runtime, fresh).unwrap();
             let (started, running) = std::sync::mpsc::channel();
@@ -1299,10 +1329,10 @@ mod tests {
                 let rt = &mut layer.rt;
                 assert_eq!(rt.host.im.modules().as_ptr() as usize, modules);
                 assert_eq!(lean_rt::calls::pexts_ref(rt).unwrap().borrow().addr(), registry);
-                let ignore_fn = rt.find_str(ignore).unwrap();
-                let worker_ref = rt.call_values(ignore_fn, Vec::new()).unwrap();
-                assert_eq!(worker_ref.borrow().addr(), ignore_ref_addr);
-                assert_eq!(worker_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr(), ignore_value);
+                let kinds_fn = rt.find_str(kinds).unwrap();
+                let worker_ref = rt.call_values(kinds_fn, Vec::new()).unwrap();
+                assert_eq!(worker_ref.borrow().addr(), kinds_ref_addr);
+                assert_eq!(worker_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr(), kinds_value);
                 started.send(()).unwrap();
                 release.recv().unwrap();
                 send.finish(extension_names(rt));

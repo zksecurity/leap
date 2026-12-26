@@ -90,6 +90,12 @@ fn simp_decl_origin_stored_proof() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_decl_origin_stored_proof.lean"))]);
 }
 
+/// A stored local simp theorem keeps the index built by its caller.
+#[test]
+fn simp_term_index() {
+    check_project(&[("Aeneas", include_str!("../fixtures/simp_term_index.lean"))]);
+}
+
 /// Records Lean code drops with an environment leave the module's log before later ones: those stay in the states.
 #[test]
 fn grind_attribute_after_dropped_records() {
@@ -161,14 +167,19 @@ fn fixture_header_decides_module_file() {
 
 /// `simp`'s unused arguments as stock's linter finds them: a `let` the simprocs' discrimination tree unfolds while it
 /// matches a term, in a branch `reduceIte` then drops, is used, and what a discharger's `simp` records is not the
-/// command's. Of the fixture's arguments, only the `let` of `untouched` is unused.
+/// command's. In Lean 4.37, a single-entry `.suffix` (`simp only [↓reduceIte]`) skips wildcard reduction, so the `let`
+/// of `let_with_reduce_ite` (line 19), `untouched` (line 31), and `let_with_reduce_ite_and_default_simprocs` (line 65,
+/// where table 0's `.visit` short-circuits table 1's `simprocAttr`) are unused, while duplicate `↓reduceIte` (line 58)
+/// forces the path and marks `s` used.
 #[test]
 fn unused_simp_args_as_stock() {
     let project = check_project(&[("CompPoly", include_str!("../fixtures/unused_simp_args.lean"))]);
     let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
     let unused: Vec<&str> = messages.lines().filter(|l| l.contains("This simp argument is unused")).collect();
-    assert_eq!(unused.len(), 1, "{messages}");
-    assert!(unused[0].starts_with("31:"), "{messages}");
+    assert_eq!(unused.len(), 3, "{messages}");
+    assert!(unused[0].starts_with("19:"), "{messages}");
+    assert!(unused[1].starts_with("31:"), "{messages}");
+    assert!(unused[2].starts_with("65:"), "{messages}");
 }
 
 /// The linters that read info trees find stock's: Batteries' `unnecessarySeqFocus` and Mathlib's `unusedTactic` on
@@ -456,7 +467,9 @@ fn trivial_expands_as_its_macro() {
 /// Lean tactics read the same scoped simproc erasures as native `simp`.
 #[test]
 fn scoped_simproc_erasure_is_visible_to_lean_tactics() {
-    check_project(&[("CompPoly", include_str!("../fixtures/scoped_simproc_erasure.lean"))]);
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/scoped_simproc_erasure.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert_eq!(messages.matches("dupLogProc fired").count(), 2, "expected dupLogProc to fire once per example:\n{messages}");
 }
 
 /// A hypothesis whose statement applies a `let`-bound predicate rewrites the predicate's occurrences to `True`, with or
@@ -665,9 +678,9 @@ fn tactics_propagate_runtime_limits_and_backtrack_ordinary_errors() {
 #[test]
 fn library_search_skips_ir_only_modules() {
     check_project(&[
-        ("CompPoly.Fields.Goldilocks.Fast", include_str!("../fixtures/library_search_ir_only_box.lean")),
-        ("CompPoly.Fields.Goldilocks", include_str!("../fixtures/library_search_ir_only_user.lean")),
-        ("CompPoly.Fields.Goldilocks.Bytes", include_str!("../fixtures/library_search_ir_only_meta.lean")),
+        ("CompPoly.Fields.BLS12_377", include_str!("../fixtures/library_search_ir_only_box.lean")),
+        ("CompPoly.Fields.BLS12_381", include_str!("../fixtures/library_search_ir_only_user.lean")),
+        ("CompPoly.Fields.BN254", include_str!("../fixtures/library_search_ir_only_meta.lean")),
         ("CompPoly", include_str!("../fixtures/library_search_ir_only_root.lean")),
     ]);
 }
@@ -813,4 +826,31 @@ fn match_cond_eq_simp_if_state_matches_stock() {
 #[test]
 fn fun_induction_cases_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_cases.lean"))]);
+}
+
+/// Native `@[grind]` E-matching pattern extraction and `@[grind inj]` match stock Lean across all
+/// modifiers, definitions, inductive predicates, symbol priorities, offset/ground/generalized patterns,
+/// scoped/local/lia sets, `by grind` round-trip execution, and `#guard_msgs` error parity.
+#[test]
+fn grind_attr_ematch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/grind_attr_ematch.lean"))]);
+}
+
+/// Realizing functional induction and cases principles for imported `.olean` recursive definitions
+/// via `Lean.Meta.getFunInduct?` matches stock Lean.
+#[test]
+fn fun_induction_imported_realize_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_imported_realize.lean"))]);
+}
+
+/// Equal-priority simp rules on projections of local variables follow Lean's key order.
+#[test]
+fn simp_fvar_order() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_fvar_order.lean"))]);
+}
+
+/// Inferred E-matching parameters keep their first pattern. Visible suggestions include the patterns in search order.
+#[test]
+fn grind_param_suggestions() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/grind_param_suggestions.lean"))]);
 }

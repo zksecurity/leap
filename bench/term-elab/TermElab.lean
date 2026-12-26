@@ -1,6 +1,6 @@
 /-
 Harness for the elaboration benchmarks (see ../term-elab.md and ../verif-elab.md), run with stock
-Lean 4.35 and the LEAN_PATH of the project whose files it reads:
+Lean and the LEAN_PATH of the project whose files it reads:
 
   lean --load-dynlib=libinstructions.so --run TermElab.lean OPTIONS extract MODULE FILE OUT
   lean --load-dynlib=libinstructions.so --run TermElab.lean OPTIONS replay CORPUS OUT MODULE...
@@ -886,20 +886,25 @@ def MetaOut.emit (o : MetaOut) (fields : List (String × Json)) : IO Unit := do
   o.h.putStrLn s!"\{{body}}"
   o.counts.modify (·.alter kind (some <| ·.getD 0 + 1))
 
-/-- The reducibility status `n`'s own module gives it (`getReducibilityStatusCore` without the overrides of
-later modules, which `emitModuleEntries` writes where they are made). -/
-def declaredReducibilityStatus (env : Environment) (n : Name) : ReducibilityStatus :=
-  match env.getModuleIdxFor? n with
-  | some i =>
-    match (reducibilityCoreExt.getModuleEntries env i).binSearch (n, .semireducible) (fun a b => Name.quickLt a.1 b.1) with
-    | some (_, status) => status
-    | none => .semireducible
-  | none => (reducibilityCoreExt.getState (asyncDecl := n) env).find? n |>.getD .semireducible
+/-- Per-module lookup helpers for `emitConstant`, reading only module `i`'s own extension entries
+so unrelated modules that declare the same constant name never bleed attributes into each other. -/
+private def hasModTag (ext : TagDeclarationExtension) (env : Environment) (i : ModuleIdx) (n : Name) : Bool :=
+  (ext.getModuleEntries env i).binSearchContains n Name.quickLt
 
-def emitConstant (o : MetaOut) (n : Name) : CoreM Unit := do
+private def hasModAttrTag (attr : TagAttribute) (env : Environment) (i : ModuleIdx) (n : Name) : Bool :=
+  (attr.ext.getModuleEntries env i).binSearchContains n Name.quickLt
+
+/-- The reducibility status module `i` itself gives `n` (without overrides of later modules, which
+`emitModuleEntries` writes where they are made, and without consulting other modules that declare `n`). -/
+def declaredReducibilityStatusIn (env : Environment) (i : ModuleIdx) (n : Name) : ReducibilityStatus :=
+  match (reducibilityCoreExt.getModuleEntries env i).binSearch (n, .semireducible) (fun a b => Name.quickLt a.1 b.1) with
+  | some (_, status) => status
+  | none => .semireducible
+
+def emitConstantOwned (o : MetaOut) (i : ModuleIdx) (n : Name) : CoreM Unit := do
   let env ← getEnv
   let j := nameToJson n
-  let status := declaredReducibilityStatus env n
+  let status := declaredReducibilityStatusIn env i n
   if status != .semireducible then
     o.emit [("reducibility", j), ("status", reducibilityToString status), ("scope", Json.null)]
   if let some info := getStructureInfo? env n then
@@ -965,12 +970,62 @@ def emitConstant (o : MetaOut) (n : Name) : CoreM Unit := do
           o.emit [("noIndex", j), ("inv", toJson inv),
             ("keys", Json.arr (thms.map fun t => toJson (t.keys.map keyToString)))]
 
+/-- Per-module constant metadata for a constant whose name collides across unrelated modules in the
+combined `importModules` environment. Lean's `subsumesInfo` only admits `(thmInfo, thmInfo)`,
+`(thmInfo, axiomInfo)`, and `(Prop axiomInfo, Prop axiomInfo)` collisions with identical type and
+level parameters, so only attributes applicable to theorems or axioms can appear here. -/
+def emitConstantCollision (o : MetaOut) (i : ModuleIdx) (c? : Option ConstantInfo) (n : Name) : CoreM Unit := do
+  let env ← getEnv
+  match c? with
+  | some (.thmInfo _) | some (.axiomInfo _) => pure ()
+  | _ =>
+    throwError "TermElab.lean: unexpected non-theorem/non-axiom constant collision for {n} in module {env.header.moduleNames[i]!}"
+  let j := nameToJson n
+  let status := declaredReducibilityStatusIn env i n
+  if status != .semireducible then
+    o.emit [("reducibility", j), ("status", reducibilityToString status), ("scope", Json.null)]
+  if hasModAttrTag Elab.Term.elabAsElim env i n then o.emit [("elabAsElim", j)]
+  if hasModAttrTag Elab.Term.elabWithoutExpectedTypeAttr env i n then o.emit [("elabWithoutExpectedType", j)]
+  if hasModAttrTag Meta.coeDeclAttr env i n then o.emit [("coeDecl", j)]
+  if hasModTag protectedExt env i n then o.emit [("protected", j)]
+  if hasModAttrTag defeqAttr env i n then o.emit [("defeq", j)]
+  if hasModAttrTag backwardDefeqAttr env i n then o.emit [("backwardDefeq", j)]
+  if hasModTag Meta.completionBlackListExt env i n then o.emit [("completionBlackList", j)]
+  if hasModAttrTag matchPatternAttr env i n then o.emit [("matchPattern", j)]
+  -- On a collision `subsumesInfo` guarantees `c?` and `env.find? n` share `type` and `levelParams`,
+  -- so once gated on module `i`'s own `c?` being a theorem, `mkSimpTheoremFromConst n` yields module `i`'s keys.
+  if let some (.thmInfo t) := c? then
+    if (t.type.find? Meta.DiscrTree.hasNoindexAnnotation).isSome then
+      for inv in [false, true] do
+        let thms? ← try some <$> (Meta.mkSimpTheoremFromConst n (inv := inv)).run' catch _ => pure none
+        if let some thms := thms? then
+          o.emit [("noIndex", j), ("inv", toJson inv),
+            ("keys", Json.arr (thms.map fun t => toJson (t.keys.map keyToString)))]
+
+def emitConstant (o : MetaOut) (i : ModuleIdx) (c? : Option ConstantInfo) (n : Name) : CoreM Unit := do
+  let env ← getEnv
+  if env.getModuleIdxFor? n == some i then
+    -- Even when module `i` won `env.getModuleIdxFor? n`, `env.find? n` may still hold a later
+    -- module's subsuming `thmInfo` while module `i` itself declared an `axiomInfo`; gate `no_index`
+    -- on module `i`'s own `c?` by using the collision path whenever the stored constant kind differs.
+    let sameKind := match c?, env.find? n with
+      | some (.thmInfo _), some (.thmInfo _) => true
+      | some (.thmInfo _), _ => false
+      | _, some (.thmInfo _) => false
+      | _, _ => true
+    if sameKind then
+      emitConstantOwned o i n
+    else
+      emitConstantCollision o i c? n
+  else
+    emitConstantCollision o i c? n
+
 /-- The `@[method_specs]` entries of module `i`, from the private `methodSpecsAttr` found by name. -/
 unsafe def methodSpecsEntriesImpl (env : Environment) (i : ModuleIdx) : IO (Array (Name × MethodSpecsAttrData)) := do
-  let name := Name.mkNum `_private.Lean.Meta.MethodSpecs 0 ++ `Lean.methodSpecsAttr
+  let name := mkPrivateNameCore `Lean.Meta.MethodSpecs `Lean.methodSpecsAttr
   let some ext := (← persistentEnvExtensionsRef.get).find? (·.name == name)
     | throw <| IO.userError s!"no extension {name}"
-  return (ext.getModuleEntries env i).map fun e => unsafeCast e
+  return unsafeCast (ext.getModuleEntries env i)
 
 @[implemented_by methodSpecsEntriesImpl]
 opaque methodSpecsEntries (env : Environment) (i : ModuleIdx) : IO (Array (Name × MethodSpecsAttrData))
@@ -1254,13 +1309,15 @@ def exportMeta (dir : System.FilePath) (modules : List Name) (only? : Option (Li
       emitModuleEntries o env i
       emitSimpEntries o env i
       emitGrindEntries o env i
-      for n in env.header.moduleData[i]!.constNames do
-        emitConstant o n
+      let mdata := env.header.moduleData[i]!
+      for idx in [0:mdata.constNames.size] do
+        let n := mdata.constNames[idx]!
+        emitConstant o i mdata.constants[idx]? n
       for (a, t) in aliasExtension.getModuleEntries env i do
         o.emit [("alias", nameToJson a), ("target", nameToJson t)]
       for n in namespaceEntries env i do
-        unless n.isAnonymous do
-          o.emit [("namespace", nameToJson n)]
+        -- The anonymous namespace is needed by `open _root_ renaming …`.
+        o.emit [("namespace", nameToJson n)]
       o.h.flush
   discard <| act.toIO { fileName := "<meta>", fileMap := default, options := {}, maxHeartbeats := 0 }
     { env }

@@ -22,3 +22,7 @@ over=$(python3 -B "$remote/../gate/unsafe-budget.py" check "$checked" "$head") |
   echo "$over" >&2
   exit 1
 }
+# Lean-version drift: no-op on same-version PRs; on a cross-version merge or toolchain bump, requires every
+# drifting override, view, port and option to be reviewed in bench/gate/lean-drift.tsv.
+python3 -B "$remote/../gate/lean-drift.py" check "$checked" "$head" >&2 ||
+  { echo "land: cross-version merge or toolchain change has unreviewed Lean-version drift (above): inspect each item against the target Lean version and record it in bench/gate/lean-drift.tsv" >&2; exit 1; }

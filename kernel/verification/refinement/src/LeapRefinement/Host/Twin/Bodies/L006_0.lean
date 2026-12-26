@@ -13,7 +13,6 @@ public import LeapRefinement.Host.Twin.Bodies.L004_6
 public import LeapRefinement.Host.Twin.Bodies.L005_0
 public import LeapRefinement.Host.Twin.Bodies.L005_1
 public import LeapRefinement.Host.Twin.Bodies.L005_2
-public import LeapRefinement.Host.Twin.Bodies.L005_6
 public import LeapRefinement.Host.Twin.Bodies.L005_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.DeriveBodies

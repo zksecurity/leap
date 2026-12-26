@@ -23,6 +23,11 @@ builtin_initialize bootstrapRef : IO.Ref (IO.Ref Expr) ← IO.mkRef (← IO.mkRe
 builtin_initialize
   bootstrapRef.set (← IO.mkRef (mkSort .zero))
 
+/-- A reference and an extension that a regular initializer makes, as a package's do. -/
+initialize importedKinds : IO.Ref NameSet ← IO.mkRef (NameSet.empty.insert `kind)
+initialize importedNames : SimplePersistentEnvExtension Name Unit ←
+  registerSimplePersistentEnvExtension { addEntryFn := fun s _ => s, addImportedFn := fun _ => () }
+
 def bootstrapChild : BaseIO (IO.Ref Expr) := bootstrapRef.get
 
 def asyncExtensions (env : Environment) : BaseIO Environment := do

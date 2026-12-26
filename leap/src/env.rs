@@ -516,12 +516,16 @@ pub struct TCache {
     pub lists: Vec<(u32, u32)>,
 }
 
-/// The slots a key's probe may take before a small (< 1 MiB) cache grows.
+/// The slots a key's probe may take before a small (< 256 KiB) cache grows.
 const TCACHE_PROBE_SMALL: usize = 8;
-/// The slots a key's probe may take once the cache reaches 1 MiB (`bits >= 16`), so large traversal caches
-/// fill to high load instead of ballooning on collision clusters.
-const TCACHE_PROBE_LARGE: usize = 32;
+/// At `bits = 14..=15` (256-512 KiB, the pool retention ceiling), allow 16 sequential linear probes so
+/// mid-size traversals stay cache-friendly and pooled. At `bits >= 16` (1 MiB+), switch to triangular
+/// probing (`i + 1, + 2, + 3, ...`) up to 64 probes so large caches fill cleanly without primary-clustering
+/// blowups.
+const TCACHE_MED_SHIFT: u32 = 64 - 14;
+const TCACHE_PROBE_MED: usize = 16;
 const TCACHE_LARGE_SHIFT: u32 = 64 - 16;
+const TCACHE_PROBE_LARGE: usize = 64;
 
 impl TCache {
     fn new() -> Box<TCache> {
@@ -554,21 +558,39 @@ impl TCache {
         self.get_after(i, key)
     }
     /// [`TCache::get`] past a first slot that holds another key, within the probe's reach, where `put` places keys.
+    /// Probe limit for small and medium (`bits < 16`) linear-probing tables.
     #[inline]
-    fn probe_limit(&self) -> usize {
-        if self.shift <= TCACHE_LARGE_SHIFT { TCACHE_PROBE_LARGE } else { TCACHE_PROBE_SMALL }
+    fn linear_probe_limit(&self) -> usize {
+        if self.shift <= TCACHE_MED_SHIFT {
+            TCACHE_PROBE_MED
+        } else {
+            TCACHE_PROBE_SMALL
+        }
     }
     #[inline(never)]
     fn get_after(&self, mut i: usize, key: u64) -> Option<Expr> {
         let mask = self.slots.len() - 1;
-        for _ in 1..self.probe_limit() {
-            i = (i + 1) & mask;
-            let (k, v, g) = self.slots[i];
-            if g != self.generation {
-                return None;
+        if self.shift <= TCACHE_LARGE_SHIFT {
+            for p in 1..TCACHE_PROBE_LARGE {
+                i = (i + p) & mask;
+                let (k, v, g) = self.slots[i];
+                if g != self.generation {
+                    return None;
+                }
+                if k == key {
+                    return Some(Expr(v));
+                }
             }
-            if k == key {
-                return Some(Expr(v));
+        } else {
+            for _ in 1..self.linear_probe_limit() {
+                i = (i + 1) & mask;
+                let (k, v, g) = self.slots[i];
+                if g != self.generation {
+                    return None;
+                }
+                if k == key {
+                    return Some(Expr(v));
+                }
             }
         }
         None
@@ -589,12 +611,23 @@ impl TCache {
     #[inline(never)]
     fn put_after(&mut self, mut i: usize, key: u64, v: u32) {
         let mask = self.slots.len() - 1;
-        for _ in 1..self.probe_limit() {
-            i = (i + 1) & mask;
-            let (k, _, g) = self.slots[i];
-            if g != self.generation || k == key {
-                self.slots[i] = (key, v, self.generation);
-                return;
+        if self.shift <= TCACHE_LARGE_SHIFT {
+            for p in 1..TCACHE_PROBE_LARGE {
+                i = (i + p) & mask;
+                let (k, _, g) = self.slots[i];
+                if g != self.generation || k == key {
+                    self.slots[i] = (key, v, self.generation);
+                    return;
+                }
+            }
+        } else {
+            for _ in 1..self.linear_probe_limit() {
+                i = (i + 1) & mask;
+                let (k, _, g) = self.slots[i];
+                if g != self.generation || k == key {
+                    self.slots[i] = (key, v, self.generation);
+                    return;
+                }
             }
         }
         self.grow();
@@ -884,7 +917,7 @@ fn map_const_slice(file: &std::fs::File, offset: usize, len: usize) -> std::io::
         return Ok(MappedSlice::Arena(bytes));
     }
     let (mmap, prefix) = crate::artifact::map_immutable_range(file, offset, len)?;
-    let _ = mmap.advise(memmap2::Advice::Random);
+    let _ = mmap.advise(leap_sys::mmap::scattered_reads());
     Ok(MappedSlice::Mmap { mmap, prefix, len })
 }
 
@@ -952,7 +985,6 @@ impl ConstantDemand {
         }
     }
 }
-
 /// Per-runtime decoding tables, indexed by mapped module position.
 type LaneMemos = std::cell::RefCell<rustc_hash::FxHashMap<u32, Box<crate::build::const_section::DecodeMemo>>>;
 
@@ -974,8 +1006,7 @@ pub struct MappedModule {
     artifact_id: u32,
 }
 
-/// Map `Section::Constants` (`offset..offset+len`) of the artifact `artifact` at `path` with `MADV_RANDOM`, so that
-/// sparse lookups do not read ahead into unused constants or theorem proofs: the bytes the file has of it, which a
+/// Map `Section::Constants` (`offset..offset+len`) of the artifact `artifact` at `path`: the bytes the file has of it, which a
 /// partial artifact's record admits ending at its first theorem-proof node, and its layout checked against them.
 /// A file that is neither, shorter with no record of its cut (one removed meanwhile), is refused: a mapping past a file's
 /// end reads zeros or faults.
@@ -1587,9 +1618,15 @@ pub struct ConstantTables {
     /// The functions defined by well-founded recursion, outside the constant index.
     pub wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, WfEqnInfo>>,
     pub structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, StructuralEqnInfo>>,
+    /// Additional owners when multiple modules define `wf`/`structural` entries with the same name.
+    pub(crate) wf_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<WfEqnInfo>>>,
+    pub(crate) structural_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<StructuralEqnInfo>>>,
     /// Lazy artifact-backed `wf` and `structural` entries, decoded on first lookup.
     pub wf_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyWf>>,
     pub structural_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyStructural>>,
+    /// Additional lazy owners when multiple modules define `wf`/`structural` entries with the same name.
+    wf_lazy_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<LazyWf>>>,
+    structural_lazy_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<LazyStructural>>>,
     /// Every constant of a name that modules outside each other's import closures both define (Lean allows that),
     /// in the order they were added; the index has the one the current module sees.
     repeated: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<u32>>>,
@@ -1613,8 +1650,8 @@ pub struct Env {
     /// Per-lane side caches enabled after `fork()` so lazy decodes never CoW inherited zygote slot arrays.
     lane_decoded: Option<LaneSlotCache<Const>>,
     lane_memos: LaneMemos,
-    lane_wf: Option<LaneCache<Name, WfEqnInfo>>,
-    lane_structural: Option<LaneCache<Name, StructuralEqnInfo>>,
+    lane_wf: Option<LaneCache<(Name, u32), WfEqnInfo>>,
+    lane_structural: Option<LaneCache<(Name, u32), StructuralEqnInfo>>,
     revisions: Journal<ConstantRevision>,
     revision: usize,
     /// The latest walk [`Env::enter`] took, which the next entry with the same revisions takes again.
@@ -1668,7 +1705,10 @@ impl Env {
 
     /// Enable per-lane side caches for lazy decoding after `fork()` so lanes do not CoW inherited zygote slot arrays.
     pub fn layer_for_lane(&mut self) {
-        self.lane_memos = Default::default();
+        // The child needs an empty memo table. Freeing the inherited buckets would write
+        // allocator links into the parent's pages, copying them into every forked lane.
+        // Leave those allocations shared until the child exits.
+        std::mem::forget(std::mem::take(&mut self.lane_memos));
         self.private_decodes();
     }
 
@@ -1692,48 +1732,262 @@ impl Env {
         self.tables.mapped[mod_idx as usize].decode_const(mod_idx, const_idx, st, &self.lane_memos)
     }
 
+    pub fn insert_wf(&mut self, name: Name, info: WfEqnInfo) -> Option<WfEqnInfo> {
+        if let Some(list) = self.tables.wf_multi.get_mut(&name) {
+            if let Some(slot) = list.iter_mut().find(|w| w.module == info.module) {
+                return Some(std::mem::replace(slot, info));
+            }
+            list.push(info);
+            return None;
+        }
+        if let Some(prev) = self.tables.wf.get(&name) {
+            if prev.module == info.module {
+                return self.tables.wf.insert(name, info);
+            }
+            let prev = self.tables.wf.remove(&name).expect("checked present");
+            self.tables.wf_multi.insert(name, vec![prev, info]);
+            return None;
+        }
+        self.tables.wf.insert(name, info)
+    }
+
+    pub fn insert_structural(&mut self, name: Name, info: StructuralEqnInfo) -> Option<StructuralEqnInfo> {
+        if let Some(list) = self.tables.structural_multi.get_mut(&name) {
+            if let Some(slot) = list.iter_mut().find(|s| s.module == info.module) {
+                return Some(std::mem::replace(slot, info));
+            }
+            list.push(info);
+            return None;
+        }
+        if let Some(prev) = self.tables.structural.get(&name) {
+            if prev.module == info.module {
+                return self.tables.structural.insert(name, info);
+            }
+            let prev = self.tables.structural.remove(&name).expect("checked present");
+            self.tables.structural_multi.insert(name, vec![prev, info]);
+            return None;
+        }
+        self.tables.structural.insert(name, info)
+    }
+
+    pub fn remove_wf_for_module(&mut self, name: Name, module: Option<u32>) {
+        match module {
+            None => {
+                self.tables.wf.remove(&name);
+                self.tables.wf_multi.remove(&name);
+                self.tables.wf_lazy.remove(&name);
+                self.tables.wf_lazy_multi.remove(&name);
+            }
+            Some(m) => {
+                if self.tables.wf.get(&name).is_some_and(|w| w.module == m) {
+                    self.tables.wf.remove(&name);
+                }
+                if let Some(list) = self.tables.wf_multi.get_mut(&name) {
+                    list.retain(|w| w.module != m);
+                    if list.len() == 1 {
+                        let only = self.tables.wf_multi.remove(&name).unwrap().pop().unwrap();
+                        self.tables.wf.insert(name, only);
+                    } else if list.is_empty() {
+                        self.tables.wf_multi.remove(&name);
+                    }
+                }
+                if self.tables.wf_lazy.get(&name).is_some_and(|l| l.source.2 == m) {
+                    self.tables.wf_lazy.remove(&name);
+                }
+                if let Some(list) = self.tables.wf_lazy_multi.get_mut(&name) {
+                    list.retain(|l| l.source.2 != m);
+                    if list.len() == 1 {
+                        let only = self.tables.wf_lazy_multi.remove(&name).unwrap().pop().unwrap();
+                        self.tables.wf_lazy.insert(name, only);
+                    } else if list.is_empty() {
+                        self.tables.wf_lazy_multi.remove(&name);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_structural_for_module(&mut self, name: Name, module: Option<u32>) {
+        match module {
+            None => {
+                self.tables.structural.remove(&name);
+                self.tables.structural_multi.remove(&name);
+                self.tables.structural_lazy.remove(&name);
+                self.tables.structural_lazy_multi.remove(&name);
+            }
+            Some(m) => {
+                if self.tables.structural.get(&name).is_some_and(|s| s.module == m) {
+                    self.tables.structural.remove(&name);
+                }
+                if let Some(list) = self.tables.structural_multi.get_mut(&name) {
+                    list.retain(|s| s.module != m);
+                    if list.len() == 1 {
+                        let only = self.tables.structural_multi.remove(&name).unwrap().pop().unwrap();
+                        self.tables.structural.insert(name, only);
+                    } else if list.is_empty() {
+                        self.tables.structural_multi.remove(&name);
+                    }
+                }
+                if self.tables.structural_lazy.get(&name).is_some_and(|l| l.source.2 == m) {
+                    self.tables.structural_lazy.remove(&name);
+                }
+                if let Some(list) = self.tables.structural_lazy_multi.get_mut(&name) {
+                    list.retain(|l| l.source.2 != m);
+                    if list.len() == 1 {
+                        let only = self.tables.structural_lazy_multi.remove(&name).unwrap().pop().unwrap();
+                        self.tables.structural_lazy.insert(name, only);
+                    } else if list.is_empty() {
+                        self.tables.structural_lazy_multi.remove(&name);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn push_lazy_wf(&mut self, name: Name, mapped_mod: u32, wf_idx: u32, module: u32) {
-        self.tables.wf_lazy.insert(name, LazyWf { source: (mapped_mod, wf_idx, module), decoded: OnceLock::new() });
+        let entry = LazyWf { source: (mapped_mod, wf_idx, module), decoded: OnceLock::new() };
+        if let Some(list) = self.tables.wf_lazy_multi.get_mut(&name) {
+            if let Some(slot) = list.iter_mut().find(|l| l.source.2 == module) {
+                *slot = entry;
+            } else {
+                list.push(entry);
+            }
+            return;
+        }
+        if let Some(prev) = self.tables.wf_lazy.get(&name) {
+            if prev.source.2 == module {
+                self.tables.wf_lazy.insert(name, entry);
+                return;
+            }
+            let prev = self.tables.wf_lazy.remove(&name).expect("checked present");
+            self.tables.wf_lazy_multi.insert(name, vec![prev, entry]);
+            return;
+        }
+        self.tables.wf_lazy.insert(name, entry);
     }
 
     pub(crate) fn push_lazy_structural(&mut self, name: Name, mapped_mod: u32, struct_idx: u32, module: u32) {
-        self.tables.structural_lazy.insert(name, LazyStructural { source: (mapped_mod, struct_idx, module), decoded: OnceLock::new() });
+        let entry = LazyStructural { source: (mapped_mod, struct_idx, module), decoded: OnceLock::new() };
+        if let Some(list) = self.tables.structural_lazy_multi.get_mut(&name) {
+            if let Some(slot) = list.iter_mut().find(|l| l.source.2 == module) {
+                *slot = entry;
+            } else {
+                list.push(entry);
+            }
+            return;
+        }
+        if let Some(prev) = self.tables.structural_lazy.get(&name) {
+            if prev.source.2 == module {
+                self.tables.structural_lazy.insert(name, entry);
+                return;
+            }
+            let prev = self.tables.structural_lazy.remove(&name).expect("checked present");
+            self.tables.structural_lazy_multi.insert(name, vec![prev, entry]);
+            return;
+        }
+        self.tables.structural_lazy.insert(name, entry);
+    }
+
+    fn decode_lazy_wf<'a>(&'a self, st: &Store, name: Name, lazy: &'a LazyWf) -> &'a WfEqnInfo {
+        if let Some(w) = lazy.decoded.get() {
+            return w;
+        }
+        let (m, idx, module) = lazy.source;
+        if let Some(lane) = &self.lane_wf {
+            return lane.get_or_init((name, module), || self.tables.mapped[m as usize].decode_wf(m, idx, module, st, &self.lane_memos));
+        }
+        lazy.decoded.get_or_init(|| {
+            Box::new(self.tables.mapped[m as usize].decode_wf(m, idx, module, st, &self.lane_memos))
+        })
+    }
+
+    fn decode_lazy_structural<'a>(&'a self, st: &Store, name: Name, lazy: &'a LazyStructural) -> &'a StructuralEqnInfo {
+        if let Some(s) = lazy.decoded.get() {
+            return s;
+        }
+        let (m, idx, module) = lazy.source;
+        if let Some(lane) = &self.lane_structural {
+            return lane.get_or_init((name, module), || self.tables.mapped[m as usize].decode_structural(m, idx, module, st, &self.lane_memos));
+        }
+        lazy.decoded.get_or_init(|| {
+            Box::new(self.tables.mapped[m as usize].decode_structural(m, idx, module, st, &self.lane_memos))
+        })
+    }
+
+    pub fn wf_get_visible(&self, st: &Store, name: Name, preferred: Option<u32>, sees: impl Fn(u32) -> bool) -> Option<&WfEqnInfo> {
+        if !self.tables.wf_multi.is_empty() && let Some(list) = self.tables.wf_multi.get(&name) {
+            if let Some(pref) = preferred && sees(pref) && let Some(w) = list.iter().rev().find(|w| w.module == pref) {
+                return Some(w);
+            }
+            if let Some(w) = list.iter().rev().find(|w| sees(w.module)) {
+                return Some(w);
+            }
+        } else if let Some(w) = self.tables.wf.get(&name) && sees(w.module) {
+            return Some(w);
+        }
+        if !self.tables.wf_lazy_multi.is_empty() && let Some(list) = self.tables.wf_lazy_multi.get(&name) {
+            if let Some(pref) = preferred && sees(pref) && let Some(l) = list.iter().rev().find(|l| l.source.2 == pref) {
+                return Some(self.decode_lazy_wf(st, name, l));
+            }
+            if let Some(l) = list.iter().rev().find(|l| sees(l.source.2)) {
+                return Some(self.decode_lazy_wf(st, name, l));
+            }
+            return None;
+        }
+        let lazy = self.tables.wf_lazy.get(&name)?;
+        if !sees(lazy.source.2) {
+            return None;
+        }
+        Some(self.decode_lazy_wf(st, name, lazy))
+    }
+
+    pub fn structural_get_visible(&self, st: &Store, name: Name, preferred: Option<u32>, sees: impl Fn(u32) -> bool) -> Option<&StructuralEqnInfo> {
+        if !self.tables.structural_multi.is_empty() && let Some(list) = self.tables.structural_multi.get(&name) {
+            if let Some(pref) = preferred && sees(pref) && let Some(s) = list.iter().rev().find(|s| s.module == pref) {
+                return Some(s);
+            }
+            if let Some(s) = list.iter().rev().find(|s| sees(s.module)) {
+                return Some(s);
+            }
+        } else if let Some(s) = self.tables.structural.get(&name) && sees(s.module) {
+            return Some(s);
+        }
+        if !self.tables.structural_lazy_multi.is_empty() && let Some(list) = self.tables.structural_lazy_multi.get(&name) {
+            if let Some(pref) = preferred && sees(pref) && let Some(l) = list.iter().rev().find(|l| l.source.2 == pref) {
+                return Some(self.decode_lazy_structural(st, name, l));
+            }
+            if let Some(l) = list.iter().rev().find(|l| sees(l.source.2)) {
+                return Some(self.decode_lazy_structural(st, name, l));
+            }
+            return None;
+        }
+        let lazy = self.tables.structural_lazy.get(&name)?;
+        if !sees(lazy.source.2) {
+            return None;
+        }
+        Some(self.decode_lazy_structural(st, name, lazy))
+    }
+
+    pub fn wf_get_in(&self, st: &Store, name: Name, module: Option<u32>) -> Option<&WfEqnInfo> {
+        match module {
+            Some(m) => self.wf_get_visible(st, name, Some(m), |owner| owner == m || owner == u32::MAX),
+            None => self.wf_get(st, name),
+        }
+    }
+
+    pub fn structural_get_in(&self, st: &Store, name: Name, module: Option<u32>) -> Option<&StructuralEqnInfo> {
+        match module {
+            Some(m) => self.structural_get_visible(st, name, Some(m), |owner| owner == m || owner == u32::MAX),
+            None => self.structural_get(st, name),
+        }
     }
 
     pub fn wf_get(&self, st: &Store, name: Name) -> Option<&WfEqnInfo> {
-        if let Some(w) = self.tables.wf.get(&name) {
-            return Some(w);
-        }
-        let lazy = self.tables.wf_lazy.get(&name)?;
-        if let Some(w) = lazy.decoded.get() {
-            return Some(w);
-        }
-        if let Some(lane) = &self.lane_wf {
-            let (m, idx, module) = lazy.source;
-            return Some(lane.get_or_init(name, || self.tables.mapped[m as usize].decode_wf(m, idx, module, st, &self.lane_memos)));
-        }
-        Some(lazy.decoded.get_or_init(|| {
-            let (m, idx, module) = lazy.source;
-            Box::new(self.tables.mapped[m as usize].decode_wf(m, idx, module, st, &self.lane_memos))
-        }))
+        self.wf_get_visible(st, name, None, |_| true)
     }
 
     pub fn structural_get(&self, st: &Store, name: Name) -> Option<&StructuralEqnInfo> {
-        if let Some(s) = self.tables.structural.get(&name) {
-            return Some(s);
-        }
-        let lazy = self.tables.structural_lazy.get(&name)?;
-        if let Some(s) = lazy.decoded.get() {
-            return Some(s);
-        }
-        if let Some(lane) = &self.lane_structural {
-            let (m, idx, module) = lazy.source;
-            return Some(lane.get_or_init(name, || self.tables.mapped[m as usize].decode_structural(m, idx, module, st, &self.lane_memos)));
-        }
-        Some(lazy.decoded.get_or_init(|| {
-            let (m, idx, module) = lazy.source;
-            Box::new(self.tables.mapped[m as usize].decode_structural(m, idx, module, st, &self.lane_memos))
-        }))
+        self.structural_get_visible(st, name, None, |_| true)
     }
 
     /// Register a lazy artifact-backed constant without decoding its terms.
@@ -2000,6 +2254,11 @@ impl Env {
     /// How many constants the snapshot has (the dependencies', the kernel's base).
     pub fn imported_len(&self) -> usize {
         self.tables.imported.len()
+    }
+    /// Whether any constant name has more than one copy in this environment.
+    #[inline]
+    pub fn has_repeated(&self) -> bool {
+        !self.tables.repeated.is_empty()
     }
     /// Whether more than one constant has name `n`.
     pub fn is_repeated(&self, n: Name) -> bool {
@@ -2743,8 +3002,8 @@ fn snapshot_mapping(path: &Path) -> Option<memmap2::Mmap> {
         return None;
     }
     let m = crate::artifact::map_immutable(&f).expect("mmap");
-    // Lookups read a snapshot's tables scattered over them: readahead around each fault would read most of each file.
-    m.advise(memmap2::Advice::Random).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    // Lookups read a snapshot's tables scattered over them.
+    m.advise(leap_sys::mmap::scattered_reads()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     Some(m)
 }
 
@@ -2887,8 +3146,8 @@ pub struct RawLazyDeps {
     pub stamp: u64,
     pub modules: Vec<(crate::artifact::Hash, u64, u64)>,
     pub consts: Vec<(Name, u32, u32, u32)>,
-    pub wf_map: rustc_hash::FxHashMap<Name, (u32, u32, u32)>,
-    pub structural_map: rustc_hash::FxHashMap<Name, (u32, u32, u32)>,
+    pub wf_map: rustc_hash::FxHashMap<(Name, u32), (u32, u32)>,
+    pub structural_map: rustc_hash::FxHashMap<(Name, u32), (u32, u32)>,
     pub repeated: Vec<[u32; 2]>,
     pub const_index: Vec<u32>,
     pub module_recs: Vec<ModuleRec>,
@@ -2994,7 +3253,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
             || (mod_idx as usize) >= n_mods
             || owner != mod_idx
             || !wf_seen.insert((mod_idx, wf_idx))
-            || wf_map.insert(name, (mod_idx, wf_idx, owner)).is_some()
+            || wf_map.insert((name, owner), (mod_idx, wf_idx)).is_some()
         {
             return None;
         }
@@ -3012,7 +3271,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
             || (mod_idx as usize) >= n_mods
             || owner != mod_idx
             || !struct_seen.insert((mod_idx, struct_idx))
-            || structural_map.insert(name, (mod_idx, struct_idx, owner)).is_some()
+            || structural_map.insert((name, owner), (mod_idx, struct_idx)).is_some()
         {
             return None;
         }
@@ -3093,9 +3352,16 @@ fn read_lazy_deps(
     path: &Path,
     artifacts_dir: Option<&Path>,
     repeated: &mut rustc_hash::FxHashMap<Name, Vec<u32>>,
-) -> (ImportedConstants, Vec<Arc<MappedModule>>, rustc_hash::FxHashMap<Name, LazyWf>, rustc_hash::FxHashMap<Name, LazyStructural>) {
+) -> (
+    ImportedConstants,
+    Vec<Arc<MappedModule>>,
+    rustc_hash::FxHashMap<Name, LazyWf>,
+    rustc_hash::FxHashMap<Name, Vec<LazyWf>>,
+    rustc_hash::FxHashMap<Name, LazyStructural>,
+    rustc_hash::FxHashMap<Name, Vec<LazyStructural>>,
+) {
     let map = snapshot_mapping(path).unwrap_or_else(|| panic!("{}: empty lazy_deps", path.display()));
-    let (consts_offset, n_consts, mapped, wf_lazy, structural_lazy) = {
+    let (consts_offset, n_consts, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi) = {
         let data: &[u8] = &map;
         assert!(data.len() >= 8 && &data[..8] == LAZY_DEPS_MAGIC, "{}: bad lazy_deps header", path.display());
         let mut r = R(data, 8);
@@ -3120,18 +3386,36 @@ fn read_lazy_deps(
         assert!(consts_offset + consts_bytes <= r.0.len(), "{}: truncated lazy_deps consts", path.display());
         r.1 += consts_bytes;
         let n_wf = r.u32() as usize;
-        let mut wf_lazy = rustc_hash::FxHashMap::with_capacity_and_hasher(n_wf, Default::default());
+        let mut wf_lazy: rustc_hash::FxHashMap<Name, LazyWf> = rustc_hash::FxHashMap::with_capacity_and_hasher(n_wf, Default::default());
+        let mut wf_lazy_multi: rustc_hash::FxHashMap<Name, Vec<LazyWf>> = Default::default();
         for _ in 0..n_wf {
             let name = Name(r.u32());
             let source = (r.u32(), r.u32(), r.u32());
-            wf_lazy.insert(name, LazyWf { source, decoded: OnceLock::new() });
+            let entry = LazyWf { source, decoded: OnceLock::new() };
+            if let Some(list) = wf_lazy_multi.get_mut(&name) {
+                list.push(entry);
+            } else if let Some(prev) = wf_lazy.get(&name) && prev.source.2 != source.2 {
+                let prev = wf_lazy.remove(&name).expect("checked present");
+                wf_lazy_multi.insert(name, vec![prev, entry]);
+            } else {
+                wf_lazy.insert(name, entry);
+            }
         }
         let n_struct = r.u32() as usize;
-        let mut structural_lazy = rustc_hash::FxHashMap::with_capacity_and_hasher(n_struct, Default::default());
+        let mut structural_lazy: rustc_hash::FxHashMap<Name, LazyStructural> = rustc_hash::FxHashMap::with_capacity_and_hasher(n_struct, Default::default());
+        let mut structural_lazy_multi: rustc_hash::FxHashMap<Name, Vec<LazyStructural>> = Default::default();
         for _ in 0..n_struct {
             let name = Name(r.u32());
             let source = (r.u32(), r.u32(), r.u32());
-            structural_lazy.insert(name, LazyStructural { source, decoded: OnceLock::new() });
+            let entry = LazyStructural { source, decoded: OnceLock::new() };
+            if let Some(list) = structural_lazy_multi.get_mut(&name) {
+                list.push(entry);
+            } else if let Some(prev) = structural_lazy.get(&name) && prev.source.2 != source.2 {
+                let prev = structural_lazy.remove(&name).expect("checked present");
+                structural_lazy_multi.insert(name, vec![prev, entry]);
+            } else {
+                structural_lazy.insert(name, entry);
+            }
         }
         for _ in 0..r.u32() {
             let (prev, next) = (r.u32(), r.u32());
@@ -3140,9 +3424,9 @@ fn read_lazy_deps(
             repeated.entry(name).or_insert_with(|| vec![prev]).push(next);
         }
         assert!(r.done(), "{}: trailing bytes", path.display());
-        (consts_offset, n_consts, mapped, wf_lazy, structural_lazy)
+        (consts_offset, n_consts, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi)
     };
-    (ImportedConstants::from_lazy_mmap(map, consts_offset, n_consts), mapped, wf_lazy, structural_lazy)
+    (ImportedConstants::from_lazy_mmap(map, consts_offset, n_consts), mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi)
 }
 
 /// The snapshot in `dir` and its stamp.
@@ -3189,15 +3473,15 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let index = MapVec::from_file(&index_file);
     let mut repeated = Default::default();
     let lazy_path = dir.join(LAZY_DEPS_FILE);
-    let (imported, mapped, wf_lazy, structural_lazy) = if lazy_path.is_file() {
-        let (imp, mods, wf, st_lazy) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated);
-        (Arc::new(imp), mods, wf.into(), st_lazy.into())
+    let (imported, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi) = if lazy_path.is_file() {
+        let (imp, mods, wf, wfm, st_lazy, st_lazym) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated);
+        (Arc::new(imp), mods, wf.into(), wfm.into(), st_lazy.into(), st_lazym.into())
     } else {
-        (Arc::new(ImportedConstants::read(const_records(dir))), Vec::new(), Default::default(), Default::default())
+        (Arc::new(ImportedConstants::read(const_records(dir))), Vec::new(), Default::default(), Default::default(), Default::default(), Default::default())
     };
     let tables = ConstantTables {
         imported, mapped: mapped.into(), wf: read_wf(dir).expect("wf.bin").into(),
-        structural: read_structural(dir).expect("structural.bin").into(), wf_lazy, structural_lazy,
+        structural: read_structural(dir).expect("structural.bin").into(), wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi,
         repeated: repeated.into(), ..Default::default()
     };
     let env = Env::from_parts(tables, LocalConstants::default(), index, Arc::new(IndexBase::File(index_file)),
@@ -3845,7 +4129,10 @@ mod structural_source_tests {
         // In a forked lane (`layer_for_lane`), lazy decodes go to the per-lane side cache without writing
         // into the inherited `AtomicPtr`/`OnceLock` slot arrays.
         let (st3, mut env3, _) = load_in(&snap_dir, Some(&store_dir));
+        assert_eq!(env3.decode_mapped_const(0, 0, &st3).name, a_name);
+        assert!(env3.lane_memos.borrow().contains_key(&0));
         env3.layer_for_lane();
+        assert!(env3.lane_memos.borrow().is_empty());
         assert!(env3.lane_constant_misses(1).is_empty());
         let c_a = env3.get(&st3, a_name).unwrap();
         assert!(env3.lane_constant_misses(0).is_empty());
@@ -3875,6 +4162,37 @@ mod structural_source_tests {
         }
         cache.begin();
         assert_eq!(cache.get(Expr(0), 0), None);
+    }
+
+    #[test]
+    fn tcache_triangular_probing_preserves_entries_across_growth_and_updates() {
+        let mut cache = TCache::new();
+        cache.begin();
+        // Fill past 1 << 14 (medium linear-probing threshold) and 1 << 16 (triangular-probing threshold) across multiple offsets.
+        let n = 60_000u32;
+        for i in 0..n {
+            let off = i % 37;
+            cache.put(Expr(i), off, Expr(i + 1));
+        }
+        // Overwrite a subset and verify exact values.
+        for i in (0..n).step_by(7) {
+            let off = i % 37;
+            cache.put(Expr(i), off, Expr(i + 100));
+        }
+        assert!(cache.slots.len() <= (1 << 17), "60k entries should fit in <= 131072 slots, got {}", cache.slots.len());
+        for i in 0..n {
+            let off = i % 37;
+            let expected = if i % 7 == 0 { Expr(i + 100) } else { Expr(i + 1) };
+            assert_eq!(cache.get(Expr(i), off), Some(expected));
+            assert_eq!(cache.get(Expr(i), off + 1), None);
+        }
+        // Generation invalidation drops all entries without reallocating.
+        let cap = cache.slots.len();
+        cache.begin();
+        assert_eq!(cache.slots.len(), cap);
+        assert_eq!(cache.get(Expr(0), 0), None);
+        cache.put(Expr(0), 0, Expr(42));
+        assert_eq!(cache.get(Expr(0), 0), Some(Expr(42)));
     }
 
     #[test]

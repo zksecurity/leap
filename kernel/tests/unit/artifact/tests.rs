@@ -3115,3 +3115,173 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     root.name_native_module(3, "QuotC").unwrap();
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }
+
+#[test]
+fn matching_theorem_helpers_replay_with_reversed_keys() {
+    let mut producer = input();
+    let base = module(0, "Base", &[]);
+    let cp = begin(&mut producer, &base);
+    let prop = producer.t.node(Node::Sort(0));
+    let p = axiom(&mut producer, "P", prop);
+    let p = producer.t.constant(p, &[]);
+    let hp = axiom(&mut producer, "hp", p);
+    let hp = producer.t.constant(hp, &[]);
+    let ty = producer.t.node(Node::Pi(p, prop));
+    let d = axiom(&mut producer, "D", ty);
+    let d = producer.t.constant(d, &[]);
+    let var = producer.t.node(Node::Bound(0));
+    let body = producer.t.app(d, var);
+    let ty = producer.t.node(Node::Pi(p, body));
+    let f = axiom(&mut producer, "f", ty);
+    let f = producer.t.constant(f, &[]);
+    let foundation = producer.commit_module_artifact(cp, &base, Provenance::Source).unwrap();
+    let deps = [Import { module: 0, hash: foundation.hash }];
+    let helper = producer.env.name("helper");
+    let claim = producer.env.name("T");
+    let mut siblings = Vec::new();
+    let mut imports = Vec::new();
+    for (index, label) in [(1, "A"), (2, "B"), (3, "C")] {
+        let sibling = module(index, label, &deps);
+        let cp = begin(&mut producer, &sibling);
+        let name = producer.declaration_name(helper);
+        producer.declare(Declaration::Theorem {
+            signature: Signature { name, params: vec![], ty: p }, value: hp,
+        }).unwrap();
+        if index != 3 {
+            let h = producer.t.constant(name, &[]);
+            let ty = producer.t.app(d, h);
+            let value = producer.t.app(f, h);
+            let name = producer.declaration_name(claim);
+            producer.declare(Declaration::Theorem {
+                signature: Signature { name, params: vec![], ty }, value,
+            }).unwrap();
+        }
+        let section = producer.commit_module_artifact(cp, &sibling, Provenance::Source).unwrap();
+        imports.push(Import { module: index, hash: section.hash });
+        siblings.push((sibling, section));
+    }
+    let root = module(4, "Root", &imports);
+    let cp = begin(&mut producer, &root);
+    let h = producer.t.constant(producer.visible_constant(helper), &[]);
+    let ty = producer.t.app(d, h);
+    let value = producer.t.constant(producer.visible_constant(claim), &[]);
+    let name = producer.env.name("useT");
+    producer.declare(Declaration::Theorem {
+        signature: Signature { name, params: vec![], ty }, value,
+    }).unwrap();
+    let section = producer.commit_module_artifact(cp, &root, Provenance::Source).unwrap();
+
+    let mut replay = input();
+    import(&mut replay, &base, &foundation);
+    for (sibling, section) in siblings.iter().rev() {
+        import(&mut replay, sibling, section);
+    }
+    import(&mut replay, &root, &section);
+    let deps = [Import { module: 4, hash: section.hash }];
+    let user = module(5, "User", &deps);
+    for lane in [&mut producer, &mut replay] {
+        let cp = begin(lane, &user);
+        for (text, owner) in [("helper", "C"), ("T", "B"), ("useT", "Root")] {
+            let key = lane.visible_constant(lane.env.name_map()[text]);
+            assert_eq!(lane.declaration_identity(key).unwrap().module, ModuleIdentity::Native(owner));
+        }
+        lane.rollback_module_artifact(cp).unwrap();
+    }
+
+    // The first candidate mentions A's helper. Only the next one mentions B's
+    // helper, even though selection can substitute the two helper theorems.
+    let alias = producer.env.name("aliasT");
+    let mut types = Vec::new();
+    for (index, label, parent) in [(6, "First", 0), (7, "Second", 1), (8, "Third", 1)] {
+        let dep = [imports[parent]];
+        let child = module(index, label, &dep);
+        let cp = begin(&mut producer, &child);
+        let h = producer.t.constant(producer.visible_constant(helper), &[]);
+        let ty = producer.t.app(d, h);
+        let value = producer.t.constant(producer.visible_constant(claim), &[]);
+        let name = producer.declaration_name(alias);
+        producer.declare(Declaration::Theorem {
+            signature: Signature { name, params: vec![], ty }, value,
+        }).unwrap();
+        let section = producer.commit_module_artifact(cp, &child, Provenance::Source).unwrap();
+        replay.t.clear_hints();
+        import(&mut replay, &child, &section);
+        let (_, row) = replay.env.decls().iter().find(|(_, decl)| {
+            replay.declaration_identity(decl.name).unwrap().module == ModuleIdentity::Native(label)
+        }).unwrap();
+        types.push(row.ty);
+    }
+    assert_ne!(types[0], types[1]);
+    assert_eq!(types[1], types[2]);
+}
+
+#[test]
+fn replay_shares_exact_theorem_types_across_freeze_and_image_reload() {
+    use crate::snapshot::{freeze, load_bootstrap_mapped, thaw, write_bootstrap};
+    fn sibling(module: &Module<'_>) -> Section {
+        let mut producer = input();
+        let cp = begin(&mut producer, module);
+        let prop = producer.t.node(Node::Sort(0));
+        let p = producer.t.node(Node::Bound(0));
+        let q = producer.t.node(Node::Bound(1));
+        let ty = producer.t.node(Node::Pi(p, q));
+        let ty = producer.t.node(Node::Pi(prop, ty));
+        let value = producer.t.node(Node::Lam(p, p));
+        let value = producer.t.node(Node::Lam(prop, value));
+        let name = producer.env.name("proof");
+        producer.declare(Declaration::Theorem {
+            signature: Signature { name, params: vec![], ty }, value,
+        }).unwrap();
+        producer.commit_module_artifact(cp, module, Provenance::Source).unwrap()
+    }
+    let a = module(1, "A", &[]);
+    let b = module(2, "B", &[]);
+    let first = sibling(&a);
+    let second = sibling(&b);
+    let mut installer = input();
+    import(&mut installer, &a, &first);
+    let frozen = freeze(installer).unwrap_or_else(|(e, _)| panic!("{e}"));
+    let mut owner = thaw(&frozen, NonZeroUsize::MIN);
+    let writer = thaw(&frozen, NonZeroUsize::MIN);
+    let file = BootstrapImageFile::new();
+    let sections = [(1, first.hash)];
+    write_bootstrap(&writer, &file.0, &sections, TOOLCHAIN).unwrap();
+    let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    for lane in [&mut owner, &mut loaded] {
+        import(lane, &b, &second);
+        let types: Vec<_> = lane.env.decls().iter().map(|(_, d)| d.ty).collect();
+        assert_eq!(types.len(), 2);
+        assert_eq!(types[0], types[1]);
+    }
+}
+
+#[test]
+fn replay_type_sharing_checks_level_handles_and_shared_subterms() {
+    use crate::declaration::same_replay_type;
+    use crate::term::Univ;
+
+    let mut lane = input();
+    let t = &mut lane.t;
+    let other = t.u.levels.len() as u32;
+    t.u.levels.push(Univ::Zero);
+    let a = t.node(Node::Sort(0));
+    let b = t.node(Node::Sort(other));
+    assert!(!same_replay_type(t, a, b));
+    let c = t.constant(0, &[0]);
+    let d = t.constant(0, &[other]);
+    assert!(!same_replay_type(t, c, d));
+
+    let mut left = a;
+    for _ in 0..80 {
+        left = t.app(left, left);
+    }
+    t.clear_hints();
+    let mut right = t.node(Node::Sort(0));
+    for _ in 0..80 {
+        right = t.app(right, right);
+    }
+    assert_ne!(left, right);
+    assert!(same_replay_type(t, left, right));
+    let mismatch = t.app(right, b);
+    assert!(!same_replay_type(t, left, mismatch));
+}

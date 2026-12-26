@@ -924,10 +924,10 @@ private theorem diagnostic_expr_run_post
   obtain ⟨_, _, run⟩ := body_bind_lift_ok run
   obtain ⟨en₁, mid, vars, run⟩ := body_bind_ok run
   have source := nbe.Engine.exact_vars_src wf.storeWF.packed wf.storeWF.extra wf.storeWF.wide_masks legal vars
-  have step := WF.nbe.Engine.exact_vars.teuc_wf en.t en.env en.context en e en₁
+  have step := WF.nbe.Engine.exact_vars.teuc_wf en.t en.env en.context en e false en₁
     ⟨rfl, rfl, rfl, wf.storeLevelsWF, wf.storeLevelMapFlat⟩ source
   have fields := Rec.nbe.Engine.exact_vars.rec_mode en.native en.wanted en.aborted en.probe
-    en e en₁ ⟨rfl, rfl, rfl, rfl⟩ source
+    en e false en₁ ⟨rfl, rfl, rfl, rfl⟩ source
   have post := TermFrameRunPost.of_teuc laws wf step
     (mode.of_eq fields.1 fields.2.1 fields.2.2.1 fields.2.2.2)
   obtain ⟨_, pre⟩ := body_prefix _ _ vars

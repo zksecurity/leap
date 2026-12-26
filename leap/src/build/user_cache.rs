@@ -232,6 +232,16 @@ pub(crate) struct UserCache {
     file_stamps: RwLock<Option<FileStampStore>>,
     /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
     staged: Option<PathBuf>,
+    /// The file `lean` checks ([`UserCache::for_lean_file`]).
+    lean_file: Option<PathBuf>,
+    /// The dependency set the lookups are over ([`UserCache::over`]).
+    set: Mutex<Option<LookupSet>>,
+}
+
+/// A dependency set that modules are looked up over: its directory, and its modules' artifacts once an entry asks.
+struct LookupSet {
+    dir: PathBuf,
+    artifacts: Option<FxHashMap<String, String>>,
 }
 
 impl Drop for UserCache {
@@ -249,8 +259,8 @@ pub(crate) enum Scope {
     PathDependent,
     /// Its own source path, and another one once the module is verified there ([`UserCache::lookup_unverified`]).
     /// `prefix` is the module's top-level command and digest of `FileNameVerdict::Prefix`, none for
-    /// `FileNameVerdict::Full`.
-    Conditional { prefix: Option<(usize, Hash)> },
+    /// `FileNameVerdict::Full`, whose `named` is this one's.
+    Conditional { prefix: Option<(usize, Hash)>, named: bool },
 }
 
 /// A module's entry made at another source path, which serves this one once the module is verified here: its
@@ -667,6 +677,13 @@ struct RawIndexEntry {
     workspace: RawOptString,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     stand_in: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    untracked: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    no_interface: Option<bool>,
+    /// The dependency modules outside its imports that its elaboration imported, with their artifacts' hashes.
+    #[serde(default)]
+    imported: Vec<(String, String)>,
     #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
     self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -681,6 +698,8 @@ pub(crate) struct CandidateEntry {
     norm_src: PathBuf,
     path_dependent: bool,
     pub(crate) from_stand_in: bool,
+    untracked: bool,
+    no_interface: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -711,6 +730,9 @@ pub(crate) struct Entry {
     pub(crate) has_external_abs: bool,
     /// Cached stand-in origin flag (`Origin::StandIn`) when recorded in the index entry, avoiding per-hit artifact opens.
     pub(crate) stand_in: Option<bool>,
+    /// Whether elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`:
+    /// exact-key lookup must not reuse this entry over a baseline-substituted import (`on_baseline_override`).
+    pub(crate) no_interface: bool,
     /// Cached per-level interface digests (`pub`, `meta`, `all`) when recorded by the producer.
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -747,7 +769,37 @@ impl UserCache {
             stamps_dir,
             file_stamps: RwLock::new(None),
             staged: None,
+            lean_file: None,
+            set: Mutex::new(None),
         }
+    }
+
+    /// Look modules up over the dependency set in `dir` from here on: an entry whose elaboration imported dependency
+    /// modules by `Lean.importModules` is found only over a set with the same artifacts of them, and never without a set.
+    pub(crate) fn over(&self, dir: &Path) {
+        let mut set = self.set.lock().expect("lookup set lock");
+        if set.as_ref().is_none_or(|s| s.dir != dir) {
+            *set = Some(LookupSet { dir: dir.to_owned(), artifacts: None });
+        }
+    }
+
+    /// Whether the set the lookups are over has each of `imported`, a module and its artifact's hash.
+    fn set_has(&self, imported: &[(String, String)]) -> bool {
+        if imported.is_empty() { return true; }
+        let mut set = self.set.lock().expect("lookup set lock");
+        let Some(LookupSet { dir, artifacts }) = set.as_mut() else { return false };
+        let artifacts = artifacts.get_or_insert_with(|| {
+            std::fs::read_to_string(dir.join("modules.txt")).unwrap_or_default().lines()
+                .filter_map(|line| line.rsplit_once(' ')).map(|(m, hash)| (m.to_owned(), hash.to_owned())).collect()
+        });
+        imported.iter().all(|(m, hash)| artifacts.get(m) == Some(hash))
+    }
+
+    /// The cache for a command by which `lean` checks the source `file`: that file's result is one of the cache only when its
+    /// elaboration touched nothing the cache does not check ([`crate::elab::lean_meta::FileReads`]), nor stock's.
+    pub(crate) fn for_lean_file(mut self, file: Option<&Path>) -> UserCache {
+        self.lean_file = file.map(normalize_source);
+        self
     }
 
     /// The user's cache with `staged`, the index entries of a downloaded archive not yet admitted, read where its own
@@ -1105,6 +1157,9 @@ impl UserCache {
     }
 
     fn validate_candidate_ref_in(&self, cand: &CandidateEntry, canon_ws: Option<&Path>) -> Option<Entry> {
+        if (cand.untracked || cand.from_stand_in) && self.lean_file.as_ref() == Some(&cand.norm_src) {
+            return None;
+        }
         let mut stock_files = Vec::with_capacity(cand.stock_files.len());
         for (file, hash) in &cand.stock_files {
             // Verify the recorded current path directly (without canonicalizing away symlinks) so retargeting a
@@ -1125,6 +1180,7 @@ impl UserCache {
             path_dependent: cand.path_dependent,
             has_external_abs,
             stand_in: cand.stand_in,
+            no_interface: cand.no_interface,
             self_digests: cand.self_digests,
         })
     }
@@ -1153,10 +1209,13 @@ impl UserCache {
         {
             return None;
         }
+        if !self.set_has(&entry.imported) {
+            return None;
+        }
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
-        if !stored.is_file() || crate::build::partial::evicted(&artifact, &stored) {
+        if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
         let reads = entry.reads.expect("an index entry's reads");
@@ -1178,6 +1237,8 @@ impl UserCache {
             norm_src: source.to_path_buf(),
             path_dependent,
             from_stand_in,
+            untracked: entry.untracked == Some(true),
+            no_interface: entry.no_interface == Some(true),
             stand_in,
             self_digests,
         })
@@ -1329,9 +1390,22 @@ impl UserCache {
 
     /// The store's artifact `artifact` in the build's store `build` as well.
     pub(crate) fn fetch(&self, artifact: &Hash, build: &Path) {
-        let target = crate::artifact::path(build, artifact);
-        link(&crate::artifact::path(&self.read_store, artifact), &target)
-            .unwrap_or_else(|e| output::fatal(format_args!("fetch artifact into {}", target.display()), e));
+        let (source, target) = (crate::artifact::path(&self.read_store, artifact), crate::artifact::path(build, artifact));
+        let Err(e) = link(&source, &target) else { return };
+        // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
+        if let Err(unreadable) = std::fs::File::open(&source) {
+            super::partial::refused(artifact, None, &format!("{}: {unreadable}", source.display()));
+        }
+        output::fatal(format_args!("fetch artifact into {}", target.display()), e)
+    }
+
+    /// [`UserCache::record_module`] of an elaboration that touched only what the cache checks.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
+        artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path, scope: Scope) -> bool
+    {
+        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, None, source, workspace, module_name, build, scope)
     }
 
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
@@ -1339,6 +1413,7 @@ impl UserCache {
     /// writing an index entry) if any observed read cannot be hashed or classified safely (never drops a read). When
     /// `path_dependent` is true (or an arbitrary absolute read requires source scoping), the entry is stored under a
     /// key scoped to both the lexical source path and its canonical target, with a redirect marker at `key`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &self,
@@ -1358,9 +1433,17 @@ impl UserCache {
 
     /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
     /// storing `self_digests` so downstream `module` builds can reuse this artifact across private edits to its
-    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`].
+    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`], but for one of its package by a
+    /// module that learnt its checkout's path from `fileName` alone and whose build at another path decides whether it is
+    /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
+    /// entries of two checkouts are the same only when both read the same file of the package.
+    /// With `untracked`, its elaboration touched what the cache does not check ([`UserCache::for_lean_file`]).
+    /// With `imported`, elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`, so
+    /// neither this call nor a later [`UserCache::record_verified`] publishes the entry under `iface_key`; it holds the
+    /// dependency modules among them that are not in the module's own import closure, with their artifacts, over which
+    /// alone the entry is found ([`UserCache::over`]).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_with_interface(
+    pub(super) fn record_module(
         &self,
         module: &Hash,
         key: &Hash,
@@ -1369,6 +1452,8 @@ impl UserCache {
         artifact: &Hash,
         messages: &str,
         reads: &[ObservedRead],
+        untracked: bool,
+        imported: Option<&[(String, Hash)]>,
         source: &Path,
         workspace: &Path,
         module_name: Option<&str>,
@@ -1382,6 +1467,7 @@ impl UserCache {
         let norm_ws = normalize_source(workspace);
         let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
         let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
+        let by_name = scope == Scope::Conditional { prefix: None, named: true };
         let mut scope = scope;
         let mut recorded_reads: Vec<serde_json::Value> = Vec::with_capacity(reads.len());
         for read in reads {
@@ -1401,7 +1487,12 @@ impl UserCache {
                 let in_mod_tree = in_ws
                     || mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r))
                     || canon_mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
-                if read.source_relative {
+                // By a path in the package without `..`, which could lead out of it.
+                let in_package = by_name
+                    && clean_raw == clean_abs
+                    && !clean_abs.components().any(|c| c == std::path::Component::ParentDir)
+                    && mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
+                if read.source_relative || in_package {
                     if clean_raw != clean_abs {
                         return false;
                     }
@@ -1450,7 +1541,8 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, self_digests);
+        let iface_key = imported.is_none().then_some(iface_key).flatten();
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, imported, &site, scope, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
     }
@@ -1463,11 +1555,20 @@ impl UserCache {
         artifact: &Hash,
         messages: &str,
         recorded_reads: &[serde_json::Value],
+        untracked: bool,
+        imported: Option<&[(String, Hash)]>,
         site: &Site<'_>,
         scope: Scope,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
+        if untracked { entry["untracked"] = serde_json::Value::Bool(true); }
+        if let Some(imported) = imported {
+            entry["no_interface"] = serde_json::Value::Bool(true);
+            if !imported.is_empty() {
+                entry["imported"] = imported.iter().map(|(m, hash)| serde_json::json!([m, crate::artifact::hex(hash)])).collect();
+            }
+        }
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
             entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
         }
@@ -1487,7 +1588,7 @@ impl UserCache {
                     self.write_index(k, &serde_json::json!({"path_dependent": true}));
                 }
             }
-            Scope::Conditional { prefix } => self.write_conditional(key, iface_key, entry, site, prefix),
+            Scope::Conditional { prefix, .. } => self.write_conditional(key, iface_key, entry, site, prefix),
         }
     }
 
@@ -1504,7 +1605,9 @@ impl UserCache {
     /// source path, with a marker at `key` naming it for verification at other paths. When the marker names an entry
     /// that is this one, made at another site whose paths all differ from this one's with lengths of the other parity,
     /// `key` gets the entry, portable: the module's elaboration was the same at both, as far as its `fileName`, its
-    /// resolved path and its working directory could tell them apart. A portable entry the cache has for `key` stays.
+    /// resolved path and its working directory could tell them apart. What the two paths have in common proves nothing:
+    /// checkouts of a package mostly share the name of its directory (`.lake/packages/NAME`), and that a module does not
+    /// depend on that name, in what it makes or in how it finds the package's files, is assumed. A portable entry the cache has for `key` stays.
     /// The interface key `iface_key` gets the portable entry when `key` does, else a scoped one.
     fn write_conditional(&self, key: &Hash, iface_key: Option<&Hash>, entry: serde_json::Value, site: &Site<'_>, prefix: Option<(usize, Hash)>) {
         let scoped = self.write_scoped(key, entry.clone(), site.source);
@@ -1604,6 +1707,7 @@ impl UserCache {
         let fields = entry.as_object_mut().expect("an index entry");
         fields.remove("source_path");
         fields.remove("real_source_path");
+        let iface_key = (fields.get("no_interface").and_then(|v| v.as_bool()) != Some(true)).then_some(iface_key).flatten();
         self.write_conditional(key, iface_key, entry, &site, u.prefix);
         self.touch_module_mark(module);
     }
@@ -1820,7 +1924,12 @@ fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         r.sort();
         r
     };
-    a.get("artifact") == b.get("artifact") && a.get("messages") == b.get("messages") && a.get("reads").is_some() && reads(a) == reads(b)
+    a.get("artifact") == b.get("artifact")
+        && a.get("messages") == b.get("messages")
+        && a.get("no_interface") == b.get("no_interface")
+        && a.get("imported") == b.get("imported")
+        && a.get("reads").is_some()
+        && reads(a) == reads(b)
 }
 
 /// Whether the index file `local` yields to `incoming`, from a dependency archive: `local` is scoped to source paths
@@ -1856,7 +1965,7 @@ fn no_symlink_ancestors(dir: &Path, up: usize) -> bool {
 /// Compute the package source root of `source` for dotted Lean `module_name` by peeling matching trailing
 /// components (e.g. `.../mathlib/Mathlib/Data/Nat/Basic.lean` for `Mathlib.Data.Nat.Basic` yields `.../mathlib`).
 pub(crate) fn module_source_root(source: &Path, module_name: &str) -> Option<PathBuf> {
-    let parts: Vec<&str> = module_name.split('.').collect();
+    let parts: Vec<&str> = crate::name::module_parts(module_name).collect();
     if parts.is_empty() {
         return None;
     }
@@ -2041,6 +2150,12 @@ fn relative(dir: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// The file at `path`, when there is one and `path` is no symbolic link: an artifact's place in a store holds the artifact.
+/// A link may name a file outside the user's cache, whose kernel section the kernel does not take.
+fn regular_file(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())
+}
+
 /// `to` as a hard link to `from`, or a copy across filesystems or where the link is refused (`fs.protected_hardlinks`,
 /// when another user owns `from`), unless it exists; a copy is written beside its place and renamed into it.
 fn link(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -2050,7 +2165,7 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     };
     if link_err.kind() == std::io::ErrorKind::NotFound {
         // The build may already hold the artifact when a concurrent prune removes the cache's copy.
-        if std::fs::metadata(to).is_ok() {
+        if regular_file(to).is_some() {
             return Ok(());
         }
         std::fs::create_dir_all(to.parent().expect("a store's directory"))?;
@@ -2062,14 +2177,14 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     match link_err.kind() {
         std::io::ErrorKind::AlreadyExists => {
             // A whole artifact replaces a partial prefix atomically, preserving existing mappings of the prefix.
-            if let Ok(had) = std::fs::metadata(to)
+            if let Some(had) = regular_file(to)
                 && !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len())
             {
                 return Ok(());
             }
         }
         std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied => {
-            if let Ok(had) = std::fs::metadata(to) {
+            if let Some(had) = regular_file(to) {
                 if !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len()) {
                     return Ok(());
                 }
@@ -2236,7 +2351,7 @@ mod tests {
         let (art, other_art) = (write_art(b"artifact"), write_art(b"other artifact"));
         let module = [1; 32];
         let record = |key: &Hash, c: &str, art: &Hash, prefix: Option<(usize, Hash)>| {
-            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix }));
+            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }));
         };
 
         // Prefix: a hit in its own checkout, unverified in another, portable once verified there.
@@ -2271,6 +2386,35 @@ mod tests {
         record(&key, "bb", &other_art, None);
         assert!(cache.lookup(&key, &src("ccc")).is_none());
         assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.artifact == other_art));
+
+        // With a file of the package read by its absolute path, found from the module's: the same file at the other
+        // checkout, or another one, or another content.
+        for (n, (file, content, portable)) in [("d", "one", true), ("e", "one", false), ("d", "two", false)].into_iter().enumerate() {
+            let key = [20 + n as u8; 32];
+            for (c, file, content) in [("a", "d", "one"), ("bb", file, content)] {
+                std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
+                let path = ws(c).join("Pkg").join(file);
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }));
+                assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
+            }
+            assert_eq!(cache.lookup(&key, &src("bb")).unwrap().path_dependent, !portable, "{file} {content}");
+        }
+        // Not one of the workspace outside the package, nor by `..`, nor one of a module that learnt a path from elsewhere
+        // too (the current directory, a resolved link), nor one of a module whose entry a build at another path does not decide.
+        let (whole, other_paths) = (Scope::Conditional { prefix: None, named: true }, Scope::Conditional { prefix: None, named: false });
+        std::fs::write(root.join("x"), "one").unwrap();
+        for (n, (file, scope)) in [("../x", whole), ("Pkg/../y", whole), ("Pkg/d", other_paths), ("Pkg/d", Scope::Conditional { prefix: Some((0, [5; 32])), named: false }), ("Pkg/d", Scope::Portable)].into_iter().enumerate() {
+            let key = [30 + n as u8; 32];
+            for c in ["a", "bb"] {
+                let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
+                std::fs::write(&path, "one").unwrap();
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
+            }
+            // Kept to its path for good: a marker that no build elsewhere verifies.
+            assert_eq!(cache.read_index(&key).unwrap().1, serde_json::json!({"path_dependent": true}), "{file}");
+        }
 
         // A portable entry that is the same stays; another (its reads changed since) gives way.
         let key = [7; 32];
@@ -2838,6 +2982,8 @@ mod tests {
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
+                lean_file: None,
+                set: std::sync::Mutex::new(None),
             };
             uc.preload_stamps(&ws);
             assert!(uc.file_stamps.read().unwrap().is_some());
@@ -2901,6 +3047,8 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            lean_file: None,
+            set: std::sync::Mutex::new(None),
         };
         let build = root.join("build");
         let ws = root.join("ws");
@@ -2973,6 +3121,8 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            lean_file: None,
+            set: std::sync::Mutex::new(None),
         };
         for d in [&ws.join("Pkg"), &build, &cache.store, &cache.index, &cache.modules] {
             std::fs::create_dir_all(d).unwrap();
@@ -3545,6 +3695,25 @@ mod tests {
         }
     }
 
+    /// A symbolic link at an artifact's place in a store gives way to the artifact.
+    #[test]
+    fn an_artifact_replaces_a_link_at_its_place() {
+        let root = std::env::temp_dir().join(format!("leap-link-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (made, elsewhere) = (root.join("made"), root.join("elsewhere"));
+        std::fs::write(&made, b"artifact").unwrap();
+        std::fs::write(&elsewhere, b"artifact").unwrap();
+        for (name, target) in [("link", &elsewhere), ("dangling", &root.join("none"))] {
+            let place = root.join(name);
+            std::os::unix::fs::symlink(target, &place).unwrap();
+            super::link(&made, &place).unwrap();
+            assert!(super::regular_file(&place).is_some() && std::fs::read(&place).unwrap() == b"artifact", "{name}");
+        }
+        assert!(super::regular_file(&elsewhere).is_some(), "what the link named stays");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn fetch_keeps_an_existing_artifact_when_the_cache_copy_is_gone() {
         let root = std::env::temp_dir().join(format!("leap-pruned-link-{}", std::process::id()));
@@ -3576,5 +3745,78 @@ mod tests {
         assert!(super::link(&root.join("missing"), &root.join("also-missing")).is_err());
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn no_interface_entry_skips_iface_key_and_record_verified() {
+        let root = std::env::temp_dir().join(format!("leap-no-interface-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = super::UserCache::open_in(root.join("cache"), None);
+        let build = root.join("build");
+        let ws1 = root.join("ws1");
+        let ws2 = root.join("ws22");
+        let src1 = ws1.join("Proj/Read.lean");
+        let src2 = ws2.join("Proj/Read.lean");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir_all(src1.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(src2.parent().unwrap()).unwrap();
+        std::fs::write(&src1, b"module\n").unwrap();
+        std::fs::write(&src2, b"module\n").unwrap();
+
+        let art = *blake3::hash(b"art-no-iface").as_bytes();
+        let art_path = crate::artifact::path(&build, &art);
+        std::fs::create_dir_all(art_path.parent().unwrap()).unwrap();
+        std::fs::write(&art_path, b"art-no-iface").unwrap();
+
+        let mod_key = [11u8; 32];
+        let exact_key = [22u8; 32];
+        let iface_key = super::UserCache::interface_key(&mod_key, true, &[33u8; 32]);
+        let prefix = Some((0usize, [44u8; 32]));
+
+        assert!(cache.record_module(
+            &mod_key,
+            &exact_key,
+            Some(&iface_key),
+            None,
+            &art,
+            "",
+            &[],
+            false,
+            Some(&[("Dep.Foo".to_owned(), [55u8; 32])]),
+            &src1,
+            &ws1,
+            Some("Proj.Read"),
+            &build,
+            super::Scope::Conditional { prefix, named: true },
+        ));
+        // The entry is found only over a set with the artifact of the dependency module that was imported.
+        assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_none(), "no set");
+        let set = |name: &str, rows: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("modules.txt"), rows).unwrap();
+            dir
+        };
+        let foo = |hash: [u8; 32]| format!("Init {}\nDep.Foo {}\n", crate::artifact::hex(&[1u8; 32]), crate::artifact::hex(&hash));
+        for (name, rows) in [("changed", foo([56u8; 32])), ("without", format!("Init {}\n", crate::artifact::hex(&[1u8; 32])))] {
+            cache.over(&set(name, &rows));
+            assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_none(), "{name}");
+            assert!(cache.lookup_unverified(&exact_key, &src2, &ws2, false).is_none(), "{name}, unverified");
+        }
+        cache.over(&set("same", &foo([55u8; 32])));
+        let hit1 = cache.lookup_in(&exact_key, &src1, &ws1, false).expect("exact key hits");
+        assert!(hit1.no_interface, "exact entry carries no_interface");
+        assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "iface key must not be written");
+
+        // Verifying the conditional entry in another checkout must preserve `no_interface` and still skip `iface_key`.
+        let u = cache.lookup_unverified(&exact_key, &src2, &ws2, false).expect("unverified exact entry");
+        assert!(u.entry.no_interface, "unverified entry carries no_interface");
+        cache.record_verified(&mod_key, &exact_key, Some(&iface_key), &u, &src2, &ws2, "Proj.Read");
+        let hit2 = cache.lookup_in(&exact_key, &src2, &ws2, false).expect("verified exact key hits");
+        assert!(hit2.no_interface, "verified entry preserves no_interface");
+        assert!(cache.lookup_in(&iface_key, &src2, &ws2, false).is_none(), "record_verified must not publish iface key");
+        assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "portable promotion must not publish iface key");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -5,6 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L003_5
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_8
 public import LeapRefinement.Host.Twin.Reads.L000_9
+public import LeapRefinement.Host.Twin.Reads.L001_5
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_4
 public import LeapRefinement.Host.Twin.Reads.L002_5
@@ -16,6 +17,7 @@ meta import LeapRefinement.Host.ReadsCores
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.views.ModuleViews.canonical_ranks_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.views.ModuleViews.release_dependents_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.views.ModuleViews.select_opaque_mask
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.views.TheoremPairs.all_theorems_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_matches
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.quotient.first_constructor
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.may_contain_atom
@@ -24,5 +26,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.scope_backend.Storage.free_from_packed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.scope_backend.Storage.freeze
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.scope_backend.Storage.matches_hint
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.scope_backend.Storage.meta_slow
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_5

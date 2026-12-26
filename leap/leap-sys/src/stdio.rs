@@ -60,13 +60,21 @@ impl Stream {
         }
     }
     /// The stream of descriptor `fd`, which it takes, in mode `mode`; not a regular file's.
-    pub fn of_fd(fd: i32, mode: &CStr) -> Stream {
-        let fp = unsafe { libc::fdopen(fd, mode.as_ptr()) };
-        let tracked = !fp.is_null() && mode_writes(mode);
+    pub fn of_fd(fd: i32, mode: &CStr) -> Result<Stream, i32> {
+        let fp = unsafe {
+            let fp = libc::fdopen(fd, mode.as_ptr());
+            if fp.is_null() {
+                let error = errno();
+                libc::close(fd);
+                return Err(error);
+            }
+            fp
+        };
+        let tracked = mode_writes(mode);
         if tracked {
             register_output_stream(fp);
         }
-        Stream { fp, regular: false, tracked }
+        Ok(Stream { fp, regular: false, tracked })
     }
     /// The process's standard input.
     pub fn stdin() -> Stream {

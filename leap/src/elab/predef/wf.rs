@@ -303,7 +303,9 @@ impl<C: Core> Elab<C> {
                 return Ok(self.m.st().apps(c, &[alpha, motive, measure]));
             }
             let wfr = self.m.n("WellFoundedRelation");
-            let r = self.m.st().proj(wfr, 0, rel);
+            let wfr_rel = self.m.n("WellFoundedRelation.rel");
+            let wfr_rel = self.cnst(wfr_rel, &[u]);
+            let r = self.m.st().apps(wfr_rel, &[alpha, rel]);
             let wf = self.m.st().proj(wfr, 1, rel);
             let wft = self.m.infer(wf)?;
             let lw = self.m.get_level(wft)?;
@@ -622,7 +624,7 @@ impl<C: Core> Elab<C> {
             if gs.is_empty() {
                 continue;
             }
-            self.with_aux_name_base(fun_name, |me| match decreasing_by {
+            self.with_save_parent_decl_info_context(fun_name, |me| me.with_aux_name_base(fun_name, |me| match decreasing_by {
                 None => {
                     for g in gs {
                         let t = me.m.instantiate_mvars(me.m.mdecl(g).ty);
@@ -631,7 +633,9 @@ impl<C: Core> Elab<C> {
                             return me.throw_msg(crate::md!["MVar not annotated as a recursive call:", MsgData::indent_expr(t)]);
                         };
                         me.set_goal_type(g, inner);
-                        me.with_ref(&reference, |me| me.run_tactics_reporting(vec![g], &default_tactics))?;
+                        me.with_goal_copies(&[g], |me, copies| {
+                            me.with_ref(&reference, |me| me.run_tactics_reporting(copies, &default_tactics))
+                        })?;
                     }
                     Ok(())
                 }
@@ -643,11 +647,43 @@ impl<C: Core> Elab<C> {
                     }
                     let tactic = d.arg(1);
                     let tactics: SmallVec<[&Syntax; 2]> = clean.iter().chain(std::iter::once(&tactic)).collect();
-                    me.run_tactics_reporting(gs, &tactics)
+                    me.with_goal_copies(&gs, |me, copies| me.run_tactics_reporting(copies, &tactics))
                 }),
-            })?;
+            }))?;
         }
         Ok(self.m.instantiate_mvars(value))
+    }
+
+    /// Lean 4.37 `withGoalCopies`: runs `k` on fresh copies of `goals`, then assigns each goal the
+    /// proof found for its copy, stripping a top-level `id` type hint left by `clean_wf`.
+    fn with_goal_copies(&mut self, goals: &[u32], k: impl FnOnce(&mut Self, Vec<u32>) -> R<()>) -> R<()> {
+        let mut copies = Vec::with_capacity(goals.len());
+        for &g in goals {
+            let lctx = self.m.mdecl(g).lctx.clone();
+            let ty = self.m.mdecl(g).ty;
+            let tag = self.m.mdecl(g).user_name;
+            let saved = self.m.lctx();
+            self.m.set_lctx(lctx);
+            let copy = self.m.new_mvar_named(ty, crate::meta::MKind::SyntheticOpaque, tag);
+            self.m.set_lctx(saved);
+            copies.push(self.mvar_id(copy));
+        }
+        k(self, copies.clone())?;
+        let id_name = self.m.n("id");
+        for (&g, &copy) in goals.iter().zip(&copies) {
+            let copy_e = self.m.st().mvar(copy);
+            let proof = self.m.instantiate_mvars(copy_e);
+            let proof = {
+                let (h, args) = self.m.st_ref().app_args(proof);
+                if self.m.st_ref().const_name(h) == Some(id_name) && args.len() == 2 {
+                    args[1]
+                } else {
+                    proof
+                }
+            };
+            self.m.assign(g, proof);
+        }
+        Ok(())
     }
 
     /// Lean's `applyCleanWfTactic`.
@@ -656,6 +692,7 @@ impl<C: Core> Elab<C> {
             return None;
         }
         let clean = Syntax::node(self.m.n("tacticClean_wf"), vec![Syntax::atom("clean_wf")]);
+        let clean = Syntax::node(self.k.tactic_seq, vec![self.quoted_tactics(vec![clean])]);
         Some(Syntax::node(self.k.tactic_all_goals, vec![Syntax::atom("all_goals"), clean]))
     }
 
@@ -767,7 +804,7 @@ impl<C: Core> Elab<C> {
             };
             // `elabWFRel` and its continuation under `withDeclName` of the unary function: `mkFix` in an environment
             // that is discarded (`withoutModifyingEnv'`), the constants its tactics made unfolded (`unfoldDeclsFrom`).
-            let (v, made) = self.with_aux_name_base(unary.name, |me| {
+            let (v, made) = self.with_save_parent_decl_info_context(unary.name, |me| me.with_aux_name_base(unary.name, |me| {
                 let rel = me.elab_wf_rel(&names, &perms, &fixed, &ap, arg_type, &measures)?;
                 me.fork_on_add_axioms(1);
                 let (v, made) = me.without_modifying_env(|me| {
@@ -783,7 +820,7 @@ impl<C: Core> Elab<C> {
                     me.copy_extra_mod_use(module, exported, meta)?;
                 }
                 Ok((v, made))
-            })?;
+            }))?;
             Ok(self.unfold_decls_from(v, &made))
         })();
         self.m.set_lctx(saved);

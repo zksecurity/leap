@@ -917,6 +917,8 @@ impl<C: Core> Elab<C> {
         out.extend(added);
         if !spec.only {
             for name_str in ["rfl", "trivial", "congrFun", "congrArg"] {
+                // Its `elabTerm`'s.
+                self.take_macro_scopes(1);
                 if let Some(e) = self.elab_default_lemma(name_str)? {
                     out.push(e);
                 }

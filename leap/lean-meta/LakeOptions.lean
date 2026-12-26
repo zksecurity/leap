@@ -43,17 +43,18 @@ private def markConfigDiagnostics (config : LoadConfig) : IO Unit := do
     IO.FS.writeFile (dir / "has-messages") ""
 
 /-- Stream the command's output as Lake does. Both loading and updating can elaborate lakefiles. -/
-private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α := do
+private def runConfigLocked (config : LoadConfig) (act : LoggerIO α) : IO α := do
   let logger ← ({} : LogConfig).getLogger (m := BaseIO)
-  let result ← withWorkspaceLock config.wsDir do
-    let reported ← IO.mkRef false
-    let result ← act.run?' fun e => do
-      if e.level ≥ .info then reported.set true
-      @MonadLog.logEntry _ logger e
-    if ← reported.get then markConfigDiagnostics config
-    return result
+  let reported ← IO.mkRef false
+  let result ← act.run?' fun e => do
+    if e.level ≥ .info then reported.set true
+    @MonadLog.logEntry _ logger e
+  if ← reported.get then markConfigDiagnostics config
   let some a := result | IO.Process.exit 1
   return a
+
+private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α :=
+  withWorkspaceLock config.wsDir (runConfigLocked config act)
 
 /-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
 unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
@@ -103,6 +104,19 @@ Internal queries such as `options` return only their machine-readable output. -/
 unsafe def loadWorkspaceForCLI (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
   runConfigCLI config (Lake.loadWorkspace config)
+
+/-- Fetch a missing dependency under the caller's workspace lock. Lake's manifest
+decoder, package URL mapping and Git operations are the ones used by loadWorkspace. -/
+unsafe def fetchSource (installPath name : String) : IO Unit := do
+  let config ← loadConfigHere installPath
+  let manifest ← Manifest.load (config.wsDir / defaultManifestFile)
+  let some dir := manifest.packagesDir? | return
+  let some entry := manifest.packages.findRev? (·.name == .mkSimple name) | return
+  let .git .. := entry.src | return
+  if (← (config.wsDir / dir / entry.dirName).pathExists) then return
+  let logger ← ({} : LogConfig).getLogger (m := BaseIO)
+  let some _ ← (entry.materialize config.lakeEnv config.wsDir dir).run?' (@MonadLog.logEntry _ logger)
+    | IO.Process.exit 1
 
 /-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath`: Lake's
 `updateManifest`, which resolves the root's dependencies (all, or `packages` and what they require), materializes them,
@@ -482,6 +496,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("roots", toJson (lib.config.roots.map (·.toString))),
     ("globs", Json.arr (lib.config.globs.map globJ)),
     ("precompileModules", toJson lib.config.precompileModules),
+    ("precompileImports", toJson lib.config.precompileImports),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
@@ -509,10 +524,12 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("srcDir", toJson pkg.config.srcDir.toString),
       ("buildDir", toJson pkg.config.buildDir.toString),
       ("leanLibDir", toJson pkg.config.leanLibDir.toString),
+      ("irDir", toJson pkg.config.irDir.toString),
       ("nativeLibDir", toJson pkg.config.nativeLibDir.toString),
       ("binDir", toJson pkg.config.binDir.toString),
       ("packagesDir", toJson pkg.config.packagesDir.toString),
       ("precompileModules", toJson pkg.precompileModules),
+      ("precompileImports", toJson pkg.precompileImports),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
@@ -526,6 +543,24 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("deps", Json.arr deps)
     ])
   ]
+
+/-- Lake.loadWorkspace with a pause after loading the root. The CLI holds the workspace lock
+while it materializes missing Git sources for this configuration. Lake still resolves every
+dependency against the same manifest, without elaborating the root a second time. -/
+unsafe def loadWorkspaceWithSources (installPath out : String) : IO Workspace := do
+  let config ← loadConfigHere installPath
+  runConfigLocked config do
+    let ws ← Lake.loadWorkspaceRoot config
+    if !config.updateDeps then
+      if let some manifest ← Manifest.load? ws.manifestFile then
+        if !ws.root.depConfigs.isEmpty && !manifest.packages.isEmpty &&
+            ws.manifestFile == config.wsDir / defaultManifestFile && config.packageOverrides.isEmpty then
+          let tmp := System.FilePath.mk (out ++ ".tmp")
+          IO.FS.writeFile tmp (pkgConfigJ ws.root config.lakeOpts).compress
+          IO.FS.rename tmp out
+          if (← (← IO.getStdin).getLine) != "continue\n" then failure
+        return ← ws.materializeDeps manifest config.leanOpts config.reconfigure config.packageOverrides
+    ws.updateAndMaterialize {} config.leanOpts config.updateToolchain
 
 /-- Evaluate a single standalone `lakefile.lean` package with `lakeOpts` and write `pkgConfigJ` to `out`. -/
 unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := do
@@ -569,6 +604,7 @@ def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
     ("weakLeanArgs", toJson mod.weakLeanArgs),
     ("serverOptions", serverSettingsJ frontend mod),
     ("precompile", toJson mod.shouldPrecompile),
+    ("precompileImports", toJson mod.shouldPrecompileImports),
     ("allowNonModules", toJson mod.allowNonModules),
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib))
@@ -886,6 +922,22 @@ unsafe def stockNative (ws : Workspace) (modules out : System.FilePath) (githash
     ("cc", toJson lean.cc.toString), ("leanPath", toJson ws.leanPath.toString),
     ("modules", Json.mkObj rows.toList), ("libraries", Json.mkObj libRows.toList)]).compress
 
+/-- Git checkouts visited by `Workspace.materializeDeps`, in package order. A package
+can live in a subdirectory of its checkout, and a workspace override can replace its source. -/
+private def gitCheckouts (ws : Workspace) : IO (Array (String × String)) := do
+  let some manifest ← Manifest.load? ws.manifestFile | return #[]
+  let overrides ← Manifest.tryLoadEntries ws.packageOverridesFile
+  let entries := (manifest.packages ++ overrides).foldl (init := mkNameMap PackageEntry)
+    fun map entry => map.insert entry.name entry
+  let dir := ws.dir / (manifest.packagesDir?.getD ws.relPkgsDir)
+  let mut repos := #[]
+  for pkg in ws.packages do
+    unless pkg.isRoot do
+      if let some entry := entries.find? pkg.baseName then
+        if let .git .. := entry.src then
+          repos := repos.push (entry.prettyName, (dir / entry.dirName).toString)
+  return repos
+
 /-- Emit slim workspace metadata (packages, libraries, globs, target roots) to `out` so the Rust driver scans all
 module headers in parallel; when `nativesOut` is non-empty, read reached `PACKAGE LIBRARY` lines from stdin, build
 their native inputs inside the already-loaded workspace without a second resolver invocation, and immediately run a
@@ -931,6 +983,9 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     packages := packages.push <| Json.mkObj [
       ("baseName", toJson pkg.baseName),
       ("keyName", toJson pkg.keyName),
+      ("dir", toJson pkg.dir.toString),
+      ("leanLibDir", toJson pkg.leanLibDir.toString),
+      ("irDir", toJson pkg.irDir.toString),
       ("defaultTargets", toJson (pkg.defaultTargets.map (·.toString))),
       ("customTargets", toJson customDecls)
     ]
@@ -950,6 +1005,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("weakLeanArgs", toJson lib.weakLeanArgs),
         ("serverOptions", libServerSettingsJ frontend lib),
         ("precompile", toJson lib.precompileModules),
+        ("precompileImports", toJson lib.precompileImports),
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
@@ -982,6 +1038,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     ("libs", Json.arr libs),
     ("exes", Json.arr exes),
     ("packages", Json.arr packages),
+    ("gitCheckouts", toJson (← gitCheckouts ws)),
     ("env", Json.arr env),
     ("customTargets", Json.arr customTargets),
     ("elabOnlyTargets", toJson elabOnlyMods),
@@ -1123,6 +1180,9 @@ unsafe def runMain : List String → IO Unit
   | ["frontend-options"] => frontendOptions
   | ["pkg-config", out, installPath, lakefile, optsJson] => pkgConfig installPath out lakefile optsJson
   | ["options", targetList, installPath] => do options (← loadWorkspaceHere installPath) targetList
+  | "meta-sources" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
+      let ws ← loadWorkspaceWithSources installPath (out ++ ".root")
+      workspaceMeta ws out keep nativesSysroot nativesOut specs
   | "meta" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
       workspaceMeta (← loadWorkspaceForCLI installPath) out keep nativesSysroot nativesOut specs
   | ["natives", libraries, out, installPath, nativesSysroot] => do
@@ -1139,12 +1199,13 @@ unsafe def runMain : List String → IO Unit
       stockNative (← loadWorkspaceHere installPath) modules out githash
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
   | "script" :: pkg :: name :: installPath :: args => do script (← loadWorkspaceForCLI installPath) pkg name args
+  | ["fetch-source", installPath, name] => fetchSource installPath name
   | "update" :: installPath :: packages => do update installPath packages
   | _ => throw <| IO.userError <|
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX`, " ++
       "`custom-targets TARGETS PREFIX`, `stock MODULES OUT PREFIX GITHASH`, " ++
       "`stock-native MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
-      "`script PACKAGE NAME PREFIX ARG…` or `update PREFIX PACKAGE…`"
+      "`script PACKAGE NAME PREFIX ARG…`, `fetch-source PREFIX NAME` or `update PREFIX PACKAGE…`"
 
 end Leap.LakeOptions
 

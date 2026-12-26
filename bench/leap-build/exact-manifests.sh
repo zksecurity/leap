@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Exact builds (`LEAP_EXACT_SET=1`, as the editor's dependency builds) after edits that rebuild one module and leave its
+# importers to the cache. Where no import's kernel section changed, each importer gets a present manifest without a check
+# by the kernel, and its artifact keeps every section it had. It is the artifact a check writes (the same edit from the
+# same state, with the import's earlier artifact taken from the cache, which makes the build check again). Only the
+# kernel section of a module with unsafe definitions may differ, of which the length is compared: a check puts those
+# definitions last. Where a section did change, the kernel checks the importers again. The build after either finds every
+# module as it is.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+source "$repo/bench/lean-version.sh"
+scratch=${SCRATCH:-$HOME/code/leap-scratch}
+leap=${LEAP:-$repo/leap/target/release/leap-elab}
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
+[[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export ELAN_HOME=${ELAN_HOME:-$HOME/.elan}
+export HOME=$work/home
+unset LEAP_BUILD_CACHE LEAN_PATH LEAP_LEAN_PATH
+base=$HOME/.cache/leap/toolchains/$LEAN_ELAN
+mkdir -p "$(dirname "$base")" "$work/proj/Proj"
+ln -s "$scratch/deps/leap/$name" "$base"
+cp "$here/root/lean-toolchain" "$work/proj/lean-toolchain"
+python3 -B - "$leap" "$work" <<'PY'
+import json, os, re, shutil, subprocess, sys
+from pathlib import Path
+
+leap, work = sys.argv[1], Path(sys.argv[2])
+proj, cache = work / "proj", work / "home/.cache/leap"
+(proj / "lakefile.toml").write_text('name = "proj"\ndefaultTargets = ["Proj"]\n[[lean_lib]]\nname = "Proj"\nglobs = ["Proj.+"]\n')
+
+def base(doc="The number.", comment="-- one line\n", proof="Nat.add_zero n", body="10"):
+    return f"""module
+
+{comment}
+/-- {doc} -/
+public def number : Nat := {body}
+@[expose] public def exposed : Nat := 42
+def helper (n : Nat) : Nat := n + 1
+public partial def search (n : Nat) : Nat := if n % 7 = 0 then n else search (n + 1)
+public theorem step (n : Nat) : n + 0 = n := {proof}
+"""
+
+# A chain and a diamond of importers, with unexposed and partial definitions exported as axioms below and among them.
+(proj / "Proj/Base.lean").write_text(base())
+(proj / "Proj/Left.lean").write_text("module\npublic import Proj.Base\n/-- Left. -/\npublic def left : Nat := number + 1\npublic theorem left_step (n : Nat) : n + 0 = n := step n\n")
+(proj / "Proj/Right.lean").write_text("module\npublic import Proj.Base\n@[expose] public def right : Nat := exposed\npublic theorem right_eq : right = 42 := rfl\n")
+(proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
+(proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
+(proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\n")
+(proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
+KERNEL = 5
+importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses"]
+with_unsafe = ["Proj.Top", "Proj.Loop"]  # an inductive type's `ctorIdx` and a partial definition have unsafe ones
+
+def build(label):
+    env = dict(os.environ, LEAP_EXACT_SET="1")
+    p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=leap, cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log = (proj / ".lake/leap/build.log").read_text() if (proj / ".lake/leap/build.log").exists() else ""
+    assert p.returncode == 0, f"{label}: {p.stdout}\n{log}"
+    rows = {r["module"]: r for r in map(json.loads, (proj / ".lake/leap/build/status.jsonl").open())}
+    assert all(r["status"] == "built" for r in rows.values()), f"{label}: {rows}"
+    renewed = re.search(r"^renewed (\d+) manifests; checked again: (.*)$", log, re.M)
+    repacked = re.search(r"^repacked (\d+) modules", log, re.M)
+    return rows, (int(renewed[1]), renewed[2]) if renewed else None, int(repacked[1]) if repacked else 0
+
+def sections(artifact):
+    """An artifact's header with its manifest, and its sections by number (`directory_refs_prehashed`, leap/src/artifact.rs)."""
+    b = (cache / f"artifacts/{artifact}.oleap").read_bytes()
+    end = int.from_bytes(b[12:16], "little")
+    count = next(c for c in range(1, 9) if int.from_bytes(b[end - c * 56 - 8:end - c * 56 - 4], "little") == c)
+    found = {}
+    for at in range(end - count * 56, end, 56):
+        offset, length = int.from_bytes(b[at + 8:at + 16], "little"), int.from_bytes(b[at + 16:at + 24], "little")
+        found[int.from_bytes(b[at:at + 4], "little")] = b[offset:offset + length]
+    assert KERNEL in found, found.keys()
+    return b[:end - count * 56], found
+
+def exact(rows):
+    """Every manifest names the present artifacts: another build takes each module as it is."""
+    again, renewed, repacked = build("the build after")
+    assert renewed is None and repacked == 0, (renewed, repacked)
+    assert {m: r["artifact"] for m, r in again.items()} == {m: r["artifact"] for m, r in rows.items()}
+    assert not any(r.get("ifaceHit") for r in again.values()), again
+
+def state(source, target):
+    for part in ("home/.cache/leap", "proj"):
+        if (target / part).exists(): shutil.rmtree(target / part)
+        shutil.copytree(source / part, target / part, symlinks=True)
+
+first, _, _ = build("from nothing")
+exact(first)
+state(work, work / "saved")
+
+for label, change in (("a doc string", dict(doc="Another number.")), ("a comment a line longer", dict(comment="-- one line\n-- another\n"))):
+    state(work / "saved", work)
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    rows, renewed, repacked = build(label)
+    assert rows["Proj.Base"].get("cached") is None and all(rows[m].get("cached") for m in importers), f"{label}: {rows}"
+    assert rows["Proj.Base"]["artifact"] != first["Proj.Base"]["artifact"], label
+    assert renewed == (len(importers), "none") and repacked == 0, f"{label}: {renewed}, {repacked} repacked"
+    exact(rows)
+    made = {m: sections(rows[m]["artifact"]) for m in importers}
+    for m in importers:
+        assert made[m][1] == sections(first[m]["artifact"])[1], f"{label}: {m} did not keep its sections"
+    # The same edit, checked again by the kernel.
+    state(work / "saved", work)
+    gone = list((cache / "artifacts").glob(f"{first['Proj.Base']['artifact']}*"))
+    assert len(gone) == 1, gone
+    gone[0].unlink()
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    checked, renewed, repacked = build(f"{label}, checked again")
+    assert renewed is not None and renewed[0] == 0 and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
+    assert checked["Proj.Base"]["artifact"] == rows["Proj.Base"]["artifact"], label
+    for m in importers:
+        header, found = sections(checked[m]["artifact"])
+        other = [kind for kind in found if found[kind] != made[m][1].get(kind)]
+        assert header == made[m][0] and found.keys() == made[m][1].keys() and (not other or other == [KERNEL] and m in with_unsafe), f"{label}: {m} differs from what a check writes in {other}"
+        assert len(found[KERNEL]) == len(made[m][1][KERNEL]), f"{label}: {m}"
+    print(f"{label}: {len(importers)} manifests renewed, the artifacts a check writes")
+
+for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_zero n)")), ("an unexposed body", dict(body="11"))):
+    state(work / "saved", work)
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    rows, renewed, repacked = build(label)
+    assert all(rows[m].get("cached") for m in importers), f"{label}: {rows}"
+    assert renewed == (0, f"{len(importers)} an import's kernel section changed") and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
+    exact(rows)
+    print(f"{label}: {repacked} checked again")
+print("leap-build exact-manifests: pass")
+PY

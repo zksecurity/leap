@@ -17,6 +17,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.may_have_nested_loop0_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.reject_block_nested_names
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.reject_omitted_reductions_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.uniform
@@ -28,5 +29,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.s
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.subst_list
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.string_schema.matches_schema.closure_11.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.closure_1''.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L007_2

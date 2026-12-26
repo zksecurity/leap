@@ -66,6 +66,7 @@ impl Info {
         self.view_inner(names, sees, false);
     }
     fn view_inner(&mut self, names: &Names, sees: impl Fn(u32, bool) -> bool, skip_red: bool) {
+        self.clear_module_scope();
         self.red.clear();
         self.default_instances.clear();
         self.custom_eliminators.clear();
@@ -183,6 +184,15 @@ impl Info {
                 s.erase(flat, o, module);
             }
         });
+    }
+    /// Erase `(set, origin, inv)` entries for a temporary caller-environment overlay (restored by
+    /// `restore_simp_state`, without pushing onto `saved_simp`).
+    pub(crate) fn erase_simp_overlay(&mut self, entries: &[(Name, Name, bool)], module: u32) {
+        let simp_sets = self.simp_sets.clone();
+        for &(set, origin, inv) in entries {
+            let flat = simp_sets.get(&set);
+            self.update_simp_set(set, None, (origin, inv), |s, o| s.erase(flat, o, module));
+        }
     }
     /// Lean's scoped extension applies a permanent entry to every state on the stack. A local
     /// entry reaches the states down to its delimiting scope. Save a set only when a local entry
@@ -303,8 +313,11 @@ impl Info {
     pub(crate) fn instance_record_count(&self) -> usize {
         self.instance_records
     }
-    pub(crate) fn default_instance_record_count(&self) -> usize {
-        self.default_instance_records
+    pub(crate) fn instance_version(&self) -> u64 {
+        self.instance_version
+    }
+    pub(crate) fn class_version(&self) -> u64 {
+        self.class_version
     }
 
     /// The discrimination tree keys of the `i`-th instance (stored for scoped and live-module registrations).
@@ -387,7 +400,7 @@ impl Info {
                     delta.push(SimpDelta::UnfoldThms(*set, *unfold, thms.clone(), source));
                 }
                 self.update_simp_set(*set, local_depth, (thms.clone(), source), |s, entry| {
-                    s.unfold_thms.entry(*unfold).or_default().push(entry);
+                    s.unfold_thms.entry_or_default_mut(*unfold).push(entry);
                 });
             }
             Record::Simproc { name, set, post, keys: ks, scope, .. } => {
@@ -410,16 +423,19 @@ impl Info {
                 }
                 self.instances.push(e);
                 self.instance_records += 1;
+                self.instance_version = red_version();
                 if store_keys {
                     self.inst_keys.insert(idx, keys.into_boxed_slice());
                 }
             }
             Record::DefaultInstance { name, class, priority } => {
                 self.default_instance_records += 1;
+                self.class_version = red_version();
                 self.added.push((module, Added::DefaultInstance { class: *class, inst: *name, prio: *priority }));
             }
             Record::Class { name, out_params, out_level_params } => {
-                self.classes.insert(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() });
+                self.class_version = red_version();
+                self.classes.insert_in(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() }, module);
             }
             Record::Structure { name, field_names, fields, parents, resolution_order } => {
                 let fields = fields.iter().map(|f| FieldInfo {
@@ -434,13 +450,13 @@ impl Info {
                     },
                 }).collect();
                 let parents = parents.iter().map(|p| ParentInfo { struct_name: p.struct_name, subobject: p.subobject, proj_fn: p.proj_fn }).collect();
-                self.structures.insert(*name, StructInfo { field_names: field_names.clone(), fields, parents, resolution_order: resolution_order.clone() });
+                self.structures.insert_in(*name, StructInfo { field_names: field_names.clone(), fields, parents, resolution_order: resolution_order.clone() }, module);
             }
             Record::AuxParentProjection { name, nparams, from_class } => {
-                self.aux_parent_projections.insert(*name, (*nparams, *from_class));
+                self.aux_parent_projections.insert_in(*name, (*nparams, *from_class), module);
             }
             Record::Projection { name, ctor, nparams, i, from_class } => {
-                self.projections.insert(*name, ProjInfo { ctor: *ctor, nparams: *nparams, i: *i, from_class: *from_class });
+                self.projections.insert_in(*name, ProjInfo { ctor: *ctor, nparams: *nparams, i: *i, from_class: *from_class }, module);
             }
             Record::Matcher { name, num_params, num_discrs, alt_num_params, alt_infos, u_elim_pos, discr_infos, overlaps } => {
                 let m = MatcherInfo {
@@ -452,10 +468,10 @@ impl Info {
                     discr_hnames: discr_infos.clone(),
                     overlaps: overlaps.clone(),
                 };
-                self.matchers.insert(*name, m);
+                self.matchers.insert_in(*name, m, module);
             }
             Record::SparseCasesOn { name, ind_name, major_pos, arity, ctors } => {
-                self.sparse_cases_on.insert(*name, SparseCasesOnInfo { ind: *ind_name, major_pos: *major_pos, arity: *arity, ctors: ctors.clone() });
+                self.sparse_cases_on.insert_in(*name, SparseCasesOnInfo { ind: *ind_name, major_pos: *major_pos, arity: *arity, ctors: ctors.clone() }, module);
             }
             Record::CustomEliminator { name, induction, type_names, scope } => {
                 if scope.is_none() {
@@ -490,9 +506,9 @@ impl Info {
             }
             Record::NoIndex { name, inv, keys: kss } => {
                 let keys = kss.iter().map(|ks| keys(names, &mut self.big_lits, ks)).collect();
-                self.no_index_keys.insert((*name, *inv), keys);
+                self.no_index_keys.insert_in((*name, *inv), keys, module);
             }
-            Record::NoConfusion { name, .. } => { self.no_confusion.insert(*name); }
+            Record::NoConfusion { name, .. } => { self.no_confusion.insert_in(*name, module); }
             Record::Coe { name, ty, num_args, coercee, .. } => {
                 let kind = match ty.as_str() {
                     "coeFun" => CoeKind::CoeFun,
@@ -509,31 +525,31 @@ impl Info {
                 }
             }
             Record::IndirectModUse { name, kind } => { self.indirect_mod_uses.insert((module, *name, kind.clone()), ()); }
-            Record::StructuralRec { name, rec_arg_pos } => { self.structural_rec.insert(*name, *rec_arg_pos); }
+            Record::StructuralRec { name, rec_arg_pos } => { self.structural_rec.insert_in(*name, *rec_arg_pos, module); }
             Record::MethodSpecs { name, class, private_specs } => {
-                self.method_specs.insert(*name, super::MethodSpecsAttr { class: *class, private_specs: *private_specs });
+                self.method_specs.insert_in(*name, super::MethodSpecsAttr { class: *class, private_specs: *private_specs }, module);
             }
             Record::Tag(tag, name) => {
                 let name = *name;
                 match tag {
-                    Tag::Recursive => { self.recursive.insert(name); }
-                    Tag::WfRec => { self.wf_rec.insert(name); }
-                    Tag::PartialFixpoint => { self.partial_fixpoint.insert(name); }
-                    Tag::Defeq => { self.defeq.insert(name); }
-                    Tag::BackwardDefeq => { self.backward_defeq.insert(name); }
+                    Tag::Recursive => { self.recursive.insert_in(name, module); }
+                    Tag::WfRec => { self.wf_rec.insert_in(name, module); }
+                    Tag::PartialFixpoint => { self.partial_fixpoint.insert_in(name, module); }
+                    Tag::Defeq => { self.defeq.insert_in(name, module); }
+                    Tag::BackwardDefeq => { self.backward_defeq.insert_in(name, module); }
                     Tag::MatchPattern => self.added.push((module, Added::MatchPattern(name))),
-                    Tag::AuxRecursor => { self.aux_recursors.insert(name); }
-                    Tag::ElabAsElim => { self.elab_as_elim.insert(name); }
-                    Tag::ElabWithoutExpectedType => { self.elab_without_expected_type.insert(name); }
-                    Tag::CoeDecl => { self.coe_decls.insert(name); }
-                    Tag::Protected => { self.protected.insert(name); }
+                    Tag::AuxRecursor => { self.aux_recursors.insert_in(name, module); }
+                    Tag::ElabAsElim => { self.elab_as_elim.insert_in(name, module); }
+                    Tag::ElabWithoutExpectedType => { self.elab_without_expected_type.insert_in(name, module); }
+                    Tag::CoeDecl => { self.coe_decls.insert_in(name, module); }
+                    Tag::Protected => { self.protected.insert_in(name, module); }
                     Tag::Namespace => self.added.push((module, Added::Namespace(name))),
                     Tag::Meta | Tag::Noncomputable | Tag::CtorElim | Tag::MatcherLike | Tag::CompletionBlackList => {}
                 }
             }
             Record::CongrKinds { name, kinds } => {
                 let kinds = kinds.iter().map(|k| CongrArgKind::parse(k).expect("congruence argument kind")).collect();
-                self.congr_kinds.insert(*name, kinds);
+                self.congr_kinds.insert_in(*name, kinds, module);
             }
             Record::FunIndInfo { .. } | Record::Macro { .. }
             | Record::TermElab { .. } | Record::DeprecatedArg { .. } | Record::GrindSymbolPrio { .. } | Record::GrindEmatch { .. }
@@ -893,8 +909,8 @@ mod tests {
         let d = Name(8);
         let push = |s: &mut SimpSet, u| s.unfold.push_back(u);
         info.update_simp_set(set, None, UnfoldEntry { name: d, scope: None, module: 1, erase: false }, push);
-        info.update_simp_set(set, None, (vec![Name(9)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry(d).or_default().push(e));
-        info.update_simp_set(set, None, (vec![Name(10)], UnfoldSource::new(2, None)), |s, e| s.unfold_thms.entry(d).or_default().push(e));
+        info.update_simp_set(set, None, (vec![Name(9)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry_or_default_mut(d).push(e));
+        info.update_simp_set(set, None, (vec![Name(10)], UnfoldSource::new(2, None)), |s, e| s.unfold_thms.entry_or_default_mut(d).push(e));
         let (one, two) = (Sees(vec![1]), Sees(vec![1, 2]));
         assert_eq!(info.simp_set(set, &one).unwrap().unfold_thms(d, &NO_SCOPE), Some(&[Name(9)][..]));
         assert_eq!(info.simp_set(set, &two).unwrap().unfold_thms(d, &NO_SCOPE), Some(&[Name(10)][..]));
@@ -928,7 +944,7 @@ mod tests {
         add(&mut info, mk(101, 200, false, 900, true, keys_a.clone(), 2));
         add(&mut info, mk(102, 202, false, 1000, false, keys_b.clone(), 1));
         info.update_simp_set(set, None, UnfoldEntry { name: Name(300), scope: None, module: 1, erase: false }, |s, u| s.unfold.push_back(u));
-        info.update_simp_set(set, None, (vec![Name(301)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry(Name(300)).or_default().push(e));
+        info.update_simp_set(set, None, (vec![Name(301)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(300)).push(e));
 
         let dir = std::env::temp_dir().join(format!("leap-restage-simp-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -942,7 +958,7 @@ mod tests {
         // Round 2: extend the mapped chain (same proof 200 at keys_a), add backward direction for 102, and add unfold_thms.
         add(&mut info, mk(103, 200, false, 800, true, keys_a.clone(), 3));
         add(&mut info, mk(102, 203, true, 1000, false, keys_b.clone(), 3));
-        info.update_simp_set(set, None, (vec![Name(302)], UnfoldSource::new(3, None)), |s, e| s.unfold_thms.entry(Name(300)).or_default().push(e));
+        info.update_simp_set(set, None, (vec![Name(302)], UnfoldSource::new(3, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(300)).push(e));
 
         let sees123 = Sees(vec![1, 2, 3]);
         let sees1 = Sees(vec![1]);
@@ -1054,7 +1070,7 @@ mod tests {
                 }
                 if let Some(s) = added && !s.unfold_thms.is_empty() {
                     let mut ut_map: FxHashMap<Name, Vec<(&[Name], UnfoldSource)>> = ut_entries.into_iter().collect();
-                    for (&n, regs) in &s.unfold_thms {
+                    for (&n, regs) in s.unfold_thms.iter() {
                         let list = ut_map.entry(n).or_default();
                         for (ns, source) in regs { list.push((ns.as_slice(), *source)); }
                     }
@@ -1082,7 +1098,7 @@ mod tests {
                     }
                 }
                 if let Some(s) = added {
-                    for (&origin, es) in &s.events { ev_list.push((origin, es.as_slice())); }
+                    for (&origin, es) in s.events.iter() { ev_list.push((origin, es.as_slice())); }
                 }
                 ev_list.sort_unstable_by_key(|(n, _)| *n);
                 for (origin, es) in ev_list {
@@ -1149,9 +1165,9 @@ mod tests {
         add(&mut info, set_merged, mk(105, 405, true, 1000, true, vec![Key::Star, Key::Lit(5)], 2));
         add(&mut info, set_merged, mk(106, 406, true, 1000, true, vec![Key::Star, Key::Lit(6)], 2));
         info.update_simp_set(set_merged, None, UnfoldEntry { name: Name(700), scope: None, module: 1, erase: false }, |s, u| s.unfold.push_back(u));
-        info.update_simp_set(set_merged, None, (vec![Name(701)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry(Name(700)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(702), Name(703)], UnfoldSource::new(2, Some(Name(8)))), |s, e| s.unfold_thms.entry(Name(700)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(711)], UnfoldSource::new(2, None)), |s, e| s.unfold_thms.entry(Name(710)).or_default().push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(701)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(700)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(702), Name(703)], UnfoldSource::new(2, Some(Name(8)))), |s, e| s.unfold_thms.entry_or_default_mut(Name(700)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(711)], UnfoldSource::new(2, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(710)).push(e));
 
         let expected1 = ref_save_merged_bytes(None, &info.simp_data, 77);
         SimpSets::save_merged(None, &info.simp_data, &p1, 77).unwrap();
@@ -1166,9 +1182,9 @@ mod tests {
         add(&mut info, set_merged, mk(106, 416, false, 1000, true, vec![Key::Star, Key::Lit(6)], 4));
         add(&mut info, set_merged, mk(104, 414, true, 1000, true, vec![Key::Star, Key::Lit(4)], 4));
         info.update_simp_set(set_merged, None, UnfoldEntry { name: Name(705), scope: Some(Name(9)), module: 3, erase: false }, |s, u| s.unfold.push_back(u));
-        info.update_simp_set(set_merged, None, (vec![Name(691)], UnfoldSource::new(3, None)), |s, e| s.unfold_thms.entry(Name(690)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(704)], UnfoldSource::new(3, Some(Name(9)))), |s, e| s.unfold_thms.entry(Name(700)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(721)], UnfoldSource::new(4, None)), |s, e| s.unfold_thms.entry(Name(720)).or_default().push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(691)], UnfoldSource::new(3, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(690)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(704)], UnfoldSource::new(3, Some(Name(9)))), |s, e| s.unfold_thms.entry_or_default_mut(Name(700)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(721)], UnfoldSource::new(4, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(720)).push(e));
         add(&mut info, set_added_only, mk(800, 801, false, 1000, false, vec![Key::Const(Name(800), 0)], 4));
 
         let expected2 = ref_save_merged_bytes(Some(&info.simp_sets), &info.simp_data, 77);
@@ -1223,6 +1239,8 @@ impl Clone for Info {
             instances: self.instances.clone(),
             instance_records: self.instance_records,
             default_instance_records: self.default_instance_records,
+            instance_version: self.instance_version,
+            class_version: self.class_version,
             inst_keys: self.inst_keys.clone(),
             added: self.added.clone(),
             namespace_flat: self.namespace_flat.clone(),

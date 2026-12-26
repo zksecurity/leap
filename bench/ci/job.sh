@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bench/ci/job.sh needs JOB | run JOB OUT: a pull request's CI job (bench/ci/pr.json's), in this checkout of the PR's merge
-# with main on a VM of its own, which runs it as an unprivileged user with no credentials.
+# with main on a VM of its own or in a container, which runs it as an unprivileged user with no credentials.
 #   needs JOB     the job's Lean toolchain and the shared data it reads, as JSON: {"toolchain", "native": whether it
 #                 links the native library (then the host's native objects come along), "inputs": paths relative to
 #                 ~/code/leap-scratch (bench/gate/inputs.txt's), "exclude": tar patterns}. Asked again after each round
@@ -9,22 +9,28 @@
 #                 OUT/status.json: {"state": "success|failure|error", "description"}. BASE is what the merge is
 #                 compared with: its first parent (main), or for a merge group whose check stands for the groups ahead of
 #                 it, the first parent of the earliest of them.
+# BASELINE, when set (empty included): bench/ci/baseline.sh choose's answer for the merge's toolchain set, which the
+# runner asked for it, where the job has no network (a CI container); core-tests asks itself otherwise.
 # The jobs:
-#   checks        the landing guards (bench/gate/landing-guards.sh BASE HEAD) and the lowered unsafe budgets the merge
-#                 carries (unsafe-budget.py lowered), then the compile check: cargo check of every target, the tests
-#                 included, of leap/ and of the kernel crate kernel/ (with leap's Rust toolchain), and lean-meta's lake
-#                 build; on the head alone: in the merge queue the unit job does it first
+#   checks        lean-meta's lake build, the landing guards (bench/gate/landing-guards.sh BASE HEAD) and the lowered
+#                 unsafe budgets the merge carries (unsafe-budget.py lowered), then the compile check: cargo check of
+#                 every target, the tests included, of leap/ and of the kernel crate kernel/ (with leap's Rust
+#                 toolchain), and beside it the scripts' own tests (bench/gate/script-tests.py); on the head alone: in
+#                 the merge queue the unit job does it
 #   core-tests    Lean core and the Lean tests (bench/gate/shard-core-tests.sh), then CompPoly's,
 #                 CompStark's and Aeneas's guard modules (bench/gate/shard-projects.sh) with the same release build,
 #                 over the projects' published baseline when it fits (bench/ci/baseline.sh), judged together by verdict.py
-#   unit          the checks job's work, then the elaborator's, lean-rt's and the kernel's unit tests
-#                 (bench/gate/unit-tests.sh), judged by verdict.py
+#   unit          the checks job's work, and beside it, once LeapMeta is built, a release build and the elaborator's,
+#                 lean-rt's, lean-native's and the kernel's unit tests (bench/gate/unit-tests.sh); then the
+#                 elaborator's ignored tests (bench/ignored-tests.sh); judged by verdict.py
 #   fixtures      the elaborator's checkpoint and fixture tests (bench/gate/shard-fixtures.sh) with a release build;
 #                 a test that stops only for want of stock's export of a new fixture is unchecked until validation
 #                 makes that export
 #   cli           the CLI smoke test and the paired performance comparison with BASE (bench/gate/shard-cli.sh,
 #                 bench/gate/pr-performance.py), each over its own artifact toolchain set (needs names BASE's too)
 set -uo pipefail
+# As the base image's builds are, for every cargo of the job: one with another setting compiles leap again.
+export CARGO_INCREMENTAL=0
 command=$1 job=$2
 scratch=$HOME/code/leap-scratch
 toolchain=$(cat leap/lean-meta/lean-toolchain)
@@ -62,7 +68,7 @@ needs() {
     # stand-ins use.
     fixtures) mapfile -t paths < <(bash bench/gate/inputs.sh checks lmkey="$(lmkey)"; by_core comppoly aeneas) ;;
     # The unit tests read the Lean core sets and sources core-tests reads.
-    unit) native=false; mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)") ;;
+    unit) native=false; mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)"; bash bench/gate/inputs.sh ignored) ;;
     core-tests)
       mapfile -t paths < <(bash bench/gate/inputs.sh core-tests lmkey="$(lmkey)"; bash bench/gate/inputs.sh projects lmkey="$(lmkey)")
       # The projects' checkouts without their builds and histories (30 GB -> 22 MB): the dependency sets, or the
@@ -73,11 +79,18 @@ needs() {
       # another Lean core than theirs the sets of its core. Until the toolchain set has arrived (the first round) none.
       local set=$scratch/deps/leap/$(lmkey) choice=
       mapfile -t paths < <(printf '%s\n' "${paths[@]}" | grep -vx 'deps/comppoly\|deps/compstark\|deps/aeneas')
-      rm -f "$HOME/.ci/baseline"
+      rm -f "$HOME/.ci/baseline" || { echo "job.sh: removing ~/.ci/baseline failed" >&2; exit 1; }
       if [ -s "$set/modules.txt" ]; then
-        choice=$(bash bench/ci/baseline.sh choose "$set")
+        if [ -n "${BASELINE+set}" ]; then
+          choice=$BASELINE
+          [ -z "$choice" ] || [[ $choice =~ ^[0-9a-f]{64}\ [^[:space:]]+$ ]] ||
+            { echo "job.sh: BASELINE is not a choice of bench/ci/baseline.sh ('ID TAG' or empty): $choice" >&2; exit 1; }
+        else
+          choice=$(bash bench/ci/baseline.sh choose "$set") ||
+            { echo "job.sh: choosing the projects' baseline failed (bench/ci/baseline.sh choose)" >&2; exit 1; }
+        fi
         if [ -n "$choice" ]; then
-          echo "$choice" > "$HOME/.ci/baseline"
+          echo "$choice" > "$HOME/.ci/baseline" || { echo "job.sh: recording the baseline in ~/.ci/baseline failed" >&2; exit 1; }
         else
           paths+=(deps/comppoly deps/compstark deps/aeneas)
           mapfile -t -O "${#paths[@]}" paths < <(by_core comppoly compstark aeneas)
@@ -91,18 +104,33 @@ needs() {
 }
 
 out=
+# beside CMD...: CMD in the background, in a process group of its own (its leader is $!), until `result` ends the job.
+groups=()
+beside() {
+  set -m
+  "$@" &
+  set +m
+  groups+=($!)
+}
+# result STATE DESCRIPTION: the job's result, and its end. It is final: what still runs beside is stopped first, so that
+# nothing writes into OUT after it. The job's own process alone calls it, never one that runs beside.
 result() {
+  local group
+  for group in "${groups[@]}"; do kill -KILL -- "-$group" 2> /dev/null; done
+  for group in "${groups[@]}"; do wait "$group" 2> /dev/null; done
   python3 -c 'import json, sys; json.dump({"state": sys.argv[1], "description": sys.argv[2]}, open(sys.argv[3], "w"))' "$1" "$2" "$out/status.json"
   exit 0
 }
 build() {
-  (cd leap && CARGO_INCREMENTAL=0 cargo build --release -q && cd lean-meta && lake build -q) ||
+  (cd leap && cargo build --release -q && cd lean-meta && lake build -q) ||
     result failure "Release build failed (cargo build --release or LeapMeta build)"
 }
-inputs() {
+inputs_ready() {
   until [ -s "$HOME/.ci/inputs" ]; do sleep 5; done
-  [ "$(cat "$HOME/.ci/inputs")" = ready ] || result error "The runner could not send the job's data"
+  [ "$(cat "$HOME/.ci/inputs")" = ready ]
 }
+NO_INPUTS="The runner could not send the job's data"
+inputs() { inputs_ready || result error "$NO_INPUTS"; }
 # verdict NAME STATUS...: verdict.py's judgement of the shards NAME, each of which exited its STATUS, in OUT.
 verdict() {
   local names=()
@@ -122,18 +150,33 @@ verdict() {
   result failure "Failed $(python3 -c 'import json, sys; print(", ".join(f"{f["part"]} {f["item"]}".strip() for f in json.load(open(sys.argv[1]))["failures"]))' "$out/verdict.json")"
 }
 
-# checks: the checks job's work, which in the merge queue the unit job does first (pr.json keeps the checks job to the
-# head); it ends the job with a failure, or returns.
+# meta_build: LeapMeta, which some unit tests read in the checkout, or the job's failure.
+meta_build() { (cd leap/lean-meta && lake build -q) || result failure "LeapMeta build failed (lake build)"; }
+# checks: the checks job's work after meta_build, which in the merge queue the unit job does (pr.json keeps the checks job
+# to the head); it ends the job with a failure, or returns.
 checks() {
+  local scripts
   bash bench/gate/landing-guards.sh "$BASE" HEAD ||
     result failure "Landing guards failed (reversions, generated calls, heartbeat accounting, shell syntax or unsafe budget)"
   # A merge whose code lowers a file's unsafe count carries the lowered budget in its own table (the lines in the log).
   python3 -B bench/gate/unsafe-budget.py lowered "$BASE" HEAD ||
     result failure "Lower bench/gate/unsafe-budget.tsv as this job's log lists (unsafe-budget.py lowered origin/main HEAD), commit and push"
-  (cd leap && cargo check -q --all-targets && cd lean-meta && lake build -q) ||
-    result failure "Compilation failed (cargo check --all-targets or LeapMeta build)"
+  (cd leap && source pgo/profile.sh && pgo_profile target >/dev/null) ||
+    result failure "Release profile failed validation against the pinned Rust toolchain. Retrain with bench/pgo.sh."
+  beside python3 -B bench/gate/script-tests.py > "$out/script-tests.log" 2>&1
+  scripts=$!
+  (cd leap && cargo check -q --all-targets) || result failure "Compilation failed (cargo check --all-targets)"
   (cd kernel && RUSTUP_TOOLCHAIN=$(cd ../leap && rustup show active-toolchain | cut -d' ' -f1) cargo check -q --all-targets) ||
     result failure "Kernel compilation failed (cargo check --all-targets in kernel/)"
+  wait "$scripts" || { cat "$out/script-tests.log"; result failure "The scripts' own tests failed (python3 bench/gate/script-tests.py)"; }
+}
+
+# tests_beside: the unit job's release build and tests. The tests start target/release/leap-elab's kernel worker: the
+# merge's, not an older one that the checkout holds. Exits 10 when the build failed, 11 without the data.
+tests_beside() {
+  (cd leap && cargo build --release -q) || exit 10
+  inputs_ready || exit 11
+  bash bench/gate/unit-tests.sh "$out/unit"
 }
 
 run() {
@@ -142,8 +185,9 @@ run() {
   local status=0
   case $job in
     checks)
+      meta_build
       checks
-      result success "Landing guards and compilation passed"
+      result success "Landing guards, compilation and the scripts' tests passed"
       ;;
     core-tests)
       local projects=0 taking
@@ -170,11 +214,18 @@ run() {
       verdict core-tests "$status" projects "$projects"
       ;;
     unit)
+      local tests ignored=0
+      meta_build
+      beside tests_beside
+      tests=$!
       checks
-      build
-      inputs
-      bash bench/gate/unit-tests.sh "$out/unit" || status=$?
-      verdict unit "$status"
+      wait "$tests" || status=$?
+      case $status in
+        10) result failure "Release build failed (cargo build --release)" ;;
+        11) result error "$NO_INPUTS" ;;
+      esac
+      bash bench/ignored-tests.sh . "$out/ignored" || ignored=$?
+      verdict unit "$status" ignored "$ignored"
       ;;
     fixtures)
       build
@@ -200,7 +251,9 @@ PY
       exit 0
       ;;
     cli)
+      bash bench/gate/shard-cli.sh base & local base_build=$!
       build
+      wait "$base_build" || result error "The build of the base $BASE failed"
       inputs
       (set=$scratch/deps/leap/$(lmkey) && cd leap && LEAP_TOOLCHAIN=$set ./native.sh target/release/leap-elab) ||
         result failure "Native library link failed (native.sh)"

@@ -60,6 +60,16 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_still_interrupts_a_spent_frame_budget() {
+        static CANCELLED: AtomicBool = AtomicBool::new(true);
+        let mut budget = Budget::from(Limits { cancel: CancelToken(&CANCELLED), ..Limits::none() });
+        let error = budget.exhaust_frames();
+        assert!(matches!(error.exception(), KernelException::ExcessiveMemory));
+        assert!(matches!(budget.beat().unwrap_err().exception(), KernelException::Interrupted));
+        assert!(matches!(budget.finish(Ok(())).unwrap_err().exception(), KernelException::Interrupted));
+    }
+
+    #[test]
     fn a_check_stops_at_its_limits() {
         static CANCELLED: AtomicBool = AtomicBool::new(true);
         assert!(declare_unfolding(0, &UNSET).is_ok());

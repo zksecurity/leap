@@ -760,6 +760,44 @@ fn a_view_shared_synthesis_state_comes_back_through_the_exported_view() {
     assert_eq!(m.xcands.hits, 7);
 }
 
+/// Non-exporting and kernel lookups must still see a public unexposed definition's body while
+/// the native elaborator is inside `View::Public` or `View::Exported`.
+#[test]
+fn non_exporting_and_kernel_lookups_ignore_native_public_and_exported_views() {
+    let mut m = meta();
+    let mod_name = m.st.names.of("PublicViewTest");
+    let mut modules = crate::modules::Modules::empty();
+    let idx = modules.add_module(mod_name, &[], true);
+    modules.current = Some(idx);
+    m.modules = Some(modules);
+    let prop = m.st.prop();
+    let ty = m.st.pi(Name::ANON, crate::expr::BI::Default, prop, prop);
+    let b0 = m.st.bvar(0);
+    let val = m.st.lam(Name::ANON, crate::expr::BI::Default, prop, b0);
+    let unexposed = m.st.names.of("PublicViewTest.unexposedDef");
+    let priv_name = m.st.names.of("_private.PublicViewTest.0.privDef");
+    for (name, export) in [(unexposed, crate::modules::Exported::Axiom), (priv_name, crate::modules::Exported::Absent)] {
+        m.add_const(Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: val, hints: Hints::Regular(0), all: crate::env::Block::Alone, partial: false },
+            unsafe_: false,
+        }, export);
+    }
+
+    for view in [View::Public, View::Exported] {
+        m.switch_view(view);
+        assert!(!m.find(unexposed).unwrap().has_value(), "native find in {view:?} sees unexposed def as axiom");
+        assert!(m.find_non_exporting(unexposed).unwrap().has_value(), "find_non_exporting in {view:?} sees body");
+        assert!(m.find_kernel(unexposed).unwrap().has_value(), "find_kernel in {view:?} sees body");
+        assert!(m.find_non_exporting(priv_name).unwrap().has_value(), "find_non_exporting in {view:?} sees private def");
+        assert!(m.find_kernel(priv_name).unwrap().has_value(), "find_kernel in {view:?} sees private def");
+        assert!(m.contains_kernel(priv_name), "contains_kernel in {view:?} sees private def");
+    }
+    assert!(m.find(priv_name).is_none(), "native find in View::Exported hides private def");
+}
+
 /// Asking for a pending `decide +kernel` check without an active kernel must record `kernel_missed`,
 /// matching `check_declaration_batch` and `check_staged_declaration_batch`.
 #[test]

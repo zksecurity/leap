@@ -6,7 +6,8 @@
 #                   alone (`--startup-only`), which makes the VM-local caches the measured build reads; OUT/files/P/wall.json
 #                   has its wall time. With STOCK_WALL=1, also stock's wall time on this machine: files/P.stock-wall.json.
 #   guard-P MODULE... the landing guard's build of those modules of project P and the project modules they import,
-#                   unmeasured (no warm-up): OUT/files/P, files/P.log.
+#                   unmeasured (guard_build: its verdict is compatibility, speed and memory are validation's), so it
+#                   needs no machine of its own (a CI container's will do): OUT/files/P, files/P.log.
 #   full-memory-P   build all of P after its startup alone, for a paired probe of its peak memory and span.
 #   perf-P          repeat the given guard closure for project P after a warm-up build of it:
 #                   OUT/performance/files/P and its log. Uses the same release build as the landing guard.
@@ -36,7 +37,8 @@
 #                   with MODULEs the tests of them so named: OUT/fixtures/results.jsonl (a row per test run, and whether it passed), OUT/fixtures/TEST.report
 #                   (a failed test's output), fixtures.log, and OUT/fixtures/build.report when the suite did not build.
 set -euo pipefail
-"$(dirname "$0")/vm-only.sh" validate-part.sh || exit 2
+# Every part but the guard's takes the whole machine (a dropped page cache, a measured scope of the user's systemd).
+case $3 in guard-*) ;; *) "$(dirname "$0")/vm-only.sh" validate-part.sh || exit 2 ;; esac
 tree=$(cd "$1" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
@@ -54,12 +56,31 @@ declare -A rc_modules=(
   [compstark]="CompStark.Poseidon2.Unrolled CompStark.Poseidon2.PackedCorrectness CompStark.KoalaBear.Field CompStark.Sound.Johnson CompStark.Stark.ProgGen"
 )
 source "$(dirname "$0")/validate-builds.sh"
+# guard_build P DIR [MODULE...]: the file build of project P (of MODULEs and the project modules they import) into DIR,
+# its log in DIR.log, over the same artifact toolchain set and dependency set as file_build's, but unmeasured: the page
+# cache as it is, in this process's cgroup, on every CPU, with no counters of its own window, and the native code its
+# home's cache holds kept (the guards run three at once under one home). Its setup is file_build's, repeated here.
+guard_build() {
+  local p=$1 d=$2 src name deps
+  shift 2
+  src=$(readlink -f "$tree/leap/lean-meta/../..")
+  name=$(python3 -B "$src/bench/leapmeta-key.py" dir "$(git -C "$src" rev-parse HEAD)")
+  [[ $name =~ ^[0-9a-f]{64}$ ]] && [ -s "$s/deps/leap/$name/format" ] ||
+    { echo "build failed: no artifact toolchain set deps/leap/$name for this checkout" > "$d.log"; return 0; }
+  deps=$(SCRATCH=$s "$(dirname "$0")/project-set.sh" "$src" "$p" 2> "$d.log") ||
+    { echo "build failed: no dependency set of $p over this checkout's Lean core" >> "$d.log"; return 0; }
+  LEAP_TOOLCHAIN=$s/deps/leap/$name "$src/leap/native.sh" "$bin" > "$d.native.log" 2>&1 ||
+    { { echo "build failed: the native library did not build from deps/leap/$name"; cat "$d.native.log"; } > "$d.log"; return 0; }
+  LEAP_TOOLCHAIN=$s/deps/leap/$name LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$image" \
+    "$bin" build "${checkout[$p]}" "$deps" "$s/verif-elab/$p-env/modules" "$s/verif-elab/$p-env/meta" \
+    "$s/parse/stock/$p/export.jsonl" "$d" "$@" > "$d.log" 2>&1 || echo "build failed: $p" >> "$d.log"
+}
 case $part in
   guard-*)
     # The landing guard's build of project P's modules, unmeasured: no warm-up build.
     p=${part#guard-}
     mkdir -p "$out/files"
-    file_build "$bin" "$p" "$out/files/$p" "$@"
+    guard_build "$p" "$out/files/$p" "$@"
     # A build that never ran (its setup failed) fails the part; the modules' own results are the verdict's.
     ! grep -q '^build failed: ' "$out/files/$p.log"
     ;;
@@ -80,6 +101,7 @@ case $part in
     fi
     rm -rf "$warm/$p"
     file_build "$bin" "$p" "$dest"
+    conditions "$dest"
     grep -q '^file build: ' "$dest.log"
     ! grep -q '^build failed: ' "$dest.log"
     [ "$(wc -l < "$dest/status.jsonl")" = "$(wc -l < "$s/baseline-run/out/$p/files.txt")" ]
@@ -191,17 +213,27 @@ case $part in
       (cd "$tree/leap" && cargo test --release -q --test checkpoints --lib --bins --target-dir target/fixtures -- --list &&
         cargo test --release -q --manifest-path lean-rt/Cargo.toml --target-dir target/fixtures -- --list) 2> /dev/null |
         sed -n 's/: test$//p' | sort -u > "$d/tests.txt"
-      tmp=/tmp/leap-fixtures-part
+      # In the home, where the tests' workspaces can link the shared data's toolchain set (bench/gate/checkpoints.sh).
+      tmp=$HOME/scratch/fx-part
       rm -rf "$tmp"
-      mkdir "$tmp"
+      mkdir -p "$tmp"
       # The part's process tree ends with it: a test that hung, or a child a test forked and left behind, would outlive
       # its runner, keep the VM busy (vm-busy.sh) and hold its memory. Every process running one of the suite's binaries
-      # (target/fixtures) goes when the part ends or is stopped.
+      # (target/fixtures, by its real path, as /proc has it: a tree's target is a link on a validation VM) goes when the
+      # part ends or is stopped; up to five sweeps, as one that runs starts others. Never fails: $tmp goes after it.
       fixture_leftovers() {
-        local e
-        for e in /proc/[0-9]*/exe; do
-          case $(readlink "$e" 2> /dev/null) in "$tree/leap/target/fixtures/"*) e=${e#/proc/}; kill -9 "${e%/exe}" 2> /dev/null ;; esac
+        local e binaries found
+        binaries=$(readlink -f "$tree/leap/target/fixtures") && [ -n "$binaries" ] ||
+          { echo "validate-part.sh: $tree/leap/target/fixtures does not resolve; its processes stay" >&2; return 0; }
+        for _ in 1 2 3 4 5; do
+          found=
+          for e in /proc/[0-9]*/exe; do
+            case $(readlink "$e" 2> /dev/null) in "$binaries/"*) e=${e#/proc/}; if kill -9 "${e%/exe}" 2> /dev/null; then found=1; fi ;; esac
+          done
+          [ -n "$found" ] || return 0
+          sleep 0.2
         done
+        echo "validate-part.sh: processes of $binaries are left after five sweeps" >&2
       }
       trap 'fixture_leftovers; rm -rf "$tmp"' EXIT
       trap 'exit 143' TERM INT HUP
@@ -244,14 +276,15 @@ case $part in
       CARGO_TARGET_DIR=target/fixtures bash "$tree/bench/ignored-tests.sh" "$tree" "$d" "$@"
       cat "$d"/ignored/*.log >> "$out/fixtures.log" 2> /dev/null || true
       python3 - "$out/fixtures.log" "$d" <<'EOF'
-# libtest's output: each test's line (`test NAME ... ok` or FAILED), then a failed test's captured output under
+# libtest's output: each test's line (`test NAME ... ok` or FAILED; what a test's child process prints of its own, `test
+# NAME ... `, can stand before it), then a failed test's captured output under
 # `---- NAME stdout ----`, up to the next such header or the list of failures.
 import json, re, sys
 from pathlib import Path
 log, d = Path(sys.argv[1]).read_text(errors='replace').splitlines(), Path(sys.argv[2])
 results, output, current = {}, {}, None
 for line in log:
-    if m := re.fullmatch(r'test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)', line):
+    if m := re.search(r'(?:^|\.\.\. )test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)$', line):
         results[m.group(1)] = m.group(2) == 'ok'
     elif m := re.fullmatch(r'---- (\S+) stdout ----', line):
         current = output.setdefault(m.group(1), [])
@@ -284,7 +317,7 @@ import json, os, sys
 a, b = sys.argv[1:]
 lines = lambda p, drop: [json.dumps({k: v for k, v in json.loads(l).items() if k not in drop}, sort_keys=True) for l in open(p)]
 measured = {
-    'status.jsonl': ('countersSound', 'instructions', 'instructionParts', 'coreTactics', 'metaRuns', 'compileRuns', 'elaborationRuns', 'memory'),
+    'status.jsonl': ('countersSound', 'instructions', 'instructionParts', 'coreTactics', 'metaRuns', 'compileRuns', 'elaborationRuns', 'memory', 'elapsedMs'),
 }
 files = lambda d: {os.path.relpath(os.path.join(r, f), d) for r, _, fs in os.walk(d) if not os.path.relpath(r, d).startswith('deps')
                    for f in fs if f not in ('memory.json', 'memory-samples.jsonl', 'trace.jsonl', 'externs.json') and not f.endswith('.log')}

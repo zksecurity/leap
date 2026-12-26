@@ -74,7 +74,7 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(lctx);
         let r = self.mk_labeled_sorry(ty, synthetic, true);
         self.m.set_lctx(saved);
-        self.m.set_assignment(g, r?);
+        self.m.assign(g, r?);
         Ok(())
     }
 

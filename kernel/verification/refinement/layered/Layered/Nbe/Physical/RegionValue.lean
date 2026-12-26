@@ -134,20 +134,20 @@ theorem finish_value {stuck : Bool} {dst : nbe.Engine} {w' : U32}
     · cases Result.ok_injective red; exact result
 
 theorem value_step {v0 e0 k0 env ctx stamps refs count item slot stuck} {idx : Usize}
-    {ws fs ts : alloc.vec.Vec U32}
+    {action : InstallAction}
     (state : CursorOK W Δ old start G xs en H vs es ss)
     (position : idx.val = xs.length)
     (call : installOne en ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx
-      (.Val item stuck) = ok (out, ws, fs, ts, rest))
+      (.Val item stuck) = ok action)
     (allocate : ∀ t tail y, installValue en ns vs es iter item = ok (t, tail, y) →
       ValResult W Δ old en G H slot iter t tail y) :
-    rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.value slot]) out J ws fs ts := by
+    CursorStep W Δ old start G (xs ++ [.value slot]) iter action := by
   unfold installOne at call
   obtain ⟨⟨t, tail, y⟩, alloc, call⟩ := bind_eq_ok call
   obtain ⟨⟨_, _⟩, red, call⟩ := bind_eq_ok call
   obtain ⟨⟨_, _⟩, write, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
-  obtain ⟨eq, trial, J, post, copy⟩ := finish_value (stuck := stuck) (allocate t rest y alloc) red
+  obtain ⟨eq, trial, J, post, copy⟩ := finish_value (stuck := stuck) (allocate t tail y alloc) red
   exact ⟨eq, J, (state.advance post trial).value position write copy⟩
 
 end Layered.Nbe.Physical.Region

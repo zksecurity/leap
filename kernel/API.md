@@ -59,6 +59,12 @@ After installing a module and finishing its queued checks, call `Input::register
 
 Both `parse::artifact::Module` and `enter_root_view` take `expose_all` and `expose_private_of`. For a legacy file, set `expose_all` and pass an empty list. For a `module` file, clear it and list each imported module reached through a chain of `import all` edges once. The other registered definitions retain their installed bodies but appear as axioms of the same safety for duplicate resolution and do not unfold during checking or queries. Authorized native arithmetic can still compute on operands that reduce to numerals. Pass partial definitions separately in `partial_axioms`.
 
+## Repeated theorem statements
+
+When all visible declarations of a name are safe, non-partial theorems, their statements can match even when they refer to different copies of a helper theorem. Each such pair of references must have the same display name and universe arguments, and all visible declarations of the helper must also be safe, non-partial theorems. The kernel compares their ordered universe parameters and statements recursively without inspecting proofs.
+
+An axiom or a definition visible as an axiom keeps the comparison strict for that name. Selecting one copy for future references preserves the original references in installed terms and saved checks. As a result, Leap can reject an import that Lean accepts when matching helpers are axioms, definitions visible as axioms, or a mix of theorems and axioms.
+
 ## Import roots
 
 An import root is the environment a running Lean program creates with `importModules` or `mkEmptyEnvironment`. Its declarations are checked in its own `Input`, created by `Input::new_root` (no imports) or `snapshot::load_bootstrap_mapped_root` (over a dependencies image). The input imports the sections of the build's modules among the root's imports and enters its view via `enter_root_view` (passing the partial-axiom mask and body visibility); that entering checkpoint is never committed.

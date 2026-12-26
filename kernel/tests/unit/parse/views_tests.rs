@@ -157,6 +157,119 @@ fn subsumed_copies_are_one_declaration() {
     assert_eq!(resolved(&mut b.input, 2, &[0, 1], n), copy);
 }
 
+/// A dependent predicate D : P → Prop and a proof f : ∀ h : P, D h.
+fn predicate(b: &mut Base) -> (Expr, Expr) {
+    let prop = b.input.t.node(Node::Sort(0));
+    let ty = b.input.t.node(Node::Pi(b.p, prop));
+    let d = axiom(&mut b.input, "D", ty);
+    let var = b.input.t.node(Node::Bound(0));
+    let body = b.input.t.app(d, var);
+    let ty = b.input.t.node(Node::Pi(b.p, body));
+    let f = axiom(&mut b.input, "f", ty);
+    b.input.flush().unwrap();
+    (d, f)
+}
+
+#[test]
+fn theorem_statements_can_refer_to_matching_helpers_from_different_owners() {
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let mut b = base();
+        let (d, f) = predicate(&mut b);
+        let helper = b.input.env.name("helper");
+        let claim = b.input.env.name("T");
+        let mut helpers = [0; 3];
+        let mut claims = [0; 2];
+        for i in order {
+            module(&mut b.input, i as u32, &[], |input| {
+                let key = input.declaration_name(helper);
+                helpers[i] = key;
+                theorem(input, key, b.p, b.hp)?;
+                if i < 2 {
+                    let h = input.t.constant(key, &[]);
+                    let ty = input.t.app(d, h);
+                    let value = input.t.app(f, h);
+                    let name = input.declaration_name(claim);
+                    claims[i] = name;
+                    theorem(input, name, ty, value)?;
+                }
+                Ok(())
+            }).unwrap();
+        }
+        let left = b.input.env.get(claims[0]).unwrap().ty;
+        let right = b.input.env.get(claims[1]).unwrap().ty;
+        assert!(!b.input.t.same_structure(left, right));
+        for (i, imports) in [[0, 1, 2], [2, 1, 0]].iter().enumerate() {
+            module(&mut b.input, 3 + i as u32, imports, |input| {
+                assert_eq!(input.visible_constant(helper), helpers[2]);
+                assert_eq!(input.visible_constant(claim), claims[1]);
+                let h = input.t.constant(helpers[2], &[]);
+                let ty = input.t.app(d, h);
+                let value = input.t.constant(claims[1], &[]);
+                let user = input.env.name(&format!("user{i}"));
+                theorem(input, user, ty, value)
+            }).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_visible_axiom_or_masked_definition_keeps_the_whole_bucket_strict() {
+    for order in [[2, 0, 1], [1, 2, 0], [0, 1, 2]] {
+        for (mixed_helper, masked) in [(false, false), (true, false), (true, true)] {
+            let mut b = base();
+            let (d, f) = predicate(&mut b);
+            let helper = b.input.env.name("helper");
+            let claim = b.input.env.name("T");
+            for i in 0..2 {
+                module(&mut b.input, 10 + i, &[], |input| {
+                    let key = input.declaration_name(helper);
+                    theorem(input, key, b.p, b.hp)
+                }).unwrap();
+            }
+            for i in order {
+                let imports = if i == 2 && mixed_helper { vec![] } else { vec![10 + i % 2] };
+                module(&mut b.input, i, &imports, |input| {
+                    if i == 2 && mixed_helper {
+                        let name = input.declaration_name(helper);
+                        let signature = Signature { name, params: vec![], ty: b.p };
+                        input.declare(if masked {
+                            Declaration::Definition {
+                                signature, value: b.hp, hints: crate::env::Hints::Regular(1),
+                                safety: crate::declaration::Safety::Safe,
+                            }
+                        } else {
+                            Declaration::Axiom { signature, unsafe_: false }
+                        })?;
+                        return input.flush();
+                    }
+                    let h = input.t.constant(input.visible_constant(helper), &[]);
+                    let ty = input.t.app(d, h);
+                    let name = input.declaration_name(claim);
+                    if i == 2 {
+                        input.declare(Declaration::Axiom {
+                            signature: Signature { name, params: vec![], ty }, unsafe_: false,
+                        })?;
+                        return input.flush();
+                    }
+                    let value = input.t.app(f, h);
+                    theorem(input, name, ty, value)
+                }).unwrap();
+            }
+            if masked {
+                b.input.register_unexposed_defs(2, &[helper]).unwrap();
+            }
+            for imports in [[0, 1, 2], [2, 1, 0]] {
+                let cp = b.input.checkpoint().unwrap();
+                let err = b.input.enter_module_view(3, "Root", &imports, &[], false, &[]).unwrap_err();
+                b.input.rollback(cp).unwrap();
+                assert!(err.to_string().contains("environment already contains 'T'"), "{err}");
+            }
+            // A failed entry rolls back. The third row is hidden in the next view.
+            module(&mut b.input, 3, &[0, 1], |_| Ok(())).unwrap();
+        }
+    }
+}
+
 #[test]
 fn equivalent_copies_follow_the_canonical_import_order() {
     for order in [[1, 2], [2, 1]] {
@@ -1961,6 +2074,120 @@ fn unexposed_unsafe_definition_keeps_axiom_safety() {
             let imported = b.input.enter_module_view(2, "Root", &[0, 1], &[], false, private);
             assert_eq!(imported.is_ok(), accepted, "unsafe={unsafe_}, private={private:?}");
             b.input.rollback(cp).unwrap();
+        }
+    }
+}
+
+#[test]
+fn theorem_pair_walk_preserves_exact_payloads_and_rejects_cycles() {
+    // Exercise the comparator directly on shared and malformed graphs. These rows
+    // are never used by a checker or committed as a module.
+    let mut b = base();
+    let (a, c) = two_simp_lemmas(&mut b);
+    let input = &mut b.input;
+    let left = input.env.get(a).unwrap().clone();
+    let right = input.env.get(c).unwrap().clone();
+    let compare = |input: &mut Input, x, y| {
+        input.env.replace_view_declaration(Arc::new(Decl { ty: x, ..left.clone() }));
+        input.env.replace_view_declaration(Arc::new(Decl { ty: y, ..right.clone() }));
+        let mut pairs = TheoremPairs::default();
+        let same = pairs.matches(&input.views, &input.env, &input.t, a, c);
+        (same, pairs.expressions.len())
+    };
+    let mut x = input.t.node(Node::Bound(0));
+    let mut y = input.t.node(Node::Bound(1));
+    assert!(!compare(input, x, y).0);
+    x = input.t.constant(a, &[]);
+    y = input.t.constant(c, &[]);
+    assert!(!compare(input, x, y).0);
+    let one = input.t.succ(0);
+    for mut args in [vec![0], vec![0; 8]] {
+        let x = input.t.constant(a, &args);
+        *args.last_mut().unwrap() = one;
+        let y = input.t.constant(a, &args);
+        assert!(!compare(input, x, y).0);
+    }
+    // Two disjoint copies of a shared tree would require 2^80 leaf visits
+    // without memoization. Revisiting a finished sibling is allowed.
+    x = input.t.import_node_with_hints(Node::Sort(0), false);
+    y = input.t.import_node_with_hints(Node::Sort(0), false);
+    assert_ne!(x, y);
+    for _ in 0..80 {
+        x = input.t.import_node_with_hints(Node::App(x, x), false);
+        y = input.t.import_node_with_hints(Node::App(y, y), false);
+    }
+    assert_eq!(compare(input, x, y), (true, 81));
+    let x = input.t.node(Node::Proj(a, 0, b.p));
+    let y = input.t.node(Node::Proj(c, 0, b.p));
+    assert!(!compare(input, x, y).0);
+    let y = input.t.node(Node::Proj(a, 1, b.p));
+    assert!(!compare(input, x, y).0);
+    let param = input.env.name("u");
+    input.env.replace_view_declaration(Arc::new(Decl { params: vec![param], ty: b.p, ..right }));
+    input.env.replace_view_declaration(Arc::new(left));
+    assert!(!TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+}
+
+#[test]
+fn helper_eligibility_requires_safe_nonpartial_theorems_with_matching_parameters() {
+    let mut b = base();
+    let (a, c) = two_simp_lemmas(&mut b);
+    let input = &mut b.input;
+    let u = input.env.name("u");
+    let v = input.env.name("v");
+    let left = Decl { params: vec![u, v], ..input.env.get(a).unwrap().clone() };
+    let right = Decl { params: vec![u, v], ty: b.p, ..input.env.get(c).unwrap().clone() };
+    input.env.replace_view_declaration(Arc::new(left));
+    for row in [
+        Decl { identity: None, ..right.clone() },
+        Decl { unsafe_: true, ..right.clone() },
+        Decl { partial: true, ..right.clone() },
+        Decl { params: vec![v, u], ..right.clone() },
+        Decl { kind: Kind::Axiom, ..right.clone() },
+        Decl { ty: b.q, ..right.clone() },
+    ] {
+        input.env.replace_view_declaration(Arc::new(row));
+        assert!(!TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+    }
+    input.env.replace_view_declaration(Arc::new(right));
+    assert!(TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+}
+
+#[test]
+fn matching_helper_references_require_every_universe_argument() {
+    for width in [1, 8] {
+        for differ in [false, true] {
+            let mut b = base();
+            let (d, f) = predicate(&mut b);
+            let helper = b.input.env.name("helper");
+            let claim = b.input.env.name("T");
+            let params: Vec<_> = (0..width).map(|i| b.input.env.name(&format!("u{i}"))).collect();
+            for owner in [0, 1] {
+                module(&mut b.input, owner, &[], |input| {
+                    let name = input.declaration_name(helper);
+                    input.declare(Declaration::Theorem {
+                        signature: Signature { name, params: params.clone(), ty: b.p },
+                        value: b.hp,
+                    })?;
+                    input.flush()?;
+                    let mut levels = vec![0; width];
+                    if differ && owner == 1 {
+                        levels[width - 1] = input.t.succ(0);
+                    }
+                    let h = input.t.constant(name, &levels);
+                    let ty = input.t.app(d, h);
+                    let value = input.t.app(f, h);
+                    let name = input.declaration_name(claim);
+                    theorem(input, name, ty, value)
+                }).unwrap();
+            }
+            let entry = module(&mut b.input, 2, &[0, 1], |_| Ok(()));
+            if differ {
+                let err = entry.unwrap_err();
+                assert!(err.to_string().contains("environment already contains 'T'"), "{err}");
+            } else {
+                entry.unwrap();
+            }
         }
     }
 }

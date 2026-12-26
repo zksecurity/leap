@@ -12,6 +12,29 @@ use leap_sys::lent::{self, MutualLayer, MutualSlot};
 thread_local! {
     /// The thread's meta layer and active realization fork scopes.
     static SLOT: MutualSlot = const { MutualSlot::new() };
+    /// Bumped whenever control enters or leaves the meta layer (except read-only sync peeks),
+    /// hands control back to native elaboration from Lean code, or switches fibers/realizations.
+    /// Starts at 1 so `0` always forces a fresh check on a new or invalidated `Elab`.
+    static META_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+pub(super) fn meta_epoch() -> u64 {
+    META_EPOCH.get()
+}
+
+fn bump_meta_epoch() {
+    META_EPOCH.with(|e| {
+        let next = e.get().wrapping_add(1);
+        e.set(if next == 0 { 1 } else { next });
+    });
+}
+
+struct BumpOnDrop;
+
+impl Drop for BumpOnDrop {
+    fn drop(&mut self) {
+        bump_meta_epoch();
+    }
 }
 
 impl<C: Core> MutualLayer for Meta<C> {
@@ -61,24 +84,48 @@ impl<C: Core> Hold<C> {
 
     /// Give the running fiber what this holds, the next fiber's, and keep what the running fiber held.
     pub(super) fn exchange(&mut self, host: &mut MetaHost<C>) {
+        bump_meta_epoch();
         SLOT.with(|s| s.exchange_hold(&mut self.0, &mut host.elab.0));
     }
 }
 
 /// The meta layer, entered by native code (`Meta::enter`): the runtime, with the elaborator it borrows published to
 /// the runtime's primitives. Dropping it gives both back to their outer holders.
-pub(super) struct Entered<'a, C: Core>(lent::Entered<'a, Meta<C>>);
+pub(super) struct Entered<'a, C: Core> {
+    inner: lent::Entered<'a, Meta<C>>,
+    bump_on_drop: bool,
+}
+
+impl<C: Core> Drop for Entered<'_, C> {
+    fn drop(&mut self) {
+        if self.bump_on_drop {
+            bump_meta_epoch();
+        }
+    }
+}
 
 impl<C: Core> Meta<C> {
     /// The thread's meta layer, loaded on first use, working for `e` until the entry is dropped; None when the layer
     /// is off.
     pub(super) fn enter(e: &mut Elab<C>) -> Option<Entered<'_, C>> {
-        MutualSlot::enter(&SLOT, Some(e), Self::load).map(Entered)
+        e.grind_meta_epoch = e.grind_meta_epoch.wrapping_add(1);
+        bump_meta_epoch();
+        MutualSlot::enter(&SLOT, Some(e), Self::load).map(|inner| Entered { inner, bump_on_drop: true })
+    }
+
+    /// Borrow an already-loaded meta layer for a read-only cache check without loading a cold layer
+    /// or bumping `grind_meta_epoch` / `META_EPOCH`.
+    pub(super) fn enter_sync(e: &mut Elab<C>) -> Option<Entered<'_, C>> {
+        if !Self::loaded() {
+            return None;
+        }
+        MutualSlot::enter(&SLOT, Some(e), Self::load).map(|inner| Entered { inner, bump_on_drop: false })
     }
 
     /// The thread's meta layer, loaded on first use, working for no elaborator: its primitives cannot call one back.
     pub(super) fn enter_alone<'a>() -> Option<Entered<'a, C>> {
-        MutualSlot::enter(&SLOT, None, Self::load).map(Entered)
+        bump_meta_epoch();
+        MutualSlot::enter(&SLOT, None, Self::load).map(|inner| Entered { inner, bump_on_drop: true })
     }
 
     /// Whether the meta layer is loaded (`enter` loads it).
@@ -96,20 +143,20 @@ impl<C: Core> Entered<'_, C> {
     /// Whether the runtime worked for this entry's elaborator before it: native code a Lean callback of the
     /// elaborator runs entered the layer.
     pub(super) fn reentered(&self) -> bool {
-        self.0.reentered()
+        self.inner.reentered()
     }
 }
 
 impl<C: Core> std::ops::Deref for Entered<'_, C> {
     type Target = Meta<C>;
     fn deref(&self) -> &Meta<C> {
-        &self.0
+        &self.inner
     }
 }
 
 impl<C: Core> std::ops::DerefMut for Entered<'_, C> {
     fn deref_mut(&mut self) -> &mut Meta<C> {
-        &mut self.0
+        &mut self.inner
     }
 }
 
@@ -131,19 +178,25 @@ pub(super) trait Lend<C: Core> {
 
 impl<C: Core> Lend<C> for Rt<MetaHost<C>> {
     fn lend(&mut self) {
+        bump_meta_epoch();
         SLOT.with(|s| s.lend(Meta::wrap_mut(self)));
     }
 
     fn elab(&mut self) -> &mut Elab<C> {
+        bump_meta_epoch();
         SLOT.with(|s| s.lend_peer(Meta::wrap_mut(self)))
     }
 
     fn with_replaced_elab<R>(&mut self, e: &mut Elab<C>, f: impl FnOnce(&mut Self) -> R) -> R {
+        bump_meta_epoch();
+        let _guard = BumpOnDrop;
         SLOT.with(|s| s.with_forked_peer(Meta::wrap_mut(self), e, |m| f(&mut m.rt)))
     }
 
     #[cfg(test)]
     fn with_test_elab<R>(&mut self, e: &mut Elab<C>, f: impl FnOnce(&mut Self) -> R) -> R {
+        bump_meta_epoch();
+        let _guard = BumpOnDrop;
         lent::with_peer(Meta::wrap_mut(self), e, |m| f(&mut m.rt))
     }
 }

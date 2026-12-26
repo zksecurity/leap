@@ -95,7 +95,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-enum Exceeded { Heartbeats, Cancelled }
+enum Exceeded { Heartbeats, Cancelled, FrameStore }
 
 /// Declare with a budget of `heartbeats` and `max_rec_depth` for each declaration's check, none with 0,
 /// cancelled once `cancel` is set (an async-signal-safe store, so a signal handler can set it): the checks of the
@@ -110,6 +110,8 @@ pub fn with_limits<T>(heartbeats: u64, max_rec_depth: u32, cancel: &'static Atom
         max_rec_depth,
         cancel: CancelToken(cancel),
         config: DECLARING.get().config,
+        #[cfg(test)]
+        frame_limit: DECLARING.get().frame_limit,
     };
     let _restore = Restore(DECLARING.replace(limits));
     f()
@@ -134,6 +136,8 @@ impl CancelToken {
 /// The limits of a declaration's check.
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
+    #[cfg(test)]
+    pub(crate) frame_limit: usize,
     heartbeats: u64,
     max_rec_depth: u32,
     pub(crate) config: Config,
@@ -143,7 +147,7 @@ pub(crate) struct Limits {
 impl Limits {
     /// No limit and no cancellation.
     pub(crate) const fn none() -> Self {
-        Limits { heartbeats: u64::MAX, max_rec_depth: 0, config: Config::DEFAULT, cancel: CancelToken::never() }
+        Limits { #[cfg(test)] frame_limit: usize::MAX, heartbeats: u64::MAX, max_rec_depth: 0, config: Config::DEFAULT, cancel: CancelToken::never() }
     }
 
     /// Those of the declarations this thread declares now.
@@ -162,22 +166,35 @@ pub(crate) struct Budget {
     left: u64,
     cancel: CancelToken,
     reached: Option<Exceeded>,
+    #[cfg(test)]
+    pub(crate) frame_limit: usize,
 }
 
 impl Budget {
     /// No limit: what an engine checks with outside a declaration's check.
     pub(crate) const fn unlimited() -> Self {
-        Budget { left: u64::MAX, cancel: CancelToken::never(), reached: None }
+        Budget { left: u64::MAX, cancel: CancelToken::never(), reached: None, #[cfg(test)] frame_limit: usize::MAX }
     }
 
     /// `heartbeats` heartbeats, never cancelled.
     pub(crate) const fn fixed(heartbeats: u64) -> Self {
-        Budget { left: heartbeats, cancel: CancelToken::never(), reached: None }
+        Budget { left: heartbeats, cancel: CancelToken::never(), reached: None, #[cfg(test)] frame_limit: usize::MAX }
     }
 
     /// Spend what is left: every later heartbeat fails.
     pub(crate) fn stop(&mut self) {
         self.left = 0;
+    }
+
+    #[cold]
+    pub(crate) fn exhaust_frames(&mut self) -> Error {
+        self.left = 0;
+        self.reached = Some(Exceeded::FrameStore);
+        exceeded(Exceeded::FrameStore)
+    }
+
+    pub(crate) fn frames_exhausted(&self) -> bool {
+        matches!(self.reached, Some(Exceeded::FrameStore))
     }
 
     /// Whether this budget enforces a finite heartbeat limit.
@@ -192,7 +209,7 @@ impl Budget {
 
     /// A declaration check's budget within `limits`.
     pub(crate) fn from(limits: Limits) -> Self {
-        Budget { left: limits.heartbeats, cancel: limits.cancel, reached: None }
+        Budget { left: limits.heartbeats, cancel: limits.cancel, reached: None, #[cfg(test)] frame_limit: limits.frame_limit }
     }
 
     /// Take a heartbeat: the error that stops the check, if it is cancelled or its budget is spent.
@@ -202,6 +219,7 @@ impl Budget {
             Exceeded::Cancelled
         } else {
             match self.left {
+                0 if self.frames_exhausted() => Exceeded::FrameStore,
                 0 => Exceeded::Heartbeats,
                 u64::MAX => return Ok(()),
                 left => {
@@ -232,6 +250,7 @@ pub(crate) fn recursion_limit(configured: u32, physical: u32) -> u32 {
 fn exceeded(limit: Exceeded) -> Error {
     let (exception, message) = match limit {
         Exceeded::Heartbeats => (KernelException::DeterministicTimeout, "deterministic timeout"),
+        Exceeded::FrameStore => (KernelException::ExcessiveMemory, "excessive memory consumption detected"),
         Exceeded::Cancelled => (KernelException::Interrupted, "interrupted"),
     };
     Error::Unsupported(Diagnostic::resource(exception, message))

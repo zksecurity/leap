@@ -522,9 +522,3 @@ mod tests {
         assert!(after >= before + grown, "{before} {after}");
     }
 }
-
-/// Back each 2 MiB range of this process's heap (mimalloc's arenas, `[anon:mimalloc]`) that is nearly all resident with a
-/// huge page, before it forks.
-pub(crate) fn collapse_heap() {
-    leap_sys::mmap::collapse_heap();
-}

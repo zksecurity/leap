@@ -142,7 +142,7 @@ impl Engine<'_> {
 #[cold]
 pub(super) fn diagnostic_expr(engine: &mut Engine<'_>, env: EnvId, e: Expr) -> Result<Expr> {
     let len = engine.s.envs[env.0 as usize].len;
-    engine.exact_vars(e);
+    engine.exact_vars(e, false);
     let variables = engine.s.exact_vars[&e].clone();
     if variables.last().is_some_and(|&i| i >= len) {
         return Err(engine.fail("loose bound variable"));

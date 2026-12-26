@@ -17,9 +17,8 @@ const SOURCE: usize = 192;
 
 fn mapped(file: &File) -> std::io::Result<Mmap> {
     let map = crate::artifact::map_immutable(file)?;
-    // Lookups probe the table and read nodes' properties scattered over the file: readahead around each fault would
-    // read all of it.
-    map.advise(memmap2::Advice::Random)?;
+    // Lookups probe the table and read nodes' properties scattered over the file.
+    map.advise(leap_sys::mmap::scattered_reads())?;
     Ok(map)
 }
 
