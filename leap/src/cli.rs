@@ -18511,6 +18511,7 @@ package dep
         );
 
         let plan = crate::build::plan::Plan {
+            lean_version: lean_rt::patches::base().version.to_owned(),
             root: Some("app".into()),
             targets: Vec::new(),
             modules: mods,
