@@ -589,3 +589,4 @@ Lean.mkMangledBoxedName as mk_mangled_boxed_name
 Leap.attributeForwardedAttrs as attribute_forwarded_attrs
 Leap.computedFieldsInfo as computed_fields_info
 Leap.tagNospecialize as tag_nospecialize
+Lean.Environment.getModuleIdxFor? as get_module_idx_for

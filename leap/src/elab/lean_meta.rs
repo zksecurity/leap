@@ -844,7 +844,9 @@ impl<C: Core> Host for MetaHost<C> {
             return Ok(None);
         }
         if rt.arity(f) == Some(0) { return Ok(Some(Trap::missing_constant(&name.borrow().to_string()))); }
-        let symbol = lean_rt::calls::get_symbol_stem(rt, env.into_obj(), name.clone())?;
+        let env = env.into_obj();
+        let mod_idx = lean_rt::calls::get_module_idx_for(rt, env.borrow(), name.borrow())?;
+        let symbol = lean_rt::calls::get_symbol_stem(rt, env, name.borrow(), mod_idx.borrow())?;
         let boxed = lean_rt::calls::mk_mangled_boxed_name(rt, symbol.clone())?;
         Ok(Some(Trap::missing_extern(&name.borrow().to_string(), boxed.borrow().as_str(), symbol.borrow().as_str())))
     }
