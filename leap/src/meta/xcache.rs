@@ -568,13 +568,10 @@ impl Meta {
     }
 
     fn entry_class_sigs_match(&self, e: &XEntry) -> bool {
-        e.class_sigs.iter().all(|&(cls, sig)| {
-            if cls == Name::ANON {
-                self.local.all_classes_sig == sig
-            } else {
-                self.local.class_sig(cls) == sig
-            }
-        })
+        // Lean 4.36 validates against `all_classes_sig` only (one `u64` compare), which still
+        // catches answers restored from `EntryJournal::base_xcache` across overlay exits or
+        // `select_record_layers` after a `Local`/`Erase`/`Open` scope change.
+        e.class_sigs.first().is_none_or(|&(cls, sig)| cls != Name::ANON || self.local.all_classes_sig == sig)
     }
 
     fn build_class_sigs(&self, deps: &super::synth::SynthDeps) -> Box<[(Name, u64)]> {
@@ -585,7 +582,7 @@ impl Meta {
         let mut sigs = Vec::with_capacity(1 + deps.classes.len());
         sigs.push((Name::ANON, self.local.all_classes_sig));
         for &cls in &deps.classes {
-            sigs.push((cls, self.local.class_sig(cls)));
+            sigs.push((cls, 0));
         }
         sigs.into_boxed_slice()
     }
