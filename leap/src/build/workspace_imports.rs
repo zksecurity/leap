@@ -151,6 +151,9 @@ pub(crate) struct WorkspaceImportResolver {
     /// True during batch `leap build` (matching stock Lake deleting the target module's `.olean` before compiling it);
     /// false in LSP / `leap lean` where the current file's previously built artifact remains on disk.
     current_removed_on_disk: bool,
+    /// True in interactive editor sessions (`for_lsp`), where the resolver carries no build-plan settings or native
+    /// keys and therefore routes all missing workspace roots through Mode B (re-reading `last-built.json` on each call).
+    editor_session: bool,
     /// Memoized resolved artifacts for workspace modules in this process.
     resolved: FxHashMap<u32, ResolvedWorkspaceArtifact>,
     /// Lazily loaded workspace prior-built artifacts from `set_dir` and `last_built_path`.
@@ -244,6 +247,7 @@ impl WorkspaceImportResolver {
             refused_unresolvable: FxHashMap::default(),
             wait_file: None,
             current_removed_on_disk,
+            editor_session: false,
             resolved: FxHashMap::default(),
             prior_artifacts: None,
             prior_side_modules: FxHashMap::default(),
@@ -322,6 +326,7 @@ impl WorkspaceImportResolver {
             refused_unresolvable: FxHashMap::default(),
             wait_file: None,
             current_removed_on_disk: false,
+            editor_session: true,
             resolved: FxHashMap::default(),
             prior_artifacts: None,
             prior_side_modules: FxHashMap::default(),
@@ -984,7 +989,7 @@ impl WorkspaceImportResolver {
         imports: &[(Name, bool, bool, bool)],
         level: OLeanLevel,
     ) -> Result<Option<Vec<(u32, bool, bool, bool)>>, String> {
-        if !self.current_removed_on_disk {
+        if self.editor_session {
             // In interactive LSP sessions, pick up sibling modules built while the worker was open.
             self.prior_artifacts = None;
         }
@@ -1168,7 +1173,7 @@ impl WorkspaceImportResolver {
                     }
                 }
 
-                if !self.current_removed_on_disk {
+                if self.editor_session {
                     // Editor sessions (`for_lsp`) carry no build-plan settings or native keys, so skip Mode A
                     // key lookups and route every missing workspace root through Mode B (prior-built artifact
                     // on disk, rechecked in a root kernel session).

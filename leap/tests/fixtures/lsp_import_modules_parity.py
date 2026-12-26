@@ -11,6 +11,8 @@
    and rebuilt alone; `Reader.lean` importing `ExtraBase` and calling `importModules #[{ module := `Extra }]` evaluates
    `secret == 211` (rechecked against live `ExtraBase` in leap) matching `lake serve`.
 7. Build A -> build B -> edit back to A without rebuild: both batch build and editor load B (`222`), not cached A.
+8. Mirror of 7: after reverting to A, run `build Extra` (all-cached replay in leap) and check both batch `build Reader`
+   and editor `serve` move back to A (`211`), matching stock.
 """
 import os
 import subprocess
@@ -172,4 +174,14 @@ run_build([stock_lake, "build", "Reader"], stock_dir, env=stock_env)
 run_build([leap_bin, "build", "--no-olean", "Reader"], leap_dir)
 assert_parity("aba_reverted_unrebuilt_extra", read_extra(222), expect_errors=False)
 
-print("OK: all 7 LSP + A->B->A importModules parity cases matched stock")
+# 8. Mirror of 7: now rebuild Extra at A (all-cached replay in leap, nothing recompiled);
+# `last-built.json` must move back to A so both batch `build Reader` and editor `serve` load A (`211`).
+run_build([stock_lake, "build", "Extra"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "Extra"], leap_dir)
+for d in (stock_dir, leap_dir):
+    (d / "Reader.lean").write_text(read_extra(211))
+run_build([stock_lake, "build", "Reader"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "Reader"], leap_dir)
+assert_parity("aba_rebuilt_cached_extra", read_extra(211), expect_errors=False)
+
+print("OK: all 8 LSP + A->B->A importModules parity cases matched stock")

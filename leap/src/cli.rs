@@ -4874,13 +4874,22 @@ impl Workspace {
         };
         let base = base_dir;
         let mut built_raw = if update_set || cfg.output == OutputMode::LakeLean { built_modules(&run_out) } else { Vec::new() };
+        let mut last_built_raw = if update_set || cfg.output == OutputMode::LakeLean {
+            built_modules_including_iface_hits(&run_out)
+        } else {
+            Vec::new()
+        };
         if !update_set {
             // `leap lean`: the imports it built stay, as the `.olean` files of `lake lean` do, and the file, which it checked and
             // did not build, goes. A dependency's own overrides are in no shared set.
             built_raw.retain(|(m, _)| !modules.contains(m));
-            if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) { built_raw.clear(); }
+            last_built_raw.retain(|(m, _)| !modules.contains(m));
+            if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) {
+                built_raw.clear();
+                last_built_raw.clear();
+            }
         }
-        if update_set || !built_raw.is_empty() {
+        if update_set || !built_raw.is_empty() || !last_built_raw.is_empty() {
             let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                 .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
             let set_dir = self.built_set();
@@ -4907,7 +4916,7 @@ impl Workspace {
                     &head,
                 );
             }
-            self.update_last_built(&base, &built_raw);
+            self.update_last_built(&base, &last_built_raw);
         }
         // The modules converted from stock's `.olean` files, in this build's own output directory.
         let from_oleans: usize = std::fs::read_to_string(run_out.join("status.jsonl"))
@@ -11939,9 +11948,17 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
 /// The modules the build in `out` built, in build order, with their artifacts: those with an artifact, whose imports
 /// have one too.
 fn built_modules(out: &Path) -> Vec<(String, crate::artifact::Hash)> {
+    built_modules_filtered(out, false)
+}
+
+fn built_modules_including_iface_hits(out: &Path) -> Vec<(String, crate::artifact::Hash)> {
+    built_modules_filtered(out, true)
+}
+
+fn built_modules_filtered(out: &Path, include_iface_hits: bool) -> Vec<(String, crate::artifact::Hash)> {
     std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines().filter_map(|l| {
         let row: serde_json::Value = serde_json::from_str(l).expect("a status row");
-        if row["ifaceHit"] == true {
+        if !include_iface_hits && row["ifaceHit"] == true {
             return None;
         }
         let hash = crate::artifact::of_hex(row["artifact"].as_str()?).expect("an artifact hash");
