@@ -6,8 +6,8 @@
 
 declare -A checkout=([comppoly]=$s/projects/CompPoly [compstark]=$s/projects/CompStark [aeneas]=$s/aeneas-lib/backends/lean
   [strata]=$s/projects/Strata [veil]=$s/projects/veil)
-# file_build BIN P DIR [MODULE...]: BIN's file build of project P into DIR, its log in DIR.log, on CPUs 0-7 (the 8-core
-# build the span models, whatever the VM's size). The build runs in a
+# file_build BIN P DIR [MODULE...]: BIN's file build of project P into DIR, its log in DIR.log, on the CPUs BENCH_CPUS names (0-7 by
+# default: the 8-core build the span models, whatever the VM's size). The build runs in a
 # cgroup of its own (a scope of the user's systemd), from cold caches (dropped just before: the part is its VM's only
 # job), and DIR/memory.json gets the peak of the anonymous memory charged to it, the build's processes together, as
 # peakCgroup, and the peak of that anonymous memory plus the page cache the build read (every file page it fetched,
@@ -39,11 +39,9 @@ file_build() {
   [ -n "${WARM:-}" ] || { sync && echo 3 | sudo -n tee /proc/sys/vm/drop_caches > /dev/null; } ||
     { echo "build failed: the page cache could not be dropped" > "$d.log"; return 0; }
   # The build's window alone ($d.window.json, bench/window.py: its wall time, counters, CPU time and disk reads): from
-  # here, as stock-wall.py's starts after its cache drop. BENCH_WIDTH selects 8 (default, CPUs 0-7) or 16 (CPUs 0-15).
-  local width=${BENCH_WIDTH:-8} cpus
-  case $width in 8|16) ;; *) echo "build failed: unsupported BENCH_WIDTH=$width" > "$d.log"; return 1 ;; esac
-  [ "$(nproc)" -ge "$width" ] || { echo "build failed: requested $width cores, VM has $(nproc)" > "$d.log"; return 1; }
-  cpus="0-$((width - 1))"
+  # here, as stock-wall.py's starts after its cache drop.
+  local cpus=${BENCH_CPUS:-0-7}
+  python3 -B "$(dirname "$0")/window.py" --width "$cpus" > /dev/null 2> "$d.log" || { sed -i 's/^/build failed: /' "$d.log"; return 1; }
   # Whether the build read a learned startup list or recorded one ($d.startup-list, bench/startup-lists.py): a
   # first-use build's startup faults in what a learned one reads at once.
   local lists=$HOME/.cache/leap/startup-files
@@ -93,17 +91,16 @@ files_part() {
     warm_lanes=$(find "$warm/$p-warm/lanes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' 2>/dev/null | wc -l)
     [ "$warm_lanes" -gt 0 ] || [ ! -s "$warm/$p-warm/status.jsonl" ] || warm_lanes=1
     python3 - "$dest/wall.json" "$dest.window.json" "$warm/$p-warm.window.json" \
-      "$cold_lanes" "$warm_lanes" "$("$(dirname "$0")/cpu-id.sh")" "${BENCH_WIDTH:-8}" "${LEAP_BUILD_LANES:-}" \
+      "$cold_lanes" "$warm_lanes" "$("$(dirname "$0")/cpu-id.sh")" "${LEAP_BUILD_LANES:-}" \
       "$(cat "$dest.startup-list")" "$(cat "$warm/$p-warm.startup-list" 2>/dev/null)" <<'PY'
 import json, os, sys
-path, cold, warm, lanes, warm_lanes, cpu, width, forced, startup_list, warm_startup_list = sys.argv[1:]
-width = int(width)
+path, cold, warm, lanes, warm_lanes, cpu, forced, startup_list, warm_startup_list = sys.argv[1:]
 cold = json.load(open(cold))
 warm = json.load(open(warm)) if os.path.exists(warm) else None
 json.dump({'wall': cold['wallSeconds'], 'warm': warm and warm['wallSeconds'], 'lanes': int(lanes),
            'warmLanes': int(warm_lanes) if warm else None, 'forcedLanes': bool(forced),
            'startupList': startup_list, 'warmStartupList': warm_startup_list if warm else None,
-           'width': width, 'cpus': f'0-{width - 1}', 'cpu': cpu, 'window': cold, 'warmWindow': warm}, open(path, 'w'))
+           'width': cold['cpus']['count'], 'cpus': cold['cpus']['list'], 'cpu': cpu, 'window': cold, 'warmWindow': warm}, open(path, 'w'))
 PY
   fi
   rm -f "$dest.window.json" "$dest.startup-list"

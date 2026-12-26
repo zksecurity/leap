@@ -360,10 +360,10 @@ impl<C: Core> Elab<C> {
         let outer_work = self.take_command_work();
         self.commands_running += 1;
         let r = self.with_nested_command_handlers(|me| me.with_ref(reference, |me| {
-            let result = me.with_declaration_syntax(stx, |me, c| {
-                let c = me.with_decl_id_node(c);
-                me.with_exporting(me.command.scope.public, |me| me.file_declaration(&c))
-            }).and_then(|()| me.finish_command());
+            let c = stx.to_syntax();
+            let c = me.with_decl_id_node(&c);
+            let result = me.with_exporting(me.command.scope.public, |me| me.file_declaration(&c))
+                .and_then(|()| me.finish_command());
             me.report_reduction_diagnostics()?;
             result
         }));
@@ -804,7 +804,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_command_expansion(&mut self, original: &Syntax, expanded: &Syntax, schedule: Schedule<'_, C>) -> R<()> {
-        let stx = Stx::of_syntax(expanded);
+        let stx = expanded.to_stx();
         let schedule = match schedule {
             Schedule::Theorem { .. } if !self.proof_candidate(&stx) => {
                 schedule.ordered(self)?;
@@ -936,23 +936,20 @@ impl<C: Core> Elab<C> {
         }
         let k = &self.k;
         if [k.declaration, k.mutual_cmd, k.initialize].contains(&kind) {
-            return self.with_declaration_syntax(stx, |me, c| {
-                let k = &me.k;
-                match kind {
-                    kind if kind == k.declaration => {
-                        let outer = std::mem::replace(&mut me.proof_readers, readers);
-                        let result = me.with_command_aux_names(|me| me.file_declaration(c));
-                        me.proof_readers = outer;
-                        result
-                    }
-                    kind if kind == k.mutual_cmd => me.file_mutual(c, builtin_macros),
-                    _ => me.elab_initialize(c),
+            let c = stx.to_syntax();
+            return match kind {
+                kind if kind == k.declaration => {
+                    let outer = std::mem::replace(&mut self.proof_readers, readers);
+                    let result = self.with_command_aux_names(|me| me.file_declaration(&c));
+                    self.proof_readers = outer;
+                    result
                 }
-            });
+                kind if kind == k.mutual_cmd => self.file_mutual(&c, builtin_macros),
+                _ => self.elab_initialize(&c),
+            };
         }
         if [k.deriving_cmd, k.export, k.gen_injective_theorems].contains(&kind) {
-            let c = self.command_syntax(stx)?;
-            let k = &self.k;
+            let c = stx.to_syntax();
             return match kind {
                 kind if kind == k.deriving_cmd => self.derive_command(&c, stx),
                 kind if kind == k.export => self.elab_export(&c),
@@ -976,7 +973,7 @@ impl<C: Core> Elab<C> {
         if [k.namespace, k.section, k.noncomputable_section, k.end, k.open, k.variable, k.universe,
             k.include, k.omit, k.attribute, k.set_option].contains(&kind)
         {
-            let c = self.command_syntax(stx)?;
+            let c = stx.to_syntax();
             return self.scope_command(&c).map(drop);
         }
         // Lean's command elaborators run on the command state's name generator, with terms as written
@@ -1033,7 +1030,7 @@ impl<C: Core> Elab<C> {
         self.clear_command_tasks();
         self.module = module;
         self.module_file = module_file;
-        self.parser_scopes = 0;
+        self.environment_scopes = Default::default();
         self.realized_kernel_groups.clear();
         self.realized_kernel_group_of.clear();
         self.new_entries.clear();
@@ -1045,8 +1042,7 @@ impl<C: Core> Elab<C> {
         self.realization_matcher_skip = (0, 0);
         self.realization_aux_lemma_skip = (0, 0);
         self.extra_mod_uses_of.clear();
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.native_tactic_unhandled = false;
         self.effects = CommandEffects::default();
         self.module_records = Vec::new();
@@ -1163,6 +1159,7 @@ impl<C: Core> Elab<C> {
     /// under the new name's namespace are already in scope, including their generated auxiliaries.
     pub(super) fn hide_existing_file_targets(&mut self, names: &[Name]) {
         let existing: Vec<_> = names.iter().copied().filter(|&n| self.m.env().index_of(n).is_some()).collect();
+        self.note_code_left(&existing);
         self.m.set_hidden(&existing);
     }
 
@@ -1190,13 +1187,15 @@ impl<C: Core> Elab<C> {
         self.decl_name = name;
         self.set_exporting(!private);
         let vars = self.command.scope.vars.clone();
-        let scope = self.command.scope.clone();
+        let mut scope = self.command.scope.clone();
         scope.sync(&mut self.m);
         // `runTermElabM`'s `withSaveInfoContext` and `Command.liftCoreM`'s fresh Core message scope.
         let result = self.with_save_info_context(|me| {
             me.with_core_messages(|me| {
                 let r = me.elab_declaration(c, source, &vars);
+                scope.take_local_entries(&me.command.scope);
                 me.command.scope = scope;
+                me.command.scope.sync(&mut me.m);
                 me.file_single_declaration_add(c, name, source, r)
             })
         });
@@ -1261,7 +1260,7 @@ impl<C: Core> Elab<C> {
             scopes(self, 3);
             let open = Syntax::node(self.k.namespace, vec![Syntax::atom("namespace"), Syntax::ident(namespace)]);
             self.scope_command(&open)?;
-            let result = self.elab_nested_command(&Stx::of_syntax(&block));
+            let result = self.elab_nested_command(&block.to_stx());
             let ended = self.end_scopes(Some(namespace));
             return result.and(ended);
         }
@@ -1325,12 +1324,14 @@ impl<C: Core> Elab<C> {
             let public = cmds.iter().zip(examples).any(|(d, &example)| !example || d.arg(0).arg(2).has_atom("public"));
             me.set_exporting(public && privates.iter().any(|p| !p));
             let vars = me.command.scope.vars.clone();
-            let scope = me.command.scope.clone();
+            let mut scope = me.command.scope.clone();
             scope.sync(&mut me.m);
             me.with_command_aux_names(|me| {
                 me.with_core_messages(|me| {
                     let r = me.elab_mutual_defs(&mut views, &vars);
+                    scope.take_local_entries(&me.command.scope);
                     me.command.scope = scope;
+                    me.command.scope.sync(&mut me.m);
                     me.file_declaration_add(&cmds, &names, &sources, r)?;
                     for (i, d) in cmds.iter().enumerate() {
                         me.def_deriving(d, names[i])?;
@@ -1668,7 +1669,7 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         let args = Syntax::node(self.k.null, vec![Syntax::ident(name), doc]);
-        self.lean_builtin_command("Leap.markdownDocCommand", "addMarkdownDocString", false, &Stx::of_syntax(&args))
+        self.lean_builtin_command("Leap.markdownDocCommand", "addMarkdownDocString", false, &args.to_stx())
     }
 
     /// The parameter binders of the declaration command `cmd` (`header.binders`), for its Verso comment.
@@ -2619,9 +2620,9 @@ impl<C: Core> Elab<C> {
             let conflicts = conflicts.into_iter().map(|(bad, before)| {
                 Syntax::node(self.k.null, vec![Syntax::ident(bad), names(&before)])
             }).collect();
-            Some(Stx::of_syntax(&Syntax::node(self.k.null, vec![
+            Some(Syntax::node(self.k.null, vec![
                 state.view.reference.clone(), names(&parent_names), Syntax::node(self.k.null, conflicts),
-            ])))
+            ]).to_stx())
         } else { None };
         let rec = crate::record::Record::Structure { name: s, field_names, fields, parents, resolution_order: order };
         self.m.add_entry(&rec);
@@ -3525,7 +3526,8 @@ impl<C: Core> Elab<C> {
         } else {
             self.m.local_entry_layer()
         };
-        self.aux_restore.push(super::AuxRegistration { layer, restore: r, suspended: None });
+        let overlay_depth = self.m.overlay_depth();
+        self.aux_restore.push(super::AuxRegistration { layer, overlay_depth, restore: r, suspended: None });
     }
 
     /// The record of the auxiliary registration `r` names, as it is now.
@@ -3568,6 +3570,7 @@ impl<C: Core> Elab<C> {
             self.settle_scope_layers();
             self.aux_restore.retain(|r| r.suspended.is_none());
         }
+        self.environment_scopes.settle();
         let mut effects = std::mem::take(&mut self.effects);
         // A name Lean code declared again after going back from the environment of its earlier constant: its last
         // constant is the module's.
@@ -3661,7 +3664,7 @@ impl<C: Core> Elab<C> {
             // `elabEnd`: the scopes it closes, else the error its checks throw, which the command frame logs as the
             // command loop does; the scopes stay.
             if !self.end_closes_scopes(id) {
-                self.lean_builtin_command("Leap.checkEndCommand", "end", false, &Stx::of_syntax(c))?;
+                self.lean_builtin_command("Leap.checkEndCommand", "end", false, &c.to_stx())?;
                 return Ok(true);
             }
             if self.info.enabled {
@@ -3703,7 +3706,7 @@ impl<C: Core> Elab<C> {
             self.level_names = self.command.scope.univs.clone();
             let lctx = self.m.lctx();
             let before = self.aux_decls.len();
-            let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new));
+            let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new, c.arg(1).tail_end_canonical()));
             self.m.set_lctx(lctx);
             r?;
             // The tactic defaults' syntax definitions and the auxiliary theorems their tactics made (`mkAuxTheorem`).
@@ -3775,23 +3778,27 @@ impl<C: Core> Elab<C> {
     /// now the native ones, its environment's scoped entries already pushed and popped with them (`pushScope`,
     /// `popScopes`, `activateScoped`): the scopes it closed and opened.
     pub(crate) fn follow_lean_scopes(&mut self) {
-        let (old, new) = (self.parser_scopes, self.command.scopes.len());
+        let len = self.command.scopes.len();
+        let (old, new) = self.environment_scopes.now_and_for(len);
         if old == new {
             return;
         }
         let layer = self.m.local_entry_layer();
         for depth in (new + 1..=old).rev() {
-            self.leave_local_simp_scope(depth);
+            self.leave_local_simp_scope(depth + len - new);
             self.effects.parser.push(ParserEffect::PopScope(layer));
+            self.environment_scopes.pop(layer);
         }
         for d in old..new {
             self.effects.parser.push(ParserEffect::PushScope(layer));
+            self.environment_scopes.push(layer);
+            // The command's scope that the environment's scope `d` is, the innermost ones being the new ones.
+            let Some(d) = (d + len).checked_sub(new) else { continue };
             let ns = self.command.scopes.get(d + 1).map_or(self.command.scope.ns, |o| o.saved.ns);
             if ns != self.command.scopes[d].saved.ns {
                 self.effects.parser.push(ParserEffect::Activate(ns, layer));
             }
         }
-        self.parser_scopes = new;
     }
 
     /// `addScopes`' check of a header: one with a numeric component (a hygienic name's macro scopes) opens no scope.
@@ -3845,8 +3852,8 @@ impl<C: Core> Elab<C> {
         };
         self.lean_meta_scope(op);
         match e {
-            ParserEffect::PushScope(_) => self.parser_scopes += 1,
-            ParserEffect::PopScope(_) => self.parser_scopes -= 1,
+            ParserEffect::PushScope(layer) => self.environment_scopes.push(layer),
+            ParserEffect::PopScope(layer) => self.environment_scopes.pop(layer),
             _ => {}
         }
         self.effects.parser.push(e);

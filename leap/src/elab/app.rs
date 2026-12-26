@@ -57,7 +57,7 @@ enum LRes {
 pub(crate) struct CommandElabSnapshot {
     command: super::CommandState,
     env: EnvSaved,
-    parser_scopes: usize,
+    environment_scopes: super::environment_scopes::EnvironmentScopes,
     command_aux_name_idx: usize,
     module_records_len: usize,
     refused_consts: Vec<Name>,
@@ -101,6 +101,7 @@ pub(super) struct EnvSaved {
     implemented_by: usize,
     marked_meta: usize,
     effects: (usize, usize, usize, usize),
+    syntax: super::local_entries::SyntaxMark,
     realized: usize,
     replayed: usize,
     eqn_thm_owner: super::PersistentMap<Name, Name>,
@@ -186,6 +187,7 @@ pub(super) struct EnvForward {
     implemented_by: Vec<(Name, Name)>,
     marked_meta: super::local_entries::LocalEntries<Name>,
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
+    syntax: (Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
     replayed: Vec<Name>,
@@ -299,6 +301,7 @@ impl<C: Core> Elab<C> {
             implemented_by: self.implemented_by.len(),
             marked_meta: self.command.marked_meta.len(),
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
+            syntax: self.syntax_mark(),
             realized: self.realized_undo.len(),
             replayed: self.replayed.len(),
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
@@ -349,6 +352,7 @@ impl<C: Core> Elab<C> {
                 self.effects.parser[base.effects.2.min(self.effects.parser.len())..].to_vec(),
                 self.effects.commands[base.effects.3..].to_vec(),
             ),
+            syntax: self.syntax_since(base.syntax),
             realized,
             realized_now,
             replayed: self.replayed[base.replayed.min(self.replayed.len())..].to_vec(),
@@ -406,6 +410,8 @@ impl<C: Core> Elab<C> {
         self.restore_aux_registrations(f.registrations.clone());
         super::lean_meta::restore_environment::<C>(&f.after.lean_environment, true);
         debug_assert_eq!(aux, self.m.aux_len(), "the replayed auxiliary declarations are the state's");
+        // The parsers are made of the constants restored.
+        self.resume_syntax(&f.syntax);
     }
 
     fn restore_hint_scopes(&mut self, saved: &EnvSaved) {
@@ -479,6 +485,9 @@ impl<C: Core> Elab<C> {
         for &name in &dropped_aux {
             self.branch_decls.remove(&name);
         }
+        let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
+        let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
+        self.note_code_left(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -496,6 +505,7 @@ impl<C: Core> Elab<C> {
         self.effects.consts.truncate(s.effects.0);
         self.effects.entries.truncate(s.effects.1);
         self.effects.parser.truncate(s.effects.2);
+        self.restore_syntax(s.syntax);
         self.effects.commands.truncate(s.effects.3);
         self.replayed.truncate(s.replayed);
         let aux = self.m.aux_len();
@@ -514,7 +524,7 @@ impl<C: Core> Elab<C> {
         CommandElabSnapshot {
             command: self.command.clone(),
             env: self.save_env(),
-            parser_scopes: self.parser_scopes,
+            environment_scopes: self.environment_scopes.clone(),
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
             refused_consts: self.refused_consts.clone(),
@@ -522,7 +532,8 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
-        self.parser_scopes = s.parser_scopes;
+        self.environment_scopes.clone_from(&s.environment_scopes);
+        self.note_command_left();
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();
@@ -543,8 +554,7 @@ impl<C: Core> Elab<C> {
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.extra_mod_uses_of.clear();
         self.simp_const_thms.clear();
         self.simp_const_thms_decl.clear();

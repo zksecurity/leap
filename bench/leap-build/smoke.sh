@@ -67,6 +67,16 @@ cd "$work/root"
 printf '\n#guard Dep.lookup Lean.SMap.empty 1 == 0\n' >> Root.lean
 (exec -a leap "$leap" build Root) > "$work/packed.log" 2>&1 || { cat "$work/packed.log" >&2; exit 1; }
 grep -q 'Built Root ' "$work/packed.log" || { cat "$work/packed.log" >&2; exit 1; }
+# The edit builds over a complete dependency set without a startup-only pass. Its parser
+# base must carry compiled entries for the next edit, just like a prewarmed snapshot.
+python3 -B "$repo/bench/parser-state.py" .lake/leap/build/deps/snap > "$work/parsers.json"
+python3 -B - "$work/parsers.json" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as f:
+    [table] = json.load(f)
+if not 0 < table['compiled'] <= table['modules']:
+    sys.exit(f"leap-build smoke: missing compiled dependency parsers in {table}")
+PYTHON
 find "$libs" -name '*.so' | sort > "$work/packed-libs"
 diff -u "$work/first-libs" "$work/packed-libs"
 # A theorem changes Dep's artifact but leaves its executable code alone. Check

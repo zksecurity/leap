@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stock-wall.py [--width 8|16] P OUT.json | --prepare P: stock's wall time for a build of project P's own modules on this machine's CPUs 0-7 (the
+"""stock-wall.py P OUT.json | --prepare P: stock's wall time for a build of project P's own modules on the CPUs BENCH_CPUS names (0-7 by default: the
 8-core build validation measures ours on, validate-part.sh's files-P): a `lake build` of the modules ours builds (the
 baseline's, baseline-run/out/P/files.txt; no executable is linked) of the pinned project against its built
 dependencies, from a fresh copy, timed from after the page cache drop as file_build times ours (bench/window.py's build window): once from a dropped
@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 
+import window
+
 scratch = Path(os.environ.get('SCRATCH', Path.home() / 'code/leap-scratch'))
 projects = {'comppoly': scratch / 'projects/CompPoly', 'compstark': scratch / 'projects/CompStark',
             'aeneas': scratch / 'aeneas-lib/backends/lean',
@@ -28,15 +30,8 @@ args = sys.argv[1:]
 prepare = args[:1] == ['--prepare']
 if prepare:
     args = [args[1], os.devnull]
-width = int(os.environ.get('BENCH_WIDTH', '8'))
-if len(args) >= 2 and args[0] == '--width':
-    width, args = int(args[1]), args[2:]
-if width not in (8, 16):
-    sys.exit(f'stock-wall.py: unsupported width {width} (expected 8 or 16)')
-avail = os.cpu_count() or 0
-if avail < width:
-    sys.exit(f'stock-wall.py: requested {width} cores, machine has only {avail}')
-cpus = f'0-{width - 1}'
+cpus = os.environ.get('BENCH_CPUS', '0-7')
+width = window.bench_width(cpus)
 p, out = args[0], Path(args[1])
 project = projects[p]
 modules = [f'+{f.removesuffix(".lean").replace("/", ".")}' for f in (scratch / f'baseline-run/out/{p}/files.txt').read_text().split()]
@@ -54,10 +49,10 @@ def build(cold):
             return subprocess.run(command, cwd=tmp, env=env).returncode
         if cold:
             subprocess.run(['bash', '-c', 'sync && echo 3 | sudo -n tee /proc/sys/vm/drop_caches > /dev/null'], check=True)
-        window = Path(tmp) / 'window.json'
-        subprocess.run(['python3', '-B', str(Path(__file__).parent / 'window.py'), '--cpus', cpus, str(window), *command],
+        measured = Path(tmp) / 'window.json'
+        subprocess.run(['python3', '-B', window.__file__, '--cpus', cpus, str(measured), *command],
                        cwd=tmp, env=env, check=True)
-        return json.loads(window.read_text())
+        return json.loads(measured.read_text())
 
 
 if prepare:

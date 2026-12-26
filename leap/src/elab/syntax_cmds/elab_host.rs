@@ -38,15 +38,6 @@ struct ElabHost<'a, C: Core> {
     view: ParserView,
 }
 
-impl<C: Core> ElabHost<'_, C> {
-    fn quotation_vars_in(&mut self, scope: u64) -> [Name; 3] {
-        ["info", "scp", "quotCtx"].map(|base| {
-            let name = self.e.m.st().names.of(base);
-            self.e.add_scope(name, scope)
-        })
-    }
-}
-
 /// `base._@.module._hyg.k`, Lean's macro-scoped name.
 fn hygienic(names: &mut crate::name::Names, base: &str, module: Name, k: u64) -> Name {
     let b = names.str(Name::ANON, base);
@@ -109,6 +100,13 @@ impl<C: Core> Host for ElabHost<'_, C> {
         let b = self.e.m.st().names.of(base);
         self.e.add_scope(b, self.e.command_scope)
     }
+    fn with_fresh_macro_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let scope = self.e.fresh_macro_scope();
+        let outer = std::mem::replace(&mut self.e.command_scope, scope);
+        let result = f(self);
+        self.e.command_scope = outer;
+        result
+    }
     fn take_macro_scopes(&mut self, n: usize) {
         self.e.take_macro_scopes(n);
     }
@@ -132,10 +130,6 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn hygiene(&self) -> bool {
         self.e.m.opts().hygiene
     }
-    fn quot_vars(&mut self) -> [Name; 3] {
-        let scope = self.e.fresh_macro_scope();
-        self.quotation_vars_in(scope)
-    }
     fn is_node_kind(&self, n: Name) -> bool {
         self.view.scope.kinds.contains(&n)
     }
@@ -149,10 +143,10 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.regular_hints(value)
     }
     fn expand_macro(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
     fn expand_macro_reporting_deprecated(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.expand_macro_reporting_deprecated(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.expand_macro_reporting_deprecated(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
     fn with_macro_stack_entry<T>(&mut self, stx: &Stx, new: &Stx, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.e.term_reader.expansions.push_back((stx.to_syntax(), new.to_syntax()));
@@ -160,11 +154,8 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.term_reader.expansions.pop_back();
         r
     }
-    fn has_cdot(&self, stx: &Stx) -> bool {
-        self.e.has_cdot(&stx.to_syntax(), None)
-    }
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| Stx::of_syntax(&s)))
+        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
     fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()> {
         let decl = if local { "Leap.precheckLocalNotationCommand" } else { "Leap.precheckNotationCommand" };
@@ -232,7 +223,7 @@ impl<C: Core> Elab<C> {
         let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         let vars = self.command.scope.vars.clone();
         let messages = self.messages.clone();
-        let _ = self.elab_section_vars(&vars, vars.len());
+        let _ = self.elab_section_vars(&vars, vars.len(), None);
         self.messages = messages;
         self.restore_elab(&saved);
         self.m.set_lctx(lctx);
@@ -400,27 +391,17 @@ impl<C: Core> Elab<C> {
         Ok(ElabHost { e: self, view })
     }
 
-    /// `stx` as the elaborator's tree, its quotations and syntax matches expanded.
-    pub fn command_syntax(&mut self, stx: &Stx) -> crate::meta::R<crate::syntax::Syntax> {
-        let r = {
-            let mut h = self.host()?;
-            super::quot::to_syntax(&mut h, stx)
-        };
-        r.or_else(|e| self.syntax_error(e))
-    }
-
     /// `stxQuot.expand` uses the scope already reserved by `elabTermAux`.
     pub(in crate::elab) fn term_quotation(&mut self, stx: &Stx) -> crate::meta::R<Syntax> {
-        let scope = self.command_scope;
         let result = {
             let mut host = self.host()?;
-            super::quot::Q::new(&mut host).expand_quotation(stx, |host| host.quotation_vars_in(scope))
+            super::quot::Q::new(&mut host).expand_quotation(stx)
         };
         result.or_else(|error| self.syntax_error(error))
     }
 
-    /// `match_syntax.expand` on a term `match` with quotation patterns, made by the `do` elaborator: its patterns as
-    /// written, its right-hand sides as they are.
+    /// `match_syntax.expand` on a term `match` with quotation patterns: its patterns as written, its right-hand
+    /// sides elaborated lazily.
     pub(crate) fn expand_syntax_match(&mut self, m: &crate::syntax::Syntax) -> crate::meta::R<crate::syntax::Syntax> {
         let r = {
             let mut h = self.host()?;
@@ -548,7 +529,7 @@ impl<C: Core> Elab<C> {
         // Parser declaration attributes may inspect whether the declaration already exists.
         let mut after_attrs = Vec::new();
         for (decl, attrs) in out.attrs {
-            let attrs = self.command_syntax(&attrs)?;
+            let attrs = attrs.to_syntax();
             let insts = self.elab_decl_attrs(&attrs)?;
             let deprecated = insts.iter().any(|a| self.attr_named(a, "deprecated"));
             for inst in insts {
@@ -644,7 +625,7 @@ impl<C: Core> Elab<C> {
         }
         // The doc comments, as the elaboration of the definitions the command expands to adds them.
         // Compile before Verso docstrings (`addAndCompileNonRec` compiles before `addPreDefDocs`).
-        let docs: Vec<(Name, Syntax)> = out.docs.into_iter().map(|(decl, doc)| Ok((decl, self.command_syntax(&doc)?))).collect::<crate::meta::R<_>>()?;
+        let docs: Vec<(Name, Syntax)> = out.docs.into_iter().map(|(decl, doc)| (decl, doc.to_syntax())).collect();
         let verso = self.m.n("Lean.Parser.Command.versoCommentBody");
         if !registered && docs.iter().any(|(_, doc)| doc.arg(1).kind() == verso) {
             let saved_aux = (self.aux_name_base, self.aux_name_idx, self.aux_name_parents.clone(), self.command_aux_name_idx);
@@ -727,7 +708,7 @@ impl<C: Core> Elab<C> {
                     None => Syntax::node(null, Vec::new()),
                 };
                 let args = Syntax::node(null, vec![Syntax::ident(kind), opt_str(text), opt_str(since)]);
-                self.lean_builtin_command("Leap.addDeprecatedSyntaxCommand", "deprecatedSyntax", false, &Stx::of_syntax(&args))?;
+                self.lean_builtin_command("Leap.addDeprecatedSyntaxCommand", "deprecatedSyntax", false, &args.to_stx())?;
             }
             self.forget_deprecated_syntax();
         }

@@ -1034,6 +1034,27 @@ impl Signature for TacticEvalTactic {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), ) }
 }
 
+/// `Lean.Elab.Tactic.evalCalc : Lean.Elab.Tactic.Tactic`
+pub enum TacticEvalCalc {}
+
+impl ParamAt<0> for TacticEvalCalc { type T = Syntax; }
+impl ParamAt<1> for TacticEvalCalc { type T = TacticContext; }
+impl ParamAt<2> for TacticEvalCalc { type T = StRef<List<MVarId>>; }
+impl ParamAt<3> for TacticEvalCalc { type T = TermContext; }
+impl ParamAt<4> for TacticEvalCalc { type T = StRef<TermState>; }
+impl ParamAt<5> for TacticEvalCalc { type T = MetaContext; }
+impl ParamAt<6> for TacticEvalCalc { type T = StRef<MetaState>; }
+impl ParamAt<7> for TacticEvalCalc { type T = CoreContext; }
+impl ParamAt<8> for TacticEvalCalc { type T = StRef<CoreState>; }
+impl Signature for TacticEvalCalc {
+    const NAME: &'static str = "Lean.Elab.Tactic.evalCalc";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Syntax> as Param>::PASS, <Ref<'static, TacticContext> as Param>::PASS, <Ref<'static, StRef<List<MVarId>>> as Param>::PASS, <Ref<'static, TermContext> as Param>::PASS, <Ref<'static, StRef<TermState>> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Obj<Syntax>, Ref<'a, TacticContext>, Ref<'a, StRef<List<MVarId>>>, Ref<'a, TermContext>, Ref<'a, StRef<TermState>>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), ) }
+}
+
 /// `Lean.Elab.Term.elabTerm : Lean.Syntax → Option Lean.Expr → optParam Bool Bool.true → optParam Bool Bool.true → Lean.Elab.Term.TermElabM Lean.Expr`
 pub enum TermElabTerm {}
 
@@ -6482,5 +6503,31 @@ impl Signature for FormatterConcat {
     type Result = Obj<EstOut<Any, Any, Any>>;
     #[inline(always)]
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
+}
+
+/// `Lean.Linter.getNewDecls : Lean.Elab.InfoTree → List Lean.Name`
+pub enum LinterGetNewDecls {}
+
+impl ParamAt<0> for LinterGetNewDecls { type T = InfoTree; }
+impl Signature for LinterGetNewDecls {
+    const NAME: &'static str = "Lean.Linter.getNewDecls";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS], result: <Obj<List<Name>> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, );
+    type Result = Obj<List<Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.Linter.getDeclsByBody : Lean.Elab.InfoTree → List Lean.Name`
+pub enum LinterGetDeclsByBody {}
+
+impl ParamAt<0> for LinterGetDeclsByBody { type T = InfoTree; }
+impl Signature for LinterGetDeclsByBody {
+    const NAME: &'static str = "Lean.Linter.getDeclsByBody";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS], result: <Obj<List<Name>> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, );
+    type Result = Obj<List<Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 

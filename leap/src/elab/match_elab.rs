@@ -16,7 +16,14 @@ use crate::syntax::Syntax;
 #[derive(Clone)]
 pub(super) struct Discr {
     pub(super) expr: Expr,
-    pub(super) h: Option<Name>,
+    /// The identifier of `h : `.
+    pub(super) h: Option<Syntax>,
+}
+
+impl Discr {
+    pub(super) fn info(&self) -> DiscrInfo {
+        DiscrInfo { h_name: self.h.as_ref().and_then(Syntax::ident_name) }
+    }
 }
 
 /// Lean's `MatchAltView`: the patterns and right-hand side of one alternative.
@@ -39,10 +46,10 @@ impl<C: Core> Elab<C> {
     /// `match` (Lean's `elabMatch`).
     pub(super) fn elab_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         let alts = self.match_alt_views(&stx.arg(5));
-        // `elabMatchSyntax`: a match with quotation patterns is a syntax match (`match_syntax.expand`).
+        // `elabMatchSyntax`: a match with quotation patterns is a syntax match (`adaptExpander match_syntax.expand`).
         if alts.iter().any(|a| a.patterns.iter().any(|p| self.is_quot(p) || p.kind() == self.k.named_pattern && self.is_quot(&p.arg(3)))) {
             let term = self.expand_syntax_match(stx)?;
-            return self.elab(&term, expected);
+            return self.with_macro_expansion_info(stx, &term, |me| me.elab(&term, expected));
         }
         let discrs: Vec<Syntax> = stx.arg(3).args().iter().filter(|d| d.kind() == self.k.match_discr).cloned().collect();
         let motive = stx.arg(2);
@@ -393,7 +400,7 @@ impl<C: Core> Elab<C> {
         let mut res = self.mk_matcher(MkMatcherInput {
             name,
             match_type,
-            discr_infos: discrs.iter().map(|d| DiscrInfo { h_name: d.h }).collect(),
+            discr_infos: discrs.iter().map(Discr::info).collect(),
             lhss: lhss.clone(),
             is_splitter: None,
         })?;
@@ -556,8 +563,8 @@ impl<C: Core> Elab<C> {
             } else {
                 let h = d.arg(0).arg(0);
                 Some(match h.ident_name() {
-                    Some(n) => n,
-                    None => self.macro_scoped("h"),
+                    Some(_) => h,
+                    None => self.fresh_discr_ident(&h),
                 })
             };
             discrs.push(Discr { expr: e, h });
@@ -708,7 +715,7 @@ impl<C: Core> Elab<C> {
                 .collect();
             let mut new_discrs = Vec::new();
             for &ix in &indices {
-                let h = discr.h.map(|_| self.macro_scoped("h"));
+                let h = discr.h.as_ref().map(|h| self.fresh_discr_ident(h));
                 new_discrs.push(Discr { expr: ix, h });
             }
             new_discrs.extend(discrs);
@@ -1151,14 +1158,21 @@ impl<C: Core> Elab<C> {
         Ok((AltLhs { reference: alt.lhs.clone(), fvar_decls: decls, patterns: pats }, rhs))
     }
 
+    /// Lean's `mkFreshDiscrIdentFrom`: a fresh `h` at the place of `stx`.
+    pub(super) fn fresh_discr_ident(&mut self, stx: &Syntax) -> Syntax {
+        Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("h"), Vec::new()), stx.synth_info())
+    }
+
     /// Lean's `withEqs`: `h : discr = pattern` for each discriminant named `h :`.
     pub(super) fn alt_eqs(&mut self, discrs: &[Discr], pats: &[Pattern]) -> R<Vec<Expr>> {
         let mut out = Vec::new();
         for (d, p) in discrs.iter().zip(pats) {
-            if let Some(h) = d.h {
+            if let Some(h) = &d.h {
                 let pe = self.pattern_expr(p);
                 let t = self.mk_eq_heq(d.expr, pe)?;
-                out.push(self.m.push_local(h, t, None, BI::Default, false));
+                let eq = self.m.push_local(h.ident_name().expect("an identifier"), t, None, BI::Default, false);
+                self.add_local_var_info(h, eq);
+                out.push(eq);
             }
         }
         Ok(out)
