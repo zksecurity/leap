@@ -1688,8 +1688,16 @@ fn lean_runs_over_the_builds_that_are_there() {
         assert_eq!(run(&leap, &["env", "lean", "--run", "Levels.lean"]), levels(1));
     }
     fs::write(&format, had).unwrap();
-    // Stock's builds of libraries that the lakefile has no more.
+    // A build of stock's that leap cannot take is an error, whatever the source has by now.
     fs::remove_dir_all(dir.join(".lake/leap/set")).unwrap();
+    let olean = dir.join(".lake/build/lib/lean/Low.olean");
+    let whole = fs::read(&olean).unwrap();
+    fs::remove_file(&olean).unwrap();
+    fs::write(&olean, &whole[..whole.len() / 2]).unwrap();
+    let (code, out, _) = run(&leap, &["env", "lean", "--run", "Levels.lean"]);
+    assert!(code != Some(0) && !out.contains("main"), "{code:?}\n{out}");
+    fs::write(&olean, whole).unwrap();
+    // Stock's builds of libraries that the lakefile has no more.
     write("p/lakefile.toml", "name = \"p\"\n");
     for bin in [&stock, &leap] { assert_eq!(run(bin, &["env", "lean", "--run", "Levels.lean"]), levels(1), "{}", bin.display()); }
     // Of a module that two packages have, the build is that of the one it was built for.

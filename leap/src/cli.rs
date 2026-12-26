@@ -3432,10 +3432,8 @@ struct Workspace {
     work: std::cell::Cell<ProjectWork>,
     /// Where the command's plans have the modules' imports from.
     headers: std::cell::Cell<crate::build::plan::Headers>,
-    /// A set of this command's alone ([`Workspace::own_set`]): what its script runs over when one of the modules it takes has an `.olean`
-    /// of stock's build ([`Workspace::take_oleans_as_is`]), these modules and those of the workspace's set, or the builds that its
-    /// file imports ([`Workspace::builds_of`]). The workspace's set holds the builds made for the workspace, which a script finds
-    /// without a plan, while each run over stock's build looks what this is now. The lock goes after the directory.
+    /// Sets of this command's alone ([`Workspace::own_set`]): what a file is checked or run over that takes the builds which are there
+    /// ([`Workspace::over_builds`]). The workspace's set holds the builds made for the workspace, and stays as it is.
     own_set: std::cell::RefCell<Option<OwnSet>>,
     /// Scoped read-only Git query memoization across this command's plan, catalog, and `natives-check` lookups.
     /// Declared after `plan_store` so any background plan store joins before the query scope drops.
@@ -5720,7 +5718,10 @@ impl Workspace {
         };
         if taken.is_empty() { return false; }
         for m in &mut plan.modules {
-            if taken.contains(&m.name) { m.olean_as_is = oleans.remove(&m.name).map(|(olean, _)| olean); }
+            let Some((olean, current)) = taken.contains(&m.name).then(|| oleans.remove(&m.name)).flatten() else { continue };
+            // Its source as it is now is none that a script runs, also when leap cannot take the file.
+            if chosen.is_some() && !current { m.file = olean.clone(); }
+            m.olean_as_is = Some(olean);
         }
         plan.source_hash = None;
         true
