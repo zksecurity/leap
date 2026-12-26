@@ -470,6 +470,7 @@ struct SavedCommandWork {
 #[derive(Clone)]
 pub(super) struct AuxRegistration {
     layer: RecordLayer,
+    overlay_depth: usize,
     restore: decl::AuxRestore,
     suspended: Option<decl::AuxRestore>,
 }
@@ -761,9 +762,6 @@ pub struct Elab<C: Core> {
     /// The quotation context of the command's last declaration as it ended (`withInitQuotContext`'s), in which its
     /// compilation and `afterCompilation` attributes run.
     decl_quotation: Option<hygiene::HandlerQuotation>,
-    /// The scopes the declaring command's quotations took when its syntax was made, which the declaration's quotation
-    /// context takes on entry (`with_declaration_syntax`).
-    quotation_scopes: usize,
     /// Declarations whose class reducibility is checked after compilation-time attributes.
     class_def_checks: Vec<(Name, Syntax)>,
     /// The declarations given an inline attribute (the kind as `InlineAttributeKind` numbers them), set before the
@@ -1170,7 +1168,6 @@ impl<C: Core> Elab<C> {
             after_compile: Vec::new(),
             after_compile_ranges: Default::default(),
             decl_quotation: None,
-            quotation_scopes: 0,
             class_def_checks: Vec::new(),
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),
@@ -1263,6 +1260,15 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// Clamp the recorded overlay depth of staged auxiliary registrations that outlived an exited overlay.
+    pub(super) fn lower_aux_overlay_depth(&mut self, new_depth: usize) {
+        for r in &mut self.aux_restore {
+            if r.overlay_depth > new_depth {
+                r.overlay_depth = new_depth;
+            }
+        }
+    }
+
     /// Select the registrations in force from the engine journal and from uncommitted auxiliaries.
     fn select_native_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
         self.command.mod_uses.select_layers(visibility);
@@ -1273,57 +1279,191 @@ impl<C: Core> Elab<C> {
             self.m.select_record_layers(visibility);
             return;
         }
-        let journal_changes = self.m.would_select_record_layers(visibility);
-        let start = if journal_changes {
-            // Replaying the engine journal restores a base snapshot that may precede (missing) or follow (containing)
-            // any uncommitted auxiliary registration in `aux_restore`, so all of `aux_restore` must be unwound before
-            // `select_record_layers` and its visible registrations re-applied after.
-            0
-        } else if let Some(start) = self.aux_restore.iter().position(|r| {
+        let depth = self.m.overlay_depth();
+        let earliest_journal = self.m.earliest_changed_record_layer_depth(visibility);
+        let replay_start = earliest_journal.unwrap_or(depth);
+        // `overlay_depth` is monotonically non-decreasing (`lower_aux_overlay_depth` clamps on exit).
+        let split = self.aux_restore.partition_point(|r| r.overlay_depth < replay_start);
+        debug_assert!(self.aux_restore[split..].iter().all(|r| r.overlay_depth >= replay_start));
+        let outer_from = self.aux_restore[..split].iter().position(|r| {
             visibility(r.layer).is_some_and(|seen| seen == r.suspended.is_some())
-        }) {
-            start
+        });
+        let inner_from = if earliest_journal.is_some() || outer_from.is_some() {
+            // Replaying the engine journal restores a base snapshot at `replay_start` that may precede (missing)
+            // or follow (containing) uncommitted auxiliaries at `>= replay_start`; unwinding `split..` before
+            // patching `outer_from..split` also keeps LIFO order when both ranges touch the same name.
+            split
         } else {
-            return;
+            self.aux_restore[split..].iter().position(|r| {
+                visibility(r.layer).is_some_and(|seen| seen == r.suspended.is_some())
+            }).map_or(self.aux_restore.len(), |i| split + i)
         };
+        if outer_from.is_none() && earliest_journal.is_none() && inner_from == self.aux_restore.len() {
+            return;
+        }
         let mut journal = std::mem::take(&mut self.aux_restore);
-        let suffix = &mut journal[start..];
-        let was_visible: Vec<_> = suffix.iter().map(|r| r.suspended.is_none()).collect();
+        let was_visible: Vec<_> = journal.iter().map(|r| r.suspended.is_none()).collect();
         let mut changed_reds = Vec::new();
-        for (entry, &was_visible) in suffix.iter().zip(&was_visible) {
-            if visibility(entry.layer).is_some_and(|seen| seen != was_visible)
+        for (entry, &was_vis) in journal.iter().zip(&was_visible) {
+            if visibility(entry.layer).is_some_and(|seen| seen != was_vis)
                 && let decl::AuxRestore::Red(n, _) = entry.restore
             {
                 changed_reds.push(n);
             }
         }
         let red_before = self.m.info().red.version();
-        for (entry, &was_visible) in suffix.iter_mut().zip(&was_visible).rev() {
-            if was_visible {
+
+        // 1. Unwind registrations at `>= replay_start` in reverse order first so live `info` reflects the state
+        //    before them while patching `< replay_start` and before replaying journals from `replay_start`.
+        for (entry, &was_vis) in journal[inner_from..].iter_mut().zip(&was_visible[inner_from..]).rev() {
+            if !was_vis {
+                continue;
+            }
+            let mut actual = entry.restore.clone();
+            let shadowed = if entry.overlay_depth < depth
+                && let decl::AuxRestore::Red(n, _) = actual
+            {
+                self.m.exchange_outer_aux_if_shadowed(
+                    entry.overlay_depth,
+                    n,
+                    &mut |red| Self::exchange_aux_red(red, &mut actual),
+                )
+            } else {
+                false
+            };
+            if !shadowed {
+                Self::exchange_aux_info(self.m.info_mut(), &mut actual);
+            }
+            entry.suspended = Some(actual);
+        }
+
+        // 2. Directly patch any changed registrations strictly below `replay_start` into saved snapshots and
+        //    journal bases up to `replay_start`, without replaying unjournaled depths below `replay_start`.
+        let mut patched_at_replay_start: Vec<(u8, Name)> = Vec::new();
+        if let Some(from) = outer_from {
+            for (entry, &was_vis) in journal[from..split].iter_mut().zip(&was_visible[from..split]).rev() {
+                if !was_vis {
+                    continue;
+                }
                 let mut actual = entry.restore.clone();
-                self.exchange_aux_raw(&mut actual);
+                let red_name = match actual {
+                    decl::AuxRestore::Red(n, _) => Some(n),
+                    _ => None,
+                };
+                let shadowed = red_name.is_some_and(|n| {
+                    self.m.exchange_outer_aux_if_shadowed(
+                        entry.overlay_depth,
+                        n,
+                        &mut |red| Self::exchange_aux_red(red, &mut actual),
+                    )
+                });
+                if !shadowed {
+                    Self::exchange_aux_info(self.m.info_mut(), &mut actual);
+                }
                 entry.suspended = Some(actual);
+                let restore = &entry.restore;
+                if self.m.patch_outer_aux(
+                    entry.overlay_depth,
+                    replay_start,
+                    shadowed,
+                    red_name,
+                    &mut |info| Self::set_aux_info(info, restore),
+                    &mut |red| Self::set_aux_red(red, restore),
+                ) && earliest_journal.is_some()
+                {
+                    let key = Self::aux_key(restore);
+                    if !patched_at_replay_start.contains(&key) {
+                        patched_at_replay_start.push(key);
+                    }
+                }
+            }
+            for (entry, &was_vis) in journal[from..split].iter_mut().zip(&was_visible[from..split]) {
+                if !visibility(entry.layer).unwrap_or(was_vis) {
+                    continue;
+                }
+                let mut actual = entry.suspended.take().expect("a registration to select");
+                let value = actual.clone();
+                let red_name = match actual {
+                    decl::AuxRestore::Red(n, _) => Some(n),
+                    _ => None,
+                };
+                let shadowed = red_name.is_some_and(|n| {
+                    self.m.exchange_outer_aux_if_shadowed(
+                        entry.overlay_depth,
+                        n,
+                        &mut |red| Self::exchange_aux_red(red, &mut actual),
+                    )
+                });
+                if !shadowed {
+                    Self::exchange_aux_info(self.m.info_mut(), &mut actual);
+                }
+                entry.restore = actual;
+                if self.m.patch_outer_aux(
+                    entry.overlay_depth,
+                    replay_start,
+                    shadowed,
+                    red_name,
+                    &mut |info| Self::set_aux_info(info, &value),
+                    &mut |red| Self::set_aux_red(red, &value),
+                ) && earliest_journal.is_some()
+                {
+                    let key = Self::aux_key(&value);
+                    if !patched_at_replay_start.contains(&key) {
+                        patched_at_replay_start.push(key);
+                    }
+                }
             }
         }
-        let red_after_select = if journal_changes && self.m.select_record_layers(visibility) {
-            let red_after_select = self.m.info().red.version();
-            // A journal base taken while an auxiliary was registered can contain that registration, including one
-            // already suspended before this selection; undo every entry in `suffix` so only the newly selected ones
-            // remain after replay.
-            for entry in suffix.iter().rev() {
-                self.undo_aux_raw(entry.restore.clone());
+
+        // 3. Replay journals from `replay_start` (if any) and re-apply visible registrations at `>= replay_start`.
+        let mut replayed_outer = false;
+        let mut undid_aux = false;
+        let red_after_select = if earliest_journal.is_some() {
+            let (replayed, outer) = self.m.select_record_layers_at(visibility, &mut |info, at_depth| {
+                if !undid_aux {
+                    for entry in journal[inner_from..].iter().rev() {
+                        if !patched_at_replay_start.contains(&Self::aux_key(&entry.restore)) {
+                            Self::undo_aux_info(info, entry.restore.clone());
+                        }
+                    }
+                    undid_aux = true;
+                }
+                for (entry, &was_vis) in journal[inner_from..].iter_mut().zip(&was_visible[inner_from..]) {
+                    if entry.overlay_depth == at_depth && visibility(entry.layer).unwrap_or(was_vis) {
+                        let mut actual = entry.suspended.take().expect("a registration to select");
+                        Self::exchange_aux_info(info, &mut actual);
+                        entry.restore = actual;
+                    }
+                }
+                replayed_outer = true;
+            });
+            if replayed {
+                let red_after_select = self.m.info().red.version();
+                if !outer {
+                    // A journal base taken while an auxiliary was registered can contain that registration,
+                    // including one already suspended before this selection; undo every entry at `>= replay_start`
+                    // whose key wasn't already patched into `replay_start` by step 2.
+                    for entry in journal[inner_from..].iter().rev() {
+                        if !patched_at_replay_start.contains(&Self::aux_key(&entry.restore)) {
+                            self.undo_aux_raw(entry.restore.clone());
+                        }
+                    }
+                }
+                red_after_select
+            } else {
+                red_before
             }
-            red_after_select
         } else {
             red_before
         };
-        for (entry, was_visible) in suffix.iter_mut().zip(was_visible) {
-            if visibility(entry.layer).unwrap_or(was_visible) {
+        for (entry, &was_vis) in journal[inner_from..].iter_mut().zip(&was_visible[inner_from..]) {
+            if (!replayed_outer || entry.overlay_depth >= depth) && visibility(entry.layer).unwrap_or(was_vis) {
                 let mut actual = entry.suspended.take().expect("a registration to select");
-                self.exchange_aux_raw(&mut actual);
+                Self::exchange_aux_info(self.m.info_mut(), &mut actual);
                 entry.restore = actual;
             }
         }
+
         self.m.reconcile_aux_reducibility(red_after_select, &changed_reds);
         self.aux_restore = journal;
     }
@@ -1346,9 +1486,16 @@ impl<C: Core> Elab<C> {
         self.aux_restore.extract_if(from.., |r| r.suspended.is_none()).collect()
     }
 
+    fn aux_key(r: &decl::AuxRestore) -> (u8, Name) {
+        match r {
+            decl::AuxRestore::Matcher(n, _) => (0, *n),
+            decl::AuxRestore::Sparse(n, _) => (1, *n),
+            decl::AuxRestore::Red(n, _) => (2, *n),
+        }
+    }
+
     /// Swap an auxiliary declaration's cached registration with its saved value, without updating `xcache`.
-    fn exchange_aux_raw(&mut self, r: &mut decl::AuxRestore) {
-        let info = self.m.info_mut();
+    fn exchange_aux_info(info: &mut crate::info::Info, r: &mut decl::AuxRestore) {
         match r {
             decl::AuxRestore::Matcher(n, value) => {
                 *value = match value.take() {
@@ -1369,6 +1516,43 @@ impl<C: Core> Elab<C> {
                 };
             }
         }
+    }
+
+    fn exchange_aux_red(red: &mut crate::info::Reducibility, r: &mut decl::AuxRestore) {
+        if let decl::AuxRestore::Red(n, value) = r {
+            *value = match value.take() {
+                Some(value) => red.insert(*n, value),
+                None => red.remove(n),
+            };
+        }
+    }
+
+    fn set_aux_info(info: &mut crate::info::Info, r: &decl::AuxRestore) {
+        match r {
+            decl::AuxRestore::Matcher(n, Some(v)) => { info.matchers.insert(*n, v.clone()); }
+            decl::AuxRestore::Matcher(n, None) => { info.matchers.remove(n); }
+            decl::AuxRestore::Sparse(n, Some(v)) => { info.sparse_cases_on.insert(*n, v.clone()); }
+            decl::AuxRestore::Sparse(n, None) => { info.sparse_cases_on.remove(n); }
+            decl::AuxRestore::Red(n, Some(v)) => { info.red.insert(*n, *v); }
+            decl::AuxRestore::Red(n, None) => { info.red.remove(n); }
+        }
+    }
+
+    fn set_aux_red(red: &mut crate::info::Reducibility, r: &decl::AuxRestore) {
+        if let decl::AuxRestore::Red(n, val) = r {
+            match val {
+                Some(v) => { red.insert(*n, *v); }
+                None => { red.remove(n); }
+            }
+        }
+    }
+
+    fn undo_aux_info(info: &mut crate::info::Info, mut r: decl::AuxRestore) {
+        Self::exchange_aux_info(info, &mut r);
+    }
+
+    fn exchange_aux_raw(&mut self, r: &mut decl::AuxRestore) {
+        Self::exchange_aux_info(self.m.info_mut(), r);
     }
 
     /// Swap an auxiliary declaration's cached registration with its saved value.
@@ -3685,3 +3869,221 @@ impl<C: Core> Elab<C> {
 pub(crate) fn return_freed_memory() { crate::kernel::worker::collect_pages(); }
 
 pub(crate) fn allocator_after_fork() { crate::kernel::worker::allocator_after_fork(); }
+
+#[cfg(test)]
+mod aux_layer_tests {
+    use super::*;
+    use crate::env::{Const, Env, Kind, Store};
+    use crate::info::{ClassInfo, Info, MatcherInfo, Red};
+    use crate::meta::Meta;
+    use crate::record::{MODULE_LAYER, Record};
+    use std::rc::Rc;
+
+    fn test_elab() -> Elab<Meta> {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let module = m.n("Module");
+        let mut modules = crate::modules::Modules::empty();
+        modules.add_module(module, &[], true);
+        m.modules = Some(modules);
+        m.enter_module(module);
+        let class = m.n("Class");
+        let prop = m.st.prop();
+        let ty = m.st.cnst(class, &[]);
+        m.add_const(Const { name: class, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
+        m.info.classes.insert(class, ClassInfo::default());
+        for inst in ["inst0", "instMod"] {
+            let n = m.n(inst);
+            m.add_const(Const { name: n, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
+        }
+        Elab::new(m)
+    }
+
+    fn inst_record(e: &mut Elab<Meta>, name: &str, prio: u32) -> Record {
+        let class = e.m.n("Class");
+        let n = e.m.n(name);
+        Record::Instance {
+            name: n,
+            class: Some(class),
+            priority: prio.into(),
+            scope: None,
+            synth_order: vec![],
+            keys: vec!["const:Class:0".into()],
+        }
+    }
+
+    fn synth_class(e: &mut Elab<Meta>) -> Option<Name> {
+        let class = e.m.n("Class");
+        let ty = e.m.st.cnst(class, &[]);
+        let t = e.m.synth_instance(ty).unwrap()?;
+        e.m.st.const_name(t)
+    }
+
+    fn dummy_matcher(tag: u32) -> MatcherInfo {
+        MatcherInfo {
+            num_params: tag,
+            num_discrs: 1,
+            alt_num_params: vec![1, 0],
+            alt_infos: vec![],
+            uelim_pos: None,
+            discr_hnames: vec![None],
+            overlaps: vec![],
+        }
+    }
+
+    fn push_matcher(e: &mut Elab<Meta>, layer: RecordLayer, name: Name, mi: MatcherInfo) {
+        let prev = e.m.info_mut().matchers.insert(name, mi);
+        let depth = e.m.overlay_depth();
+        e.aux_restore.push(AuxRegistration {
+            layer,
+            overlay_depth: depth,
+            restore: decl::AuxRestore::Matcher(name, prev),
+            suspended: None,
+        });
+    }
+
+    fn push_red(e: &mut Elab<Meta>, layer: RecordLayer, name: Name, status: Red) {
+        let prev = e.m.info_mut().red.insert(name, status);
+        let depth = e.m.overlay_depth();
+        e.aux_restore.push(AuxRegistration {
+            layer,
+            overlay_depth: depth,
+            restore: decl::AuxRestore::Red(name, prev),
+            suspended: None,
+        });
+    }
+
+    /// An auxiliary matcher registered inside overlay A that outlives A has its `overlay_depth` lowered on
+    /// exit, so a depth-0 journal replay inside a later overlay B keeps it in B's refreshed snapshot.
+    #[test]
+    fn aux_outliving_overlay_survives_later_outer_replay() {
+        let mut e = test_elab();
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+
+        // Depth 0: layer 1 records an instance (creates depth-0 EntryJournal).
+        let r0 = inst_record(&mut e, "inst0", 100);
+        let outer = e.m.enter_record_layer(1);
+        e.m.add_held_entry(&r0);
+        e.m.leave_record_layer(outer);
+
+        // Overlay A registers a matcher in layer 2 and exits preserving it (as `overlay::leave` does).
+        let m_a = e.m.n("mA.match_1");
+        let saved_a = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+        let aux_from = e.aux_restore.len();
+        push_matcher(&mut e, 2, m_a, dummy_matcher(1));
+        let made = e.aux_registrations(aux_from);
+        Core::exit_entries(&mut e.m, saved_a);
+        e.restore_aux_registrations(made);
+        e.lower_aux_overlay_depth(e.m.overlay_depth());
+        assert_eq!(e.aux_restore[0].overlay_depth, 0);
+        assert!(e.m.info().matchers.contains_key(&m_a));
+
+        // Overlay B opens; toggling depth-0 layer 1 replays from depth 0 inside B.
+        let saved_b = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+        e.select_native_layers(&|l| (l == 1).then_some(false));
+        assert!(e.m.info().matchers.contains_key(&m_a));
+        assert_eq!(synth_class(&mut e), None);
+        // Exiting B must still have `m_a` in `info.matchers`.
+        Core::exit_entries(&mut e.m, saved_b);
+        assert!(e.m.info().matchers.contains_key(&m_a));
+        assert_eq!(synth_class(&mut e), None);
+    }
+
+    /// Hiding/restoring a registration-only outer layer (no `EntryJournal`) from inside an overlay patches
+    /// the saved snapshot directly without replaying the overlay, preserving unjournaled `MODULE_LAYER` takes
+    /// made inside the overlay and not clobbering an overlay's own `Red` override.
+    #[test]
+    fn reg_only_outer_aux_preserves_unjournaled_module_takes_and_shadowed_red() {
+        let mut e = test_elab();
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let m_reg = e.m.n("mReg.match_1");
+        let shadowed_fn = e.m.n("shadowedFn");
+        let unshadowed_fn = e.m.n("unshadowedFn");
+
+        // Depth 0: layer 1 has ONLY aux registrations (no EntryJournal).
+        push_matcher(&mut e, 1, m_reg, dummy_matcher(2));
+        push_red(&mut e, 1, shadowed_fn, Red::Irreducible);
+        push_red(&mut e, 1, unshadowed_fn, Red::Reducible);
+        assert!(e.m.entry_journals.is_empty());
+
+        // Enter Full overlay 1 overriding `shadowed_fn -> Semireducible`, plus an unjournaled MODULE_LAYER take.
+        let ov_red: Rc<[(Name, Red)]> = Rc::from([(shadowed_fn, Red::Semireducible)]);
+        let mod_inst = inst_record(&mut e, "instMod", 100);
+        let dummy_other: Rc<[Record]> = Rc::from([]);
+        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, &ov_red);
+        // Promote SimpOnly via an unjournaled `MODULE_LAYER` instance take.
+        let outer_mod = e.m.enter_record_layer(MODULE_LAYER);
+        e.m.add_held_entry(&mod_inst);
+        e.m.leave_record_layer(outer_mod);
+        assert!(e.m.entry_journals.is_empty(), "MODULE_LAYER take with no journals stays unjournaled");
+        let inst_mod_name = e.m.n("instMod");
+        assert_eq!(synth_class(&mut e), Some(inst_mod_name));
+
+        // Hide layer 1 from inside overlay 1.
+        e.select_native_layers(&|l| (l == 1).then_some(false));
+        assert!(!e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Semireducible), "overlay Red stays active");
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), None);
+        assert_eq!(synth_class(&mut e), Some(inst_mod_name), "unjournaled MODULE_LAYER take survives");
+
+        // Exiting overlay 1 keeps layer 1 hidden at depth 0 (including `shadowed_fn`!).
+        Core::exit_entries(&mut e.m, saved1);
+        assert!(!e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), None);
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), None);
+
+        // Re-enter an overlay overriding `shadowed_fn` and restore layer 1 inside it.
+        let saved2 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, &ov_red);
+        e.select_native_layers(&|l| (l == 1).then_some(true));
+        assert!(e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Semireducible));
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), Some(Red::Reducible));
+        Core::exit_entries(&mut e.m, saved2);
+        assert!(e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Irreducible));
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), Some(Red::Reducible));
+    }
+
+    /// Two auxiliary entries for the same matcher spanning `replay_start` (depth 0 and depth 1) stay in exact
+    /// LIFO order when depth 0 is hidden alongside a depth-1 journal replay.
+    #[test]
+    fn duplicate_aux_name_across_replay_boundary_keeps_lifo_restore() {
+        let mut e = test_elab();
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+        let m_dup = e.m.n("dup.match_1");
+
+        // Depth 0: layer 1 registers `m_dup` with num_params = 1 (no depth-0 journal).
+        push_matcher(&mut e, 1, m_dup, dummy_matcher(1));
+
+        // Depth 1: layer 2 adds an instance (creating a depth-1 journal) and overrides `m_dup` with num_params = 2.
+        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+        let r0 = inst_record(&mut e, "inst0", 100);
+        let o2 = e.m.enter_record_layer(2);
+        e.m.add_held_entry(&r0);
+        e.m.leave_record_layer(o2);
+        push_matcher(&mut e, 3, m_dup, dummy_matcher(2));
+        assert_eq!(e.m.info().matchers.get(&m_dup).unwrap().num_params, 2);
+
+        // Hide layer 1 (depth 0) and layer 2 (depth 1 journal) while keeping layer 3 (depth 1 aux) visible.
+        e.select_native_layers(&|l| match l {
+            1 => Some(false),
+            2 => Some(false),
+            _ => None,
+        });
+        assert_eq!(e.m.info().matchers.get(&m_dup).unwrap().num_params, 2);
+
+        // Now hide layer 3 too: since layer 1 is hidden, `m_dup` must disappear (not revert to layer 1's value).
+        e.select_native_layers(&|l| (l == 3).then_some(false));
+        assert!(!e.m.info().matchers.contains_key(&m_dup));
+
+        Core::exit_entries(&mut e.m, saved1);
+        assert!(!e.m.info().matchers.contains_key(&m_dup));
+    }
+}

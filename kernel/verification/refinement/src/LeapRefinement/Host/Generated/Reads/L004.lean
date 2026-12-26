@@ -276,6 +276,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.chec
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.Input.valid_expr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.identical.Equal.signature
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.identical.Fingerprints.expr_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.identical.same_replay_type
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.Nested.auxiliary_name
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.Nested.check_container_levels
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.Nested.check_zero_rank_loop
@@ -312,7 +313,6 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.Input.params_within_fast_loop0_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.arena.Encoder.write_term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.decls.BlockReader.declaration_loop
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.decls.validate_inductive_links_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.reorder_jobs_loop1

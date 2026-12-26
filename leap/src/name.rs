@@ -638,6 +638,19 @@ impl Names {
         }
         Some((Name::ANON, false))
     }
+    /// For a name with macro scopes, the proper prefixes of its base, each with the scopes at its end.
+    pub(crate) fn scoped_prefixes(&mut self, n: Name) -> Vec<Name> {
+        let Some((base, _)) = self.split_macro_scopes(n) else { return Vec::new() };
+        let Some(scopes) = self.strip_prefix(base, n) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut p = self.prefix(base);
+        while p != Name::ANON {
+            out.push(self.append(p, scopes));
+            p = self.prefix(p);
+        }
+        out
+    }
+
     /// Lean's `Name.append`: append the base names and carry the macro scopes to the end.
     pub fn append_scoped(&mut self, a: Name, b: Name) -> Name {
         match (self.split_macro_scopes(a), self.split_macro_scopes(b)) {
@@ -1444,6 +1457,21 @@ mod publication_tests {
             assert!(matches!(published.component(prefix), Some((Name::ANON, NameComponent::Str("Compiler")))));
             assert!(published.component(new).is_none());
         }).join().unwrap();
+    }
+
+    #[test]
+    fn a_scoped_name_belongs_to_the_scoped_prefixes_of_its_base() {
+        let mut names = Names::new();
+        let mut scoped = |base: &[&str]| {
+            let mut n = Name::ANON;
+            for part in base.iter().chain(&["_@", "Main", "_hyg"]) { n = names.str(n, part); }
+            names.num(n, 77)
+        };
+        let made = scoped(&["Example", "pack", "_redArg"]);
+        let expected = [scoped(&["Example", "pack"]), scoped(&["Example"])];
+        assert_eq!(names.scoped_prefixes(made), expected);
+        let plain = names.of("Example.pack");
+        assert!(names.scoped_prefixes(plain).is_empty());
     }
 
     #[test]
