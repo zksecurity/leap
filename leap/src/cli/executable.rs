@@ -476,7 +476,10 @@ fn toolchain_cc(kit: &Path) -> (PathBuf, bool) {
 
 /// Workspace modules reachable from `root` at runtime: for a `module` root, follow only
 /// non-`meta` imports (matching `EmitC.lean`'s runtime initialization phase); for a legacy
-/// non-`module` root, follow all imports.
+/// non-`module` root, follow all imports. Unlike Lake's `Module.recComputeModuleLinkInfo`
+/// (which links every `transImports` module and its library's `moreLinkObjs`), omitting
+/// `meta`-only project imports from a `module` root's linked closure is deliberate so
+/// compile-time-only modules do not inflate the binary or trigger runtime-loader fallbacks.
 fn runtime_workspace_closure<'a>(plan: &'a Plan, root: &str, runtime_only: bool) -> rustc_hash::FxHashSet<&'a str> {
     let by_name: FxHashMap<&str, &crate::build::plan::Module> =
         plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();

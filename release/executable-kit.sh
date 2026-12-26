@@ -30,6 +30,7 @@ cp "$repo/release/ExecutableFlags.lean" .
 diff -u stock.flags leap.flags
 "$release/bin/leap-elab" executable-abi "$patch" "$stock" "$kit/loaders.tsv" >"$kit/abi.tsv"
 diff -u "$repo/release/executable-abi/$(basename "$stock").tsv" "$kit/abi.tsv"
+diff -u "$repo/release/executable-loaders/$(basename "$stock").tsv" "$kit/loaders.tsv"
 python3 - "$release/metadata.json" "$kit" "$patch" <<'PYTHON'
 import hashlib, json, sys
 from pathlib import Path

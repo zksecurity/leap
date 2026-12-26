@@ -234,6 +234,45 @@ LEAN
   build foreign >external.log 2>&1 || { cat external.log; exit 1; }
   grep -F 'external code requires Lean' external.log
   launcher
+  # Also verify an @[export] alias from loaders.tsv (not in the raw C LOADERS list).
+  echo 'extern void lean_shell_main(void); void run_shell(void) { lean_shell_main(); }' >shell_ref.c
+  PATH=/nonexistent "$kit/bin/clang" -c shell_ref.c -o extra.o
+  build foreign >shell_alias.log 2>&1 || { cat shell_alias.log; exit 1; }
+  grep -F 'may load modules at run time' shell_alias.log
+  launcher
+)
+
+# A module root with a meta import of a project module whose compile-time code calls
+# Lean.importModules still compiles natively.
+mkdir "$work/meta_loader"
+cp lean-toolchain "$work/meta_loader/"
+(
+  cd "$work/meta_loader"
+  cat >lakefile.toml <<'TOML'
+name = "meta_loader"
+[[lean_lib]]
+name = "MetaLoader"
+[[lean_exe]]
+name = "meta_exe"
+root = "Main"
+TOML
+  file=.lake/build/bin/meta_exe
+  cat >MetaLoader.lean <<'LEAN'
+module
+public import Lean.Environment
+public meta import Lean
+public def compileTimeLoad : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+elab "meta_hello" : term => return Lean.mkStrLit "meta-loader-ok"
+LEAN
+  cat >Main.lean <<'LEAN'
+module
+public meta import MetaLoader
+public def main : IO Unit := IO.println meta_hello
+LEAN
+  build meta_exe
+  if launcher; then echo 'expected native code when loader is only in a meta import' >&2; exit 1; fi
+  test "$("$file")" = meta-loader-ok
 )
 
 # A module file with `meta import Lean` compiles natively without runtime Lean imports.
@@ -268,6 +307,40 @@ build >loader.log 2>&1 || { cat loader.log; exit 1; }
 grep -F 'may load modules at run time' loader.log
 launcher
 test "$("$file")" = loader
+
+# Transitive core wrapper (Lean.withImportModules, specialized/inlined into a project library)
+# falls back to the launcher.
+cat > Greetings.lean <<'LEAN'
+import Lean.Environment
+unsafe def runViaWrapper : IO String :=
+  Lean.withImportModules #[] {} fun _ => pure "wrapped-loader"
+LEAN
+cat > Main.lean <<'LEAN'
+import Greetings
+unsafe def main : IO Unit := do
+  IO.println (← runViaWrapper)
+LEAN
+build >wrapper.log 2>&1 || { cat wrapper.log; exit 1; }
+grep -F 'may load modules at run time' wrapper.log
+launcher
+test "$("$file")" = wrapped-loader
+
+# Unapplied closure referencing Lean.importModules (PAP / Symbol edge, no direct call) falls back to the launcher.
+echo 'def greeting := "hi"' > Greetings.lean
+cat > Main.lean <<'LEAN'
+import Lean.Environment
+@[noinline] def maybeRun (run : Bool)
+    (f : Array Lean.Import → Lean.Options → IO Lean.Environment) : IO Unit := do
+  if run then
+    let _ ← f #[] {}
+  IO.println "pap-loader"
+def main (args : List String) : IO Unit :=
+  maybeRun (!args.isEmpty) (fun imports opts => Lean.importModules imports opts)
+LEAN
+build >pap.log 2>&1 || { cat pap.log; exit 1; }
+grep -F 'may load modules at run time' pap.log
+launcher
+test "$("$file")" = pap-loader
 
 # Restore hello for the ABI injection checks below.
 cat > Main.lean <<'LEAN'
