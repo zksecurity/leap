@@ -8279,6 +8279,7 @@ impl Workspace {
         };
         if !imports.iter().all(|i| whole.contains(i.as_str())) { plan(imports, &mut planned); }
         let (mut taken, mut others, mut stock, mut is_undeclared): (Set<String>, Map<String, Module>, Map<String, PathBuf>, bool) = Default::default();
+        let mut apart = None;
         // As `lean` comes to them, and each again after all that it imports.
         let (mut order, mut todo): (Vec<String>, Vec<(String, bool)>) = (Vec::new(), imports.iter().rev().map(|i| (i.clone(), false)).collect());
         while let Some((name, is_after)) = todo.pop() {
@@ -8291,7 +8292,13 @@ impl Workspace {
             let module = match (planned.modules.get(&name), &olean) {
                 // Built again over what is there now, of the same source.
                 (Some(m), None) if has_leap && found.is_of_source(&name, &m.file) => m.clone(),
-                _ if has_leap => return Err(NoBuilds::Apart(name)),
+                // `lean` may miss something below it, which is its error.
+                _ if has_leap => {
+                    todo.extend(of_leap[name.as_str()].direct.iter().rev().map(|i| (i.module.clone(), false)));
+                    taken.insert(name.clone());
+                    apart.get_or_insert(name);
+                    continue;
+                }
                 (Some(m), Some(_)) => m.clone(),
                 (Some(m), None) if planned.cached.contains(&name) => m.clone(),
                 (None, Some(olean)) => {
@@ -8308,6 +8315,7 @@ impl Workspace {
             if let Some(olean) = olean { stock.insert(name.clone(), olean); }
             others.insert(name, module);
         }
+        if let Some(module) = apart { return Err(NoBuilds::Apart(module)); }
         // What the taken ones import, which comes after them in this order.
         for m in set.iter().flat_map(|set| set.modules.iter().rev()) {
             if taken.contains(&m.header.module) { taken.extend(m.header.direct.iter().map(|i| i.module.clone()).filter(|i| !toolchain.contains(i.as_str()))); }
