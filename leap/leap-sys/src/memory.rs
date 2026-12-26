@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Parse the cgroup v2 relative path (`0::/...`) from `/proc/self/cgroup`.
+#[cfg(any(target_os = "linux", test))]
 fn cgroup_v2_rel(proc_cgroup: &str) -> Option<&str> {
     proc_cgroup.lines().find_map(|l| l.strip_prefix("0::"))
 }
@@ -25,6 +26,7 @@ pub fn self_cgroup_v2_dir() -> Option<PathBuf> {
 /// Tighten `available` by every bounded cgroup v2 directory from `dir` up to and including `root` (which may itself
 /// carry `memory.max`/`memory.high` inside a cgroup namespace `0::/`), respecting both `memory.max` and `memory.high`
 /// and crediting reclaimable `inactive_file` pages bounded by `memory.current`.
+#[cfg(any(target_os = "linux", test))]
 fn cgroup_available_in(mut dir: PathBuf, root: &Path, mut available: u64) -> u64 {
     loop {
         let read = |f: &str| fs::read_to_string(dir.join(f)).ok();
@@ -45,6 +47,7 @@ fn cgroup_available_in(mut dir: PathBuf, root: &Path, mut available: u64) -> u64
 }
 
 /// Tighten `limit` by every bounded cgroup v2 directory's `memory.max`/`memory.high` from `dir` up to `root`.
+#[cfg(any(target_os = "linux", test))]
 fn cgroup_limit_in(mut dir: PathBuf, root: &Path, mut limit: u64) -> u64 {
     loop {
         let parse_limit = |f: &str| fs::read_to_string(dir.join(f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
@@ -119,6 +122,7 @@ pub fn try_available_memory() -> Option<u64> {
 }
 
 /// The bytes of the `MemAvailable` line of `/proc/meminfo`'s text.
+#[cfg(any(target_os = "linux", test))]
 fn mem_available(meminfo: &str) -> Option<u64> {
     meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok())?.checked_mul(1024)
 }

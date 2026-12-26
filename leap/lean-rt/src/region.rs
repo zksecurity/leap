@@ -233,8 +233,16 @@ pub struct CachedHeader {
 /// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file` before
 /// header probes (`read_at` / `read_exact_at`).
 pub fn try_advise_random(file: &File, offset: usize, size: usize) -> std::io::Result<()> {
-    // SAFETY: `file.as_raw_fd()` is an open descriptor; `posix_fadvise` is advisory.
-    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, size as libc::off_t, libc::POSIX_FADV_RANDOM) };
+    // SAFETY: `file.as_raw_fd()` is an open descriptor; `posix_fadvise` / `F_RDAHEAD` is advisory.
+    let rc = unsafe {
+        #[cfg(target_os = "linux")]
+        { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, size as libc::off_t, libc::POSIX_FADV_RANDOM) }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (offset, size);
+            if libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 0) == 0 { 0 } else { leap_sys::stdio::errno() }
+        }
+    };
     if rc == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(rc)) }
 }
 
