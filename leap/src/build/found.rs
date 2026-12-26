@@ -137,16 +137,24 @@ fn files_of_all(modules: &[(&str, &Path)], before: Option<SystemTime>) -> Vec<Op
     super::par::map(modules, |(module, lib)| if there[lib] { files_of(lib, module, before) } else { Some(Files::default()) })
 }
 
-/// Where a build makes the modules of its plan, looked at before it reads what they are made of.
+/// Where a build makes the modules of its plan, looked at while it runs.
 pub(crate) struct Making {
     packages: Vec<Package>,
     rows: FxHashMap<String, Row>,
 }
 
 impl Making {
-    /// The places of the plan's modules `modules` in the workspace `dir` with the packages `workspace`. Files that have changed since
-    /// `begun`, when the command began to read the sources, may be of other ones: such a module gets no place.
-    pub fn new(dir: &Path, workspace: &WorkspaceLayout, modules: &[Module], begun: SystemTime) -> Making {
+    /// [`Making::new`] beside what the command does.
+    pub fn start(dir: &Path, workspace: &WorkspaceLayout, modules: &[Module], begun: SystemTime) -> std::thread::JoinHandle<Making> {
+        let (dir, workspace) = (dir.to_path_buf(), workspace.clone());
+        let modules: Vec<(String, PathBuf)> = modules.iter().map(|m| (m.name.clone(), m.file.clone())).collect();
+        std::thread::spawn(move || Making::new(&dir, &workspace, &modules, begun))
+    }
+
+    /// The places of the plan's modules `modules`, each with its source, in the workspace `dir` with the packages `workspace`. A module of
+    /// which a file has changed since `begun`, when the command began to read the sources, gets none: the build may have read another
+    /// source, and stock may have built it. So it does not matter when they are looked at.
+    fn new(dir: &Path, workspace: &WorkspaceLayout, modules: &[(String, PathBuf)], begun: SystemTime) -> Making {
         // Of each package of the workspace, its index in `packages`.
         let (mut packages, mut libs, mut index) = (Vec::new(), Vec::new(), Vec::new());
         for p in &workspace.packages {
@@ -156,12 +164,12 @@ impl Making {
             packages.push(Package { id, lib: relative(dir, &p.lean_lib_dir).to_path_buf() });
             libs.push(dir.join(&p.lean_lib_dir));
         }
-        let owners = workspace.owners(modules.iter().map(|m| (m.name.as_str(), Some(m.file.as_path()))));
-        let owned: Vec<(&Module, u32)> = modules.iter().zip(owners).filter_map(|(m, k)| Some((m, index[k?]?))).collect();
-        let files = files_of_all(&owned.iter().map(|(m, k)| (m.name.as_str(), libs[*k as usize].as_path())).collect::<Vec<_>>(), Some(begun));
-        let sources = super::par::map(&owned, |(m, _)| identity([&m.file], Some(begun)));
+        let owners = workspace.owners(modules.iter().map(|(m, file)| (m.as_str(), Some(file.as_path()))));
+        let owned: Vec<(&(String, PathBuf), u32)> = modules.iter().zip(owners).filter_map(|(m, k)| Some((m, index[k?]?))).collect();
+        let files = files_of_all(&owned.iter().map(|((m, _), k)| (m.as_str(), libs[*k as usize].as_path())).collect::<Vec<_>>(), Some(begun));
+        let sources = super::par::map(&owned, |((_, file), _)| identity([file], Some(begun)));
         let rows = owned.into_iter().zip(files.into_iter().zip(sources))
-            .filter_map(|((m, package), (files, source))| Some((m.name.clone(), Row { package, files: files?, source: source? }))).collect();
+            .filter_map(|(((m, _), package), (files, source))| Some((m.clone(), Row { package, files: files?, source: source? }))).collect();
         Making { packages, rows }
     }
 }
@@ -211,15 +219,15 @@ pub(crate) struct FoundBuilds {
 }
 
 impl FoundBuilds {
-    /// Of the set `set`, if there is one, for the workspace `dir` with the packages `workspace` and Lean's search path `search_path`.
-    pub fn read(set: &Path, dir: &Path, workspace: &WorkspaceLayout, search_path: Vec<String>) -> FoundBuilds {
-        let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap_or_default();
-        let places = Places::load(set, &manifest).unwrap_or_default();
+    /// Of the set `set` with the manifest `manifest`, for the workspace `dir` with the packages `workspace` and Lean's search path
+    /// `search_path`.
+    pub fn read(set: &Path, manifest: &str, dir: &Path, workspace: &WorkspaceLayout, search_path: Vec<String>) -> FoundBuilds {
+        let places = Places::load(set, manifest).unwrap_or_default();
         let now: Vec<Option<&WorkspacePkg>> = places.packages.iter().map(|package| {
             workspace.packages.iter().find(|p| relative(dir, &p.lean_lib_dir) == package.lib && package_id(&dir.join(&p.dir)).as_ref() == Some(&package.id))
         }).collect();
         let libs: Vec<PathBuf> = now.iter().map(|p| p.map_or_else(PathBuf::new, |p| dir.join(&p.lean_lib_dir))).collect();
-        let rows: Vec<(&str, Row)> = modules_of(&manifest).zip(&places.rows).filter_map(|((m, _), row)| Some((m, (*row)?)))
+        let rows: Vec<(&str, Row)> = modules_of(manifest).zip(&places.rows).filter_map(|((m, _), row)| Some((m, (*row)?)))
             .filter(|(_, row)| now[row.package as usize].is_some()).collect();
         let files = files_of_all(&rows.iter().map(|(m, row)| (*m, libs[row.package as usize].as_path())).collect::<Vec<_>>(), None);
         let (mut builds, mut roots): (FxHashMap<String, (String, Files)>, FxHashMap<String, Vec<String>>) = Default::default();
@@ -235,6 +243,11 @@ impl FoundBuilds {
             .map(|(root, built)| (root.clone(), super::lsp_env::find_root(root, &search_path, built).map(str::to_owned))).collect();
         builds.retain(|module, (lib, _)| looks[root_of(module)].as_ref() == Some(lib));
         FoundBuilds { builds, roots, search_path }
+    }
+
+    /// Whether `lean` finds none of the set's builds.
+    pub fn is_empty(&self) -> bool {
+        self.builds.is_empty()
     }
 
     /// Whether `lean` finds the set's build of `module`, were those of its imports to count.
@@ -294,7 +307,7 @@ mod tests {
         fn build(&self, layout: &WorkspaceLayout, modules: &[&str], version: u8) {
             let set = self.dir.join("ws/set");
             let earlier = Earlier::read(&set);
-            let plan: Vec<Module> = modules.iter().map(|m| module(m)).collect();
+            let plan: Vec<_> = modules.iter().map(|m| module(m)).collect();
             let making = Making::new(&self.dir.join("ws"), layout, &plan, SystemTime::now() + Duration::from_secs(1));
             self.manifest(modules, version);
             record(&set, &making, |m| modules.contains(&m), &earlier).unwrap();
@@ -311,7 +324,8 @@ mod tests {
 
         fn has(&self, layout: &WorkspaceLayout, module: &str) -> bool {
             let path: Vec<String> = layout.packages.iter().map(|p| p.lean_lib_dir.clone()).collect();
-            FoundBuilds::read(&self.dir.join("ws/set"), &self.dir.join("ws"), layout, path).has(module)
+            let set = self.dir.join("ws/set");
+            FoundBuilds::read(&set, &std::fs::read_to_string(set.join("modules.txt")).unwrap(), &self.dir.join("ws"), layout, path).has(module)
         }
 
         fn stock(&self, package: &str, file: &str, text: &str) {
@@ -325,9 +339,8 @@ mod tests {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
     }
 
-    fn module(name: &str) -> Module {
-        serde_json::from_value(serde_json::json!({"name": name, "file": format!("{name}.lean"), "package": null, "module": false, "imports": [],
-            "settings": [], "precompile": false})).unwrap()
+    fn module(name: &str) -> (String, PathBuf) {
+        (name.to_owned(), format!("{name}.lean").into())
     }
 
     #[test]
@@ -355,7 +368,8 @@ mod tests {
         let mut moved = f.layout(&[("moved", &["Lib"])]);
         moved.packages[0].key_name = "ws".into();
         let path = vec![moved.packages[0].lean_lib_dir.clone()];
-        assert!(FoundBuilds::read(&f.dir.join("moved/set"), &f.dir.join("moved"), &moved, path).has("Lib"));
+        let manifest = std::fs::read_to_string(f.dir.join("moved/set/modules.txt")).unwrap();
+        assert!(FoundBuilds::read(&f.dir.join("moved/set"), &manifest, &f.dir.join("moved"), &moved, path).has("Lib"));
     }
 
     #[test]
@@ -363,7 +377,7 @@ mod tests {
         let f = Fixture::new("source");
         let both = f.layout(&[("a", &["Dep"]), ("b", &["Dep"])]);
         for (package, there) in [("a", [true, false]), ("b", [false, true])] {
-            let plan = [Module { file: f.dir.join(package).join("Dep.lean"), ..module("Dep") }];
+            let plan = [("Dep".to_owned(), f.dir.join(package).join("Dep.lean"))];
             f.manifest(&["Dep"], 1);
             let making = Making::new(&f.dir.join("ws"), &both, &plan, SystemTime::now() + Duration::from_secs(1));
             record(&f.dir.join("ws/set"), &making, |_| true, &Earlier::read(&f.dir.join("ws/set"))).unwrap();

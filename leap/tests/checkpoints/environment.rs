@@ -1665,6 +1665,33 @@ fn lean_runs_over_the_builds_that_are_there() {
     let (code, out, err) = run(&leap, &["env", "lean", "--run", "OfC.lean"]);
     assert!(code == Some(1) && out.starts_with("OfC.lean:1:0: error: unknown module prefix 'Dep'\n"), "{code:?}\n{out}\n{err}");
     assert!(set() == before, "the script changed the workspace's builds");
+    // Stock's build of a module over leap's later one of what it imports, which stays what it was.
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Low\"\n[[lean_lib]]\nname = \"High\"\n");
+    write("p/Low.lean", "def low := 1\n");
+    write("p/High.lean", "import Low\ndef high := low + 10\n");
+    write("p/Levels.lean", "import High\n#eval (low, high)\ndef main : IO Unit := IO.println s!\"main {low} {high}\"\n");
+    let levels = |low: u32| (Some(0), format!("({low}, 11)\nmain {low} 11\n"), String::new());
+    builds(&stock, "High");
+    write("p/Low.lean", "def low := 2\n");
+    builds(&leap, "Low");
+    write("p/Low.lean", "def low := 3\n");
+    assert_eq!(run(&leap, &["env", "lean", "--run", "Levels.lean"]), levels(2));
+    fs::remove_file(dir.join("Low.lean")).unwrap();
+    assert_eq!(run(&leap, &["env", "lean", "--run", "Levels.lean"]), levels(2));
+    assert_eq!(run(&leap, &["env", "lean", "Levels.lean"]), (Some(0), "(2, 11)\n".to_owned(), String::new()));
+    // Without a set of leap's that is one of its present artifacts, stock's are the last builds, and never a source.
+    write("p/Low.lean", "def low := 3\n");
+    let format = dir.join(".lake/leap/set/format");
+    let had = fs::read(&format).unwrap();
+    for text in [Some("0".repeat(64)), None] {
+        match text { Some(text) => fs::write(&format, text).unwrap(), None => fs::remove_file(&format).unwrap() }
+        assert_eq!(run(&leap, &["env", "lean", "--run", "Levels.lean"]), levels(1));
+    }
+    fs::write(&format, had).unwrap();
+    // Stock's builds of libraries that the lakefile has no more.
+    fs::remove_dir_all(dir.join(".lake/leap/set")).unwrap();
+    write("p/lakefile.toml", "name = \"p\"\n");
+    for bin in [&stock, &leap] { assert_eq!(run(bin, &["env", "lean", "--run", "Levels.lean"]), levels(1), "{}", bin.display()); }
     // Of a module that two packages have, the build is that of the one it was built for.
     write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n");
     write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Same\"\n");

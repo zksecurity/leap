@@ -117,8 +117,9 @@ pub(crate) fn all_indexed(len: usize, f: impl Fn(usize) -> bool + Sync) -> bool 
 /// Remove the directory `dir` and what it holds, its files' entries removed in parallel ([`map`]): a set's directory
 /// holds a link to each of its artifacts, or is a part of another set and links to that one's directory of them, which stays.
 pub(crate) fn remove_dir_all(dir: &std::path::Path) -> std::io::Result<()> {
+    let is_directory = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
     let artifacts = dir.join("artifacts");
-    if std::fs::symlink_metadata(&artifacts).is_ok_and(|m| m.is_dir()) {
+    if is_directory(dir) && is_directory(&artifacts) {
         let files = std::fs::read_dir(&artifacts)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?;
         for r in map(&files, |f| std::fs::remove_file(f)) {
             r?;
@@ -157,6 +158,10 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("whole/artifacts"), dir.join("part/artifacts")).unwrap();
         super::remove_dir_all(&dir.join("part")).unwrap();
         assert!(!dir.join("part").exists() && dir.join("whole/artifacts/a").is_file());
+        std::os::unix::fs::symlink(dir.join("whole"), dir.join("link")).unwrap();
+        let _ = super::remove_dir_all(&dir.join("link"));
+        assert!(dir.join("whole/artifacts/a").is_file());
+        let _ = std::fs::remove_file(dir.join("link"));
         super::remove_dir_all(&dir.join("whole")).unwrap();
         assert!(!dir.join("whole").exists());
         std::fs::remove_dir(&dir).unwrap();
