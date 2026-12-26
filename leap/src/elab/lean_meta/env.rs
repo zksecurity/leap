@@ -16380,7 +16380,9 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
 /// (`Leap.scopeIRDecls`). They include a lakefile's definitions in Lake's
 /// temporary environment and `#eval`'s `_eval` and its closed terms. Returns
 /// `Some(name)` under which to run `n`, or `None` when `n` has no IR declaration
-/// in `env` and is not a host primitive.
+/// in `env` and is not a host primitive. The boxed version of a function `n` comes
+/// with it: its value is a closure of that (`boxed_function`), which nothing in
+/// `n`'s own code names.
 fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Option<Ref<'static, lean::Name>>> {
     let module = rt.elab().module;
     let module_env = environment(rt, module)?;
@@ -16424,6 +16426,9 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
             continue;
         }
         if let Some(d) = decl {
+            if m.same(n) && matches!(d.borrow().view(), lean::IrDeclView::Fdecl(f) if !f.xs().is_empty()) {
+                todo.push(lean_rt::name::mk_str(m.to_owned(), "_boxed").persist());
+            }
             if scoped { own.push(d.clone()); }
             // The names it uses stay: the runtime's function table keeps them.
             let uses = lean_rt::calls::ir_uses(rt, env, d)?.persist();

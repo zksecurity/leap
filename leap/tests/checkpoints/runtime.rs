@@ -1872,3 +1872,9 @@ run_meta do
 "#,
     )]);
 }
+
+/// `evalConst` of a function of the running command gets the version that takes boxed arguments.
+#[test]
+fn eval_const_passes_boxed_arguments() {
+    check_project(&[("CompPoly", include_str!("../fixtures/eval_const_boxed.lean"))]);
+}
