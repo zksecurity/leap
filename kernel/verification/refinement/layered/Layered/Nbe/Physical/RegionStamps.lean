@@ -64,7 +64,7 @@ theorem restore_stamp {a b v t : nbe.V} {slot : nbe.Slot}
 theorem CursorOK.stamps (snap : Snapshot W Δ old start G frame)
     (state : CursorOK W Δ old start G xs en H vs es ss)
     {iter : alloc.vec.into_iter.IntoIter (Usize × nbe.region.ValRef)}
-    (call : nbe.region.Engine.reinstall_plan_loop1 iter en vs = ok out)
+    (call : nbe.region.Engine.reinstall_plan_loop0_loop0 iter en vs = ok out)
     (valid : ∀ pair ∈ iter.val, Stamp frame.vals_mark (ValueAt xs) (Edge (input old frame)) pair) :
     EnginePost W H Δ en out H := by
   refine reinstall_stamps (inv := fun e => EnginePost W H Δ en e H)
