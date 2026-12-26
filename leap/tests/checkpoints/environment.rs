@@ -4413,6 +4413,48 @@ fn lsp_diagnostics_and_nav_match_stock() {
     );
 }
 
+/// Auto-bound implicit inlay hints across `inductive`, `structure`, `class`, `def`, `theorem`,
+/// `abbrev`, `opaque`, `instance`, `example`, `axiom`, `mutual`, and `variable` match stock
+/// Lean 4.37.
+#[test]
+fn lsp_inlay_hints_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_inlay_hints_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_inlay_hints_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_inlay_hints_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Unknown-identifier code actions (`Change to ...`, `Import ... from ...` over unopened `.ilean`
 /// modules, and `Import all unambiguous unknown identifiers` + `codeAction/resolve`) match stock
 /// Lean 4.37.
@@ -4506,6 +4548,49 @@ end RenameNs
     assert!(
         out.status.success(),
         "lsp_unknown_ident_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Mid-elaboration viewport/cursor requests (`documentHighlight`, `semanticTokens/range`,
+/// `codeAction`, `completionItem/resolve`), stateful `InlayHintState` across scrolls/edits,
+/// and partial streaming refresh (`workspace/inlayHint/refresh`, `workspace/semanticTokens/refresh`)
+/// match stock Lean 4.37.
+#[test]
+fn lsp_viewport_streaming_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_viewport_streaming_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_viewport_streaming_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_viewport_streaming_match_stock failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -6599,9 +6684,248 @@ theorem afterLocalTrivGone (x : UInt8) : x.toNat < 256 := by
         combined
     };
 
-    let _stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
-    let _leap_j1 = run(&root.join("leap-j1"), &leap, Some(&leap_home), Some("1"));
-    let _leap_j2 = run(&root.join("leap-j2"), &leap, Some(&leap_home), Some("2"));
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
+    let leap_j1 = run(&root.join("leap-j1"), &leap, Some(&leap_home), Some("1"));
+    let leap_j2 = run(&root.join("leap-j2"), &leap, Some(&leap_home), Some("2"));
+    let stock_msgs = extract_lean_build_messages(&stock_out);
+    assert_eq!(extract_lean_build_messages(&leap_j1), stock_msgs, "leap (-j 1) diagnostics differ from stock Lean");
+    assert_eq!(extract_lean_build_messages(&leap_j2), stock_msgs, "leap (-j 2) diagnostics differ from stock Lean");
+}
+
+/// Extract Lean diagnostic lines (`info:`, `warning:`, `error:` and their bodies) from a `lake build`
+/// or `leap build` log, ignoring build progress lines.
+fn extract_lean_build_messages(combined: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_msg = false;
+    for raw in combined.lines() {
+        let line = raw.trim_start_matches('\r');
+        let is_progress = line.starts_with('✔')
+            || line.starts_with('⚠')
+            || line.starts_with('✖')
+            || line.starts_with("Building ")
+            || line.starts_with("Built ")
+            || line.starts_with("Build completed")
+            || line.starts_with("Preparing ")
+            || line.starts_with("Resolving ")
+            || line.starts_with("Loading ")
+            || line.starts_with("Reusing ")
+            || line.starts_with("Converting ")
+            || line.contains("modules from stock .olean files");
+        if is_progress {
+            in_msg = false;
+            continue;
+        }
+        if line.starts_with("info: repro:") || line.starts_with("info: toolchain not updated") {
+            in_msg = false;
+            continue;
+        }
+        if line.starts_with("info:") || line.starts_with("warning:") || line.starts_with("error:") {
+            in_msg = true;
+            out.push(line.to_string());
+        } else if in_msg {
+            if line.is_empty() {
+                in_msg = false;
+            } else {
+                out.push(line.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Imported and module-local non-core tactic and `conv` elaborators (`elab_rules : tactic`) must run
+/// ahead of native fast paths (including nested sub-tactics and `calc` delegating to
+/// `Lean.Elab.Tactic.evalCalc`), fall back to core when declining, and invalidate caches on local
+/// scope exit, matching stock Lean in single-lane and multi-lane builds.
+#[test]
+fn imported_custom_tactic_elabs_match_stock() {
+    let fixture = Project::temporary("imported_tactic_elabs");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let rule_src = r#"import Lean
+
+namespace ElabRule
+scoped elab_rules : tactic
+  | `(tactic| assumption) => do
+      Lean.Elab.Tactic.evalTactic (← `(tactic| grind))
+end ElabRule
+
+namespace ConvElabRule
+scoped elab_rules : tactic
+  | `(conv| skip) => do
+      Lean.Elab.Tactic.evalTactic (← `(conv| rw [Nat.add_zero]))
+end ConvElabRule
+
+namespace CalcWrapRule
+scoped elab_rules : tactic
+  | `(tactic| calc $_:calcSteps) => do
+      Lean.logInfo m!"CALC_WRAP_HIT"
+      Lean.Elab.Tactic.evalCalc (← Lean.getRef)
+end CalcWrapRule
+
+namespace FallbackElabRule
+scoped elab_rules : tactic
+  | `(tactic| assumption) => Lean.Elab.throwUnsupportedSyntax
+end FallbackElabRule
+"#;
+
+    let main_src = r#"import Repro.Rule
+
+-- Imported scoped `elab_rules : tactic` overriding `assumption` directly and via `trivial` / `get_elem_tactic`.
+section
+open scoped ElabRule
+
+theorem directAssumption (x : UInt8) : x.toNat < 256 := by
+  assumption
+
+theorem subViaTrivial (x : UInt8) : x.toNat < 256 := by
+  trivial
+
+def subViaGetElem (a : Vector Nat 256) (x : UInt8) : Nat :=
+  a[x.toNat]
+end
+
+-- Imported scoped `elab_rules : tactic` overriding `conv` (`skip`).
+section
+open scoped ConvElabRule
+
+theorem convElabOverride (n : Nat) : n + 0 = n := by
+  conv =>
+    lhs
+    skip
+end
+
+-- Imported scoped `elab_rules : tactic` wrapping `calc` and delegating to `Lean.Elab.Tactic.evalCalc`.
+section
+open scoped CalcWrapRule
+
+/-- info: CALC_WRAP_HIT -/
+#guard_msgs in
+theorem calcWrapDirect (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
+  calc a = b := h1
+       _ = c := h2
+
+/-- info: CALC_WRAP_HIT -/
+#guard_msgs in
+theorem calcWrapExtend (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
+  (calc a = b := h1)
+  exact h2
+
+-- The `calcSteps` `TacticInfo` recorded through `evalCalc` must name the wrapper's elaborator,
+-- matching stock `mkTacticInfo` (`Tactic.Context.elaborator`).
+open Lean Elab Command in
+elab "check_calc_steps_elab " cmd:command : command => do
+  let trees ← withEnableInfoTree true do
+    let saved ← getInfoTrees
+    modifyInfoState fun s => { s with trees := {} }
+    elabCommand cmd
+    let made ← getInfoTrees
+    modifyInfoState fun s => { s with trees := saved ++ made }
+    pure made
+  let mut elabs : Array Name := #[]
+  for t in trees do
+    elabs := t.foldInfo (init := elabs) fun _ i acc =>
+      match i with
+      | .ofTacticInfo ti =>
+        if ti.stx.getKind == ``Lean.calcSteps then acc.push ti.elaborator else acc
+      | _ => acc
+  logInfo m!"CALC_STEPS_ELAB:{elabs}"
+
+set_option Elab.async false in
+check_calc_steps_elab
+theorem calcWrapInfo (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
+  calc a = b := h1
+       _ = c := h2
+
+-- Calling `evalCalc` on non-calc syntax must still throw `unsupportedSyntax`.
+elab "try_bad_eval_calc" : tactic => do
+  try
+    Lean.Elab.Tactic.evalCalc (← `(tactic| skip))
+    Lean.throwError "expected unsupportedSyntax"
+  catch
+    | .internal id _ =>
+      if id != Lean.Elab.unsupportedSyntaxExceptionId then
+        Lean.throwError "unexpected internal exception"
+      Lean.Elab.Tactic.evalTactic (← `(tactic| rfl))
+    | e => throw e
+
+theorem calcBadSyntaxThrowsUnsupported (n : Nat) : n = n := by
+  try_bad_eval_calc
+end
+
+-- Declining `elab_rules : tactic` (`throwUnsupportedSyntax`) falls back to core `assumption`.
+section
+open scoped FallbackElabRule
+
+theorem fallbackAssumption (h : True) : True := by
+  assumption
+end
+
+-- Cache invalidation across local `elab_rules : tactic` added mid-file and popped by `end`.
+theorem beforeLocalElab (h : True) : True := by
+  assumption
+
+section
+local elab_rules : tactic
+  | `(tactic| assumption) => do
+      Lean.Elab.Tactic.evalTactic (← `(tactic| grind))
+
+theorem insideLocalElab (x : UInt8) : x.toNat < 256 := by
+  assumption
+end
+
+/--
+error: Tactic `assumption` failed
+
+x : UInt8
+⊢ x.toNat < 256
+-/
+#guard_msgs in
+theorem afterLocalElabGone (x : UInt8) : x.toNat < 256 := by
+  assumption
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>, lanes: Option<&str>| -> String {
+        std::fs::create_dir_all(dir.join("Repro")).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"repro\"\ndefaultTargets = [\"Repro\"]\n[[lean_lib]]\nname = \"Repro\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("Repro/Rule.lean"), rule_src).unwrap();
+        std::fs::write(dir.join("Repro.lean"), main_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", lanes.unwrap_or("1"))
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None, None);
+    let leap_j1 = run(&root.join("leap-j1"), &leap, Some(&leap_home), Some("1"));
+    let leap_j2 = run(&root.join("leap-j2"), &leap, Some(&leap_home), Some("2"));
+    let stock_msgs = extract_lean_build_messages(&stock_out);
+    assert!(
+        stock_msgs.iter().any(|l| l.contains("CALC_STEPS_ELAB:") && l.contains("CalcWrapRule")),
+        "expected stock CALC_STEPS_ELAB to record CalcWrapRule's elaborator: {stock_msgs:?}\nraw:\n{stock_out}",
+    );
+    assert_eq!(extract_lean_build_messages(&leap_j1), stock_msgs, "leap (-j 1) diagnostics differ from stock Lean");
+    assert_eq!(extract_lean_build_messages(&leap_j2), stock_msgs, "leap (-j 2) diagnostics differ from stock Lean");
 }
 
 /// Namespaces registered by auxiliary declarations created inside a native realization (such as a
@@ -6960,5 +7284,83 @@ run_cmd do
     assert_eq!(
         leap_checks, stock_checks,
         "leap metadata-driven local/replay extension behavior differs from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
+    );
+}
+
+#[test]
+fn run_cmd_elab_command_unused_variables_match_stock() {
+    let fixture = Project::temporary("run_cmd_unused_vars");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+
+    let src = "\
+import Lean
+open Lean Elab Command
+
+run_cmd do
+  let some x1 := some 1 | return
+  elabCommand (← `(def b1 := 1))
+
+run_cmd do
+  let some x2 := some 1 | return
+  elabCommand (← `(open Nat))
+
+run_cmd do
+  let _h : 1 = 1 := by
+    let y3 := 2
+    rfl
+  elabCommand (← `(open Nat))
+
+run_cmd do
+  let some x4 := some 1 | return
+  elabCommand (← `(open Nat))
+  elabCommand (← `(def c4 := 2))
+
+run_cmd withReader (fun ctx => { ctx with cmdPos := 0 }) do
+  elabCommand (← `(open Nat))
+
+def d5 (z5 : Nat) : IO Unit := do
+  let some x5 := some 1 | return
+  let _ : Nat := by
+    run_tac liftCommandElabM (elabCommand (← `(open Nat)))
+    exact 1
+  pure ()
+";
+    let file = root.join("RunCmdUnused.lean");
+    std::fs::write(&file, src).unwrap();
+
+    let run = |bin: &std::path::Path, args: &[&str], home: Option<&std::path::Path>| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&root)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let stock = run(&stock_lean, &["RunCmdUnused.lean"], None);
+    let leap_out = run(&leap, &["env", "lean", "RunCmdUnused.lean"], Some(&leap_home));
+    assert!(stock.status.success(), "stock failed:\n{}", String::from_utf8_lossy(&stock.stdout));
+    assert!(leap_out.status.success(), "leap failed:\n{}", String::from_utf8_lossy(&leap_out.stdout));
+    let stock_stdout = String::from_utf8_lossy(&stock.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    for var in ["x1", "x2", "y3", "x4", "z5"] {
+        assert!(stock_stdout.contains(&format!("`{var}`")), "stock missing `{var}`:\n{stock_stdout}");
+    }
+    assert!(!stock_stdout.contains("`ctx`"), "stock unexpectedly warned on `ctx`:\n{stock_stdout}");
+    assert_eq!(
+        leap_stdout, stock_stdout,
+        "leap unused-variable diagnostics after elabCommand differ from stock\nstock:\n{stock_stdout}\nleap:\n{leap_stdout}"
     );
 }
