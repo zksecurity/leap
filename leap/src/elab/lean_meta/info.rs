@@ -335,15 +335,17 @@ fn auto_bound_inlay_hint_info<C: Core>(
         .call_values(default_meta_ctx, vec![])?
         .downcast()
         .map_err(Trap)?;
-    let meta_ctx = meta_ctx.into_mut().set_lctx(lctx).into_obj();
-    let caches = Obj::<lean::CoreCache>::new(
+    let mut meta_ctx = meta_ctx.into_mut();
+    meta_ctx.set_lctx(lctx);
+    let meta_ctx = meta_ctx.into_obj();
+    let empty_phm = || {
         Obj::<lean::PhmNode<lean::Name, Prod<List<lean::Level>, lean::Expr>>>::entries(
-            Obj::array_of((0..32).map(|_| Obj::<lean::PhmEntry<lean::Name, Prod<List<lean::Level>, lean::Expr>, lean::PhmNode<lean::Name, Prod<List<lean::Level>, lean::Expr>>>>::null())),
-        ),
-        Obj::<lean::PhmNode<lean::Name, lean::Expr>>::entries(
-            Obj::array_of((0..32).map(|_| Obj::<lean::PhmEntry<lean::Name, lean::Expr, lean::PhmNode<lean::Name, lean::Expr>>>::null())),
-        ),
-    );
+            Obj::array_of((0..32).map(|_| {
+                Obj::<lean::PhmEntry<lean::Name, Prod<List<lean::Level>, lean::Expr>, lean::PhmNode<lean::Name, Prod<List<lean::Level>, lean::Expr>>>>::null()
+            })),
+        )
+    };
+    let caches = Obj::<lean::CoreCache>::new(empty_phm(), empty_phm());
     let messages = lean_rt::calls::message_log_empty(rt)?;
     let info_state = lean_rt::calls::info_state_default(rt)?;
     let empty_opts = Obj::<lean::Options>::new(Obj::<lean::TreeImpl<lean::Name, lean::DataValue>>::leaf(), false).erase();
