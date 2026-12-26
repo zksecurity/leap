@@ -151,6 +151,69 @@ fn a_tasks_metavariables_keep_their_identity_when_restored() {
     check_project(&[("CompPoly", include_str!("../fixtures/task_mvar_restore.lean"))]);
 }
 
+/// An elaborator or macro that a project registers for the end of the file (`Lean.Parser.Command.eoi`) runs at the end
+/// of the module that declares it and of each that imports it, as in stock: what it declares is the module's, what it
+/// logs is reported, and its errors fail the module (#1023).
+#[test]
+fn elaborators_of_the_end_of_the_file_run() {
+    use std::fs;
+    let fixture = Project::temporary("end-of-file");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let hook = "import Lean\nopen Lean Elab Command\n\
+        @[command_elab Lean.Parser.Command.eoi] def declares : CommandElab := fun _ => do\n  \
+          let ns := (← getMainModule)\n  \
+          elabCommand (← `(theorem $(mkIdent (`hooked ++ ns)) : True := trivial))\n  \
+          logInfo m!\"hook ran in {ns}\"\n";
+    let sources = [
+        ("Hook.lean", hook),
+        ("Uses.lean", "import Hook\ndef before := 1\n"),
+        ("Later.lean", "import Uses\nexample : True := hooked.Uses\n#print axioms hooked.Hook\n"),
+        ("Declines.lean", "import Lean\nopen Lean Elab Command\n\
+            @[command_elab Lean.Parser.Command.eoi] def declines : CommandElab := fun _ => throwUnsupportedSyntax\n"),
+        ("Expands.lean", "import Lean\nopen Lean\n\
+            @[macro Lean.Parser.Command.eoi] def expands : Macro := fun _ => `(#print Nat.add_zero)\n"),
+        ("Checks.lean", "import Lean\nopen Lean Elab Command\n\
+            @[command_elab Lean.Parser.Command.eoi] def checks : CommandElab := fun _ => do\n  \
+              let required := (← getMainModule) ++ `required\n  \
+              unless (← getEnv).contains required do logError m!\"{required} is missing\"\n\
+            def Checks.required := 1\n"),
+        ("Fails.lean", "import Checks\ndef other := 2\n"),
+        ("Holds.lean", "import Declines\nimport Checks\ndef Holds.required := 3\n"),
+    ];
+    // What the build says of module `m`: its messages, without the times.
+    let about = |text: &str| -> Vec<String> {
+        text.lines().filter(|l| ["info:", "error:", "warning:"].iter().any(|k| l.starts_with(k)) && l.contains(".lean:"))
+            .map(str::to_owned).collect()
+    };
+    let mut results = Vec::new();
+    for (name, bin) in [("stock", elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake")), ("leap", leap)] {
+        let ws = root.join(name);
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(ws.join("lakefile.toml"), "name = \"ends\"\n[[lean_lib]]\nname = \"Ends\"\n\
+            roots = [\"Hook\", \"Uses\", \"Later\", \"Declines\", \"Expands\", \"Checks\", \"Fails\", \"Holds\"]\n").unwrap();
+        for (path, source) in sources { fs::write(ws.join(path), source).unwrap(); }
+        for module in ["Later", "Declines", "Expands", "Fails", "Holds"] {
+            let mut command = Command::new(&bin);
+            if name == "leap" { command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", root.join("cache")); }
+            command.current_dir(&ws).args(["build", module]).env("LAKE_NO_CACHE", "1").env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+            let out = run_fixture_command(&mut command);
+            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            results.push((name, module, out.status.success(), about(&text), text));
+        }
+    }
+    let (stock, leap) = results.split_at(results.len() / 2);
+    for (s, l) in stock.iter().zip(leap) {
+        assert_eq!((s.2, &s.3), (l.2, &l.3), "{}: stock:\n{}\nleap:\n{}", s.1, s.4, l.4);
+    }
+    let built: Vec<bool> = stock.iter().map(|r| r.2).collect();
+    assert_eq!(built, [true, true, true, false, true], "Later, Declines, Expands, Fails, Holds");
+    let said = |m: &str, what: &str| stock.iter().any(|r| r.1 == m && r.3.iter().any(|l| l.contains(what)));
+    assert!(said("Later", "hook ran in Uses") && said("Later", "hook ran in Later") && said("Fails", "Fails.required is missing"));
+}
+
 /// A section variable's instance of a universe-polymorphic class is closed in the local context Lean code checks a
 /// term in with `Kernel.check`.
 #[test]
@@ -3917,6 +3980,25 @@ fn lsp_edited_elaborators_run_their_current_code() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// In the editor too, an elaborator that a project registers for the end of the file runs after each edit (#1023).
+#[test]
+fn lsp_elaborators_of_the_end_of_the_file_run_after_each_edit() {
+    let fixture = Project::temporary("lsp_end_of_file");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let project = root.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_end_of_file.py"]).arg(&leap).arg(&project)
+        .env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET").env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
 /// A caught `Kernel.Exception` from a refused inductive declaration carries the provisional

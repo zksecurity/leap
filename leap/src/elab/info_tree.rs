@@ -315,7 +315,8 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `elabCommand` of the end of input (`elabEoi`, which does nothing): its command info node.
+    /// `elabCommand` of the end of input where Lean's own elaborator takes it (`elabEoi`, which does nothing; see
+    /// `has_end_of_input_elaborator`): its command info node.
     pub(crate) fn elab_eoi(&mut self, stx: &Syntax) -> crate::meta::R<()> {
         if self.info.enabled {
             let info = Info::Command { elaborator: Elaborator::CommandKind(stx.kind()), stx: stx.clone() };
