@@ -3884,6 +3884,11 @@ mod aux_layer_tests {
 
     fn test_elab() -> Elab<Meta> {
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let module = m.n("Module");
+        let mut modules = crate::modules::Modules::empty();
+        modules.add_module(module, &[], true);
+        m.modules = Some(modules);
+        m.enter_module(module);
         let class = m.n("Class");
         let prop = m.st.prop();
         let ty = m.st.cnst(class, &[]);
