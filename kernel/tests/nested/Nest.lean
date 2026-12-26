@@ -159,3 +159,15 @@ def main : IO Unit := do
     let (_, o) := w.run {}
     IO.FS.writeFile s!"{name}.ndjson"
       ("\n".intercalate (#["{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"] ++ o.lines).toList ++ "\n")
+  -- A container with a nullary constructor, nested in T. Both constructor
+  -- names have the anonymous prefix in Lean.
+  for (name, ctor) in [("anonymous-string", `mk), ("anonymous-number", Name.num .anonymous 0)] do
+    let family := mkConst .anonymous
+    let ctorTy := Expr.forallE `α ty1 (mkApp family (.bvar 0)) .implicit
+    let field := Expr.forallE `xs (mkApp family tT) tT .default
+    let w : W Unit := do
+      block [] 1 [(.anonymous, .forallE `α ty1 ty1 .default, [(ctor, ctorTy, 0)])] 0 false
+      block [] 0 [(`T, ty1, [(`T.mk, field, 1)])] 1 true
+    let (_, o) := w.run {}
+    IO.FS.writeFile s!"{name}.ndjson"
+      ("\n".intercalate (#["{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"] ++ o.lines).toList ++ "\n")

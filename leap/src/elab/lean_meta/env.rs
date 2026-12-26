@@ -129,6 +129,7 @@ pub(super) fn checkpoint_is_current(exts: &Exts, saved: &Checkpoint) -> bool {
 pub(super) fn restore_checkpoint(exts: &mut Exts, saved: Option<&Checkpoint>) {
     let mut view = saved.map_or_else(realize::View::default, |s| s.0.clone());
     view.swap(exts);
+    exts.resolve_env = None;
 }
 
 /// Make `saved`'s extension states the current ones and keep the current ones in `saved`, the constants view staying
@@ -1511,6 +1512,15 @@ pub struct Exts {
     /// `find_ir_decl` (not from an imported module image). When an LSP edit rolls back and recompiles an in-file
     /// declaration, its new IR pointer differs, so `load_reachable` scopes the updated IR instead of running stale IR.
     pub(super) resolved_ir: rustc_hash::FxHashMap<u32, usize>,
+    /// The names of the module's functions in `resolved_ir` and all their prefixes: a definition's code can have run in
+    /// functions the compiler generated from it alone (`f._redArg`, `f._closed_0`).
+    code_ran: FxHashSet<Name>,
+    /// Whether code that ran has left the environment since the module began ([`note_code_left`]). Its names can have
+    /// other code since, which the runtime's functions of those names do not have.
+    code_left: bool,
+    /// The function that runs the code of a handler the module declares, once code has left, with the constants epoch
+    /// of the environment it was looked up in ([`handler_code`]).
+    handler_code: rustc_hash::FxHashMap<u32, (usize, u32)>,
     /// Extension versions created by `lsp_snapshot_environment`: frozen per-command snapshots whose absent
     /// non-record-taking extensions read `import_state` instead of leaking later commands' live `base` states.
     frozen_lsp_versions: FxHashSet<usize>,
@@ -8875,6 +8885,23 @@ pub(crate) struct RealizationExtsMark {
 pub(crate) struct ProofBranchExtsMark(LocalExtsMark);
 
 impl<C: Core> crate::elab::Elab<C> {
+    /// The constants `names` leave the environment ([`note_code_left`]).
+    pub(in crate::elab) fn note_code_left(&mut self, names: &[Name]) {
+        if names.is_empty() || !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        note_code_left(&mut meta.rt, names);
+    }
+
+    /// The editor goes back to the environment before a command: whatever ran since has left.
+    pub(in crate::elab) fn note_command_left(&mut self) {
+        if !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let exts = &mut meta.rt.host.exts;
+        exts.code_left |= !exts.code_ran.is_empty();
+        exts.handler_code.clear();
+        exts.resolve_env = None;
+    }
+
     /// Save all `asyncMode := .local` extension states (and the active `Core.State.env`, if any)
     /// when entering a native realization (`as_realization_of`), to be restored on exit
     /// ([`Self::restore_realization_exts`]).
@@ -13437,9 +13464,22 @@ pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
     }
 }
 
+/// A module begins: the functions with code that left the last module's environment resolve again.
+fn forget_left_code<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.host.exts.handler_code.clear();
+    rt.host.exts.code_ran.clear();
+    if !std::mem::take(&mut rt.host.exts.code_left) { return; }
+    let resolved: Vec<u32> = std::mem::take(&mut rt.host.exts.resolved_ir).into_keys().collect();
+    for f in resolved {
+        if (f as usize) >= rt.fns.imported_len() { rt.reset_fun_for_rebind(f); }
+    }
+    rt.host.exts.eval_scoped.clear();
+}
+
 /// Reset any resolved multi-owner or shadowed runtime functions when entering a new module so the next call
 /// resolves the new module's visible owner. Zero cost when no IR name has multiple owners.
 fn rebind_multi_owner_fns<C: Core>(rt: &mut Rt<H<C>>) {
+    forget_left_code(rt);
     if !rt.host.exts.has_multi_owner_ir() {
         return;
     }
@@ -14861,6 +14901,36 @@ fn single_module_server_entries<C: Core>(
         },
     };
     Ok(SingleModule::Entries(es.filter(|&a| non_empty_array(a)).map(State::of)))
+}
+
+/// Whether persistent extension `ext_name` may hold local modifications in the current module.
+pub(super) fn has_modified_persistent_ext<C: Core>(rt: &mut Rt<H<C>>, ext_name: &str) -> R<bool> {
+    let module = rt.elab().module;
+    let env_root = environment(rt, module)?;
+    let env = env_root.ref_handle();
+    let exts = Env::of(env)?.exts();
+    let exts_ver = if !lean_states(exts) { Some(exts_version(exts)?) } else { None };
+    let pexts_ref = lean_rt::calls::pexts_ref(rt)?;
+    let pexts = pexts_ref.borrow().get_owned();
+    for p in pexts.borrow().iter() {
+        let ext = p.to_env_extension().erase();
+        let i = ext_idx(ext);
+        let name: std::rc::Rc<str> = match persistent_ext_name(rt, i)? {
+            Some(n) => n,
+            None => std::rc::Rc::from(name_text(p.name().erase())),
+        };
+        if name.as_ref() != ext_name {
+            continue;
+        }
+        if rt.host.exts.carried.contains(&i) {
+            return Ok(true);
+        }
+        return match exts_ver {
+            Some(v) => may_have_modified_ext_state(rt, ext, v),
+            None => Ok(true),
+        };
+    }
+    Ok(false)
 }
 
 /// Whether `version` may hold local modifications for extension `ext` beyond the empty imported local map.
@@ -16399,6 +16469,12 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     let mut own: Vec<Obj<lean::IrDecl>> = Vec::new();
     // The runtime's function table keeps the names.
     let n = n.lasting();
+    if rt.host.exts.code_left {
+        return match changed_reachable(rt, env, module_env.ref_handle(), n)? {
+            Some(own) => scope_reachable(rt, n, own).map(Some),
+            None => Ok(None),
+        };
+    }
     let mut todo = vec![n];
     while let Some(m) = todo.pop() {
         let f = rt.fun_id_of(m);
@@ -16437,13 +16513,75 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
             todo.extend(uses.iter());
         }
     }
+    scope_reachable(rt, n, own).map(Some)
+}
+
+/// `load_reachable` once code has left the environment: the declarations that `n` reaches in `env` which the runtime's
+/// functions of their names cannot run, because the functions have other code or use one that has. The others are
+/// installed. `None` as `load_reachable`'s.
+fn changed_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, module_env: Ref<'_>, n: Ref<'static, lean::Name>) -> R<Option<Vec<Obj<lean::IrDecl>>>> {
+    struct Node {
+        f: u32,
+        decl: Obj<lean::IrDecl>,
+        uses: Vec<u32>,
+        own: bool,
+    }
+    let find = |rt: &mut Rt<H<C>>, env: Ref<'_>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
+        let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), m.to_owned())?;
+        Ok(d.borrow().get().map(Ref::to_owned))
+    };
+    let mut seen: rustc_hash::FxHashSet<u32> = Default::default();
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut todo = vec![n];
+    while let Some(m) = todo.pop() {
+        let f = rt.fun_id_of(m);
+        if !seen.insert(f) { continue; }
+        let Some(decl) = find(rt, env, m)? else {
+            let fun = &rt.fns[f as usize];
+            if m.same(n) && !fun.host && !fun.kind.is_prim() { return Ok(None); }
+            continue;
+        };
+        let changed = rt.host.exts.resolved_ir.get(&f).is_some_and(|&prev| prev != decl.borrow().addr())
+            || (is_multi_owner_fun(rt, f, m.erase())
+                && rt.fns.quick_decl_addr(f as usize).is_some_and(|prev| prev != decl.borrow().addr()));
+        // An import's code uses nothing of the module's.
+        if !changed && !m.same(n) && is_imported_for_eval(rt, env, m)? { continue; }
+        let own = changed || (!env.same(module_env) && visible_build_ir_decl(rt, m.erase()).is_none()
+            && find(rt, module_env, m)?.is_none());
+        let used = lean_rt::calls::ir_uses(rt, env, decl.clone())?;
+        let uses: Vec<u32> = used.borrow().iter().map(|u| rt.fun_id_of(u)).collect();
+        // The runtime keeps the names of its functions.
+        todo.extend(uses.iter().map(|&u| rt.fns[u as usize].name()));
+        nodes.push(Node { f, decl, uses, own });
+    }
+    let mut own: rustc_hash::FxHashSet<u32> = nodes.iter().filter(|node| node.own).map(|node| node.f).collect();
+    loop {
+        let before = own.len();
+        for node in &nodes {
+            if node.uses.iter().any(|u| own.contains(u)) { own.insert(node.f); }
+        }
+        if own.len() == before { break; }
+    }
+    let mut out = Vec::new();
+    for node in nodes {
+        if own.contains(&node.f) {
+            out.push(node.decl);
+        } else if rt.fns[node.f as usize].head.is_none() {
+            <H<C> as lean_rt::interp::Host>::resolve(rt, node.f)?;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Install the declarations `own` that `n` reaches under names of their own: the name to run `n` under.
+fn scope_reachable<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'static, lean::Name>, own: Vec<Obj<lean::IrDecl>>) -> R<Ref<'static, lean::Name>> {
     if own.is_empty() {
-        return Ok(Some(n));
+        return Ok(n);
     }
     let own: Vec<Ref<'static, lean::IrDecl>> = own.into_iter().map(Obj::persist).collect();
     let key = (rt.fun_id_of(n), own.iter().map(|d| d.addr()).collect::<Vec<_>>());
     if let Some(&scoped) = rt.host.exts.eval_scoped.get(&key) {
-        return Ok(Some(scoped));
+        return Ok(scoped);
     }
     let k = rt.host.exts.eval_scopes;
     rt.host.exts.eval_scopes += 1;
@@ -16459,8 +16597,54 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     }
     rt.refuse_signature_errors();
     rt.host.exts.eval_scoped.insert(key, scoped);
-    Ok(Some(scoped))
+    Ok(scoped)
 }
+
+/// The constants `names` left the environment (Lean code or a tactic went back to an earlier one, or it is dropped),
+/// and with them the code that ran of theirs.
+pub fn note_code_left<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) {
+    let exts = &mut rt.host.exts;
+    if !names.iter().any(|n| exts.code_ran.contains(n)) { return; }
+    exts.code_left = true;
+    // Environments since can have the number of one that is gone.
+    exts.handler_code.clear();
+}
+
+/// Function `f` runs the IR declaration at `decl` from now on.
+pub fn note_code_runs<C: Core>(rt: &mut Rt<H<C>>, f: u32, decl: usize) {
+    rt.host.exts.resolved_ir.insert(f, decl);
+    if (f as usize) < rt.fns.imported_len() || !rt.host.has_elab() { return; }
+    let name = rt.fns[f as usize].name();
+    let mut n = super::syntax::native_name_ref(&mut rt.host, name);
+    if rt.host.exts.code_ran.contains(&n) { return; }
+    // The compiler names what it makes from `pack._@.M._hyg.1` as `pack._redArg._@.M._hyg.1`.
+    let made_from = rt.elab().m.st().names.scoped_prefixes(n);
+    rt.host.exts.code_ran.extend(made_from);
+    // Every prefix of a name that is there is there too.
+    while n != Name::ANON && rt.host.exts.code_ran.insert(n) {
+        n = rt.elab().m.st_ref().names.prefix(n);
+    }
+}
+
+/// The function that runs the code the current environment has for the elaborator or macro `f`. The runtime keeps the
+/// first code a name had. A name the module declares can have another since: the environment that had the first is gone
+/// (Lean code or a tactic went back), and it was declared again.
+pub fn handler_code<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> R<u32> {
+    if !rt.host.exts.code_left { return Ok(f); }
+    let n = rt.fns[f as usize].name();
+    let native = super::syntax::native_name_ref(&mut rt.host, n);
+    let e = rt.elab();
+    let module = e.module;
+    if e.m.env().index_of(native).is_none() || e.m.module_of(native).is_some_and(|m| m != module) { return Ok(f); }
+    let env = environment(rt, module)?;
+    let epoch = Env::of(env.ref_handle())?.epoch();
+    if let Some(&(at, code)) = rt.host.exts.handler_code.get(&f) && at == epoch { return Ok(code); }
+    let Some(name) = load_reachable(rt, env.ref_handle(), n)? else { return Ok(f) };
+    let code = rt.fun_id_of(name);
+    rt.host.exts.handler_code.insert(f, (epoch, code));
+    Ok(code)
+}
+
 /// A `Except String _` error of `msg`.
 fn except_error(msg: &str) -> Obj {
     Obj::ctor(0, [Obj::string(msg)], 0)
