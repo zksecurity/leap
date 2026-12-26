@@ -3,7 +3,7 @@ use crate::{
     env::Hints,
     error::{Error, KernelException},
     parse::Input,
-    term::{Expr, Name, Node},
+    term::{Expr, Name, Node, Univ},
 };
 use std::num::NonZeroUsize;
 
@@ -335,6 +335,65 @@ fn bound_context_and_whole_function_type_are_exported_without_rendering() {
         error.to_string(),
         "bad: application type mismatch at (f b0): argument b0 expected Ok(\"A\") got Ok(\"Sort(1)\") (depth 1)"
     );
+}
+
+/// The refusal of `f p`, where `f` takes an `A` and the type of `p` is deeper than the text shows, by a process that
+/// stored `before` other terms, names and levels first.
+fn deep_mismatch_text(before: u32) -> String {
+    let mut input = Input::new(NonZeroUsize::MIN);
+    for i in 0..before {
+        let name = input.env.name(&format!("before{i}"));
+        let param = input.t.level(Univ::Param(name));
+        let sort = input.t.node(Node::Sort(param));
+        input.t.node(Node::Pi(sort, sort));
+    }
+    let ty = type0(&mut input);
+    let a = input.env.name("A");
+    axiom(&mut input, a, ty);
+    let at = input.t.constant(a, &[]);
+    let f = input.env.name("f");
+    let ft = input.t.node(Node::Pi(at, at));
+    axiom(&mut input, f, ft);
+    let u = input.env.name("u");
+    let v = input.env.name("v");
+    let (lu, lv) = (input.t.level(Univ::Param(u)), input.t.level(Univ::Param(v)));
+    let next = input.t.level(Univ::Succ(lv));
+    let max = input.t.level(Univ::Max(lu, next));
+    let mut deep = input.t.node(Node::Sort(max));
+    for _ in 0..20 {
+        deep = input.t.node(Node::Pi(at, deep));
+    }
+    let wide = input.t.node(Node::Sort(max));
+    let pt = input.t.node(Node::Pi(wide, deep));
+    let p = input.env.name("p");
+    input
+        .declare(Declaration::Axiom {
+            signature: Signature { name: p, params: vec![u, v], ty: pt },
+            unsafe_: false,
+        })
+        .unwrap();
+    input.flush().unwrap();
+    let fterm = input.t.constant(f, &[]);
+    let pterm = input.t.constant(p, &[lu, lv]);
+    let value = input.t.app(fterm, pterm);
+    let bad = input.env.name("bad");
+    input
+        .declare(Declaration::Definition {
+            signature: Signature { name: bad, params: vec![u, v], ty: at },
+            value,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        })
+        .unwrap();
+    input.flush().unwrap_err().to_string()
+}
+
+#[test]
+fn error_text_depends_only_on_the_declaration() {
+    let text = deep_mismatch_text(0);
+    assert_eq!(text, deep_mismatch_text(37));
+    assert!(text.contains("(Pi Sort((max u v+1)) "), "{text}");
+    assert!(text.contains('…') && !text.contains('#'), "{text}");
 }
 
 #[test]
