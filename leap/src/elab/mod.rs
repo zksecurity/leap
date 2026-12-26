@@ -3892,11 +3892,11 @@ mod aux_layer_tests {
         let class = m.n("Class");
         let prop = m.st.prop();
         let ty = m.st.cnst(class, &[]);
-        m.env.push(Const { name: class, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        m.add_const(Const { name: class, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
         m.info.classes.insert(class, ClassInfo::default());
         for inst in ["inst0", "instMod"] {
             let n = m.n(inst);
-            m.env.push(Const { name: n, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
+            m.add_const(Const { name: n, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
         }
         Elab::new(m)
     }
