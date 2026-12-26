@@ -21,53 +21,69 @@ pub enum EventKind {
 /// Open a `perf_event_open` counter for `scope` and `event` with `PERF_FORMAT_TOTAL_TIME_ENABLED |
 /// PERF_FORMAT_TOTAL_TIME_RUNNING` and `PERF_FLAG_FD_CLOEXEC`.
 pub fn open_event(scope: EventScope, event: EventKind) -> Option<OwnedFd> {
-    let mut attr = [0u8; 128];
-    attr[0..4].copy_from_slice(&0u32.to_ne_bytes()); // PERF_TYPE_HARDWARE
-    attr[4..8].copy_from_slice(&128u32.to_ne_bytes());
-    let (config, exclude) = match event {
-        EventKind::Instructions => (1u64, (1u64 << 5) | (1u64 << 6)), // PERF_COUNT_HW_INSTRUCTIONS, user mode
-        EventKind::Cycles => (0, 1 << 6),                              // PERF_COUNT_HW_CPU_CYCLES, user + kernel
-    };
-    attr[8..16].copy_from_slice(&config.to_ne_bytes());
-    attr[32..40].copy_from_slice(&3u64.to_ne_bytes()); // PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING
-    let inherit = match scope {
-        EventScope::Thread => 0,
-        EventScope::Threads => (1u64 << 1) | (1u64 << 35),
-        EventScope::ProcessTree => 1u64 << 1,
-    };
-    attr[40..48].copy_from_slice(&(exclude | inherit).to_ne_bytes());
-    // SAFETY: `perf_event_open` reads `attr`, which outlives the call, and returns a fresh owned fd when >= 0.
-    unsafe {
-        const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
-        let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC) as i32; // PERF_FLAG_FD_CLOEXEC
-        (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (scope, event);
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut attr = [0u8; 128];
+        attr[0..4].copy_from_slice(&0u32.to_ne_bytes()); // PERF_TYPE_HARDWARE
+        attr[4..8].copy_from_slice(&128u32.to_ne_bytes());
+        let (config, exclude) = match event {
+            EventKind::Instructions => (1u64, (1u64 << 5) | (1u64 << 6)), // PERF_COUNT_HW_INSTRUCTIONS, user mode
+            EventKind::Cycles => (0, 1 << 6),                              // PERF_COUNT_HW_CPU_CYCLES, user + kernel
+        };
+        attr[8..16].copy_from_slice(&config.to_ne_bytes());
+        attr[32..40].copy_from_slice(&3u64.to_ne_bytes()); // PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING
+        let inherit = match scope {
+            EventScope::Thread => 0,
+            EventScope::Threads => (1u64 << 1) | (1u64 << 35),
+            EventScope::ProcessTree => 1u64 << 1,
+        };
+        attr[40..48].copy_from_slice(&(exclude | inherit).to_ne_bytes());
+        // SAFETY: `perf_event_open` reads `attr`, which outlives the call, and returns a fresh owned fd when >= 0.
+        unsafe {
+            const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
+            let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC) as i32; // PERF_FLAG_FD_CLOEXEC
+            (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
+        }
     }
 }
 
 /// Read `(count, multiplexed)` from a counter opened by [`open_event`]. Returns `None` on short read or error.
 pub fn read_event_fd(fd: i32) -> Option<(u64, bool)> {
-    if fd < 0 {
-        return None;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        None
     }
-    let mut v = [0u64; 3];
-    // Perf reads need no pthread cancellation point. The libc read wrapper otherwise enables and
-    // disables cancellation on every counter read once the process has created a thread.
-    // SAFETY: SYS_read writes at most 24 bytes into `v`. The x86-64 instruction clobbers rcx/r11;
-    // memory remains observable to the compiler because the kernel writes through the buffer pointer.
-    #[cfg(target_arch = "x86_64")]
-    let n: i64 = unsafe {
-        let n;
-        std::arch::asm!("syscall", inlateout("rax") libc::SYS_read => n,
-            in("rdi") fd as i64, in("rsi") v.as_mut_ptr(), in("rdx") 24usize,
-            lateout("rcx") _, lateout("r11") _, options(nostack));
-        n
-    };
-    #[cfg(not(target_arch = "x86_64"))]
-    let n = unsafe { libc::syscall(libc::SYS_read, fd, v.as_mut_ptr(), 24usize) };
-    if n != 24 {
-        return None;
+    #[cfg(target_os = "linux")]
+    {
+        if fd < 0 {
+            return None;
+        }
+        let mut v = [0u64; 3];
+        // Perf reads need no pthread cancellation point. The libc read wrapper otherwise enables and
+        // disables cancellation on every counter read once the process has created a thread.
+        // SAFETY: SYS_read writes at most 24 bytes into `v`. The x86-64 instruction clobbers rcx/r11;
+        // memory remains observable to the compiler because the kernel writes through the buffer pointer.
+        #[cfg(target_arch = "x86_64")]
+        let n: i64 = unsafe {
+            let n;
+            std::arch::asm!("syscall", inlateout("rax") libc::SYS_read => n,
+                in("rdi") fd as i64, in("rsi") v.as_mut_ptr(), in("rdx") 24usize,
+                lateout("rcx") _, lateout("r11") _, options(nostack));
+            n
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let n = unsafe { libc::syscall(libc::SYS_read, fd, v.as_mut_ptr(), 24usize) };
+        if n != 24 {
+            return None;
+        }
+        Some((v[0], v[2] < v[1]))
     }
-    Some((v[0], v[2] < v[1]))
 }
 
 /// User and kernel CPU time in nanoseconds for this process (`children == false`) or its reaped children
@@ -94,20 +110,28 @@ pub struct Counter {
 }
 
 fn perf_open(inherit: bool) -> Option<File> {
-    let mut attr = [0u8; 128];
-    attr[4..8].copy_from_slice(&128u32.to_ne_bytes());
-    attr[8..16].copy_from_slice(&1u64.to_ne_bytes()); // PERF_COUNT_HW_INSTRUCTIONS
-    // exclude_kernel, exclude_hv, and inherit.
-    let mut flags = (1u64 << 5) | (1u64 << 6);
-    if inherit {
-        flags |= 1 << 1;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = inherit;
+        None
     }
-    attr[40..48].copy_from_slice(&flags.to_ne_bytes());
-    // SAFETY: a `perf_event_attr` of its declared size, for this thread on any CPU, with no group; returns a fresh owned fd when >= 0.
-    unsafe {
-        const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
-        let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC) as i32;
-        (fd >= 0).then(|| File::from_raw_fd(fd))
+    #[cfg(target_os = "linux")]
+    {
+        let mut attr = [0u8; 128];
+        attr[4..8].copy_from_slice(&128u32.to_ne_bytes());
+        attr[8..16].copy_from_slice(&1u64.to_ne_bytes()); // PERF_COUNT_HW_INSTRUCTIONS
+        // exclude_kernel, exclude_hv, and inherit.
+        let mut flags = (1u64 << 5) | (1u64 << 6);
+        if inherit {
+            flags |= 1 << 1;
+        }
+        attr[40..48].copy_from_slice(&flags.to_ne_bytes());
+        // SAFETY: a `perf_event_attr` of its declared size, for this thread on any CPU, with no group; returns a fresh owned fd when >= 0.
+        unsafe {
+            const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
+            let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC) as i32;
+            (fd >= 0).then(|| File::from_raw_fd(fd))
+        }
     }
 }
 fn perf_read(file: Option<&File>) -> u64 {

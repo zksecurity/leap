@@ -1925,10 +1925,17 @@ fn startup_phase(name: &str, start: &mut u64) {
 
 /// This process's resident anonymous and file-backed memory, in bytes (`/proc/self/status`).
 fn resident() -> (u64, u64) {
-    let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
-    let field = |key: &str| status.lines().find_map(|l| l.strip_prefix(key))
-        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("a resident set field") << 10;
-    (field("RssAnon:"), field("RssFile:"))
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+        let field = |key: &str| status.lines().find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("a resident set field") << 10;
+        (field("RssAnon:"), field("RssFile:"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (0, 0)
+    }
 }
 
 fn monotonic_now() -> libc::timespec {

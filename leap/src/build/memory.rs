@@ -76,10 +76,12 @@ struct Process {
 }
 
 
+#[cfg(target_os = "linux")]
 /// What a sample reads of a process without walking its page tables: its resident anonymous and file-backed (with
 /// shared) memory, the latter bounding its share of file-backed and shared memory from above.
 struct Cheap { row: Process, anon: u64, file_rss: u64 }
 
+#[cfg(target_os = "linux")]
 /// Process `pid`'s identity and resident memory, or as `Err` the row of one that shares its parent's address space.
 fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     let path = PathBuf::from(format!("/proc/{pid}"));
@@ -111,6 +113,7 @@ fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     Ok(Ok(Cheap { row, anon, file_rss: file + shmem }))
 }
 
+#[cfg(target_os = "linux")]
 fn kib(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).map(|kib| kib * 1024)
 }
@@ -120,6 +123,7 @@ fn kib(text: &str, key: &str) -> Option<u64> {
 /// quarter of its private memory) since its last walk; a tree's sampler, which needs only each process's share of
 /// file-backed memory, walks a process every [`TREE_WALK_INTERVAL`], and estimates one it never walked by its resident
 /// file-backed memory. Neither walks a process sooner than its interval allows.
+#[cfg(target_os = "linux")]
 fn walks(file_pss: &FilePss, c: &Cheap, module: bool) -> bool {
     match file_pss.last.get(&c.row.pid) {
         None => module,
@@ -130,6 +134,7 @@ fn walks(file_pss: &FilePss, c: &Cheap, module: bool) -> bool {
 
 /// Process `c`'s memory, its `smaps_rollup` walked again when `walk`: between walks, its share of file-backed and
 /// shared memory is the last walk's, or its resident file-backed memory when it was never walked.
+#[cfg(target_os = "linux")]
 fn process(mut c: Cheap, file_pss: &mut FilePss, walk: bool) -> io::Result<Process> {
     let pid = c.row.pid;
     let rollup = if walk {
@@ -171,6 +176,12 @@ fn process(mut c: Cheap, file_pss: &mut FilePss, walk: bool) -> io::Result<Proce
     Ok(c.row)
 }
 
+#[cfg(not(target_os = "linux"))]
+fn capture(_root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
+    (Memory::default(), TreeRss { rss: None, workers_rss: None }, Vec::new())
+}
+
+#[cfg(target_os = "linux")]
 fn capture(root: u32, file_pss: &mut FilePss, module: bool) -> (Memory, TreeRss, Vec<Process>) {
     let mut seen = BTreeSet::from([root]);
     let mut todo = vec![(root, None)];
@@ -437,10 +448,13 @@ mod tests {
     }
 
     /// Serialize `clone()` tests so `CLONE_VM` never runs concurrently with a private-VM `clone()` child.
+    #[cfg(target_os = "linux")]
     static CLONE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    #[cfg(target_os = "linux")]
     const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
+    #[cfg(target_os = "linux")]
     fn read_ack_or_fail(rx: &mut std::io::PipeReader, child: &mut leap_sys::process::ClonedChild, timeout: Duration) {
         use std::io::Read;
         use std::os::fd::AsRawFd;
@@ -470,6 +484,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn wait_child_or_fail(child: &mut leap_sys::process::ClonedChild, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
@@ -482,6 +497,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_shared_mm_is_counted_once_and_a_fork_has_its_own_pss() {
         let _guard = CLONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -499,8 +515,10 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     const WRITTEN: usize = 64 << 20;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn private_dirty_memory_grows_by_what_the_process_writes() {
         let _guard = CLONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

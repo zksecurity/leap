@@ -6,10 +6,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=4.5.0
-declare -A sums=(
-  [x86_64]=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
-  [aarch64]=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695
-)
 again() {
   local n
   for n in 1 2 3 4 5; do
@@ -21,12 +17,38 @@ again() {
 }
 elan=$HOME/.elan/bin/elan
 if [[ $("$elan" --version 2> /dev/null) != "elan $version "* ]]; then
+  os=$(uname -s)
   arch=$(uname -m)
+  case "$os-$arch" in
+    Linux-x86_64)
+      triple=x86_64-unknown-linux-gnu
+      sum=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+      ;;
+    Linux-aarch64)
+      triple=aarch64-unknown-linux-gnu
+      sum=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695
+      ;;
+    Darwin-arm64)
+      triple=aarch64-apple-darwin
+      sum=168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
+      ;;
+    *)
+      echo "bench/ci/elan.sh: unsupported platform $os-$arch" >&2
+      exit 1
+      ;;
+  esac
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
+  verify_sha256() {
+    if command -v sha256sum > /dev/null 2>&1; then
+      echo "$sum  $1" | sha256sum -c --quiet
+    else
+      echo "$sum  $1" | shasum -a 256 -c --quiet
+    fi
+  }
   fetch() {
-    curl -sSfL "https://github.com/leanprover/elan/releases/download/v$version/elan-$arch-unknown-linux-gnu.tar.gz" -o "$work/elan.tar.gz" &&
-      echo "${sums[$arch]}  $work/elan.tar.gz" | sha256sum -c --quiet
+    curl -sSfL "https://github.com/leanprover/elan/releases/download/v$version/elan-$triple.tar.gz" -o "$work/elan.tar.gz" &&
+      verify_sha256 "$work/elan.tar.gz"
   }
   again fetch
   tar -xzf "$work/elan.tar.gz" -C "$work"

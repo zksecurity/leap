@@ -453,14 +453,7 @@ fn worker_count(cap: usize, gib_per_worker: usize) -> usize {
 }
 
 fn mem_available_gib() -> Option<usize> {
-    let text = fs::read_to_string("/proc/meminfo").ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            let kib: usize = rest.split_whitespace().next()?.parse().ok()?;
-            return Some(kib / (1024 * 1024));
-        }
-    }
-    None
+    leap_sys::memory::try_available_memory().map(|b| (b >> 30) as usize)
 }
 
 /// The elaboration data the importers of each of the modules `indices` of `set` read, by module: `meta-export`'s records

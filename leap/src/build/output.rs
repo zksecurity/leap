@@ -4,8 +4,6 @@
 //! CLI. Only the supervisor decides which warning to keep. A fatal build error takes precedence.
 
 use std::io::{self, Write};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -15,14 +13,22 @@ const MAX_MESSAGE: usize = 8192;
 pub(crate) const WARNING: &str = "warning: ";
 
 pub(crate) struct Errors {
-    socket: UnixDatagram,
+    socket: crate::ipc_socket::OwnedDatagram,
     name: String,
 }
 
 impl Errors {
     fn open() -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
         let name = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim().to_owned();
-        let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name)?)?;
+        #[cfg(not(target_os = "linux"))]
+        let name = {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            format!("leap-err-{}-{n}-{nanos:x}", std::process::id())
+        };
+        let socket = crate::ipc_socket::OwnedDatagram::bind(&name)?;
         leap_sys::process::enable_dgram_passcred(&socket)?;
         socket.set_nonblocking(true)?;
         Ok(Self { socket, name })
@@ -120,10 +126,8 @@ pub(super) fn image_warning(path: &Path, error: impl std::fmt::Display) {
 }
 
 fn send(name: &str, message: &str) -> io::Result<()> {
-    let socket = UnixDatagram::unbound()?;
-    socket.set_nonblocking(true)?;
     let message = &message[..message.floor_char_boundary(MAX_MESSAGE)];
-    socket.send_to_addr(message.as_bytes(), &SocketAddr::from_abstract_name(name)?)?;
+    crate::ipc_socket::send_dgram(name, message.as_bytes())?;
     Ok(())
 }
 

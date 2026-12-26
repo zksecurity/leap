@@ -141,7 +141,7 @@ impl StockPrecompiledCache {
                             .flatten()
                             .filter_map(|e| {
                                 let name = e.file_name().into_string().ok()?;
-                                name.ends_with(".so").then_some(name)
+                                name.ends_with(std::env::consts::DLL_SUFFIX).then_some(name)
                             })
                             .collect()
                     })
@@ -152,17 +152,18 @@ impl StockPrecompiledCache {
         if files.is_empty() {
             return false;
         }
-        let suffix = format!("_{}.so", crate::name::module_parts(module).collect::<Vec<_>>().join("_"));
+        let suffix = format!("_{}{}", crate::name::module_parts(module).collect::<Vec<_>>().join("_"), std::env::consts::DLL_SUFFIX);
         files.iter().any(|n| n.ends_with(&suffix))
     }
 }
 
 /// Whether Lake precompiled the module `module` whose olean is at `olean` (with or without its extension): stock's
-/// shared library for it, `PACKAGE_MODULE.so` with the name's components joined by `_`, lies in the library directory.
+/// shared library for it, `PACKAGE_MODULE.so` (or `.dylib` on macOS) with the name's components joined by `_`, lies in
+/// the library directory.
 #[cfg(test)]
 pub(super) fn stock_precompiled(olean: &std::path::Path, module: &str) -> bool {
     let Some(dir) = (0..crate::name::module_parts(module).count()).try_fold(olean, |p, _| p.parent()) else { return false };
-    let suffix = format!("_{}.so", crate::name::module_parts(module).collect::<Vec<_>>().join("_"));
+    let suffix = format!("_{}{}", crate::name::module_parts(module).collect::<Vec<_>>().join("_"), std::env::consts::DLL_SUFFIX);
     std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(&suffix))))
 }
 
@@ -317,7 +318,8 @@ mod tests {
         let olean_miss = sub.join("Baz.olean");
         std::fs::write(&olean_hit, b"").unwrap();
         std::fs::write(&olean_miss, b"").unwrap();
-        std::fs::write(root.join("pkg_Foo_Bar.so"), b"").unwrap();
+        let lib_name = format!("pkg_Foo_Bar{}", std::env::consts::DLL_SUFFIX);
+        std::fs::write(root.join(&lib_name), b"").unwrap();
         std::fs::write(root.join("unrelated.txt"), b"").unwrap();
 
         let mut cache = StockPrecompiledCache::default();
@@ -326,7 +328,7 @@ mod tests {
         assert_eq!(cache.contains(&olean_miss, "Foo.Baz"), stock_precompiled(&olean_miss, "Foo.Baz"));
         assert!(!cache.contains(&olean_miss, "Foo.Baz"));
         assert_eq!(cache.so_files.len(), 1);
-        assert_eq!(cache.so_files[&root], vec!["pkg_Foo_Bar.so"]);
+        assert_eq!(cache.so_files[&root], vec![lib_name]);
 
         // `.oleap` artifacts must short-circuit without walking parent directories or caching `read_dir` results.
         let mut oleap_cache = StockPrecompiledCache::default();

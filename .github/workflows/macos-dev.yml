@@ -1,0 +1,169 @@
+name: macOS dev build & test
+on:
+  push:
+    branches: [macos-src]
+permissions:
+  contents: read
+concurrency:
+  group: macos-dev-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
+      - name: Install Lean toolchain
+        run: |
+          bash bench/ci/elan.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            leap/target
+          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}
+          restore-keys: |
+            cargo-macos-arm64-
+      - name: Ensure Rust toolchain from rust-toolchain.toml
+        run: |
+          cd leap
+          rustc -vV
+          cargo --version
+      - name: Probe task_for_pid with cs.debugger-entitled caller (Fable follow-up)
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          cat > "$WORK/target.c" <<'EOF'
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <sys/ptrace.h>
+          #include <unistd.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              if (argc > 1 && argv[1][0] == 'd') ptrace(PT_DENY_ATTACH, 0, 0, 0);
+              uint32_t cs = 0; csops(getpid(), 0, &cs, sizeof(cs));
+              printf("READY pid=%d cs=0x%08x\n", getpid(), cs);
+              fflush(stdout);
+              char c; (void)read(0, &c, 1);
+              return 0;
+          }
+          EOF
+          cat > "$WORK/probe.c" <<'EOF'
+          #include <mach/mach.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          extern kern_return_t task_read_for_pid(mach_port_name_t, int, mach_port_name_t *);
+          extern kern_return_t task_inspect_for_pid(mach_port_name_t, int, mach_port_name_t *);
+          int main(int argc, char **argv) {
+              pid_t pid = atoi(argv[1]);
+              uint32_t cs = 0; csops(getpid(), 0, &cs, sizeof(cs));
+              mach_port_t t = 0;
+              kern_return_t k1 = task_for_pid(mach_task_self(), pid, &t);
+              if (k1 == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), t);
+              t = 0; kern_return_t k2 = task_read_for_pid(mach_task_self(), pid, &t);
+              if (k2 == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), t);
+              t = 0; kern_return_t k3 = task_inspect_for_pid(mach_task_self(), pid, &t);
+              if (k3 == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), t);
+              printf("caller_cs=0x%08x task_for_pid=%d(%s) read=%d inspect=%d\n", cs, k1, mach_error_string(k1), k2, k3);
+              return 0;
+          }
+          EOF
+          cat > "$WORK/ent_dbg.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.cs.debugger</key><true/>
+          </dict></plist>
+          EOF
+          clang -o "$WORK/probe_dbg" "$WORK/probe.c"
+          codesign -f -s - --entitlements "$WORK/ent_dbg.plist" "$WORK/probe_dbg"
+          clang -o "$WORK/t_adhoc" "$WORK/target.c"
+          cp "$WORK/t_adhoc" "$WORK/t_hardened"
+          codesign -f -s - -o runtime "$WORK/t_hardened"
+          for pair in "adhoc:$WORK/t_adhoc" "hardened:$WORK/t_hardened"; do
+            lbl="${pair%%:*}"; bin="${pair#*:}"
+            for mode in allow deny; do
+              mkfifo "$WORK/in" "$WORK/out"
+              "$bin" "$mode" < "$WORK/in" > "$WORK/out" &
+              p=$!
+              exec 3> "$WORK/in"
+              read -r line < "$WORK/out"
+              echo "=== $lbl ($mode) === $line"
+              "$WORK/probe_dbg" "$p"
+              (echo x >&3) 2>/dev/null || true
+              exec 3>&-
+              wait "$p" || true
+              rm -f "$WORK/in" "$WORK/out"
+            done
+          done
+      - name: Test kernel crate
+        run: (cd kernel && cargo test --release --locked)
+      - name: Test leap-sys crate
+        run: (cd leap/leap-sys && cargo test --release --lib)
+      - name: Test lean-rt crate
+        run: (cd leap/lean-rt && cargo test --release --lib --bins)
+      - name: Test lean-native crate
+        run: (cd leap/lean-native && cargo test --release --lib)
+      - name: Build leap-elab and lean-meta
+        run: |
+          (cd leap && cargo build --release --bin leap-elab)
+          codesign -f -s - -o runtime leap/target/release/leap-elab
+          (cd leap/lean-meta && lake build)
+      - name: Build native toolchain library
+        run: |
+          cd leap
+          ./native.sh target/release/leap-elab
+      - name: Build a real multi-file Lean project with leap and verify against stock
+        run: |
+          set -euo pipefail
+          BIN="$PWD/leap/target/release/leap-elab"
+          ln -sf "$BIN" "$PWD/leap/target/release/leap"
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          mkdir -p "$WORK/proj/Demo"
+          cp leap/lean-meta/lean-toolchain "$WORK/proj/lean-toolchain"
+          cat > "$WORK/proj/lakefile.toml" <<'EOF'
+          name = "demo"
+          defaultTargets = ["Demo"]
+          [[lean_lib]]
+          name = "Demo"
+          EOF
+          cat > "$WORK/proj/Demo/Basic.lean" <<'EOF'
+          namespace Demo
+          def fib : Nat → Nat
+            | 0 => 0
+            | 1 => 1
+            | n + 2 => fib (n + 1) + fib n
+
+          theorem fib_add (n : Nat) : fib (n + 2) = fib (n + 1) + fib n := rfl
+
+          theorem add_comm_demo (a b : Nat) : a + b = b + a := by omega
+          end Demo
+          EOF
+          cat > "$WORK/proj/Demo.lean" <<'EOF'
+          import Demo.Basic
+          #check Demo.fib_add
+          theorem main_thm (x y : Nat) : Demo.fib 6 + x + y = 8 + y + x := by
+            decide +kernel <|> omega
+          EOF
+          (cd "$WORK/proj" && "$PWD/leap/target/release/leap" build Demo)
+          echo "=== Warm rebuild ==="
+          (cd "$WORK/proj" && "$PWD/leap/target/release/leap" build Demo)
+          echo "=== Stock lake build comparison ==="
+          cp -a "$WORK/proj" "$WORK/stock"
+          rm -rf "$WORK/stock/.lake"
+          (cd "$WORK/stock" && lake build Demo)
+          echo "MACOS END-TO-END BUILD SUCCEEDED!"

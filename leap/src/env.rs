@@ -2989,7 +2989,7 @@ fn abandoned(tmp: &Path) -> bool {
     let mut parts = name.rsplitn(4, '.');
     let (Some("new"), Some(serial), Some(pid), Some(_)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
     let (Ok(_), Ok(pid)) = (serial.parse::<u64>(), pid.parse::<u32>()) else { return false };
-    pid > 0 && Path::new("/proc").is_dir() && !Path::new(&format!("/proc/{pid}")).exists()
+    pid > 0 && !leap_sys::process::pid_alive(pid, false)
 }
 
 #[repr(align(64))]

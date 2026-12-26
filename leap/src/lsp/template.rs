@@ -7,8 +7,7 @@
 //! template without keeping a per-file relay process alive.
 use crate::build::lsp_env::{BaseSpec, LspBase};
 use std::io::{Read, Write};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::os::unix::net::{SocketAddr, UnixStream};
 use std::time::{Duration, Instant};
 
 /// The environment variable the watchdog gives its workers its pid in: a template ends with the watchdog.
@@ -59,12 +58,12 @@ pub(crate) fn cache_failure(name: &str) -> Option<String> {
 }
 
 pub(crate) fn address(name: &str) -> SocketAddr {
-    SocketAddr::from_abstract_name(name).expect("an abstract socket name")
+    crate::ipc_socket::address(name).expect("a template socket address")
 }
 
-/// Probe whether the template at abstract socket `name` is already bound and listening.
+/// Probe whether the template at socket `name` is already bound and listening.
 fn probe(name: &str) -> bool {
-    let Ok(mut stream) = UnixStream::connect_addr(&address(name)) else { return false };
+    let Ok(mut stream) = crate::ipc_socket::connect_stream(name) else { return false };
     let _ = stream.write_all(&[CMD_PROBE]);
     true
 }
@@ -159,7 +158,7 @@ pub fn serve() -> i32 {
     };
     drop(input);
     let name = template.socket();
-    let Ok(listener) = UnixListener::bind_addr(&address(&name)) else { return 0 };
+    let Ok(listener) = crate::ipc_socket::OwnedListener::bind(&name) else { return 0 };
     let mut base = match LspBase::load(template.spec, &mut |_| {}) {
         Ok(base) => base,
         Err((_, error)) => {
@@ -232,13 +231,12 @@ pub fn serve() -> i32 {
 /// Whether the process `pid` runs: it exists and has not ended (an ended process its parent has not reaped yet is a
 /// zombie, state `Z`).
 fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().chars().next() != Some('Z')))
+    leap_sys::process::pid_alive(pid, true)
 }
 
 /// Fail the waiting connections. When the watchdog can evict a failed artifact it will immediately
 /// start a fresh template, so release the name before notifying it. Otherwise keep serving the error.
-fn fail_connections(listener: UnixListener, error: &str, retry: bool) {
+fn fail_connections(listener: crate::ipc_socket::OwnedListener, error: &str, retry: bool) {
     listener.set_nonblocking(true).expect("a nonblocking listener");
     if retry {
         let mut waiting = Vec::new();

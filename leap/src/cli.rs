@@ -12214,21 +12214,38 @@ fn link_natives_in(
             }
         }
         let mut cmd = Command::new("cc");
-        cmd.arg("-shared")
-            .arg("-o")
-            .arg(tmp)
-            .arg("-Wl,--start-group")
-            .args(staged_objs)
-            .args(runtime_libs)
-            .arg("-Wl,--end-group");
-        // Preserve DT_RPATH (not just DT_RUNPATH) for shared library directories so both direct SONAME
-        // libraries and their relative sibling shared dependencies resolve cleanly in fresh processes.
-        if !rpaths.is_empty() {
-            cmd.arg("-Wl,--disable-new-dtags");
+        #[cfg(target_os = "macos")]
+        {
+            cmd.arg("-dynamiclib")
+                .arg("-Wl,-undefined,dynamic_lookup")
+                .arg("-o")
+                .arg(tmp)
+                .args(staged_objs)
+                .args(runtime_libs);
             for dir in &rpaths {
                 let mut arg = std::ffi::OsString::from("-Wl,-rpath,");
                 arg.push(dir.as_os_str());
                 cmd.arg(arg);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            cmd.arg("-shared")
+                .arg("-o")
+                .arg(tmp)
+                .arg("-Wl,--start-group")
+                .args(staged_objs)
+                .args(runtime_libs)
+                .arg("-Wl,--end-group");
+            // Preserve DT_RPATH (not just DT_RUNPATH) for shared library directories so both direct SONAME
+            // libraries and their relative sibling shared dependencies resolve cleanly in fresh processes.
+            if !rpaths.is_empty() {
+                cmd.arg("-Wl,--disable-new-dtags");
+                for dir in &rpaths {
+                    let mut arg = std::ffi::OsString::from("-Wl,-rpath,");
+                    arg.push(dir.as_os_str());
+                    cmd.arg(arg);
+                }
             }
         }
         cmd.args(cxx_runtime(staged_objs));
@@ -12249,19 +12266,38 @@ fn link_natives(
 }
 
 /// The C++ runtime that the C++ among `objects` needs, as the link's arguments, from their undefined symbols: libc++'s
-/// (`-lc++ -lc++abi`, which cvc5's `ffi.o` built with `-stdlib=libc++` takes) for names in its `std::__1`, libstdc++'s
-/// for other C++ runtime names, none for C. Stock's shared library has its libc++ from Lean's own; ours links the
-/// system's, which comes in as the library's dependency.
+/// (`-lc++ -lc++abi` on Linux, `-lc++` on macOS, which cvc5's `ffi.o` built with `-stdlib=libc++` takes) for names in
+/// its `std::__1`, libstdc++'s for other C++ runtime names on Linux, none for C. Stock's shared library has its libc++
+/// from Lean's own; ours links the system's, which comes in as the library's dependency.
 fn cxx_runtime(objects: &[PathBuf]) -> Vec<&'static str> {
-    let out = Command::new("nm").args(["-u", "--format=just-symbols"]).args(objects).stderr(Stdio::null()).output()
+    #[cfg(target_os = "macos")]
+    let args = ["-u", "-j"];
+    #[cfg(not(target_os = "macos"))]
+    let args = ["-u", "--format=just-symbols"];
+    let out = Command::new("nm").args(args).args(objects).stderr(Stdio::null()).output()
         .unwrap_or_else(|e| fail(&format!("nm: {e}")));
     let symbols = String::from_utf8_lossy(&out.stdout);
-    if symbols.lines().any(|s| s.contains("St3__1")) {
-        vec!["-lc++", "-lc++abi"]
-    } else if symbols.lines().any(|s| s.starts_with("_ZNSt") || s.starts_with("_ZNKSt") || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")) {
-        vec!["-lstdc++"]
-    } else {
-        Vec::new()
+    #[cfg(target_os = "macos")]
+    {
+        if symbols.lines().any(|s| {
+            let s = s.strip_prefix('_').unwrap_or(s);
+            s.contains("St3__1") || s.starts_with("_ZNSt") || s.starts_with("_ZNKSt")
+                || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")
+        }) {
+            vec!["-lc++"]
+        } else {
+            Vec::new()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if symbols.lines().any(|s| s.contains("St3__1")) {
+            vec!["-lc++", "-lc++abi"]
+        } else if symbols.lines().any(|s| s.starts_with("_ZNSt") || s.starts_with("_ZNKSt") || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")) {
+            vec!["-lstdc++"]
+        } else {
+            Vec::new()
+        }
     }
 }
 

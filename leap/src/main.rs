@@ -11,6 +11,7 @@ mod branch_terms;
 mod instr;
 mod info;
 mod ingest;
+mod ipc_socket;
 mod json;
 mod kernel;
 mod known;

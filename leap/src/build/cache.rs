@@ -143,9 +143,9 @@ pub(crate) fn same_inode(file: &File, path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Whether `pid` currently has an entry in `/proc`.
+/// Whether `pid` currently exists.
 pub(crate) fn pid_alive(pid: u32) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+    leap_sys::process::pid_alive(pid, false)
 }
 
 fn process_gone(error: &std::io::Error) -> bool {
@@ -866,10 +866,7 @@ impl SnapshotFiles {
 const MAKER_MEMORY: u64 = 8 << 30;
 
 fn maker_slot_count() -> io::Result<u64> {
-    let meminfo = fs::read_to_string("/proc/meminfo")?;
-    let total: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
-        .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemTotal");
-    Ok(((total << 10) / MAKER_MEMORY).max(1))
+    Ok((leap_sys::memory::total_memory() / MAKER_MEMORY).max(1))
 }
 
 fn try_maker_slot(root: &Path) -> io::Result<Option<ExclusiveLock>> {
@@ -925,41 +922,48 @@ fn mapped_matches(mut line: &[u8], prefix: &[u8]) -> bool {
 
 /// Mappings and open files also protect consumers that do not acquire a lease (for directories or regular files).
 pub(crate) fn process_holds(path: &Path) -> std::io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::ffi::OsStrExt;
-    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let prefix = canon.as_os_str().as_bytes();
-    // This process's effective user, `/proc/self`'s owner.
-    let euid = std::fs::metadata("/proc/self")?.uid();
-    for entry in std::fs::read_dir("/proc")? {
-        let entry = entry?;
-        if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) { continue; }
-        let process = entry.path();
-        // The cache belongs to this user's compiler processes; other users' proc entries are not readable.
-        match process.metadata() {
-            Ok(metadata) if metadata.uid() != euid => continue,
-            Ok(_) => {},
-            Err(e) if process_gone(&e) => continue,
-            Err(e) => return Err(e),
-        }
-        match std::fs::read(process.join("maps")) {
-            Ok(maps) => {
-                if maps.split(|b| *b == b'\n').any(|line| mapped_matches(line, prefix)) { return Ok(true); }
-            }
-            Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
-            // Leases protect compiler runs even when ptrace restrictions hide their proc entries.
-            Err(e) => return Err(e),
-        }
-        let fds = match std::fs::read_dir(process.join("fd")) {
-            Ok(fds) => fds,
-            Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
-            Err(e) => return Err(e),
-        };
-        if open_files_below(fds, &canon)? {
-            return Ok(true);
-        }
+    #[cfg(target_os = "macos")]
+    {
+        leap_sys::process::process_holds_macos(path)
     }
-    Ok(false)
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::ffi::OsStrExt;
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let prefix = canon.as_os_str().as_bytes();
+        // This process's effective user, `/proc/self`'s owner.
+        let euid = std::fs::metadata("/proc/self")?.uid();
+        for entry in std::fs::read_dir("/proc")? {
+            let entry = entry?;
+            if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) { continue; }
+            let process = entry.path();
+            // The cache belongs to this user's compiler processes; other users' proc entries are not readable.
+            match process.metadata() {
+                Ok(metadata) if metadata.uid() != euid => continue,
+                Ok(_) => {},
+                Err(e) if process_gone(&e) => continue,
+                Err(e) => return Err(e),
+            }
+            match std::fs::read(process.join("maps")) {
+                Ok(maps) => {
+                    if maps.split(|b| *b == b'\n').any(|line| mapped_matches(line, prefix)) { return Ok(true); }
+                }
+                Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                // Leases protect compiler runs even when ptrace restrictions hide their proc entries.
+                Err(e) => return Err(e),
+            }
+            let fds = match std::fs::read_dir(process.join("fd")) {
+                Ok(fds) => fds,
+                Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                Err(e) => return Err(e),
+            };
+            if open_files_below(fds, &canon)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// An opened proc fd directory can outlive its process. Iterating it then reports that the process is gone.

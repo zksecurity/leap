@@ -6493,20 +6493,24 @@ pub(crate) fn writable(dir: &std::path::Path) -> std::io::Result<bool> {
         Err(e) if refused(&e) => return Ok(false),
         Err(e) => return Err(e),
     }
+    let named_probe = || {
+        // A filesystem or OS without O_TMPFILE: a named probe no other process picks.
+        let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
+        match std::fs::File::create_new(&probe) {
+            Ok(_) => std::fs::remove_file(&probe).map(|()| true),
+            Err(e) if refused(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    #[cfg(target_os = "linux")]
     match std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir) {
         Ok(_) => Ok(true),
         Err(e) if refused(&e) => Ok(false),
-        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EISDIR) => {
-            // A filesystem without O_TMPFILE: a named probe no other process picks.
-            let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
-            match std::fs::File::create_new(&probe) {
-                Ok(_) => std::fs::remove_file(&probe).map(|()| true),
-                Err(e) if refused(&e) => Ok(false),
-                Err(e) => Err(e),
-            }
-        }
+        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EISDIR) => named_probe(),
         Err(e) => Err(e),
     }
+    #[cfg(not(target_os = "linux"))]
+    named_probe()
 }
 
 fn unique_suffix() -> String {

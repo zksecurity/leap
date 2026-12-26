@@ -651,7 +651,14 @@ impl BuildKernel {
         {
             return bin;
         }
-        std::path::PathBuf::from("/proc/self/exe")
+        #[cfg(target_os = "linux")]
+        {
+            std::path::PathBuf::from("/proc/self/exe")
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::env::current_exe().expect("current_exe")
+        }
     }
 
     pub fn start() -> Result<Self, String> {
@@ -735,9 +742,20 @@ impl BuildKernel {
         } else {
             command.env_remove("LEAP_KERNEL_TRUSTED_STORE");
         }
+        // On macOS, strip `DYLD_*` variables so dynamic-library injection cannot survive across spawn even on
+        // machines with SIP disabled.
+        #[cfg(target_os = "macos")]
+        for (k, _) in std::env::vars_os() {
+            if k.as_encoded_bytes().starts_with(b"DYLD_") {
+                command.env_remove(&k);
+            }
+        }
         // The kernel's panic message comes back through a pipe, which it opens before it reports that it is ready.
         let (panicked, panics) = std::io::pipe().map_err(|e| format!("a pipe for the kernel worker's panic: {e}"))?;
-        command.env("LEAP_KERNEL_PANIC_FD", std::os::fd::AsRawFd::as_raw_fd(&panics).to_string());
+        let panic_fd = std::os::fd::AsRawFd::as_raw_fd(&panics);
+        #[cfg(target_os = "macos")]
+        leap_sys::process::inherit_fd_in_child(&mut command, panic_fd);
+        command.env("LEAP_KERNEL_PANIC_FD", panic_fd.to_string());
         let mut child = command.spawn().map_err(|e| format!("start kernel worker: {e}"))?;
         let (input, output) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
         let fd = std::os::fd::AsRawFd::as_raw_fd(&output);
@@ -783,13 +801,10 @@ impl BuildKernel {
 
     /// Open a fresh import-root session on the already-running kernel worker `pid`, avoiding spawning a new process.
     pub fn open_session_on(pid: u32) -> Result<Self, String> {
-        use std::os::linux::net::SocketAddrExt;
         static ROOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = ROOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let sock_name = format!("leap-kernel-root-{}-{seq}", std::process::id());
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(pid))
-            .map_err(|e| e.to_string())?;
-        let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
+        let mut stream = crate::ipc_socket::connect_stream(&fork_socket(pid))
             .map_err(|e| format!("connect to kernel control socket: {e}"))?;
         let name_bytes = sock_name.as_bytes();
         stream.write_all(&[CTRL_OPEN_ROOT]).map_err(|e| format!("kernel root write: {e}"))?;
@@ -835,12 +850,9 @@ impl BuildKernel {
     /// `import_section_async` replies, thawed with `threads` checking threads. Returns the session's endpoint and
     /// the count of sections replayed since `load_bootstrap_image` that are already included in the frozen snapshot.
     pub fn fork_async(&mut self, name: &str, threads: usize) -> Result<(EndpointId, usize), String> {
-        use std::os::linux::net::SocketAddrExt;
         let Self::Background(w) = self else { unreachable!("file builds use the kernel process") };
         w.drain_ready()?;
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(w.endpoint.pid))
-            .map_err(|e| e.to_string())?;
-        let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
+        let mut stream = crate::ipc_socket::connect_stream(&fork_socket(w.endpoint.pid))
             .map_err(|e| format!("connect to kernel fork socket: {e}"))?;
         let name_bytes = name.as_bytes();
         let threads = (threads.max(1).min(u32::MAX as usize)) as u32;
@@ -880,11 +892,9 @@ impl BuildKernel {
         !w.retired.is_empty()
     }
 
-    /// The kernel session another process opened for this one at the abstract socket `name` ([`BuildKernel::fork`]).
+    /// The kernel session another process opened for this one at the socket `name` ([`BuildKernel::fork`]).
     pub fn connect(name: &str) -> Result<Self, String> {
-        use std::os::linux::net::SocketAddrExt;
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
-        let stream = std::os::unix::net::UnixStream::connect_addr(&addr).map_err(|e| format!("connect to kernel worker {name}: {e}"))?;
+        let stream = crate::ipc_socket::connect_stream(name).map_err(|e| format!("connect to kernel worker {name}: {e}"))?;
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
         Worker::ready(None, Box::new(stream), Box::new(reader), fd)
@@ -4136,13 +4146,8 @@ impl EndpointId {
     /// Cancel the endpoint's running check, if it still serves the same client; a session whose client has not
     /// connected yet ends.
     pub fn cancel(&self) {
-        use std::os::linux::net::SocketAddrExt;
         let message = [&self.slot.to_le_bytes()[..], &self.serial.to_le_bytes()].concat();
-        if let Ok(socket) = std::os::unix::net::UnixDatagram::unbound()
-            && let Ok(address) = std::os::unix::net::SocketAddr::from_abstract_name(cancel_socket(self.pid))
-        {
-            let _ = socket.send_to_addr(&message, &address);
-        }
+        let _ = crate::ipc_socket::send_dgram(&cancel_socket(self.pid), &message);
     }
 
     /// The user and system CPU time of the endpoint's threads, in nanoseconds: its requests thread and its checking
@@ -4568,15 +4573,12 @@ fn random_token() -> Result<[u8; 16], String> {
 }
 
 fn inherit_trust_from(old_pid: u32) -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
     let token = random_token()?;
     {
         let mut t = process_trust().lock().unwrap();
         t.inherit_token = Some(token);
     }
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(old_pid))
-        .map_err(|e| e.to_string())?;
-    let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
+    let mut stream = crate::ipc_socket::connect_stream(&fork_socket(old_pid))
         .map_err(|e| format!("inherit kernel trust from {old_pid}: {e}"))?;
     let my_pid = std::process::id();
     stream.write_all(&[CTRL_EXPORT_TRUST]).map_err(|e| e.to_string())?;
@@ -4627,10 +4629,7 @@ fn inherit_trust_from(old_pid: u32) -> Result<(), String> {
 }
 
 fn forward_commit_to_successor(succ_pid: u32, token: [u8; 16], index: u32, hash: crate::artifact::Hash) -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(succ_pid))
-        .map_err(|e| e.to_string())?;
-    let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
+    let mut stream = crate::ipc_socket::connect_stream(&fork_socket(succ_pid))
         .map_err(|e| format!("forward commit to successor kernel {succ_pid}: {e}"))?;
     let mut msg = [0u8; 1 + 16 + 4 + 32];
     msg[0] = CTRL_FORWARD_COMMIT;
@@ -4664,7 +4663,7 @@ struct Slot {
 
 /// A session handed to its slot's thread: its client's socket, the input it starts from, and its address.
 struct Session {
-    listener: std::os::unix::net::UnixListener,
+    listener: crate::ipc_socket::OwnedListener,
     frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
     id: EndpointId,
     threads: std::num::NonZeroUsize,
@@ -4745,10 +4744,8 @@ fn in_session() -> bool {
 
 /// Take cancellations ([`EndpointId::cancel`]) on a thread of their own.
 fn listen_for_cancels() -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
     let name = cancel_socket(std::process::id());
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(&name).map_err(|e| e.to_string())?;
-    let socket = std::os::unix::net::UnixDatagram::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
+    let socket = crate::ipc_socket::OwnedDatagram::bind(&name).map_err(|e| format!("{name}: {e}"))?;
     leap_sys::process::enable_dgram_passcred(&socket).map_err(|e| format!("{name}: passcred: {e}"))?;
     std::thread::Builder::new().name("kernel-cancel".into()).spawn(move || {
         let mut message = [0u8; 12];
@@ -4766,10 +4763,8 @@ fn listen_for_cancels() -> Result<(), String> {
             if session.0 != serial { continue; }
             slot.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             // A session still waiting for its client takes this connection and ends with it at once.
-            if let Some(name) = &session.1
-                && let Ok(address) = std::os::unix::net::SocketAddr::from_abstract_name(name)
-            {
-                let _ = std::os::unix::net::UnixStream::connect_addr(&address);
+            if let Some(name) = &session.1 {
+                let _ = crate::ipc_socket::connect_stream(name);
             }
         }
     }).map(drop).map_err(|e| format!("start the kernel's cancellation thread: {e}"))
@@ -4802,9 +4797,7 @@ fn publish_frozen(
 }
 
 fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>, name: &str, threads: usize) -> Result<EndpointId, String> {
-    use std::os::linux::net::SocketAddrExt;
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
-    let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
+    let listener = crate::ipc_socket::OwnedListener::bind(name).map_err(|e| format!("{name}: {e}"))?;
     let mut host = HOST.lock().unwrap();
     // Prefer the lowest-indexed live idle slot, then the lowest-indexed dormant slot, before allocating a new slot so
     // session threads and per-slot checker pools (when profiling is enabled) stay concentrated on the lowest indices.
@@ -4872,10 +4865,8 @@ fn write_ctrl_err(stream: &mut std::os::unix::net::UnixStream, msg: &str) {
 /// sessions (`CTRL_OPEN_ROOT`), and kernel-to-kernel trust handoff across restages (`CTRL_EXPORT_TRUST` /
 /// `CTRL_FORWARD_COMMIT`).
 fn listen_for_forks() -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
     let name = fork_socket(std::process::id());
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(&name).map_err(|e| e.to_string())?;
-    let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
+    let listener = crate::ipc_socket::OwnedListener::bind(&name).map_err(|e| format!("{name}: {e}"))?;
     std::thread::Builder::new().name("kernel-forker".into()).spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut stream) = conn else { continue };
@@ -6494,7 +6485,14 @@ const PANIC_BYTES: usize = 4096;
 /// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log, and in the record of its
 /// checks.
 fn report_panic_to(parent: i32, fd: &str) {
+    #[cfg(target_os = "linux")]
     let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
+    #[cfg(target_os = "macos")]
+    let Ok(pipe) = {
+        let _ = parent;
+        let Ok(fd_num) = fd.parse::<i32>() else { return };
+        leap_sys::process::adopt_inherited_pipe(fd_num)
+    } else { return };
     let pipe = std::sync::Mutex::new(Some(pipe));
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -6515,6 +6513,13 @@ pub fn serve() {
     if let (Some(parent), Ok(fd)) = (parent, std::env::var("LEAP_KERNEL_PANIC_FD")) { report_panic_to(parent, &fd); }
     if !leap_sys::process::harden_kernel_worker(parent) {
         leap_sys::process::exit_now(1);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(iso) = leap_sys::process::kernel_worker_isolation() && iso.get_task_allow {
+        eprintln!(
+            "warning: kernel-worker has com.apple.security.get-task-allow set (cs_flags={:#x}); same-user task_for_pid isolation is reduced",
+            iso.cs_flags
+        );
     }
     if std::env::var_os("LEAP_NO_INSTR").is_some() {
         crate::instr::disable();
@@ -7577,9 +7582,7 @@ mod tests {
         let err = kernel.fork_async(&name("gone"), 1).unwrap_err();
         assert!(!err.is_empty());
         // One that takes the request and hangs up, as a kernel process that ends while answering does.
-        use std::os::linux::net::SocketAddrExt;
-        let address = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(pid)).unwrap();
-        let listener = std::os::unix::net::UnixListener::bind_addr(&address).unwrap();
+        let listener = crate::ipc_socket::OwnedListener::bind(&fork_socket(pid)).unwrap();
         let hang_up = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut op = [0u8; 1];

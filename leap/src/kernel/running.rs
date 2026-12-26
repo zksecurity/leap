@@ -148,8 +148,7 @@ pub(super) fn begin<'a>(slot: u32, module: &str, declarations: impl ExactSizeIte
 
 /// The resident memory of this process, in MiB.
 fn resident() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).unwrap_or(0) / 1024
+    leap_sys::process::process_rss_bytes(None) >> 20
 }
 
 /// Keep this process's records in the build's directory for them, if it has one, and tell the build's log of long checks.
