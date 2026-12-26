@@ -7698,3 +7698,9 @@ def d12 : Nat := by
         "leap tactic-lifted local entries on failing declaration differ from stock\nstock:\n{stock_err_stdout}\nleap:\n{leap_err_stdout}"
     );
 }
+
+/// A command that goes back to a state inside a section it closed has that section's local instances again.
+#[test]
+fn a_restored_state_has_its_sections_local_instances() {
+    check_project(&[("CompPoly", include_str!("../fixtures/state_restored_across_sections.lean"))]);
+}
