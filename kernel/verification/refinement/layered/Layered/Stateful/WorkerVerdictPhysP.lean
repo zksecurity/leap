@@ -736,69 +736,12 @@ private theorem lookup_workerPost {rows : U32 → Option env.Decl}
               fun hE => workerNames_to_engineNames hE (hW (EvalPollSim.EngineNamesOK.toWorker hE)) rfl⟩,
              hW, hwf', rfl⟩, rfl⟩, rfl⟩
 
-start_proof exactVarsLoop_arenas (self : nbe.Engine) (t : term.Terms) (ev : env.Environment)
-    (c : synthetic.Context) (v : alloc.vec.Vec U32)
-    (v1 : alloc.vec.Vec (U32 × Option U32)) (v2 : alloc.vec.Vec (U32 × U32))
-    (t1 t2 : table.Table nbe.V) (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool)
-    (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (o1 : Option U32)
-    (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool) (i4 : U32)
-    (v4 : alloc.vec.Vec nbe.reduction.Evaluation)
-    (threshold : Usize)
-    (region : Option nbe.region.RegionFrame)
-    (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (o2 : Option U32) (b4 : Bool)
-    (o3 : Option nbe.Failure) (e : U32) :
-    ∀ todo store out, nbe.Engine.exact_vars_loop0 self todo t ev c store v v1 v2 t1 t2 v3 i b k cf o b1
-      n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e = .ok out →
-      out.vals = store.vals ∧ out.u = store.u := by
-  partial_induct nbe.Engine.exact_vars_loop0
-  intro loop ih todo store out h
-  obtain ⟨⟨entry, remaining⟩, popped, run⟩ := bind_eq_ok h
-  clear h popped
-  cases entry
-  case none =>
-    cases Result.ok_injective run
-    exact ⟨rfl, rfl⟩
-  case' some entry =>
-    rcases entry with ⟨expr, ready⟩
-    obtain ⟨cached, _, run⟩ := bind_eq_ok run
-    by_cases hit : cached = true
-    · simp only [hit, ↓reduceIte, bind_ok] at run
-      exact ih _ _ _ run
-    case' neg =>
-      rw [ite_eq_right hit] at run
-      clear * - ih run
-
-finish_proof exactVarsLoop_arenas := by
-  obtain ⟨selected, select, run⟩ := bind_eq_ok run
-  obtain ⟨view, _, select⟩ := bind_eq_ok select
-  obtain ⟨bits, _, select⟩ := bind_eq_ok select
-  obtain ⟨varsOrTodo, _, select⟩ := bind_eq_ok select
-  cases varsOrTodo with
-  | inl payload =>
-    rcases payload with ⟨pending, vars⟩
-    simp only [lift, bind_ok] at select
-    obtain ⟨size, _, select⟩ := bind_eq_ok select
-    obtain ⟨entry, _, select⟩ := bind_eq_ok select
-    rcases entry with ⟨old, memo⟩
-    cases Result.ok_injective select
-    let updated : nbe.Store :=
-      { store with
-        exact_vars := memo
-        sparse_bytes := store.sparse_bytes.wrapping_add (vars.len.wrapping_mul size) }
-    exact ih pending updated out run
-  | inr pending =>
-    cases Result.ok_injective select
-    exact ih _ _ _ run
-
 private theorem exactVars_workerPost {rows : U32 → Option env.Decl}
     {en out : nbe.Engine} {e : U32}
     (hwf : EvalTransferWF en) (hp : EngineTermsPhysOK en)
-    (h : nbe.Engine.exact_vars en e = .ok out) :
+    (h : nbe.Engine.exact_vars en e false = .ok out) :
     WorkerVerdictPost rows en out ∧ out.t = en.t := by
-  have hk := nbe.Engine.exact_vars.phys_kept en.t _ _ _ h hp.terms (toFixed hp)
+  have hk := nbe.Engine.exact_vars.phys_kept en.t _ _ _ _ h hp.terms (toFixed hp)
   obtain ⟨hp', hpre⟩ := fromFixed hp hk
   unfold nbe.Engine.exact_vars at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -807,19 +750,19 @@ private theorem exactVars_workerPost {rows : U32 → Option env.Decl}
     exact ⟨WorkerVerdictPost.refl hwf hp, rfl⟩
   · obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨next, call, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    obtain ⟨hvals, hu⟩ := exactVarsLoop_arenas _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      _ _ _ _ _ _ _ _ _ _ call
-    have hwf' := evalTransferWF_of_same_arenas (en' := { en with s := next }) hwf rfl rfl hu
-    have hW : WorkerEngineNamesOK rows en → WorkerEngineNamesOK rows { en with s := next } := fun h =>
-      { tNames := h.tNames
-        storeNames := ⟨hu ▸ h.storeNames.lvlNames, hvals ▸ h.storeNames.valNames⟩
-        envRows := h.envRows, envNames := h.envNames, keys := h.keys,
-        known := h.known, ctxNames := h.ctxNames, params := h.params,
-        failureNames := h.failureNames }
-    exact ⟨⟨⟨⟨hp', hpre, rfl, rfl,
-              fun hE => workerNames_to_engineNames hE (hW (EvalPollSim.EngineNamesOK.toWorker hE)) rfl⟩,
-             hW, hwf', rfl⟩, rfl⟩, rfl⟩
+    obtain ⟨hvals, hu, _⟩ := exactVarsLoopArenas _ _ _ _ call
+    rcases next with next | next <;> cases Result.ok_injective h
+    all_goals
+      have hwf' := evalTransferWF_of_same_arenas (en' := { en with s := next }) hwf rfl rfl hu
+      have hW : WorkerEngineNamesOK rows en → WorkerEngineNamesOK rows { en with s := next } := fun h =>
+        { tNames := h.tNames
+          storeNames := ⟨hu ▸ h.storeNames.lvlNames, hvals ▸ h.storeNames.valNames⟩
+          envRows := h.envRows, envNames := h.envNames, keys := h.keys,
+          known := h.known, ctxNames := h.ctxNames, params := h.params,
+          failureNames := h.failureNames }
+      exact ⟨⟨⟨⟨hp', hpre, rfl, rfl,
+                fun hE => workerNames_to_engineNames hE (hW (EvalPollSim.EngineNamesOK.toWorker hE)) rfl⟩,
+               hW, hwf', rfl⟩, rfl⟩, rfl⟩
 
 private theorem binderFailure_workerPost {rows : U32 → Option env.Decl}
     {en out : nbe.Engine} {dom : nbe.V} {f : nbe.Fail}

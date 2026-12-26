@@ -12,16 +12,16 @@ namespace Layered.Nbe.Physical.Region
 
 variable {W : World} {Δ : Ctx} {old start out : nbe.Engine} {G : Ghost}
   {frame : nbe.region.RegionFrame} {xs : List Source} {plan : nbe.region.EvacPlan}
-  {roots : List nbe.V} {output : alloc.vec.Vec nbe.V}
+  {roots : List nbe.V} {result : core.result.Result (alloc.vec.Vec nbe.V) nbe.Fail}
 
 theorem install_step (snap : Snapshot W Δ old start G frame) (p : nbe.region.EvacPlan) :
-  ∀ xs x e vs es ss iter idx item f ws fs ts rest H,
+  ∀ xs x e vs es ss iter idx item action H,
     CursorOK W Δ old start G xs e H vs es ss →
     Item (input old frame) p.nats.val p.byte_arrays.val xs x item → idx.val = xs.length →
     installOne e p.nats p.byte_arrays p.whnf_stamps p.root_refs p.evacuated_vals vs es ss
-      nbe.UNUSED nbe.ROOT nbe.NONE start.env start.context iter idx item = ok (f, ws, fs, ts, rest) →
-    rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [x]) f J ws fs ts := by
-  intro xs x en vs es ss iter idx item out ws fs ts rest H state witness position call
+      nbe.UNUSED nbe.ROOT nbe.NONE start.env start.context iter idx item = ok action →
+    CursorStep W Δ old start G (xs ++ [x]) iter action := by
+  intro xs x en vs es ss iter idx item action H state witness position call
   cases witness with
   | @val v slot ev stuck ge stored value red =>
     apply value_step state position call
@@ -40,22 +40,31 @@ theorem reinstall (snap : Snapshot W Δ old start G frame)
     (trace : Trace (input old frame) plan.nats.val plan.byte_arrays.val [] plan.items.val xs)
     (refs : List.Forall₂ (Planned frame.vals_mark (ValueAt xs)) roots plan.root_refs.val)
     (edges : ∀ pair ∈ plan.whnf_stamps.val, Stamp frame.vals_mark (ValueAt xs) (Edge (input old frame)) pair)
-    (call : nbe.region.Engine.reinstall_plan start plan = ok (output, out)) :
+    (call : nbe.region.Engine.reinstall_plan start plan = ok (result, out)) :
     ∃ H, EnginePost W G Δ start out H ∧
-      List.Forall₂ (CopiedVal (EngineRd old) (EngineRd out) G H) roots output.val := by
+      match (generalizing := false) result with
+      | .Err f => FailureIn W H Δ out f
+      | .Ok output => List.Forall₂ (CopiedVal (EngineRd old) (EngineRd out) G H) roots output.val := by
   unfold nbe.region.Engine.reinstall_plan at call
   iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, init, call⟩ := bind_eq_ok call
   cases Result.ok_injective init
   obtain ⟨_, enumerate, call⟩ := bind_eq_ok call
   cases Result.ok_injective enumerate
-  obtain ⟨⟨en, vs⟩, loop, call⟩ := bind_eq_ok call
-  obtain ⟨_, _, H, state⟩ := install_induction
+  rcases install_induction
     (fun ys e v E s => ∃ H, CursorOK W Δ old start G ys e H v E s)
-    (fun ys x e v E s it i item f w F t r h =>
+    (InstallFailed W Δ start G)
+    (fun ys x e v E s it i item action h =>
       let ⟨J, cursor⟩ := h
-      install_step snap plan ys x e v E s it i item f w F t r J cursor)
-    _ _ _ _ _ _ loop [] xs trace rfl ⟨G, .initial snap⟩
+      install_step snap plan ys x e v E s it i item action J cursor)
+    _ _ _ _ _ _ call [] xs trace rfl ⟨G, .initial snap⟩ with
+    ⟨J, f, eq, post, fail⟩ | ⟨en, vs, _, _, ⟨H, state⟩, finish⟩
+  · change result = _ at eq
+    subst result
+    exact ⟨J, post, fail⟩
+  clear call
+  have call := finish
+  unfold finishInstall at call
   obtain ⟨_, beginStamps, call⟩ := bind_eq_ok call
   cases Result.ok_injective beginStamps
   obtain ⟨_, stamps, call⟩ := bind_eq_ok call

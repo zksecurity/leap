@@ -8914,9 +8914,17 @@ theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc syn
   rw [hck1Kn] at hkn2
   -- Step 6: wanted + into_parts
   obtain ⟨wanted, hWanted, run⟩ := bind_lift_ok run
-  unfold nbe.Engine.impl.wanted at hWanted
-  have hwEq : wanted = ck2.en.wanted := (Result.ok_injective hWanted).symm
-  subst hwEq
+  have request : ∀ op, wanted = some op → ck2.en.wanted = some op := by
+    intro op eq
+    rw [eq] at hWanted
+    unfold nbe.Engine.impl.wanted at hWanted
+    dsimp only at hWanted
+    split at hWanted
+    · obtain ⟨spent, _, hWanted⟩ := bind_eq_ok hWanted
+      split at hWanted
+      · cases Result.ok_injective hWanted
+      · exact Result.ok_injective hWanted
+    · exact Result.ok_injective hWanted
   obtain ⟨⟨t1, st1⟩, hParts, run⟩ := bind_lift_ok run
   unfold check.Checker.into_parts nbe.Engine.into_parts at hParts
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hParts)
@@ -8927,7 +8935,7 @@ theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc syn
   have henvOK1 : EnvOK ck2.en.t s.env synthetic.Context.LIVE g.rows :=
     hrep.live.grow hgrow1_tmp.2.2.1 hrep.phys.terms.levels.mem hp2.terms.terms.levels.mem hgrow1_tmp.2.2.2.1
   revert run
-  cases hW : ck2.en.wanted with
+  cases hW : wanted with
   | none =>
     intro run
     dsimp only at run
@@ -8972,8 +8980,7 @@ theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc syn
     obtain ⟨_, hcutAuth⟩ := body_prefix _ _ hAuth
     have hlegAfterAuth : AllReplies (LegalReply pureSessionProgram.closures o) mid3 :=
       allReplies_suffix (hcutAuth ▸ hlegAfterAns)
-    -- Extract StoreInv on ck2.en.s from hretry2 op hW
-    obtain ⟨G2, hqp2⟩ := hretry2 op hW
+    obtain ⟨G2, hqp2⟩ := hretry2 op (request op hW)
     have hstoreInv2 : StoreInv (staticWorld ck2.en.t s.env synthetic.Context.LIVE kn) G2 ck2.en.s s.env := by
       have hw2 : engineWorld ck2.en = staticWorld ck2.en.t s.env synthetic.Context.LIVE kn :=
         (engineWorld_eq_staticWorld rfl henv2 hctx2 hkn2).trans (liveContext_world _ _ _ _)

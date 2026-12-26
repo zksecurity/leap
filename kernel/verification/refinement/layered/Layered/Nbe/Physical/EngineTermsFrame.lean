@@ -424,6 +424,7 @@ derive_terms_frame Kernel.nbe.Engine.charge_probe
 derive_terms_frame Kernel.nbe.Engine.fail_depth_limit
 derive_terms_frame Kernel.nbe.Engine.level_eq
 derive_terms_frame Kernel.nbe.Engine.fail_str
+derive_terms_frame Kernel.nbe.Engine.frame_start
 derive_terms_frame Kernel.nbe.Engine.push
 derive_terms_frame Kernel.nbe.Engine.nat
 derive_terms_frame Kernel.nbe.Engine.neutral_apply_head_inner
@@ -532,9 +533,9 @@ derive_terms_frame Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_terms_frame Kernel.nbe.region.Engine.exit_conv_region
 derive_terms_frame Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_terms_frame Kernel.nbe.region.Engine.set_domain
+derive_terms_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_terms_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_terms_frame Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_terms_frame Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_terms_frame Kernel.nbe.region.Engine.reinstall_plan
 derive_terms_frame Kernel.nbe.region.Engine.transfer_region_loop3
 derive_terms_frame Kernel.nbe.region.Engine.transfer_region_loop4

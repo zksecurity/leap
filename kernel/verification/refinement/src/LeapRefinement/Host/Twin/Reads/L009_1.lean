@@ -8,6 +8,7 @@ public import LeapRefinement.Host.Twin.Reads.L000_4
 public import LeapRefinement.Host.Twin.Reads.L000_5
 public import LeapRefinement.Host.Twin.Reads.L000_9
 public import LeapRefinement.Host.Twin.Reads.L001_3
+public import LeapRefinement.Host.Twin.Reads.L001_5
 public import LeapRefinement.Host.Twin.Reads.L001_6
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_3
@@ -23,6 +24,7 @@ public import LeapRefinement.Host.Twin.Reads.L006_5
 public import LeapRefinement.Host.Twin.Reads.L007_3
 public import LeapRefinement.Host.Twin.Reads.L008_1
 public import LeapRefinement.Host.Twin.Reads.L008_2
+public import LeapRefinement.Host.Twin.Reads.L008_3
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -34,7 +36,8 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.params_within_fast_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.arena.Encoder.term
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.decls.Directory.read_block
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.views.ModuleViews.select_all_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.views.Input.share_replayed_type_among
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.views.ModuleViews.select_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.intern_binary_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.intern_bound_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.node

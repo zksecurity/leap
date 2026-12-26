@@ -6932,7 +6932,7 @@ private theorem mquietEval_conv_inner_loop0_sort1_sort0 {p : Nat} {tls : ThreadL
   rw [dite_eq_right (show ¬ (false = true) by decide)]
   apply MQuietEval.bind (MQuietEval.ofBody (quietEval_engine_charge_probe_ok en hleft hnever hprobe))
   dsimp only
-  apply MQuietEval.bind (MQuietEval.lift (v := (en, x, y, sv0)) rfl)
+  apply MQuietEval.bind (MQuietEval.lift (v := Sum.inl (en, x, y, sv0)) rfl)
   apply MQuietEval.bind (MQuietEval.lift (v := true) hlt_ok)
   apply MQuietEval.bind (MQuietEval.lift (v := tablePackVal x y) (by simp only [↓reduceIte]; exact table_pack_eq x y))
   apply MQuietEval.bind (MQuietEval.lift (v := false) (by

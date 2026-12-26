@@ -729,7 +729,10 @@ derive_teuc_wf Kernel.nbe.Engine.subst_level
 derive_teuc_wf Kernel.nbe.Engine.subst_list_loop
 derive_teuc_wf Kernel.nbe.Engine.subst_list
 derive_teuc_wf Kernel.nbe.Engine.eval_const_head
+derive_teuc_wf Kernel.limits.Budget.frames_exhausted
+derive_teuc_wf Kernel.limits.Budget.exhaust_frames
 derive_teuc_wf Kernel.nbe.Engine.fail_str
+derive_teuc_wf Kernel.nbe.Engine.frame_start
 derive_teuc_wf Kernel.nbe.Engine.collect_values_slice_loop0_loop0
 derive_teuc_wf Kernel.nbe.Engine.collect_values_slice_loop0_loop1
 derive_teuc_wf Kernel.nbe.Engine.collect_values_slice_loop0
@@ -979,9 +982,9 @@ derive_teuc_wf Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_teuc_wf Kernel.nbe.region.Engine.exit_conv_region
 derive_teuc_wf Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_teuc_wf Kernel.nbe.region.Engine.set_domain
+derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan
 derive_teuc_wf Kernel.nbe.region.Engine.transfer_region_loop2
 derive_teuc_wf Kernel.nbe.region.Engine.transfer_region_loop3

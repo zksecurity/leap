@@ -6,10 +6,12 @@ public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_7
 public import LeapRefinement.Host.Twin.Reads.L001_1
+public import LeapRefinement.Host.Twin.Reads.L001_5
 public import LeapRefinement.Host.Twin.Reads.L001_8
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_3
 public import LeapRefinement.Host.Twin.Reads.L002_4
+public import LeapRefinement.Host.Twin.Reads.L002_5
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_5
 public import LeapRefinement.Host.Twin.Reads.L004_6
@@ -29,6 +31,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.register_artifact_declaration
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.screen_copy_names
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.ModuleViews.canonical_ranks_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.bootstrap.Input.finish_bootstrap_declarations
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.prop_cheap
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.TheoremPairs.compare_declaration
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.TheoremPairs.compare_expression
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L005_6

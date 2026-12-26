@@ -550,7 +550,10 @@ derive_rec_mode Kernel.nbe.Engine.subst_level
 derive_rec_mode Kernel.nbe.Engine.subst_list_loop
 derive_rec_mode Kernel.nbe.Engine.subst_list
 derive_rec_mode Kernel.nbe.Engine.eval_const_head
+derive_rec_mode Kernel.limits.Budget.frames_exhausted
+derive_rec_mode Kernel.limits.Budget.exhaust_frames
 derive_rec_mode Kernel.nbe.Engine.fail_str
+derive_rec_mode Kernel.nbe.Engine.frame_start
 derive_rec_mode Kernel.nbe.Engine.collect_values_slice_loop0_loop0
 derive_rec_mode Kernel.nbe.Engine.collect_values_slice_loop0_loop1
 derive_rec_mode Kernel.nbe.Engine.collect_values_slice_loop0
@@ -568,9 +571,22 @@ derive_rec_mode Kernel.nbe.Engine.masked_key
 derive_rec_mode Kernel.nbe.Engine.complete_env_loop0
 derive_rec_mode Kernel.nbe.Engine.complete_env_loop1
 derive_rec_mode Kernel.nbe.Engine.complete_env
-derive_rec_mode Kernel.nbe.Engine.exact_vars_loop0_loop0
-derive_rec_mode Kernel.nbe.Engine.exact_vars_loop0
-derive_rec_mode Kernel.nbe.Engine.exact_vars
+
+theorem nbe.Engine.exact_vars.rec_mode
+    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+    (self : nbe.Engine) (e : U32) (speculative : Bool) (out : nbe.Engine)
+    (hself : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ self)
+    (h : nbe.Engine.exact_vars self e speculative = Result.ok out) :
+    RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ out := by
+  unfold nbe.Engine.exact_vars at h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  split at h
+  · cases Result.ok_injective h
+    exact hself
+  · obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨result, _, h⟩ := bind_eq_ok h
+    cases result <;> cases Result.ok_injective h <;> exact hself
+
 derive_rec_mode Kernel.nbe.Engine.prune_sparse_loop0_loop0
 derive_rec_mode Kernel.nbe.Engine.prune_sparse_loop0_loop1
 derive_rec_mode Kernel.nbe.Engine.sparse_frame
@@ -808,9 +824,9 @@ derive_rec_mode Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_rec_mode Kernel.nbe.region.Engine.exit_conv_region
 derive_rec_mode Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_rec_mode Kernel.nbe.region.Engine.set_domain
+derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan
 derive_rec_mode Kernel.nbe.region.Engine.transfer_region_loop2
 derive_rec_mode Kernel.nbe.region.Engine.transfer_region_loop3

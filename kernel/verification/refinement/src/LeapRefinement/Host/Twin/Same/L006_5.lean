@@ -11,11 +11,10 @@ public import LeapRefinement.Host.Twin.Same.L001_3
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L001_8
-public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_5
-public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L003_7
 public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_0
@@ -29,7 +28,7 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.ModuleViews.canonical_ranks
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.subsumes
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.TheoremPairs.matches_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.quotient.prerequisite
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.Storage.find_hinted
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.Storage.meta_of.closure.Insts.CoreOpsFunctionFnTupleShared1U32Meta.call

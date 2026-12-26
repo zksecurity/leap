@@ -5,7 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L007_3
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_4
 public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L005_6
+public import LeapRefinement.Host.Twin.Reads.L005_3
 public import LeapRefinement.Host.Twin.Reads.L005_7
 public import LeapRefinement.Host.Twin.Reads.L006_2
 public import LeapRefinement.Host.Twin.Reads.L006_3
@@ -16,6 +16,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.Syntax.applied
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.byte_shape.closure_14.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.byte_shape.closure_15.closure_1.closure_1'.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
@@ -25,7 +26,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.Input.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.Input.params_within_fast_loop0_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.arena.Encoder.record_term
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.decls.BlockReader.declaration_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.decls.validate_inductive_links_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L007_3

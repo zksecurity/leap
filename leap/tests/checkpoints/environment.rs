@@ -52,6 +52,18 @@ fn repeated_names_follow_the_import_order() {
     ]);
 }
 
+/// Each T mentions its own copy of helper. Check both import orders, then add a
+/// third module that supplies the selected helper while T comes from another owner.
+#[test]
+fn repeated_theorems_can_mention_repeated_proofs() {
+    let a = ("Aeneas.Tactic.Step.Tests", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
+    let b = ("Aeneas.Tactic.Tests", "theorem helper : True := True.intro\ntheorem T : helper = helper := rfl\n");
+    let c = ("Aeneas.Tactic", "theorem helper : True := by constructor\n");
+    let ab = ("Aeneas.Tactic", "import Aeneas.Tactic.Step.Tests\nimport Aeneas.Tactic.Tests\ntheorem fromAB : helper = helper := T\n");
+    check_project(&[a, b, ab, ("Aeneas", "import Aeneas.Tactic.Tests\nimport Aeneas.Tactic.Step.Tests\nimport Aeneas.Tactic\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
+    check_project(&[a, b, c, ("Aeneas", "import Aeneas.Tactic.Step.Tests\nimport Aeneas.Tactic.Tests\nimport Aeneas.Tactic\nexample : helper = helper := T\n")]);
+}
+
 /// Lean code's `importModules` is the environment of its imports alone: a constant of the importing module is neither
 /// found nor listed there, its extensions have their initial states without `loadExts` and the imported ones with it,
 /// and an import of the importing module itself is an error.

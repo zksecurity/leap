@@ -6,9 +6,12 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_7
+public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L003_7
 public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L004_8
@@ -17,6 +20,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.parse.views.bootstrap.Input.finish_bootstrap_declarations
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.parse.views.prop_cheap
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.find_hinted_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.meta_at
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.try_meta_at.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeMeta.call_once
@@ -27,6 +32,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.snapshot.encode.write_hints_extending.closure_1.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.term.Terms.rewind_nodes
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.term.Terms.same_structure
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.term.Terms.subst_level
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.universe.Terms.level_eq
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_7

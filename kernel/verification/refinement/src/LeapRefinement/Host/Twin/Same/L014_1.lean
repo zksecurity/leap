@@ -4,11 +4,13 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L014_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_6
+public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_4
+public import LeapRefinement.Host.Twin.Same.L006_6
 public import LeapRefinement.Host.Twin.Same.L013_0
 public import LeapRefinement.Host.Twin.Same.L013_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -16,9 +18,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.nbe.Engine.impl.string_shape_supported
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.nbe.canonical_string_package
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.parse.Input.byte_array_literal_support
-derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.parse.views.Input.enter_root_view
+derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.parse.transaction.Input.rollback
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.abstract_free
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.apps
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.subst_at

@@ -212,6 +212,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.parse.Input.check_literal_packages_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.parse.Input.check_uninterpreted_expr_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.parse.query.open_loop0_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.parse.views.Input.enter_root_view
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.builtins.expected_type
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.error.LocalContext.import_exprs
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.Nested.bind

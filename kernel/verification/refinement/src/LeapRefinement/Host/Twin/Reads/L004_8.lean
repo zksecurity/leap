@@ -11,6 +11,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Universes.level_eq
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Universes.subst_level
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.universe.Terms.level_le
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.verified_structural.head_arity_loop

@@ -2388,8 +2388,8 @@ private theorem queryLookupTerms {en en' : nbe.Engine} {envId : nbe.EnvId} {i : 
   (nbe.Engine.lookup.terms_kept _ _ _ _ h).2
 
 private theorem queryExactVarsTerms {en en' : nbe.Engine} {envId : nbe.EnvId}
-    (h : nbe.Engine.exact_vars en envId = .ok en') : en'.t = en.t :=
-  (nbe.Engine.exact_vars.terms_kept _ _ _ h)
+    (h : nbe.Engine.exact_vars en envId false = .ok en') : en'.t = en.t :=
+  (nbe.Engine.exact_vars.terms_kept _ _ _ _ h)
 
 private abbrev QueryLevelIter := core.slice.iter.IterMut U32
 

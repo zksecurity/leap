@@ -115,7 +115,7 @@ axiom std.collections.hash.map.VacantEntry (K : Type _) (V : Type _) (A :
   Type _) : Type
 
 /-- [leap_kernel::limits::CancelToken]
-    Source: 'src/limits.rs', lines 120:0-120:51 -/
+    Source: 'src/limits.rs', lines 122:0-122:51 -/
 axiom limits.CancelToken : Type
 
 /-- [std::sync::mpsc::Sender]

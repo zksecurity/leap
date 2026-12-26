@@ -117,11 +117,8 @@ fn env_id(len: usize) -> EnvId {
 /// The next index into `Store::frame_values`, kept strictly below `ENV_LINK_LIMIT`
 /// so a frame start in `EnvNode::link` never collides with the kind tags.
 #[inline(always)]
-fn frame_id(len: usize) -> u32 {
-    match u32::try_from(len) {
-        Ok(i) if i < ENV_LINK_LIMIT => i,
-        _ => panic!("frame store exhausted"),
-    }
+fn frame_id(len: usize) -> Option<u32> {
+    if len < ENV_LINK_LIMIT as usize { Some(len as u32) } else { None }
 }
 
 /// The next index of a store table of `len` entries. Indices stay below the
@@ -2095,7 +2092,7 @@ impl<'a> Engine<'a> {
     /// The operation whose missing verdict stopped the check, which its owner authorizes (`native::authorized`)
     /// before checking again.
     pub(crate) fn wanted(&self) -> Option<Name> {
-        self.wanted
+        if self.wanted.is_some() && self.budget.frames_exhausted() { None } else { self.wanted }
     }
 
     pub(crate) fn limit_recursion(&mut self, max_rec_depth: u32) {
@@ -2640,7 +2637,7 @@ impl<'a> Engine<'a> {
                 < ENV_LINK_LIMIT as usize
         {
             // Collapse a 64-deep cons run into a flat dense frame so deep lookups stay O(1).
-            let start = frame_id(self.s.frame_values.len());
+            let start = frame_id(self.s.frame_values.len()).expect("dense frame fits");
             self.s.frame_values.reserve(p.len as usize + 1);
             self.s.frame_values.push(value);
             let mut cur = parent;
@@ -2702,14 +2699,24 @@ impl<'a> Engine<'a> {
     }
 
     /// Cache exact loose-variable sets by postorder traversal of the term DAG.
-    fn exact_vars(&mut self, e: Expr) {
+    /// A speculative walk can stop before finishing the root. Only fully
+    /// computed sets enter the cache, so a mandatory walk can resume from them.
+    fn exact_vars(&mut self, e: Expr, speculative: bool) {
         if self.s.exact_vars.contains_key(&e) {
             return;
         }
         let mut todo = vec![(e, false)];
+        let mut remaining = 128u32;
         while let Some((e, ready)) = todo.pop() {
             if self.s.exact_vars.contains_key(&e) {
                 continue;
+            }
+            // Bound repeated scans of a long uncached path to a dense subterm.
+            if speculative {
+                if remaining == 0 {
+                    return;
+                }
+                remaining -= 1;
             }
             let mut bits = self.view().mask(e);
             let mut vars = Vec::new();
@@ -2768,6 +2775,11 @@ impl<'a> Engine<'a> {
                     _ => {}
                 }
             }
+            // A dense application spine can otherwise retain a quadratic
+            // number of indices across its prefixes.
+            if speculative && vars.len() > 64 {
+                return;
+            }
             self.s.sparse_bytes += vars.len() * std::mem::size_of::<u32>();
             self.s.exact_vars.insert(e, vars);
         }
@@ -2780,7 +2792,7 @@ impl<'a> Engine<'a> {
         if let Some(key) = self.s.sparse_keys.get(cache_key) {
             return Ok(key);
         }
-        self.exact_vars(e);
+        self.exact_vars(e, false);
         let vars = self.s.exact_vars.get(&e).expect("cached variable set");
         if self.view().packed(e).short_bound() <= 64 {
             let mut mask = 0;
@@ -2883,7 +2895,7 @@ impl<'a> Engine<'a> {
             match found {
                 Some(c) => c,
                 None => {
-                    let canonical = self.prune_sparse(env, &key.1);
+                    let canonical = self.prune_sparse(env, &key.1)?;
                     if let Some(frame) = &mut self.region {
                         frame.scratch.sparse_envs.insert(key, canonical);
                     }
@@ -2894,8 +2906,8 @@ impl<'a> Engine<'a> {
             match self.s.sparse_envs.get(&key) {
                 Some(&canonical) => canonical,
                 None => {
+                    let canonical = self.prune_sparse(env, &key.1)?;
                     self.s.sparse_bytes += key.1.len() * std::mem::size_of::<(u32, V)>();
-                    let canonical = self.prune_sparse(env, &key.1);
                     self.s.sparse_envs.insert(key, canonical);
                     canonical
                 }
@@ -2907,9 +2919,24 @@ impl<'a> Engine<'a> {
         Ok(canonical)
     }
 
+    /// Only a new out-of-line frame needs a representable start.
+    #[inline]
+    fn frame_start(&mut self) -> Result<u32> {
+        let n = self.s.frame_values.len();
+        #[cfg(test)]
+        let n = if n >= self.budget.frame_limit { usize::MAX } else { n };
+        match frame_id(n) {
+            Some(start) => Ok(start),
+            None => {
+                let error = self.budget.exhaust_frames();
+                Err(self.fail(error))
+            }
+        }
+    }
+
     /// Retain exactly the sparse key's cells, in chained 64-index frames.
     /// Empty ranges occupy one frame regardless of their length.
-    fn prune_sparse(&mut self, env: EnvId, values: &[(u32, V)]) -> EnvId {
+    fn prune_sparse(&mut self, env: EnvId, values: &[(u32, V)]) -> Result<EnvId> {
         let len = values.last().expect("nonempty sparse support").0 + 1;
         let subst = self.s.envs[env.0 as usize].subst;
         let mut parent = self.view().root_of(env);
@@ -2924,7 +2951,7 @@ impl<'a> Engine<'a> {
             let (mask, start, inline_val) = if end - first == 1 {
                 (1u64 << (values[first].0 - base), 0, values[first].1)
             } else {
-                let start = frame_id(self.s.frame_values.len());
+                let start = self.frame_start()?;
                 let mut mask = 0u64;
                 let mut i = first;
                 while i < end {
@@ -2938,9 +2965,10 @@ impl<'a> Engine<'a> {
             end = first;
         }
         if base > 0 {
-            parent = self.sparse_frame(parent, len, subst, 0, frame_id(self.s.frame_values.len()), V(0));
+            let start = self.frame_start()?;
+            parent = self.sparse_frame(parent, len, subst, 0, start, V(0));
         }
-        parent
+        Ok(parent)
     }
 
     /// A frame's parent starts after the difference in environment lengths.
@@ -3063,7 +3091,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Intern a pruned frame holding `captured` values for `(subst, m)`.
-    fn intern_frame(&mut self, subst: u32, m: u64, captured: &[V]) -> EnvId {
+    fn intern_frame(&mut self, subst: u32, m: u64, captured: &[V]) -> Result<EnvId> {
         if self.region.is_some() {
             return self.intern_frame_scratch(subst, m, captured);
         }
@@ -3072,15 +3100,15 @@ impl<'a> Engine<'a> {
 
     #[cold]
     #[inline(never)]
-    fn intern_frame_scratch(&mut self, subst: u32, m: u64, captured: &[V]) -> EnvId {
+    fn intern_frame_scratch(&mut self, subst: u32, m: u64, captured: &[V]) -> Result<EnvId> {
         self.intern_frame_inner(true, subst, m, captured)
     }
 
     #[inline(always)]
-    fn intern_frame_inner(&mut self, scratch: bool, subst: u32, m: u64, captured: &[V]) -> EnvId {
+    fn intern_frame_inner(&mut self, scratch: bool, subst: u32, m: u64, captured: &[V]) -> Result<EnvId> {
         debug_assert_eq!(captured.len(), m.count_ones() as usize);
         if captured.len() == 1 {
-            return self.intern_frame_one(subst, m, captured[0]);
+            return Ok(self.intern_frame_one(subst, m, captured[0]));
         }
         let hash = frame_hash(subst, m, captured);
         let envs = &self.s.envs;
@@ -3097,7 +3125,7 @@ impl<'a> Engine<'a> {
             let active = self.region.as_mut().expect("active region");
             if captured.last().is_none_or(|v| (v.0 as usize) < active.vals_mark) {
                 if let Some(hit) = self.s.frame_ids.get(hash, matches) {
-                    return hit;
+                    return Ok(hit);
                 }
             }
             active.scratch.frame_ids.probe(hash, matches, hash_of)
@@ -3105,9 +3133,9 @@ impl<'a> Engine<'a> {
             self.s.frame_ids.probe(hash, matches, hash_of)
         };
         match probe {
-            Probe::Found(f) => f,
+            Probe::Found(f) => Ok(f),
             Probe::Vacant(slot) => {
-                let start = frame_id(self.s.frame_values.len());
+                let start = self.frame_start()?;
                 self.s.frame_values.extend_from_slice(captured);
                 let f = env_id(self.s.envs.len());
                 self.s.envs.push(EnvNode {
@@ -3125,7 +3153,7 @@ impl<'a> Engine<'a> {
                 } else {
                     self.s.frame_ids.insert_at(slot, hash, f);
                 }
-                f
+                Ok(f)
             }
         }
     }
@@ -3139,7 +3167,7 @@ impl<'a> Engine<'a> {
             return Err(self.fail_str("loose bound variable"));
         }
         let f = if m == 0 {
-            self.intern_frame(node.subst, 0, &[])
+            self.intern_frame(node.subst, 0, &[])?
         } else if m.is_power_of_two() {
             let v = self.lookup(env, m.trailing_zeros())?;
             self.intern_frame_one(node.subst, m, v)
@@ -3149,14 +3177,14 @@ impl<'a> Engine<'a> {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            self.intern_frame(node.subst, m, &stack[..n])
+            self.intern_frame(node.subst, m, &stack[..n])?
         } else {
             let mut stack = [UNUSED; 64];
             let n = match self.collect_values_slice(env, m, &mut stack) {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            self.intern_frame(node.subst, m, &stack[..n])
+            self.intern_frame(node.subst, m, &stack[..n])?
         };
         let old = self.s.envs[env.0 as usize].pruned;
         if !self.in_region() {
@@ -3303,14 +3331,14 @@ impl<'a> Engine<'a> {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            Ok(self.intern_frame(subst, m, &stack[..n]))
+            self.intern_frame(subst, m, &stack[..n])
         } else {
             let mut stack = [UNUSED; 64];
             let n = match self.collect_values_pushed(base, pushed, m, &mut stack) {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            Ok(self.intern_frame(subst, m, &stack[..n]))
+            self.intern_frame(subst, m, &stack[..n])
         }
     }
 
@@ -3545,9 +3573,16 @@ impl<'a> Engine<'a> {
                 let base = self.s.envs[node.base_env().0 as usize];
                 base.len == 0 || base.is_dense()
             });
-        if !complete
-            || (node.len <= 128 && matches!(p.kind(), PackedKind::Lam | PackedKind::Pi))
-        {
+        let binder = matches!(p.kind(), PackedKind::Lam | PackedKind::Pi);
+        if complete && node.len > 128 && binder {
+            // Sibling binders can share a body under different environments.
+            // Project when its exact support is cached or cheap to compute.
+            self.exact_vars(e, true);
+            if !self.s.exact_vars.contains_key(&e) {
+                return Ok(env);
+            }
+        }
+        if !complete || binder {
             self.sparse_key(env, e)
         } else {
             Ok(env)
@@ -4468,7 +4503,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 *trail = prefix;
-                let remapped = self.checkpoint_region(&[cur, tortoise]);
+                let remapped = self.checkpoint_region(&[cur, tortoise])?;
                 cur = remapped[0];
                 tortoise = remapped[1];
             }
@@ -6252,7 +6287,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 *visited = prefix;
-                let remapped = self.checkpoint_region(&[x, y]);
+                let remapped = self.checkpoint_region(&[x, y])?;
                 x = remapped[0];
                 y = remapped[1];
             }
@@ -7654,7 +7689,7 @@ impl<'a> Engine<'a> {
                 match self.sort_level(tt) {
                     Ok(l) => Ok(l),
                     Err(Fail) => {
-                        self.failure = Some(err);
+                        if !self.budget.frames_exhausted() { self.failure = Some(err); }
                         Err(Fail)
                     }
                 }
