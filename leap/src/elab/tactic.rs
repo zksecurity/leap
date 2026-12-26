@@ -1951,7 +1951,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// The sequence that the quotation `(tactic| t₁; …; tₙ) makes, one node where a parsed sequence has two.
-    fn quoted_tactics(&mut self, tactics: Vec<Syntax>) -> Syntax {
+    pub(super) fn quoted_tactics(&mut self, tactics: Vec<Syntax>) -> Syntax {
         let mut items = Vec::with_capacity(2 * tactics.len());
         for t in tactics {
             if !items.is_empty() { items.push(Syntax::atom(";")); }
@@ -2022,7 +2022,11 @@ impl<C: Core> Elab<C> {
         let underscore = self.m.n("_");
         match given {
             Some(n) if n != underscore => n,
-            _ => self.inaccessible(binder),
+            _ => {
+                // An anonymous binder's name is a fresh `a` first.
+                let binder = if binder.is_anon() { let a = self.m.n("a"); self.inaccessible(a) } else { binder };
+                self.inaccessible(binder)
+            }
         }
     }
 

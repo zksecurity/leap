@@ -1229,7 +1229,7 @@ impl<C: Core> Elab<C> {
         }
         let mut cs = Vec::new();
         for t in c_types {
-            let n = self.m.fresh_name("C");
+            let n = self.macro_scoped("C");
             cs.push(self.local(n, t));
         }
         let mut packed = Vec::new();

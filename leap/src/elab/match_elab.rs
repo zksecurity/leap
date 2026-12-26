@@ -51,10 +51,8 @@ impl<C: Core> Elab<C> {
             let term = self.expand_syntax_match(stx)?;
             return self.elab(&term, expected);
         }
-        if stx.arg(5).arg(0).args().iter().any(|alt| alt.arg(1).nargs() > 1) {
-            // `expandMatchAlts?`: the `match` with one alternative for each group of patterns is elaborated as a term of
-            // its own.
-            self.command_scope = self.fresh_macro_scope();
+        if let Some(expanded) = self.expand_grouped_alts(stx, 5) {
+            return self.with_macro_expansion_info(stx, &expanded, |me| me.elab_term(&expanded, expected, true, true));
         }
         let discrs: Vec<Syntax> = stx.arg(3).args().iter().filter(|d| d.kind() == self.k.match_discr).cloned().collect();
         let motive = stx.arg(2);
@@ -217,8 +215,24 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// The alternatives of a `match`, `| p₁ | p₂ => rhs` as one alternative per pattern sequence (Lean's
-    /// `expandMatchAlts?`).
+    /// Lean's `expandMatchAlts?`: the `match` `stx`, its alternatives the argument `alts`, with one alternative for each
+    /// pattern sequence of `| p₁ | p₂ => rhs`; none when each alternative has one.
+    pub(super) fn expand_grouped_alts(&self, stx: &Syntax, alts: usize) -> Option<Syntax> {
+        let grouped = stx.arg(alts).arg(0);
+        if grouped.args().iter().all(|alt| alt.arg(1).nargs() <= 1) { return None; }
+        let mut expanded = Vec::new();
+        for alt in grouped.args() {
+            let groups = alt.arg(1);
+            if groups.nargs() <= 1 {
+                expanded.push(alt.clone());
+            } else {
+                expanded.extend(groups.args().iter().step_by(2).map(|patterns| alt.set_arg(1, Syntax::node(self.k.null, vec![patterns.clone()]))));
+            }
+        }
+        Some(stx.set_arg(alts, stx.arg(alts).set_arg(0, Syntax::node(self.k.null, expanded))))
+    }
+
+    /// The alternatives of a `match`, `| p₁ | p₂ => rhs` as one alternative per pattern sequence.
     pub(super) fn match_alt_views(&self, alts: &Syntax) -> Vec<AltView> {
         let mut out = Vec::new();
         for alt in alts.arg(0).args() {

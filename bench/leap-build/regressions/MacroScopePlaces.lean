@@ -137,6 +137,195 @@ def t121 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := (no
 def t122 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := (match v with | .nil => 0 | .cons x _ => x) + scope%[16]
 def t123 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := (match a, v with | _, .nil => 0 | _, .cons x _ => x) + scope%[16]
 def t124 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := (match a, v with | 0, .nil => 0 | k+1, .cons x w => x) + scope%[16]
+def t125 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match a + 1 with | 0 | 1 => scope%[27, 31] | _ => scope%[37]
+def t126 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match a with | 0 | 1 => scope%[24, 30] | _ => scope%[38]
+def t127 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match a + 1 with | 0 => scope%[26] | 1 => scope%[30] | _ => scope%[36]
+def t128 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match h : a + 1, b with | 0, _ | 1, 0 => scope%[34, 40] | _, _ => scope%[50]
+def t129 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match a + 1, b + 1 with | 0, _ | _, 0 => scope%[41, 49] | 1, 1 | 2, _ => scope%[55, 63] | _, _ => scope%[73]
+def t130 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := (fun | 0 | 1 => scope%[34, 39] | _ => scope%[46] : Nat → Nat) (a + 1)
+def t131 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match (motive := Nat → Nat) a + 1 with | 0 | 1 => scope%[24, 28] | _ => scope%[34]
+def t132 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) : Nat := match (generalizing := false) a + 1 with | 0 | 1 => scope%[27, 31] | _ => scope%[37]
+def ut0 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a, b with | 0, _ => 1 | _, _ => 0); scope%[53]
+def ut1 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a, (b+1) with | 0, _ => 1 | _, _ => 0); scope%[63]
+def ut2 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match (a+1), (b+1) with | 0, _ => 1 | _, _ => 0); scope%[63]
+def ut3 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match h : a, b with | 0, _ => 1 | _, _ => 0); scope%[53]
+def ut4 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match _ : a with | 0 => 1 | _ => 0); scope%[41]
+def ut5 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a with | x => 0); scope%[26]
+def ut6 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a, b with | 0, _ | _, 0 => 0 | _, _ => 0); scope%[65]
+def ut7 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match (generalizing := false) a with | 0 => 1 | _ => 0); scope%[33]
+def ut8 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match (motive := Nat → Nat) a with | 0 => 1 | _ => 0); scope%[34]
+def ut9 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((fun | 0, _ => 1 | _, _ => 0 : Nat → Nat → Nat) a b); scope%[72]
+def ut10 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (let (x, y) := (a, b); 0); scope%[46]
+def ut11 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (let ⟨x, y⟩ := (a, b); 0); scope%[44]
+def ut12 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (let x := a; 0); scope%[25]
+def ut13 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (have x := a; 0); scope%[25]
+def ut14 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (have : a = a := rfl; 0); scope%[29]
+def ut15 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (have ⟨x, y⟩ := (a, b); 0); scope%[44]
+def ut16 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (let f | 0 => 1 | _ => 2; 0); scope%[32]
+def ut17 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (let f (z : Nat) : Nat := z; 0); scope%[26]
+def ut18 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (let rec f (z : Nat) : Nat := z; 0); scope%[26]
+def ut19 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (letI x := a; 0); scope%[25]
+def ut20 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (haveI x := a; 0); scope%[25]
+def ut21 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (if a = 0 then 1 else 0); scope%[34]
+def ut22 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (if h : a = 0 then 1 else 0); scope%[44]
+def ut23 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (if let some z := o then z else 0); scope%[40]
+def ut24 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (if let 0 := a then 1 else 0); scope%[42]
+def ut25 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (bif a == 0 then 1 else 0); scope%[31]
+def ut26 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a, 0).2); scope%[27]
+def ut27 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((⟨a, 0⟩ : Nat × Nat).2); scope%[33]
+def ut28 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (({ x := a, y := 0 } : P).x); scope%[30]
+def ut29 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (({ x := a, y := b } : P).x + 0); scope%[34]
+def ut30 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (({ (⟨a, b⟩ : P) with x := a } : P).x + 0); scope%[46]
+def ut31 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (a + b + 0); scope%[28]
+def ut32 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (a - b + 0); scope%[28]
+def ut33 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a :: [b, 0]).length); scope%[35]
+def ut34 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ([a, b, 0].length); scope%[31]
+def ut35 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (#[a, b, 0].size); scope%[34]
+def ut36 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (#v[a, b, 0].toArray.size); scope%[39]
+def ut37 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((fun x => x + 0) a); scope%[33]
+def ut38 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((fun (x, y) => x + 0) (a, b)); scope%[36]
+def ut39 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((fun ⟨x, y⟩ => x + 0) (a, b)); scope%[36]
+def ut40 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((fun (x : Nat) => 0) a); scope%[29]
+def ut41 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((· + 0) a); scope%[34]
+def ut42 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (([a].map (· + 1)).length + 0); scope%[45]
+def ut43 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (([a] |>.map (· + 1)).length + 0); scope%[45]
+def ut44 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (([a] |> List.length) + 0); scope%[32]
+def ut45 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((List.length <| [a]) + 0); scope%[32]
+def ut46 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((s!"a{a}").length + 0); scope%[40]
+def ut47 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((toString a).length + 0); scope%[30]
+def ut48 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((show Nat from a) + 0); scope%[35]
+def ut49 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((show Nat by exact a) + 0); scope%[36]
+def ut50 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((by exact a) + 0); scope%[27]
+def ut51 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a : Nat) + 0); scope%[30]
+def ut52 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a : Int).toNat + 0); scope%[30]
+def ut53 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (id (α := Nat) a + 0); scope%[28]
+def ut54 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (Nat.succ a + 0); scope%[27]
+def ut55 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (@id Nat a + 0); scope%[28]
+def ut56 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ([a][0] + 0); scope%[37]
+def ut57 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ([a][0]! + 0); scope%[33]
+def ut58 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ([a][0]? |>.getD 0 |> (· + 0)); scope%[46]
+def ut59 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ([a, b][a]?.getD 0 + 0); scope%[38]
+def ut60 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((o.get!) + 0); scope%[26]
+def ut61 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((o <|> none).getD 0 + 0); scope%[43]
+def ut62 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((do let z ← o; return z).getD 0 + 0); scope%[33]
+def ut63 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((if a = 0 ∧ b = 0 ∨ ¬ a = b then 1 else 2) + 0); scope%[56]
+def ut66 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((if a ≠ b then 1 else 2) + 0); scope%[37]
+def ut67 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((if a ∈ [b] then 1 else 2) + 0); scope%[41]
+def ut68 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((panic! "x" : Nat) + 0); scope%[36]
+def ut69 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((unreachable! : Nat) + 0); scope%[38]
+def ut70 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((dbg_trace "x"; a) + 0); scope%[41]
+def ut71 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((assert! a = a; a) + 0); scope%[50]
+def ut72 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((nomatch e : Nat) + 0); scope%[33]
+def ut73 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (((nofun : Empty → Nat) e) + 0); scope%[41]
+def ut74 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (((fun x => nomatch x : Empty → Nat) e) + 0); scope%[39]
+def ut75 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((e.elim) + 0); scope%[26]
+def ut76 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((if let some z := o then z else 0) + 0); scope%[28]
+def ut77 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((match o with | some z => z | none => 0) + 0); scope%[27]
+def ut78 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((match o, a with | some z, _ => z | none, 0 => 0 | none, n+1 => n) + 0); scope%[27]
+def ut79 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((if a matches 0 | 1 then 1 else 2) + 0); scope%[66]
+def ut80 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((open Nat in a) + 0); scope%[27]
+def ut81 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((set_option maxRecDepth 1000 in a) + 0); scope%[27]
+def ut82 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((suffices h : a = a from a; rfl) + 0); scope%[34]
+def ut83 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((p.1) + 0); scope%[26]
+def ut84 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (p.x + 0); scope%[26]
+def ut86 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ({ p with x := a }.x + 0); scope%[33]
+def ut87 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((Σ' x : Nat, x = a) |> fun _ => 0); scope%[44]
+def ut88 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (((x : Nat) × (Fin x)) |> fun _ => 0); scope%[43]
+def ut89 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ({ x : Nat // x = a } |> fun _ => 0); scope%[42]
+def ut90 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((∃ x y : Nat, x = y) |> fun _ => 0); scope%[50]
+def ut91 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a...b) |> fun _ => 0); scope%[36]
+def ut92 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a...=b).size + 0); scope%[33]
+def ut94 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a ||| b &&& a) + 0); scope%[30]
+def ut95 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a == b && a != b || !(a == b)) |> fun _ => 0); scope%[57]
+def ut96 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((a = b ∧ a ≤ b) |> fun _ => 0); scope%[44]
+def ut97 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (('c'.toNat) + 0); scope%[27]
+def ut98 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (0x1F + 1.5e3.toUInt64.toNat + 0); scope%[31]
+def ut99 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((.succ a : Nat) + 0); scope%[31]
+def ut100 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((nat_lit 5) + 0); scope%[26]
+def ut101 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((Nat.rec (motive := fun _ => Nat) 0 (fun _ x => x) a) + 0); scope%[41]
+def ut105 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((if h : 0 < 1 then #[a][0] else 1) + 0); scope%[62]
+def ut106 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (#[a, b][0:1].toArray.size + 0); scope%[41]
+def ut107 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (#[a, b][0...1].toArray.size + 0); scope%[46]
+def ut108 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((some a >>= fun x => some x).getD 0 + 0); scope%[39]
+def ut110 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((pure a : Id Nat).run + 0); scope%[32]
+def ut111 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((some a).map (fun | 0 => 1 | n+1 => n) |>.getD 0 |> (· + 0)); scope%[51]
+def ut112 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((have := a; this) + 0); scope%[29]
+def ut113 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((let_fun x := a; x) + 0); scope%[29]
+def ut114 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((type_of% a) |> fun _ => 0); scope%[33]
+def ut115 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((inferInstance : Inhabited Nat).default + 0); scope%[31]
+def ut117 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((‹Nat› : Nat) + 0); scope%[35]
+def ut119 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((``Nat, `x).1.toString.length + 0); scope%[31]
+def ut120 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((ensure_expected_type% "x" a : Nat) + 0); scope%[31]
+def ut121 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((no_implicit_lambda% a) + 0); scope%[27]
+def ut122 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((match v with | .nil => 0 | .cons x _ => x) + 0); scope%[27]
+def ut123 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((match a, v with | _, .nil => 0 | _, .cons x _ => x) + 0); scope%[27]
+def ut124 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((match a, v with | 0, .nil => 0 | k+1, .cons x w => x) + 0); scope%[27]
+def ut125 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a + 1 with | 0 | 1 => 0 | _ => 0); scope%[45]
+def ut126 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a with | 0 | 1 => 0 | _ => 0); scope%[48]
+def ut127 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a + 1 with | 0 => 0 | 1 => 0 | _ => 0); scope%[44]
+def ut128 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match h : a + 1, b with | 0, _ | 1, 0 => 0 | _, _ => 0); scope%[58]
+def ut129 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match a + 1, b + 1 with | 0, _ | _, 0 => 0 | 1, 1 | 2, _ => 0 | _, _ => 0); scope%[79]
+def ut130 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := ((fun | 0 | 1 => 0 | _ => 0 : Nat → Nat) (a + 1)); scope%[61]
+def ut131 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match (motive := Nat → Nat) a + 1 with | 0 | 1 => 0 | _ => 0); scope%[42]
+def ut132 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) : Nat := let z : Nat := (match (generalizing := false) a + 1 with | 0 | 1 => 0 | _ => 0); scope%[45]
+def ux6 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a + 0 : Id Nat); scope%[28]
+def ux7 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a + 0 : Nat); scope%[27]
+def ux8 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a + 0; scope%[24]
+def ux9 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a + b : Id Nat); scope%[28]
+def ux10 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (i : Nat); scope%[23]
+def ux11 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a : Id Nat); scope%[24]
+def ux12 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a == 0; scope%[24]
+def ux14 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a < 0; scope%[24]
+def ux16 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a + 0, 1); scope%[28]
+def ux17 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a + 0 * b - 1, 1); scope%[32]
+def ux18 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := [a, 0]; scope%[26]
+def ux19 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (0 : Id Nat); scope%[24]
+def ux20 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := l.map (· + 0); scope%[31]
+def ux21 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := l.map fun x => x + 0; scope%[28]
+def ux22 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (a : Int) + 0; scope%[28]
+def ux23 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a + (0 : Int); scope%[28]
+def ux25 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (-1 : Int); scope%[26]
+def ux26 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a ∈ l; scope%[24]
+def ux27 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a = 0 ∧ i = 0; scope%[32]
+def ux28 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := if a = 0 then 1 else 2; scope%[32]
+def ux30 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := c && a == 0; scope%[28]
+def ux31 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := s!"{a}{i}"; scope%[31]
+def ux32 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a ^ 2; scope%[24]
+def ux35 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a • 1; scope%[24]
+def ux36 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := l[0]!; scope%[24]
+def ux37 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := l[0]?; scope%[24]
+def ux38 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := l.foldl (· + ·) 0; scope%[33]
+def ux39 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := a |> (· + 0); scope%[34]
+def ux40 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := max a 0; scope%[22]
+def ux41 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (fun x : Nat => x + 0); scope%[31]
+def ux42 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (pure (a + 0) : Id Nat); scope%[31]
+def ux43 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (do return a + 0 : Id Nat); scope%[32]
+def ux44 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (do let x ← pure a; return x + 0 : Id Nat); scope%[38]
+def ux45 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (do let mut x := a; x := x + 1; return x : Id Nat); scope%[41]
+def ux46 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (do let mut x ← pure a; x ← pure b; return x + 0 : Id Nat); scope%[53]
+def ux53 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := Nat.add a 0; scope%[22]
+def ux54 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := Nat.succ (a + 0); scope%[27]
+def ux55 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := o.getD (a + 0); scope%[27]
+def ux56 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := p.x + 0; scope%[24]
+def ux57 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := { p with x := a + 0 }; scope%[22]
+def ux59 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (⟨a + 0, 1⟩ : P); scope%[30]
+def ux60 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := ({x := a, y := b + 0} : P); scope%[31]
+def ux61 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (rfl : a + 0 = a); scope%[29]
+def ux62 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (by exact a : Nat); scope%[23]
+def ux63 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (by omega : a + 0 = a); scope%[29]
+def ux64 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (by simp : a + 0 = a); scope%[29]
+def ux65 (a b : Nat) (o : Option Nat) (e : Empty) (p : P) (v : V a) (i : Id Nat) (l : List Nat) (c : Bool) := let z := (by decide : 1 + 0 = 1); scope%[29]
+def q0 (a b : Nat) (o : Option Nat) : Id Nat := do let mut x ← pure a; x ← pure b; return x + scope%[36]
+def q1 (a b : Nat) (o : Option Nat) : Id Nat := do let mut x ← pure a; x ← pure scope%[24]; return x + scope%[37]
+def q2 (a b : Nat) (o : Option Nat) : Id Nat := do let mut x ← pure scope%[16]; x ← pure scope%[25]; return scope%[34]
+def q3 (a b : Nat) (o : Option Nat) : Id Nat := do let mut x ← pure a; x ← pure b; return 0
+def q10 (a b : Nat) (o : Option Nat) : Id Nat := do match o with | some x => return scope%[25] | none => return scope%[32]
+def q11 (a b : Nat) (o : Option Nat) : Id Nat := do match o with | some x => return x + scope%[29] | none => return 0
+def q12 (a b : Nat) (o : Option Nat) : Id Nat := do match o with | some x => return x + 0 | none => return 0
+def q14 (a b : Nat) (o : Option Nat) : Id Nat := do let mut x := a; x := b; return x + 0
+def q15 (a b : Nat) (o : Option Nat) : Id Nat := do let x ← pure a; return x + 0
+def q16 (a b : Nat) (o : Option Nat) : Id Nat := do let x ← pure a; return 0
+def q17 (a b : Nat) (o : Option Nat) : Id Nat := do let (x, y) := (a, b); return x + 0
 
 /-! `do` elements -/
 
@@ -184,6 +373,9 @@ def io2 (a b : Nat) (o : Option Nat) (p : P) : IO Nat := do try return a finally
 def io4 (a b : Nat) (o : Option Nat) (p : P) : IO Nat := do try throw <| IO.userError "x" catch | .userError m => return scope%[36] | _ => return scope%[44]
 def io6 (a b : Nat) (o : Option Nat) (p : P) : IO Nat := do let x ← (pure a : IO Nat); IO.println s!"a{x}"; return scope%[37]
 def io10 (a b : Nat) (o : Option Nat) (p : P) : IO Nat := do let x ← IO.mkRef a; x.set 1; x.modify (· + 1); return (← x.get) + scope%[47]
+def d64 (a b : Nat) (o : Option Nat) (p : P) : Id Nat := do match a + 1 with | 0 | 1 => return scope%[32, 38] | _ => return scope%[46]
+def d65 (a b : Nat) (o : Option Nat) (p : P) : Id Nat := do match a with | 0 | 1 => return scope%[24, 30] | _ => return scope%[38]
+def d66 (a b : Nat) (o : Option Nat) (p : P) : Id Nat := do let x := match a + 1 with | 0 | 1 => scope%[40, 44] | _ => scope%[50]; return x + scope%[30]
 
 /-! Tactics -/
 
@@ -412,6 +604,40 @@ theorem s59 (n : Nat) (p : Nat × Nat) (q : n = 3) : n = 5 ∨ n = 6 := by
   all_goals next_scope[34]
   all_goals sorry
 
+/-! After the proof of an index -/
+
+section
+variable (xs : Array Nat) (i : Nat)
+include xs i
+def y0 (h : i < xs.size) : Nat := let y := xs[i]; scope%[23]
+def y1 (h : 0 < xs.size) : Nat := let y := xs[0]; scope%[23]
+def y2 (f : Fin xs.size) : Nat := let y := xs[f]; scope%[20]
+def y3 : Nat := let y := #[1,2,3][1]; scope%[29]
+def y4 (h : i + 1 < xs.size) : Nat := let y := xs[i]; scope%[25]
+def y5 (h : i < xs.size ∧ True) : Nat := let y := xs[i]; scope%[27]
+def y6 (v : Vector Nat 5) : Nat := let y := v[2]; scope%[21]
+def y7 (v : Vector Nat 5) (h : i < 3) : Nat := let y := v[i]; scope%[26]
+def y8 (v : Vector Nat 5) (f : Fin 5) : Nat := let y := v[f]; scope%[23]
+def y9 : Nat := let y := xs[i]?; scope%[14]
+def y10 : Nat := let y := xs[i]!; scope%[14]
+def y11 (h : i < xs.size) : Nat := let y := xs[i]'h; scope%[20]
+def y12 (h : i < xs.size) : Nat := let y := xs[i]'(by omega); scope%[22]
+def y13 (h : i < xs.size) (h2 : i + 1 < xs.size) : Nat := let y := xs[i] + xs[i+1]; scope%[44]
+def y14 (h : 3 < xs.size) : Nat := let y := xs[0] + xs[1] + xs[2]; scope%[42]
+def y15 (l : List Nat) (h : l ≠ []) : Nat := let y := l.head h; scope%[19]
+def y16 (l : List Nat) (h : 2 < l.length) : Nat := let y := l[1]; scope%[25]
+def y17 : Nat := Id.run do for h : j in [0:xs.size] do { let y := xs[j]; let z := scope%[43] }; return 0
+def y18 : Nat := Id.run do for h : j in 0...xs.size do { let y := xs[j]; let z := scope%[34] }; return 0
+def y19 : Nat := Id.run do for h : j in 0...<xs.size do { let y := xs[j]; let z := scope%[34] }; return 0
+def y21 : Nat := Id.run do for h : j in 1...xs.size do { let y := xs[j-1]; let z := scope%[38] }; return 0
+def y22 (h : i < 4) : Nat := let y := #[1,2,3,4][i]; scope%[36]
+def y23 (bs : ByteArray) (h : 0 < bs.size) : Nat := let y := bs[0]; scope%[24]
+def y28 (s : Subarray Nat) (h : 0 < s.size) : Nat := let y := s[0]; scope%[25]
+def y29 : Nat := Id.run do for h : j in *...xs.size do { let y := xs[j]; let z := scope%[33] }; return 0
+def y30 (m : Std.HashMap Nat Nat) (h : 3 ∈ m) : Nat := let y := m[3]; scope%[26]
+def y32 (h : i < 3) : Fin 5 := let y : Fin 5 := ⟨i, by omega⟩; let z := scope%[22]; y
+end
+
 /-! Macros of the file's own that do not apply -/
 
 macro_rules | `($_xs[77]) => `(0)
@@ -442,3 +668,54 @@ def r9 (a b : Nat) : Nat := (have := 1; have := 2; let x := 3; let y := 4; this)
 def r10 (a b : Nat) : Nat := (let x := 1; let y := x; y) + scope%[20]
 def r11 (a b : Nat) : Nat := (fun (x : Nat) => x) 3 + scope%[19]
 def r13 (a b : Nat) : Nat := ((by trivial : True) |> fun _ => a) + scope%[22]
+
+/-! The binders of definitions, with the macro scopes in their names: a fresh name keeps those the name has. -/
+
+/-- The hygienic binders of `c`'s value, each once, with the scopes in its name. -/
+def binders (c : Name) : CommandElabM MessageData := do
+  let rec scopes : Name → List Nat
+    | .num p k => if k < 1000 then scopes p ++ [k] else scopes p
+    | .str p _ => scopes p
+    | .anonymous => []
+  let rec go : Expr → List (Name × List Nat)
+    | .lam n t b _ | .forallE n t b _ => go t ++ (if n.hasMacroScopes then [(n.eraseMacroScopes, scopes n)] else []) ++ go b
+    | .letE _ t v b _ => go t ++ go v ++ go b
+    | .app f a => go f ++ go a
+    | .mdata _ e | .proj _ _ e => go e
+    | _ => []
+  return m!"{(go ((← getConstInfo c).value! (allowOpaque := true))).eraseDups}"
+
+macro "is_zero" : term => `(fun (n : Nat) => match n with | 0 => true | _ => false)
+def isZero : Nat → Bool := is_zero
+macro "grouped " x:term : term => `(fun (n m : Nat) => match n, m + 1 with | 0, 1 | 1, 0 => $x | _, k => k)
+def groupedMatch : Nat → Nat → Nat := grouped 7
+theorem symm : ∀ n m : Nat, n = m → m = n := by intro n; intro; intro h; exact h.symm
+def reassigned (a b : Nat) : Id Nat := do let mut x ← pure a; x ← pure b; return x
+def orElse (o : Option Nat) : Id Unit := do let some x ← pure o | return ()
+mutual
+def isEven : Nat → Bool | 0 => true | n+1 => isOdd n
+def isOdd : Nat → Bool | 0 => false | n+1 => isEven n
+end
+
+def ack : Nat → Nat → Nat | 0, n => n + 1 | m+1, 0 => ack m 1 | m+1, n+1 => ack m (ack (m+1) n) termination_by m n => (m, n)
+set_option linter.unusedVariables false in
+def count (n : Nat) : Nat := if h : n = 0 then 0 else count (n - 1) + count (n - 2) decreasing_by all_goals (next_scope[67, 76]; omega)
+
+/--
+info: isZero: [(n, [6]), (n, [6, 14]), (x, [21])]
+---
+info: groupedMatch: [(n, [8]), (m, [8]), (n, [8, 28]), (x, [30]), (x, [46]), (k, [8])]
+---
+info: symm: [(m, [24])]
+---
+info: reassigned: [(__x, [17])]
+---
+info: orElse: [(__x, [10]), (__x, [10, 23]), (x, [36])]
+---
+info: isOdd._f: [(x, [37]), (x, [37, 49]), (x, [69])]
+---
+info: ack._unary: [(a, [0]), (x, [101]), (x, [7]), (x, [102]), (x, [7, 28]), (x, [8, 31]), (x, [103])]
+-/
+#guard_msgs in
+run_cmd do
+  for c in [`isZero, `groupedMatch, `symm, `reassigned, `orElse, `isOdd._f, `ack._unary] do logInfo m!"{c}: {← binders c}"
