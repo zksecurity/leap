@@ -251,3 +251,126 @@ info: [(1, [4])]
 run_cmd do
   let names := (← getEnv).constants.map₂.toList.map (·.1) |>.filter (·.eraseMacroScopes == `auxLifted)
   logInfo m!"{names.map fun n => ((n.toString.splitOn "_hygCtx").length, (extractMacroScopes n).scopes)}"
+
+-- The contexts of the declarations that Lean code elaborates are in its state too.
+/--
+info: true, true
+-/
+#guard_msgs in
+run_cmd do
+  let saved ← get
+  elabCommand (← `(axiom $(mkIdent `savedAx) : Nat))
+  let kept ← indexFor (some (hash `savedAx))
+  set saved
+  let first := (hash `savedAx).toUInt32.toNat
+  logInfo m!"{kept == s!"{first + 1} true"}, {(← indexFor (some (hash `savedAx))) == s!"{first} true"}"
+
+/--
+info: true, true
+-/
+#guard_msgs in
+run_cmd do
+  let saved ← get
+  elabCommand (← `(def $(mkIdent `savedDef) : Nat := 1))
+  let kept ← indexFor (some (hash #[`savedDef]))
+  set saved
+  let first := (hash #[`savedDef]).toUInt32.toNat
+  logInfo m!"{kept == s!"{first + 1} true"}, {(← indexFor (some (hash #[`savedDef]))) == s!"{first} true"}"
+
+/-- How far the index of the current context is from its hint `hash #[n]`. -/
+elab "context_of% " n:ident : term => do
+  let .str (.num _ idx) "_hygCtx" := (← readThe Core.Context).quotContext | throwError "no quotation context"
+  return mkNatLit (idx - (hash #[n.getId]).toUInt32.toNat)
+
+run_cmd do
+  let saved ← get
+  let probe ← `(def $(mkIdent `probe) : Nat := context_of% $(mkIdent `probe))
+  elabCommand probe
+  set saved
+  elabCommand probe
+
+/--
+info: 0
+-/
+#guard_msgs in
+#eval probe
+
+/-- The contexts that `c` takes, and whether it takes the same ones once the state is restored. -/
+def contexts (c : Syntax) : CommandElabM String := do
+  let saved ← get
+  elabCommand c
+  let first := (← get).usedQuotCtxts.toList
+  set saved
+  elabCommand c
+  let again := (← get).usedQuotCtxts.toList
+  return s!"{first.length - saved.usedQuotCtxts.toList.length}, {first == again}"
+
+/--
+info: 1, true
+---
+info: 5, true
+---
+info: 2, true
+---
+info: 1, true
+---
+info: 1, true
+---
+info: 1, true
+---
+info: 1, true
+---
+info: 1, true
+-/
+#guard_msgs in
+run_cmd do
+  logInfo m!"{← contexts (← `(theorem $(mkIdent `savedThm) : 1 = 1 := rfl))}"
+  logInfo m!"{← contexts (← `(structure $(mkIdent `SavedS) where (x y : Nat) deriving BEq, Repr))}"
+  logInfo m!"{← contexts (← `(inductive $(mkIdent `SavedI) | a | b deriving DecidableEq))}"
+  logInfo m!"{← contexts (← `(instance : Inhabited (Nat → Empty → Nat) := ⟨fun _ _ => 0⟩))}"
+  logInfo m!"{← contexts (← `(run_cmd do elabCommand (← `(def $(mkIdent `savedInner) : Nat := 1))))}"
+  logInfo m!"{← contexts (← `(mutual
+    def $(mkIdent `savedA) : Nat := 1
+    def $(mkIdent `savedB) : Nat := 2
+    end))}"
+  -- Their named metavariables are those of each elaboration alone.
+  logInfo m!"{← contexts (← `(def $(mkIdent `savedMatch) (a b : Nat) : Nat := match a + b with | 0 => 1 | _ => 2))}"
+  logInfo m!"{← contexts (← `(def $(mkIdent `savedDo) (a b : Nat) : Id Nat := do let (x, y) := (a, b); return x + y))}"
+
+-- The macro scopes go on from the restored state's as well.
+/--
+info: 4, true, 5
+-/
+#guard_msgs in
+run_cmd do
+  let saved ← get
+  let named : CommandElabM (List Name) := do
+    elabCommand (← `(auxiliary))
+    return (← getEnv).constants.map₂.toList.map (·.1) |>.filter (·.eraseMacroScopes == `aux)
+  let first ← named
+  set saved
+  logInfo m!"{first.length}, {first == (← named)}, {(← get).nextMacroScope - saved.nextMacroScope}"
+
+-- An elaborator that declines the syntax leaves none of them.
+syntax "declared" : command
+elab_rules : command | `(declared) => do
+  elabCommand (← `(def $(mkIdent `declined) : Nat := context_of% $(mkIdent `declined)))
+elab_rules : command | `(declared) => do
+  elabCommand (← `(def $(mkIdent `declined) : Nat := context_of% $(mkIdent `declined)))
+  throwUnsupportedSyntax
+declared
+
+/--
+info: 0
+-/
+#guard_msgs in
+#eval declined
+
+-- Later commands have those of the declarations that stay.
+/--
+info: true
+-/
+#guard_msgs in
+run_cmd do
+  let first := (hash #[`declined]).toUInt32.toNat
+  logInfo m!"{(← indexFor (some (hash #[`declined]))) == s!"{first + 1} true"}"

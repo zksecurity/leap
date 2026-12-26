@@ -1594,6 +1594,7 @@ pub struct DepthScope {
 pub(crate) struct SavedCommandSettings {
     opts: Opts,
     lctx: Ctx,
+    user_names: MVarNames,
     postponed: PostponedList,
     depth: u32,
     native_mctx_scopes: Vec<u64>,
@@ -2501,6 +2502,7 @@ impl Meta {
         SavedCommandSettings {
             opts: self.opts,
             lctx: self.lctx,
+            user_names: std::mem::take(&mut self.user_names),
             postponed: std::mem::take(&mut self.postponed),
             depth: self.depth,
             native_mctx_scopes: std::mem::take(&mut self.native_mctx_scopes),
@@ -2520,6 +2522,7 @@ impl Meta {
         let prev_cache = self.cache_settings();
         self.opts = saved.opts;
         self.lctx = saved.lctx;
+        self.user_names = saved.user_names;
         self.postponed = saved.postponed;
         self.depth = saved.depth;
         self.native_mctx_scopes = saved.native_mctx_scopes;

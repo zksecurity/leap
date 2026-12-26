@@ -22,9 +22,12 @@ struct Quot {
     module: Option<Name>,
     /// The indices the module's contexts have taken (Lean's `usedQuotCtxts`), but for those in `running`.
     used: std::rc::Rc<rustc_hash::FxHashSet<u64>>,
-    /// The indices that `withInitQuotContext`, run by the Lean code of the running commands, has taken: they are in those
-    /// commands' Lean states, and taken for good once the outermost command ends (`settle_running_contexts`).
+    /// The indices that the Lean code of the running commands has taken, by `withInitQuotContext` or by the declarations
+    /// it elaborates: they are in those commands' Lean states, and taken for good once the outermost command ends
+    /// (`settle_running_contexts`).
     running: Vec<u64>,
+    /// Whether the native elaborator runs a command for Lean code, whose state gets the contexts it takes.
+    forwarded: bool,
     idx: Option<u64>,
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
@@ -80,6 +83,11 @@ pub(super) fn add_running_context(idx: u64) {
     QUOT.with(|q| q.borrow_mut().running.push(idx));
 }
 
+/// Whether the native elaborator runs a command for Lean code from now on: whether it did before.
+pub(super) fn set_forwarded(forwarded: bool) -> bool {
+    QUOT.with(|q| std::mem::replace(&mut q.borrow_mut().forwarded, forwarded))
+}
+
 /// Make `taken` the contexts after the first `from`.
 pub(super) fn set_running_contexts(from: usize, taken: Vec<u64>) {
     QUOT.with(|q| {
@@ -97,7 +105,7 @@ pub(super) fn enter_separate_contexts(used: &[u64], inside: bool) -> ModuleConte
     QUOT.with(|q| {
         let mut q = q.borrow_mut();
         let separate = Quot {
-            module: q.module, used: Rc::new(used.iter().copied().collect()), running: Vec::new(),
+            module: q.module, used: Rc::new(used.iter().copied().collect()), running: Vec::new(), forwarded: false,
             idx: if inside { q.idx } else { None }, next: q.next, handlers: None, realizing: q.realizing,
         };
         ModuleContexts(std::mem::replace(&mut *q, separate))
@@ -263,13 +271,13 @@ impl<C: Core> Elab<C> {
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
             if q.module != Some(module) {
-                *q = Quot { module: Some(module), ..Quot::default() };
+                *q = Quot { module: Some(module), forwarded: q.forwarded, ..Quot::default() };
             }
             let mut idx = first_index(hint);
             while q.used.contains(&idx) || q.running.contains(&idx) {
                 idx += 1;
             }
-            std::rc::Rc::make_mut(&mut q.used).insert(idx);
+            if q.forwarded { q.running.push(idx); } else { std::rc::Rc::make_mut(&mut q.used).insert(idx); }
             let outer = (q.idx.replace(idx), q.next, q.handlers.take(), scope);
             q.next = FIRST_SCOPE;
             outer
@@ -284,7 +292,7 @@ impl<C: Core> Elab<C> {
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
             if q.module != Some(module) {
-                *q = Quot { module: Some(module), ..Quot::default() };
+                *q = Quot { module: Some(module), forwarded: q.forwarded, ..Quot::default() };
             }
             let outer = DeclQuotOuter { idx: q.idx.replace(idx), next: q.next, handlers: q.handlers.take(), scope };
             q.next = FIRST_SCOPE;

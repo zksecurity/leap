@@ -171,23 +171,27 @@ const KEPT_RECORDED_EXTENSIONS: &[&str] = &["Lean.Elab.Term.termElabAttribute", 
 struct QuotationFrame {
     running: usize,
     lifted: bool,
-    /// The state, once Lean code of the command has taken a context. The contexts in it are the command's, whichever
-    /// states Lean code restores, and the cell keeps the one the command ends in.
-    state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CommandState>>>,
+    /// The state, once Lean code of the command has taken a context, and its set of contexts then. The contexts in the
+    /// state are the command's, whichever states Lean code restores, and the cell keeps the one the command ends in.
+    state: Option<(Obj<lean_rt::view::StRef<lean_rt::views::CommandState>>, Obj<QuotationContexts>)>,
 }
+
+/// `Command.State.usedQuotCtxts`.
+type QuotationContexts = lean_rt::views::TreeImpl<lean_rt::views::Name, lean_rt::obj::Any>;
 
 impl QuotationFrame {
     /// The contexts the command has taken are those in its state.
     fn reconcile<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<()> {
-        let Some(state) = &self.state else { return Ok(()) };
-        let taken = context_indices(state.borrow().get_owned().borrow().used_quot_ctxts())?;
-        super::hygiene::set_running_contexts(self.running, taken);
+        let Some((state, known)) = &self.state else { return Ok(()) };
+        let state = state.borrow().get_owned();
+        let used = state.borrow().used_quot_ctxts();
+        if !used.same(known.borrow()) { super::hygiene::set_running_contexts(self.running, context_indices(used)?); }
         Ok(())
     }
 }
 
 /// The indices of the quotation contexts `used` (`Command.State.usedQuotCtxts`): `module.idx._hygCtx`.
-fn context_indices(used: Ref<'_, lean_rt::views::TreeImpl<lean_rt::views::Name, lean_rt::obj::Any>>) -> lean_rt::interp::R<Vec<u64>> {
+fn context_indices(used: Ref<'_, QuotationContexts>) -> lean_rt::interp::R<Vec<u64>> {
     use lean_rt::views::{NameView, TreeImplView};
     let mut found = Vec::new();
     let mut todo = vec![used];
@@ -7905,6 +7909,13 @@ fn file_build() -> bool {
 /// Advance the native elaborator's macro scopes to Lean's `nextMacroScope` (borrowed).
 fn advance_macro_scope(next: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<()> {
     crate::elab::hygiene::advance_next_scope(next.to_machine().ok_or_else(|| Trap("macro scope out of range".into()))?);
+    Ok(())
+}
+
+/// Set the native elaborator's macro scopes to the `nextMacroScope` (borrowed) of a command state, which may be an
+/// earlier one that Lean code restored.
+fn set_macro_scope(next: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<()> {
+    crate::elab::hygiene::set_next_scope(next.to_machine().ok_or_else(|| Trap("macro scope out of range".into()))?);
     Ok(())
 }
 

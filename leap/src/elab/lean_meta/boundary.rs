@@ -3080,7 +3080,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let stx = super::parser::stx_of(&mut rt.host, syntax)?;
     let suppress = cctx.suppress_elab_errors();
     let check_deprecated = crate::elab::DeprecationCheck::of_lean_index(cctx.check_deprecated());
-    csref.with_value(rt, |st| super::advance_macro_scope(st.next_macro_scope()))?;
+    csref.with_value(rt, |st| super::set_macro_scope(st.next_macro_scope()))?;
     // The command goes on from the quotation contexts in the caller's state. One that `liftCommandElabM` made has only its own.
     let inside = cctx.quot_context().get().is_some();
     let lifted = rt.host.quotation_frame.lifted || !inside;
@@ -3125,18 +3125,16 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         let frame = std::mem::replace(&mut rt.host.quotation_frame, super::QuotationFrame { lifted, ..Default::default() });
         (frame, crate::elab::hygiene::enter_separate_contexts(&used, inside))
     });
+    let outer_forwarded = crate::elab::hygiene::set_forwarded(true);
     let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry);
-    // The quotation contexts that Lean code of the command has taken.
+    crate::elab::hygiene::set_forwarded(outer_forwarded);
+    // The quotation contexts that the command has taken.
     let taken = match separate {
         Some((frame, module)) => {
             rt.host.quotation_frame = frame;
             crate::elab::hygiene::leave_separate_contexts(module)
         }
-        None => {
-            let taken = crate::elab::hygiene::running_contexts(running);
-            if !taken.is_empty() { rt.host.quotation_frame.state = Some(csref.to_owned()); }
-            taken
-        }
+        None => crate::elab::hygiene::running_contexts(running),
     };
     rt.elab().info = outer_info;
     rt.elab().m.engine().restore_command_settings(outer_meta_settings);
@@ -3166,6 +3164,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         let context = crate::elab::hygiene::context_name(&mut rt.elab().m.st().names, module, idx);
         let context = super::syntax::lean_name_owned(&mut rt.host, context);
         used = lean_rt::calls::name_set_insert(rt, used, context)?;
+        if !lifted { rt.host.quotation_frame.state = Some((csref.to_owned(), used.clone())); }
     }
     csref.modify(rt, |st| {
         let mut st = st.into_mut();
@@ -4524,10 +4523,7 @@ lean_rt::prim! {
         };
         // A state that `liftCommandElabM` made is in no context.
         let lifted = rt.host.quotation_frame.lifted || cctx.quot_context().get().is_none();
-        if !lifted {
-            rt.host.quotation_frame.clone().reconcile(rt)?;
-            rt.host.quotation_frame.state = Some(csref.to_owned());
-        }
+        if !lifted { rt.host.quotation_frame.clone().reconcile(rt)?; }
         let running = rt.host.quotation_frame.running;
         let module = rt.elab().module;
         let mut idx = hygiene::first_index(hint);
@@ -4541,8 +4537,9 @@ lean_rt::prim! {
             idx += 1;
         };
         let used = lean_rt::calls::name_set_insert(rt, used, context.clone())?;
+        if !lifted { rt.host.quotation_frame.state = Some((csref.to_owned(), used.clone())); }
         let next = csref.with_value(rt, |st| st.next_macro_scope().to_owned());
-        super::advance_macro_scope(next.borrow())?;
+        super::set_macro_scope(next.borrow())?;
         csref.modify(rt, |st| {
             let mut st = st.into_mut();
             st.set_used_quot_ctxts(used);
