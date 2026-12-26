@@ -7352,9 +7352,33 @@ def d10 : Nat := by
   run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one10))))
   exact 10
 #check_failure (inferInstance : M10)
+
+-- 10. backtracked tactic branch discards its lifted local instance.
+class M11 where n : Nat
+@[instance_reducible] def one11 : M11 := ⟨11⟩
+def d11 : Nat := by
+  first
+    | (run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one11)))); fail)
+    | exact 1
+#check_failure (inferInstance : M11)
 ";
     let file = root.join("TacticLocalEntries.lean");
     std::fs::write(&file, src).unwrap();
+
+    let err_src = "\
+import Lean
+open Lean Elab Command
+
+-- 11. declaration that fails after the lifted command ran.
+class M12 where n : Nat
+@[instance_reducible] def one12 : M12 := ⟨12⟩
+def d12 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one12))))
+  exact \"bad\"
+#synth M12
+";
+    let err_file = root.join("TacticLocalEntriesError.lean");
+    std::fs::write(&err_file, err_src).unwrap();
 
     let run = |bin: &std::path::Path, args: &[&str], home: Option<&std::path::Path>| {
         let mut cmd = Command::new(bin);
@@ -7386,5 +7410,16 @@ def d10 : Nat := by
     assert_eq!(
         leap_stdout, stock_stdout,
         "leap tactic-lifted local entries differ from stock\nstock:\n{stock_stdout}\nleap:\n{leap_stdout}"
+    );
+
+    let stock_err = run(&stock_lean, &["TacticLocalEntriesError.lean"], None);
+    let leap_err = run(&leap, &["env", "lean", "TacticLocalEntriesError.lean"], Some(&leap_home));
+    assert_eq!(leap_err.status.code(), stock_err.status.code(), "exit code mismatch");
+    let stock_err_stdout = String::from_utf8_lossy(&stock_err.stdout);
+    let leap_err_stdout = String::from_utf8_lossy(&leap_err.stdout);
+    assert!(stock_err_stdout.contains("one12"), "stock missing one12:\n{stock_err_stdout}");
+    assert_eq!(
+        leap_err_stdout, stock_err_stdout,
+        "leap tactic-lifted local entries on failing declaration differ from stock\nstock:\n{stock_err_stdout}\nleap:\n{leap_err_stdout}"
     );
 }
