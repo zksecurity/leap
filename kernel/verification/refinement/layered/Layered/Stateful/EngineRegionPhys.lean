@@ -40,6 +40,7 @@ private theorem copyFrame (t : term.Terms) (ht : TermsPhysOK t) :
     (nbe.Engine.push.phys_kept t _ _ _ call ht kept ((slotBound t _).mp valid)).2
   neutral := fun call kept _ =>
     (nbe.Engine.neutral_apply_head.phys_kept t _ _ _ _ call ht kept).2
+  frameStart := fun call kept => (nbe.Engine.frame_start.phys_kept t _ _ call ht kept).2
   intern := fun call kept => (nbe.Engine.intern_frame.phys_kept t _ _ _ _ _ call ht kept).2
   sparse := fun call kept => (nbe.Engine.sparse_frame.phys_kept t _ _ _ _ _ _ _ _ call ht kept).2
   red := fun call kept => nbe.region.Engine.set_red.phys_kept t _ _ _ _ call ht kept
@@ -49,7 +50,7 @@ private theorem copyFrame (t : term.Terms) (ht : TermsPhysOK t) :
   closure := fun call kept => nbe.region.Engine.insert_closure.phys_kept t _ _ _ _ _ _ _ call ht kept
   subst := fun call kept => nbe.region.Engine.insert_subst_id.phys_kept t _ _ _ _ call ht kept
   cut := fun call kept => nbe.region.Engine.truncate_to_frame.phys_kept t _ _ _ call ht kept
-  stamp := fun call kept => nbe.region.Engine.reinstall_plan_loop1.phys_kept t _ _ _ _ call ht kept
+  stamp := fun call kept => nbe.region.Engine.reinstall_plan_loop0_loop0.phys_kept t _ _ _ _ call ht kept
   whnf := fun call kept => (nbe.region.Engine.transfer_region_loop3.phys_kept t _ _ _ _ _ call ht kept).1
   unfolded := fun call kept => nbe.region.Engine.transfer_region_loop4.phys_kept t _ _ _ _ _ call ht kept
 
@@ -57,7 +58,8 @@ helper_phys_type Kernel.nbe.region.Engine.transfer_region
 theorem Kernel.nbe.region.Engine.transfer_region.phys_kept :
     Kernel.nbe.region.Engine.transfer_region.PhysFrame := by
   intro t e frame live resume out call ht kept
-  exact ⟨trivial, (copyFrame t ht).transfer call kept⟩
+  refine ⟨?_, (copyFrame t ht).transfer call kept⟩
+  cases out.1 <;> trivial
 
 derive_phys_frame Kernel.nbe.region.Engine.checkpoint_region
 derive_phys_frame Kernel.nbe.region.Engine.exit_whnf_region
