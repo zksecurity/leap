@@ -333,6 +333,7 @@ impl BranchContext {
         m.delayed_wb_prev.clear();
         m.wb_prev_undo.clear();
         m.compressed_from.clear();
+        m.pending_norm.clear();
         let ep = m.assign_epoch;
         m.massign_epoch = (0..m.massign.len())
             .map(|i| if m.massign[i].is_some() || m.dassign.contains_key(&(i as u32)) { ep } else { 0 })
