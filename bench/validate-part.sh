@@ -59,8 +59,7 @@ source "$(dirname "$0")/validate-builds.sh"
 # guard_build P DIR [MODULE...]: the file build of project P (of MODULEs and the project modules they import) into DIR,
 # its log in DIR.log, over the same artifact toolchain set and dependency set as file_build's, but unmeasured: the page
 # cache as it is, in this process's cgroup, on every CPU, with no counters of its own window, and the native code its
-# home's cache holds kept (the guards run three at once under one home). Its setup is file_build's, repeated here:
-# validate-builds.sh is the measurement validate.sh's performance-suite hash covers.
+# home's cache holds kept (the guards run three at once under one home). Its setup is file_build's, repeated here.
 guard_build() {
   local p=$1 d=$2 src name deps
   shift 2
@@ -102,6 +101,7 @@ case $part in
     fi
     rm -rf "$warm/$p"
     file_build "$bin" "$p" "$dest"
+    conditions "$dest"
     grep -q '^file build: ' "$dest.log"
     ! grep -q '^build failed: ' "$dest.log"
     [ "$(wc -l < "$dest/status.jsonl")" = "$(wc -l < "$s/baseline-run/out/$p/files.txt")" ]
