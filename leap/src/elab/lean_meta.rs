@@ -869,7 +869,7 @@ impl<C: Core> Host for MetaHost<C> {
                     let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                     rt.add_ir_decl(ir);
                     rt.refuse_signature_errors();
-                    rt.host.exts.resolved_ir.insert(id, ir_addr);
+                    env::note_code_runs(rt, id, ir_addr);
                     Ok(true)
                 };
                 if !resolve_absorbed(rt, f)? {
@@ -902,7 +902,7 @@ impl<C: Core> Host for MetaHost<C> {
                         let ir = ir.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                         rt.add_ir_decl(ir);
                         rt.refuse_signature_errors();
-                        rt.host.exts.resolved_ir.insert(id, ir_addr);
+                        env::note_code_runs(rt, id, ir_addr);
                         env::note_build_decl_resolved(rt, id);
                         return Ok(true);
                     }
@@ -956,7 +956,7 @@ impl<C: Core> Host for MetaHost<C> {
                 rt.add_ir_decl(ir);
                 rt.refuse_signature_errors();
                 if found || found_addr != 0 {
-                    rt.host.exts.resolved_ir.insert(id, found_addr);
+                    env::note_code_runs(rt, id, found_addr);
                 }
                 if (id as usize) < rt.fns.imported_len() {
                     env::note_build_decl_resolved(rt, id);
@@ -3780,7 +3780,7 @@ impl<C: Core> Meta<C> {
         let (current, next) = scope.current_and_next();
         let ctx = self.macro_context(stx.clone(), current);
         let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
-        let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())])
+        let r = env::handler_code(&mut self.rt, f).and_then(|f| self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())]))
             .map_err(|t| {
                 let message = if t.is_missing_extern() { t.0 } else { format!("meta layer: {}", t.0) };
                 MacroError { message, at: None }
@@ -3826,7 +3826,7 @@ impl<C: Core> Meta<C> {
     /// Run the command elaborator `f` on `stx` (consumed): `Ok(Some(records))`, the records of what it added to
     /// extensions (its constants are added as it adds them), or `Ok(None)` when it throws `unsupportedSyntax`.
     fn run_command(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
-        let cmd = closure(&mut self.rt, f).map_err(|Trap(t)| format!("meta layer: {t}"))?;
+        let cmd = env::handler_code(&mut self.rt, f).and_then(|f| closure(&mut self.rt, f)).map_err(|Trap(t)| format!("meta layer: {t}"))?;
         self.run_lean_command(stx.clone(), |rt, spec| {
             let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
             lean_rt::calls::run_command(rt, spec, cmd, stx.clone(), lean_rt::typed::Erased)
@@ -4050,7 +4050,7 @@ impl<C: Core> Meta<C> {
             None => Obj::none(),
             Some(t) => Obj::some(boundary::lean_expr(&mut rt.host, t)),
         };
-        let elab_fn = closure(rt, f).map_err(tr)?;
+        let elab_fn = env::handler_code(rt, f).and_then(|f| closure(rt, f)).map_err(tr)?;
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased));
@@ -4087,7 +4087,7 @@ impl<C: Core> Meta<C> {
         let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference, command: false }).map_err(tr)?;
         let gl = lean_goals(&mut rt.host, goals);
-        let tac = closure(rt, f).map_err(tr)?;
+        let tac = env::handler_code(rt, f).and_then(|f| closure(rt, f)).map_err(tr)?;
         let elaborator = function_name(rt, f);
         if let Some(p) = &mut rt.profile {
             p.reset();
@@ -4725,6 +4725,7 @@ pub(super) fn supersede_hidden<C: Core>(rt: &mut Rt<MetaHost<C>>, names: &[Name]
     if hidden.is_empty() {
         return Ok(());
     }
+    env::note_code_left(rt, &hidden);
     env::supersede_bindings(rt, &hidden).map_err(|Trap(t)| t)?;
     rt.elab().superseded.extend(hidden.iter().copied());
     rt.elab().m.supersede_consts(&hidden).map_err(|e| format!("{e:?}"))
@@ -4747,6 +4748,7 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     rt.elab().hold_realizations(&dropped.held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
     // the later one's entry leaves the module's constants.
+    env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());
     for (n, kept) in dropped.superseded {
         if !rt.elab().m.repoint_const(n, kept)? { continue }
         let consts = &mut rt.elab().effects.consts;
@@ -4760,6 +4762,7 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
 
 /// Constants `dropped`, whose bindings left, leave the engine with their auxiliary declarations.
 fn forget_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, dropped: Vec<Name>) -> Result<(), String> {
+    env::note_code_left(rt, &dropped);
     rt.elab().m.forget_consts(&dropped)?;
     rt.elab().m.retract_pending_decide(&dropped);
     for n in dropped {
@@ -6015,6 +6018,9 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     -> Result<(stock::StockModule, ExportedRegions, StockImages, Vec<(std::path::PathBuf, [u8; 32])>), String>
 {
     use lean_rt::verified::Image;
+    if files.olean.len() > 1 && files.ir.is_empty() {
+        return Err(format!("{name}: stock module `.trace` has no `.ir` outputs (`compiler.postponeCompile`)"));
+    }
     let read = |files: &[(std::path::PathBuf, u64)]| {
         let files: Vec<(&std::path::Path, u64)> = files.iter().map(|(p, h)| (p.as_path(), *h)).collect();
         Image::read(&files, &STOCK_TOOLCHAIN).map_err(|r| r.0)
@@ -8597,6 +8603,62 @@ impl<C: Core> Elab<C> {
                 status.finish(self)
             }
             Ok(None) => err("compileDecls: unsupported syntax"),
+            Err(m) => err(m),
+        }
+    }
+
+    /// Whether `Lean.Compiler.LCNF.postponedCompileDeclsExt` was modified in the current module.
+    pub(crate) fn has_postponed_compile_decls(&mut self) -> R<bool> {
+        if !self.module_file || !self.meta_loaded() {
+            return Ok(false);
+        }
+        let Some(mut meta) = Meta::enter(self) else { return Ok(false) };
+        let r = env::has_modified_persistent_ext(&mut meta.rt, "Lean.Compiler.LCNF.postponedCompileDeclsExt");
+        drop(meta);
+        r.map_err(|Trap(t)| crate::meta::Ex::error(format!("postponedCompileDeclsExt: {t}")))
+    }
+
+    /// Compile any declarations postponed by `compiler.postponeCompile` in the current module
+    /// (`Leap.resumePostponedCommand`), matching `leanir`'s compilation loop before exporting IR.
+    pub(crate) fn lean_meta_resume_postponed_compile(&mut self) -> R<()> {
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let base_opts = options::lean_ir(&mut meta.rt)
+            .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?;
+        let f = fun(&mut meta.rt, "Leap.resumePostponedCommand");
+        let cmd = partial(&mut meta.rt, f, vec![base_opts.clone().erase()])
+            .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?;
+        let mut threw = false;
+        let r = meta.run_lean_command_impl(
+            |rt| {
+                let mut spec = frame::spec(rt, frame::FrameIn {
+                    lctx: crate::meta::Ctx(0),
+                    roots: &[],
+                    ref_stx: Obj::<lean_rt::views::Syntax>::missing(),
+                    command: true,
+                })?.into_mut();
+                spec.set_opts(base_opts.clone());
+                Ok(spec.into_obj())
+            },
+            |rt, spec| {
+                let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+                let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
+                threw = pair.fst().unbox() != 0;
+                Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
+            },
+            |rt, before, after, parser| take_up_environment(rt, before, after, Some(parser)),
+        );
+        drop(meta);
+        match r {
+            Ok(Some(recs)) => {
+                self.take_records(recs)?;
+                if threw {
+                    self.publish_command_entries();
+                    self.retain_meta_traces()?;
+                    return Err(crate::meta::Ex::abort());
+                }
+                Ok(())
+            }
+            Ok(None) => err("resumePostponedCommand: unsupported syntax"),
             Err(m) => err(m),
         }
     }

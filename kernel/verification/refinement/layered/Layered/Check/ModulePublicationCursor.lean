@@ -210,6 +210,9 @@ private theorem insert_registration_outputs {directory : Directory} {reader : Re
   | some row =>
     obtain ⟨rows, contents⟩ := List.getLast?_eq_some_iff.mp last.symm
     have restOrder : rest.val = rows := by simp [remaining, contents]
+    simp only [lift, bind_ok] at call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨⟨status, inserted⟩, insertedAt, call⟩ := bind_eq_ok call
     have insertFrame := (insert_decl_frame insertedAt).1
     cases status with
@@ -218,8 +221,6 @@ private theorem insert_registration_outputs {directory : Directory} {reader : Re
       exact ⟨rfl, by simp, by simp⟩
     | Ok admitted =>
       cases admitted
-      simp only [lift, bind_ok] at call
-      obtain ⟨_, _, call⟩ := bind_eq_ok call
       obtain ⟨registeredInput, registered, call⟩ := bind_eq_ok call
       obtain ⟨cursor, rejected, trace⟩ := ih _ _ _ _ call
       refine ⟨cursor, rejected, fun out tail accepted => ?_⟩
@@ -469,6 +470,9 @@ private theorem insert_registration_directory_indices
   | some row =>
     obtain ⟨rows, contents⟩ := List.getLast?_eq_some_iff.mp last.symm
     have restOrder : rest.val = rows := by simp [remaining, contents]
+    simp only [lift, bind_ok] at call
+    obtain ⟨display, displayAt, call⟩ := bind_eq_ok call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨⟨status, inserted⟩, insertedAt, call⟩ := bind_eq_ok call
     have frame := (insert_decl_frame insertedAt).1
     cases status with
@@ -476,8 +480,6 @@ private theorem insert_registration_directory_indices
       cases Result.ok_injective call
     | Ok admitted =>
       cases admitted
-      simp only [lift, bind_ok] at call
-      obtain ⟨display, displayAt, call⟩ := bind_eq_ok call
       obtain ⟨next, registered, call⟩ := bind_eq_ok call
       have total := congrArg List.length contents
       simp only [List.length_append, List.length_singleton] at total
