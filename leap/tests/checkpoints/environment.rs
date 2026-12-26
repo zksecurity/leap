@@ -1705,6 +1705,16 @@ fn lean_runs_over_the_builds_that_are_there() {
     assert!(stock_says.iter().all(|(had, file)| *had == fs::read(file).ok()), "leap wrote stock's build");
     fs::remove_dir_all(dir.join(".lake/leap/set")).unwrap();
     for bin in [&stock, &leap] { assert_eq!(run(bin, &["env", "lean", "--run", "OfWord.lean"]), (Some(0), "(2, 1)\n".to_owned(), String::new()), "{}", bin.display()); }
+    // Nor when leap built the source over that import before, and Lake both of them later.
+    fs::remove_dir_all(dir.join(".lake/build/lib/lean")).unwrap();
+    builds(&leap, "Says");
+    word(1);
+    builds(&stock, "Says");
+    for (n, printed) in [(1, "(1, 1)\n"), (2, "(2, 1)\n")] {
+        word(n);
+        builds(&stock, "Word");
+        for bin in [&stock, &leap] { assert_eq!(run(bin, &["env", "lean", "--run", "OfWord.lean"]), (Some(0), printed.to_owned(), String::new()), "{}", bin.display()); }
+    }
     // Of a module that two packages have, the build is that of the one it was built for.
     write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n");
     write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Same\"\n");

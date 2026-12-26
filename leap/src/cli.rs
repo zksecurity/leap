@@ -5683,26 +5683,17 @@ impl Workspace {
         let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).filter(|m| chosen.is_some() || !cached.contains(*m)).collect();
         let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
         let pinned = crate::build::plan::pinned_dirs(&plan.git_checkouts, &self.dir);
+        // Leap's build of the same source in the user's cache does for a chosen one only where that is a fetched one, which names no
+        // source, over such ones: a build of Lake's may have been made over other imports, or with other options.
         let toolchain = load_manifest(&self.base);
         let toolchain: rustc_hash::FxHashSet<&str> = if chosen.is_some() { toolchain.names().collect() } else { Default::default() };
-        // Of the chosen builds here and those that they import, the source and the time.
-        let traces: rustc_hash::FxHashMap<&str, (crate::build::plan::TracedSource, Option<std::time::SystemTime>)> = chosen.map_or_else(Default::default, |chosen| {
+        let fetched: rustc_hash::FxHashSet<&str> = chosen.map_or_else(Default::default, |chosen| {
             let names: rustc_hash::FxHashSet<&str> = modules.iter().flat_map(|m| std::iter::once(m.name.as_str()).chain(m.imports.iter().map(|i| i.module.as_str()))).collect();
             let builds: Vec<(&str, &PathBuf)> = names.into_iter().filter_map(|name| Some((name, chosen.get(name)?))).collect();
-            let of = crate::build::par::map(&builds, |(name, olean)| (crate::build::plan::TracedSource::of(name, olean), std::fs::metadata(olean).and_then(|m| m.modified()).ok()));
-            builds.into_iter().map(|(name, _)| name).zip(of).collect()
+            let is_fetched = crate::build::par::map(&builds, |(name, olean)| crate::build::plan::names_no_source(name, olean));
+            builds.into_iter().zip(is_fetched).filter(|(_, is_fetched)| *is_fetched).map(|((name, _), _)| name).collect()
         });
-        // Whether stock built a module over the chosen builds of its imports: else leap's build of the same source is another one. Lake
-        // builds a module after its imports, and a fetched one, which names no source, comes with its own.
-        let is_over_chosen = |m: &crate::build::plan::Module| m.imports.iter().filter(|i| !toolchain.contains(i.module.as_str())).all(|i| {
-            use crate::build::plan::TracedSource::Unnamed;
-            match (traces.get(i.module.as_str()), &traces[m.name.as_str()]) {
-                (None, _) => false,
-                (Some((Unnamed, _)), (Unnamed, _)) => true,
-                (_, (Unnamed, _)) => false,
-                (Some((_, import)), (_, build)) => import.is_some() && import <= build,
-            }
-        });
+        let is_fetched = |module: &str| toolchain.contains(module) || fetched.contains(module);
         let found = crate::build::par::map(&modules, |m| {
             let olean = match chosen {
                 Some(chosen) => chosen.get(&m.name)?.clone(),
@@ -5710,7 +5701,7 @@ impl Workspace {
             };
             // The plan has the build itself for a module whose source is gone ([`crate::build::plan::Headers`]).
             let current = m.file == olean || match chosen {
-                Some(_) => is_over_chosen(m) && traces[m.name.as_str()].0.is(&m.file, &olean, &pinned),
+                Some(_) => is_fetched(&m.name) && m.imports.iter().all(|i| is_fetched(&i.module)) && crate::build::plan::is_pinned_build(&m.file, &olean, &pinned),
                 None => crate::build::plan::source_traced(&m.name, &m.file, &olean),
             };
             Some((olean, current))
@@ -5737,7 +5728,7 @@ impl Workspace {
         if taken.is_empty() { return false; }
         for m in &mut plan.modules {
             let Some((olean, current)) = taken.contains(&m.name).then(|| oleans.remove(&m.name)).flatten() else { continue };
-            // Its source as it is now is none that a script runs, also when leap cannot take the file.
+            // Its source is none that a script runs, also when leap cannot take the file.
             if chosen.is_some() && !current { m.file = olean.clone(); }
             m.olean_as_is = Some(olean);
         }
