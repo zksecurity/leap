@@ -2545,7 +2545,9 @@ impl<'a> Ref<'a> {
             Some(TASK) => self.task_result_raw(),
             Some(REF) => {
                 assert!(!self.is_shared_cell(), "a shared reference requires an owning read");
-                self.local_cell_val().get()
+                let value = self.local_cell_val().get();
+                assert!(!value.is_null(), "an empty reference");
+                value
             }
             Some(PROMISE) => self.cell_val_atomic().load(Ordering::Relaxed),
             _ => misuse("reading a cell", self.0),
@@ -5891,11 +5893,17 @@ impl<'a> Ref<'a> {
         if self.is_task_shared_cell() { value.borrow().mark_task_shared(); }
         self.local_cell_val().set(value.into_raw());
     }
+    /// Borrow a local `REF` cell's value while its runtime is borrowed, or `None` while the cell is empty.
+    #[inline(always)]
+    pub fn try_local_ref_borrow(self) -> Option<Ref<'a>> {
+        assert!(matches!(self.object_kind(), ObjKind::Ref) && !self.is_shared_cell(), "a shared reference requires an owning read");
+        let value = self.local_cell_val().get();
+        (!value.is_null()).then(|| Ref(value, std::marker::PhantomData))
+    }
     /// Borrow a local `REF` cell's value while its runtime is borrowed.
     #[inline(always)]
     pub fn local_ref_borrow(self) -> Ref<'a> {
-        assert!(matches!(self.object_kind(), ObjKind::Ref) && !self.is_shared_cell(), "a shared reference requires an owning read");
-        Ref(self.local_cell_val().get(), std::marker::PhantomData)
+        self.try_local_ref_borrow().expect("an empty reference")
     }
     /// The address currently stored in a `REF` or `THUNK` cell's value slot (`0` when empty).
     #[inline(always)]

@@ -188,15 +188,11 @@ impl<C: Core> Elab<C> {
                     return self.throw_msg(crate::md!["Insufficient number of targets for `", MsgData::Expr(info.elim), "`"]);
                 };
                 ti += 1;
-                let tt = self.m.infer(target)?;
                 let old = self.m.cfg_mut().assign_synthetic_opaque;
                 self.m.cfg_mut().assign_synthetic_opaque = true;
-                let ok = self.m.is_def_eq(tt, d);
+                let res = self.ensure_has_type(Some(d), target);
                 self.m.cfg_mut().assign_synthetic_opaque = old;
-                if !ok? {
-                    return self.throw_type_mismatch("", d, tt, target);
-                }
-                target
+                res?
             } else {
                 match bi {
                     BI::Implicit | BI::StrictImplicit => self.m.new_mvar(d, MKind::Natural),
@@ -453,16 +449,6 @@ impl<C: Core> Elab<C> {
         Ok(Some((g, fsub)))
     }
 
-    /// Lean's `isConstructorApp?` (after `litToCtor`): the constructor of `e`, a natural number literal or
-    /// `OfNat.ofNat Nat k _` being `Nat.zero` or `Nat.succ`.
-    fn constructor_app_of_lit(&mut self, e: Expr) -> Option<Name> {
-        match self.nat_lit_of(e) {
-            Some(0) => Some(self.m.k().nat_zero),
-            Some(_) => Some(self.m.k().nat_succ),
-            None => self.m.is_constructor_app(e),
-        }
-    }
-
     /// `unifyEq?` of the equation `h` in goal `g` with no substitution: the new goal, `None` when the goal is closed.
     pub(super) fn unify_eq_pub(&mut self, g: u32, h: u32) -> R<Option<u32>> {
         Ok(self.unify_eq(g, h, Default::default(), false, None)?.map(|(g, _, _)| g))
@@ -479,9 +465,9 @@ impl<C: Core> Elab<C> {
         if !self.m.st().contains_fvar(rhs, x) {
             return Ok(false);
         }
-        if self.constructor_app_of_lit(rhs).is_none() {
+        if self.constructor_app(rhs)?.is_none() {
             let reduced = self.m.whnf(rhs)?;
-            if self.constructor_app_of_lit(reduced).is_none() {
+            if self.constructor_app(reduced)?.is_none() {
                 return Ok(false);
             }
         }
@@ -583,8 +569,8 @@ impl<C: Core> Elab<C> {
                 if let Some(g) = self.injection_offset(g, h, a, b)? {
                     return Ok(Some((g, fsub, 1)));
                 }
-                let ac = self.constructor_app_of_lit(a);
-                let bc = self.constructor_app_of_lit(b);
+                let ac = self.constructor_app(a)?;
+                let bc = self.constructor_app(b)?;
                 if ac.is_some() && bc.is_some() {
                     return Ok(self.injection_core(g, h)?.map(|(g, k)| (g, fsub, k)));
                 }
@@ -758,7 +744,17 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `evalAlts`.
     #[allow(clippy::too_many_arguments)]
-    fn eval_alts(&mut self, alts: Vec<Alt>, alts_stx: Option<&Syntax>, tac_stx: &Syntax, num_eqs: usize, generalized: usize, to_clear: &[u32], goals: &mut Goals) -> R<()> {
+    fn eval_alts(
+        &mut self,
+        alts: Vec<Alt>,
+        alts_stx: Option<&Syntax>,
+        tac_stx: &Syntax,
+        num_eqs: usize,
+        generalized: &[u32],
+        to_clear: &[u32],
+        to_tag: &[(Syntax, u32)],
+        goals: &mut Goals,
+    ) -> R<()> {
         let pre_tactic = alts_stx.map_or_else(Syntax::missing, |stx| stx.arg(1).arg(0));
         let mut pending: Vec<Alt> = alts;
         let mut out: Goals = Vec::new();
@@ -815,7 +811,7 @@ impl<C: Core> Elab<C> {
                         self.throw_or_log_error_at(alt_stx, msg)?;
                     }
                     // `unusedAlt` of an unreachable alternative.
-                    let (fields, g) = self.alt_goal(&alt, &vars, explicit, num_eqs, generalized, to_clear)?;
+                    let (fields, g) = self.alt_goal(&alt, &vars, explicit, num_eqs, generalized, to_clear, to_tag)?;
                     let Some(g) = g else {
                         self.alt_add_info(lhs, alt.info.decl, fields.0, &fields.1, explicit)?;
                         if id.is_ident() {
@@ -848,7 +844,7 @@ impl<C: Core> Elab<C> {
         }
         // Unreachable branches are dropped. With alternatives, the pre-tactic must close each omitted branch.
         for alt in pending {
-            if let (_, Some(g)) = self.alt_goal(&alt, &[], false, num_eqs, generalized, to_clear)? {
+            if let (_, Some(g)) = self.alt_goal(&alt, &[], false, num_eqs, generalized, to_clear, to_tag)? {
                 let Some(remaining) = self.run_alt_pre_tactic(g, &pre_tactic)? else { continue };
                 out.extend(remaining.iter().copied());
                 if !remaining.is_empty() && alts_stx.is_some() {
@@ -1031,43 +1027,97 @@ impl<C: Core> Elab<C> {
     /// An alternative's goal with its fields introduced, the equations unified, the generalized
     /// variables reintroduced and the targets cleared; `None` when unreachable.
     /// First the goal the fields are introduced in, and the fields.
-    fn alt_goal(&mut self, alt: &Alt, vars: &[Name], explicit: bool, num_eqs: usize, generalized: usize, to_clear: &[u32]) -> R<((u32, Vec<u32>), Option<u32>)> {
-        let (fields, g) = self.intro_n(alt.goal, alt.info.num_fields, vars, !explicit, false)?;
-        let introduced = (g, fields);
-        let Some((g, fsub)) = self.unify_eqs(num_eqs, g, FVarSubst::default(), None)? else { return Ok((introduced, None)) };
-        let mut g = g;
-        if alt.info.proves_motive && generalized > 0 {
-            g = self.intro_n(g, generalized, &[], false, true)?.1;
-        }
-        for &x in to_clear {
-            let x = match fsub.get(&x).map(|&e| self.m.st_ref().get(e)) {
-                Some(E::FVar(y)) => y,
-                Some(_) => continue,
-                None => x,
-            };
-            g = self.try_clear(g, x);
-        }
-        Ok((introduced, Some(g)))
+    #[allow(clippy::too_many_arguments)]
+    fn alt_goal(
+        &mut self,
+        alt: &Alt,
+        vars: &[Name],
+        explicit: bool,
+        num_eqs: usize,
+        generalized: &[u32],
+        to_clear: &[u32],
+        to_tag: &[(Syntax, u32)],
+    ) -> R<((u32, Vec<u32>), Option<u32>)> {
+        let (fields, g_before) = self.intro_n(alt.goal, alt.info.num_fields, vars, !explicit, false)?;
+        let introduced = (g_before, fields);
+        let Some((mut g, fsub)) = self.unify_eqs(num_eqs, g_before, FVarSubst::default(), None)? else {
+            return Ok((introduced, None));
+        };
+        let saved_lctx = self.m.lctx();
+        let res: R<u32> = (|| {
+            if self.info.enabled && !fsub.is_empty() {
+                self.enter_goal(g_before);
+                let lctx = self.m.lctx();
+                for (&x, &e) in &fsub {
+                    if let E::FVar(y) = self.m.st_ref().get(e)
+                        && self.m.ctx_contains(lctx, x)
+                    {
+                        let user_name = self.m.fdecl(x).name;
+                        self.push_info_leaf(super::info_tree::Info::FVarAlias { user_name, id: y, base: x });
+                    }
+                }
+            }
+            if alt.info.proves_motive && !generalized.is_empty() {
+                let (gen_new, g2) = self.intro_n(g, generalized.len(), &[], false, true)?;
+                if self.info.enabled {
+                    self.enter_goal(g2);
+                    for (&x, &y) in generalized.iter().zip(&gen_new) {
+                        let user_name = self.m.fdecl(y).name;
+                        self.push_info_leaf(super::info_tree::Info::FVarAlias { user_name, id: y, base: x });
+                    }
+                }
+                g = g2;
+            }
+            for &x in to_clear {
+                let x = match fsub.get(&x).map(|&e| self.m.st_ref().get(e)) {
+                    Some(E::FVar(y)) => y,
+                    Some(_) => continue,
+                    None => x,
+                };
+                g = self.try_clear(g, x);
+            }
+            if self.info.enabled && !to_tag.is_empty() {
+                self.enter_goal(g);
+                for (stx, fvar) in to_tag {
+                    let e = fsub.get(fvar).copied().unwrap_or_else(|| self.m.st().fvar(*fvar));
+                    self.add_local_var_info(stx, e);
+                }
+            }
+            Ok(g)
+        })();
+        self.m.set_lctx(saved_lctx);
+        Ok((introduced, Some(res?)))
     }
 
     /// Lean's `elabElimTargets`: the targets of goal `g`, where a target that is not a variable, a
-    /// let variable or a named target `h : e` is generalized (`h : e = x`); the targets and the
-    /// goal.
-    fn elim_targets(&mut self, g: u32, stx: &Syntax) -> R<(Vec<Expr>, u32)> {
+    /// let variable or a named target `h : e` is generalized (`h : e = x`); the targets, the
+    /// `(hIdent, hFVar)` pairs to tag with binder info, and the goal.
+    fn elim_targets(&mut self, g: u32, stx: &Syntax) -> R<(Vec<Expr>, Vec<(Syntax, u32)>, u32)> {
         let mut es = Vec::new();
         let mut to_gen: Vec<Option<Option<Name>>> = Vec::new();
+        let mut h_idents: Vec<Option<Syntax>> = Vec::new();
         for t in stx.args().iter().filter(|t| t.atom_val().is_none()) {
             self.goal_type(g);
             let h = if t.arg(0).nargs() > 0 {
                 // `binderIdent`: an identifier or `_`.
                 let hs = t.arg(0).arg(0).arg(0);
-                Some(match hs.ident_name() {
-                    Some(n) => n,
+                let name = match hs.ident_name() {
+                    Some(n) => {
+                        h_idents.push(Some(hs));
+                        n
+                    }
                     None => {
                         let h = self.m.n("h");
-                        self.inaccessible(h)
+                        let name = self.inaccessible(h);
+                        let ident = Syntax::with_info(
+                            crate::syntax::Node::Ident(name, Vec::new()),
+                            hs.synth_info_canonical(),
+                        );
+                        h_idents.push(Some(ident));
+                        name
                     }
-                })
+                };
+                Some(name)
             } else {
                 None
             };
@@ -1078,7 +1128,7 @@ impl<C: Core> Elab<C> {
             es.push(e);
         }
         if to_gen.iter().all(|a| a.is_none()) {
-            return Ok((es, g));
+            return Ok((es, Vec::new(), g));
         }
         let args: Vec<(Expr, Option<Name>, Option<Name>)> = es.iter().zip(&to_gen).filter_map(|(&e, a)| a.map(|h| (e, None, h))).collect();
         let (vars, g) = self.generalize(g, &args)?;
@@ -1089,7 +1139,12 @@ impl<C: Core> Elab<C> {
                 j += 1;
             }
         }
-        Ok((es, g))
+        let to_tag: Vec<(Syntax, u32)> = h_idents
+            .into_iter()
+            .zip(vars[j..].iter().copied())
+            .filter_map(|(stx, fvar)| stx.map(|s| (s, fvar)))
+            .collect();
+        Ok((es, to_tag, g))
     }
 
     /// `elabTermForElim`: resolve a bare identifier directly; elaborate other terms without an expected
@@ -1223,21 +1278,22 @@ impl<C: Core> Elab<C> {
         let incremental = std::mem::replace(&mut self.tac_incremental, false);
         let setup = (|| {
             self.goal_type(g);
-            let (targets, g) = self.elim_targets(g, &stx.arg(1))?;
+            let (targets, to_tag, g) = self.elim_targets(g, &stx.arg(1))?;
             goals[0] = g;
             self.goal_type(g);
             let info = self.elim_name_info(g, &stx.arg(2), &targets, true)?;
             let targets = self.add_implicit_targets(&info, &targets)?;
-            Ok((info, targets))
+            Ok((info, targets, to_tag))
         })();
         self.tac_incremental = incremental;
-        let (info, targets) = setup?;
-        self.eval_induction_core(stx, info, targets, 3, 4, goals)
+        let (info, targets, to_tag) = setup?;
+        self.eval_induction_core(stx, info, targets, &to_tag, 3, 4, goals)
     }
 
     /// Lean's `evalInductionCore`: shared between `induction` and `fun_induction`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_induction_core(
-        &mut self, stx: &Syntax, info: ElimInfo, targets: Vec<Expr>,
+        &mut self, stx: &Syntax, info: ElimInfo, targets: Vec<Expr>, to_tag: &[(Syntax, u32)],
         gen_pos: usize, alts_pos: usize, goals: &mut Goals,
     ) -> R<()> {
         let g = self.main_goal_pub(goals)?;
@@ -1277,7 +1333,7 @@ impl<C: Core> Elab<C> {
         let alts_stx = (opt_alts.nargs() > 0).then(|| opt_alts.arg(0));
         let mut new_goals = Vec::new();
         self.with_tactic_context(lctx, |me| {
-            me.eval_alts(app.alts, alts_stx.as_ref(), &stx.arg(0), 0, generalized.len(), &ids, &mut new_goals)
+            me.eval_alts(app.alts, alts_stx.as_ref(), &stx.arg(0), 0, &generalized, &ids, to_tag, &mut new_goals)
         })?;
         new_goals.extend(app.others);
         goals.splice(0..0, new_goals);
@@ -1290,21 +1346,21 @@ impl<C: Core> Elab<C> {
         let incremental = std::mem::replace(&mut self.tac_incremental, false);
         let setup = (|| {
             self.goal_type(g);
-            let (targets, g) = self.elim_targets(g, &stx.arg(1))?;
+            let (targets, to_tag, g) = self.elim_targets(g, &stx.arg(1))?;
             goals[0] = g;
             self.goal_type(g);
             let info = self.elim_name_info(g, &stx.arg(2), &targets, false)?;
             let targets = self.add_implicit_targets(&info, &targets)?;
-            Ok((info, targets))
+            Ok((info, targets, to_tag))
         })();
         self.tac_incremental = incremental;
-        let (info, targets) = setup?;
-        self.eval_cases_core(stx, info, targets, 3, goals)
+        let (info, targets, to_tag) = setup?;
+        self.eval_cases_core(stx, info, targets, &to_tag, 3, goals)
     }
 
     /// Lean's `evalCasesCore`: shared between `cases` and `fun_cases`.
     pub(super) fn eval_cases_core(
-        &mut self, stx: &Syntax, info: ElimInfo, targets: Vec<Expr>,
+        &mut self, stx: &Syntax, info: ElimInfo, targets: Vec<Expr>, to_tag: &[(Syntax, u32)],
         alts_pos: usize, goals: &mut Goals,
     ) -> R<()> {
         let g = self.main_goal_pub(goals)?;
@@ -1323,7 +1379,7 @@ impl<C: Core> Elab<C> {
         self.m.assign(g, app.app);
         goals.remove(0);
         let alts_stx = (opt_alts.nargs() > 0).then(|| opt_alts.arg(0));
-        self.with_tactic_context(lctx, |me| me.eval_alts(app.alts, alts_stx.as_ref(), &stx.arg(0), ts.len(), 0, &news, goals))
+        self.with_tactic_context(lctx, |me| me.eval_alts(app.alts, alts_stx.as_ref(), &stx.arg(0), ts.len(), &[], &news, to_tag, goals))
     }
 
     /// Lean's `getElimNameInfo`: the eliminator of `using`, elaborated at its term, or the default one of the

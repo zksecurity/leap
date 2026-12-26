@@ -28,3 +28,19 @@ structure Baz where
     my_tac
 
 def baz : Baz := { f := id }
+
+-- The head of the stored rule is a local function applied to one argument.
+-- Another function of the same type must keep its own applications.
+theorem specialized (f : Nat → Nat) (h : ∀ i, f i = i) (i : Nat) : f i = i := h i
+
+elab "simp_specialized" : tactic => withMainContext do
+  let some f := (← getLCtx).findFromUserName? `f | throwError "expected f"
+  let some h := (← getLCtx).findFromUserName? `h | throwError "expected h"
+  let proof ← mkAppM ``specialized #[f.toExpr, h.toExpr]
+  let thms ← (← ({} : SimpTheorems).addConst ``eq_self).add (.decl ``specialized) #[] proof
+  let ctx ← Simp.mkContext {} (simpTheorems := #[thms]) (← getSimpCongrTheorems)
+  let (result, _) ← simpGoal (← getMainGoal) ctx
+  replaceMainGoal (result.toList.map Prod.snd)
+
+example (f g : Nat → Nat) (h : ∀ i, f i = i) (x : Nat) : g (f x) = g x := by
+  simp_specialized

@@ -14,6 +14,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.meta_slow
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.push_binary_inline
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.rewind_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.same_node
@@ -25,5 +26,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.snapshot.encode.new_hint_entries
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.snapshot.encode.order_hint_bucket_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.synthetic.known
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.term.Terms.Insts.CoreDefaultDefault.default
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_6

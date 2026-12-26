@@ -703,10 +703,16 @@ impl Handles {
         self.conv_rev.clear();
         self.conv_collected = self.conv_collected.min(self.conv_tracked_len());
     }
+
+    /// Can any store term have a Lean object to recover in the current bindings?
+    pub(super) fn has_reverse_exprs(&self) -> bool {
+        self.fvar_alts.is_empty() && !self.conv_rev.is_empty()
+    }
+
     /// The most recent shared Lean `Expr` converted to native store term `e` (or its alpha-shared form),
     /// preserving pointer identity for `Sym`'s maximal sharing when exporting metavariable assignments.
     pub(super) fn conv_rev_expr(&self, e: Expr) -> Option<Obj<lean_rt::views::Expr>> {
-        if !self.fvar_alts.is_empty() {
+        if !self.has_reverse_exprs() {
             return None;
         }
         match self.conv_rev.get(&e)? {
@@ -1326,6 +1332,23 @@ fn var_name(map: &mut FxHashMap<u32, NameKey>, back: &mut NameMap<u32>,
     var_name_ex(map, back, generated, prefix_obj, prefix, i).0
 }
 impl Handles {
+    /// Discrimination keys use canonical variable roots. Lean-supplied names come first in
+    /// `Name.quickLt` order. Native IDs keep their allocation order, even after a callback
+    /// has asked for a generated name. Mixing the orders pairwise would break transitivity.
+    pub(super) fn cmp_fvar_keys(&self, x: u32, y: u32) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let supplied = |i| {
+            let name = self.fvar_name.get(&i)?.name();
+            (!self.generated_names[0].get(&i).is_some_and(|&n| lean_rt::name::eq(n, name))).then_some(name)
+        };
+        match (supplied(x), supplied(y)) {
+            (Some(a), Some(b)) => a.quick_cmp(b).then(x.cmp(&y)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => x.cmp(&y),
+        }
+    }
+
     /// Probe the metavariable maps.
     pub(super) fn known_mvar(&self, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
         let map = if level { &self.metavariable_names.levels } else { &self.metavariable_names.exprs };
@@ -3539,6 +3562,23 @@ mod tests {
     }
 
     #[test]
+    fn reverse_exprs_require_a_conversion_and_unambiguous_bindings() {
+        let mut h = Handles::default();
+        assert!(!h.has_reverse_exprs());
+
+        let e = Expr(10);
+        let obj = Obj::ctor(tags::BVAR as u8, [Obj::scalar(1)], 8);
+        h.conversions[0].push(obj.clone());
+        h.conv_rev.insert(e, ConvRev::Conversion { deps: 0, slot: 0 });
+        assert!(h.has_reverse_exprs());
+        assert_eq!(h.conv_rev_expr(e).unwrap().borrow().addr(), obj.borrow().addr());
+
+        h.add_fvar_alt(NameKey::of(name("x").borrow()), 1, 2);
+        assert!(!h.has_reverse_exprs());
+        assert!(h.conv_rev_expr(e).is_none());
+    }
+
+    #[test]
     fn swap_metavariable_context_isolates_conv_rev_and_alpha_shared() {
         let mut outer = Handles::default();
         let mut inner = Handles::default();
@@ -3626,6 +3666,28 @@ mod tests {
                 h.hs.end_declaration();
             });
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn mixed_fvar_keys_keep_native_order_across_generated_names() {
+        let mut h = Handles::default();
+        let a = Obj::<lean_rt::views::Name>::of_str("a");
+        let b = Obj::<lean_rt::views::Name>::of_str("b");
+        let (first, second) = if a.borrow().quick_cmp(b.borrow()).is_lt() { (a, b) } else { (b, a) };
+        let shared = NameKey::from_owned(first);
+        h.fvar_name.insert(4, shared.clone());
+        h.fvar_name.insert(6, shared.clone());
+        h.add_fvar_alt(shared, 4, 6);
+        h.fvar_name.insert(2, NameKey::from_owned(second));
+        for id in [3, 1, 5] {
+            var_name(&mut h.fvar_name, &mut h.fvar_of, &mut h.generated_names[0], &mut h.generated_prefixes[0], "_leap_fvar", id);
+            let order = [4, 6, 2, 1, 3, 5];
+            for (i, &x) in order.iter().enumerate() {
+                for (j, &y) in order.iter().enumerate() {
+                    assert_eq!(h.cmp_fvar_keys(x, y), i.cmp(&j));
+                }
+            }
+        }
     }
 
     #[test]
@@ -3891,11 +3953,80 @@ mod tests {
                         let reference = reference.borrow();
                         let expected = if reference.is_scalar() { 2221 } else { reference.scalar_field::<u64>(reference.num_objs(), 0) };
                         assert_eq!(actual, expected, "kind {kind}, id {id}");
+                        if kind == K_EXPR {
+                            let e = Expr(id);
+                            let st = rt.elab().m.st_ref();
+                            if !st.ex.has_fvar(e) && !st.ex.has_any_mvar(e) {
+                                assert_eq!(st.closed_expr_lean_hash(e), expected as u32 as u64, "closed_expr_lean_hash {id}");
+                            }
+                        }
                         if let Some(flags) = flags {
                             assert_eq!(flags, expected & (u64::MAX << 40), "flags of expression {id}");
                             assert_eq!(expr_flags(rt, reference).unwrap(), flags);
                         }
                     }
+                }
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn closed_expr_lean_hash_matches_native_expr_hash() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            let terms = {
+                let st = elab.m.st();
+                let u_name = st.names.of("HashTest.u");
+                let v_name = st.names.of("HashTest.v");
+                let c_name = st.names.of("HashTest.Foo.bar");
+                let u = st.lv.param(u_name);
+                let v = st.lv.param(v_name);
+                let u1 = st.lv.succ(u);
+                let lmax = st.lv.max_raw(u, v);
+                let limax = st.lv.imax_raw(u1, v);
+                let levels = [crate::level::LevelStore::ZERO, u, u1, lmax, limax];
+
+                let b0 = st.bvar(0);
+                let b1 = st.bvar(17);
+                let nat_small = st.nat_lit(42);
+                let nat_max = st.nat_lit(u64::MAX);
+                let big_val = num_bigint::BigUint::from(1u64) << 130u32;
+                let big_idx = st.ex.bignats.intern(big_val.clone());
+                let nat_big = st.mk(E::BigNat(big_idx));
+                let str_idx = st.ex.strs.intern("hello, lean".into());
+                let str_lit = st.mk(E::Str(str_idx));
+                let c_empty = st.cnst(c_name, &[]);
+                let c_lvls = st.cnst(c_name, &levels);
+                let s_zero = st.sort(levels[0]);
+                let s_param = st.sort(u);
+                let s_succ = st.sort(u1);
+                let s_max = st.sort(lmax);
+                let s_imax = st.sort(limax);
+                let app = st.app(c_lvls, nat_small);
+                let lam = st.lam(u_name, crate::expr::BI::Default, s_param, b0);
+                let pi = st.pi(v_name, crate::expr::BI::Implicit, c_empty, app);
+                let let_dep = st.mk(E::Let(u_name, c_empty, nat_small, b0, false));
+                let let_nondep = st.mk(E::Let(v_name, c_empty, nat_big, str_lit, true));
+                let kv = st.kv(&[(u_name, crate::expr::KVal::Bool(true))]);
+                let mdata = st.mdata(kv, pi);
+                let proj_small = st.proj(c_name, 3, app);
+                let proj_big_idx = st.ex.proj_index(big_val);
+                let proj_big = st.mk(E::Proj(c_name, proj_big_idx, mdata));
+                vec![
+                    b0, b1, nat_small, nat_max, nat_big, str_lit,
+                    c_empty, c_lvls, s_zero, s_param, s_succ, s_max, s_imax,
+                    app, lam, pi, let_dep, let_nondep, mdata, proj_small, proj_big,
+                ]
+            };
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                for &e in &terms {
+                    let expected = u64::from(native_expr_hash(rt, e).unwrap());
+                    let actual = rt.elab().m.st_ref().closed_expr_lean_hash(e);
+                    assert_eq!(actual, expected, "closed_expr_lean_hash mismatch for {:?}", rt.elab().m.st_ref().get(e));
                 }
             });
         }).unwrap().join().unwrap();
