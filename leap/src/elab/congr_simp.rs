@@ -171,7 +171,12 @@ impl<C: Core> Elab<C> {
         self.m.set_transparency(transparency);
         let Some((ty, value)) = r else { return Ok(()) };
         let kinds: Box<[CongrArgKind]> = kinds.iter().map(|k| k.arg_kind()).collect();
-        self.realize_congr_thm(c, name, lparams, ty, value, kinds)
+        if let Err(e) = self.realize_congr_thm(c, name, lparams, ty, value, kinds)
+            && !e.is_error()
+        {
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// The reserved name action of `name`, `c.hcongr_N`: `mkHCongrWithArity` at the constant's own universes, realized
@@ -186,7 +191,12 @@ impl<C: Core> Elab<C> {
         }
         let Some((fc, lparams)) = self.congr_simp_generic_head(c) else { return Ok(()) };
         let Ok(thm) = self.mk_hcongr(fc, arity) else { return Ok(()) };
-        self.realize_congr_thm(c, name, lparams, thm.ty, thm.proof, thm.kinds.into())
+        if let Err(e) = self.realize_congr_thm(c, name, lparams, thm.ty, thm.proof, thm.kinds.into())
+            && !e.is_error()
+        {
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// `realizeConst c name`: the congruence theorem added with `mkThmOrUnsafeDef`, its kinds in `congrKindsExt`.
