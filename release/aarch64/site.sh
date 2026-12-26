@@ -18,7 +18,8 @@ tar -C "$work" -xzf "$release/$from.tar.gz"
 mv "$work/$from" "$work/$name"
 tar -C "$work" -I 'gzip -1' -cf "$site/download/$tag/$name.tar.gz" "$name"
 rm -rf "$work"
-(cd "$site/download/$tag" && sha256sum "$name.tar.gz" > SHA256SUMS)
+cp "$release/$from.debug" "$site/download/$tag/$name.debug"
+(cd "$site/download/$tag" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
 echo "$tag $lean" > "$site/release/tags.txt"
 echo "$tag $lean" >> "$here/../tags.txt"
 echo "$tag"
