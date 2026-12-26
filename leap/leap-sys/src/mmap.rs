@@ -648,7 +648,9 @@ mod tests {
             None => {
                 if !harden_kernel_worker(None) { exit_now(1); }
                 // Exercise the uncached query even on x86-64 and after a parent has populated PAGE.
-                exit_now(if aux_page_size() == page_size() { 0 } else { 2 });
+                // A panic must fail the child process before it can unwind into the test harness.
+                let ok = std::panic::catch_unwind(|| aux_page_size() == page_size()).unwrap_or(false);
+                exit_now(if ok { 0 } else { 2 });
             }
             Some(pid) => {
                 let status = wait_status(wait(pid).unwrap());
