@@ -3295,6 +3295,7 @@ pub fn resolve_modules_from_catalog(
         git_checkouts: catalog.git_checkouts.clone(),
         kept_checked: false,
         kept_text: None,
+        headers: catalog.headers,
     };
     resolve_from_meta_with_kept(
         meta,
