@@ -4828,7 +4828,7 @@ impl Workspace {
         crate::build::cache::sweep_ws_kernel_staging(&crate::elab::lean_meta::cache_dir());
         // Where the workspace's set will have the modules from; a set of this command's own goes with it.
         let making = (self.own_set.borrow().is_none() && (update_set || cfg.output == OutputMode::LakeLean))
-            .then(|| crate::build::found::Making::new(&self.dir, &plan.workspace, &plan.modules, *COMMAND_BEGUN));
+            .then(|| crate::build::found::Making::start(&self.dir, &plan.workspace, &plan.modules, *COMMAND_BEGUN));
         // Per-invocation build directory so concurrent CLI and LSP builds never remove or overwrite each other's
         // in-flight `status.jsonl`, `artifacts/`, `lanes/`, `.targets`, or `.log`.
         let run_out = self.state.join(format!("build-{}", unique_suffix()));
@@ -4963,6 +4963,7 @@ impl Workspace {
                 }
             }
             if let Some((making, earlier)) = places {
+                let making = making.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
                 let base = load_manifest(&base);
                 let base: rustc_hash::FxHashSet<&str> = base.names().collect();
                 crate::build::found::record(&set_dir, &making, |m| made.contains(m) || base.contains(m), &earlier).unwrap_or_else(|e| fail(&e));
