@@ -199,8 +199,9 @@ pub struct MetaHost<C: Core> {
     paths_not_named: bool,
     /// Whether this module's elaboration called `Lean.importModules` on a non-empty import list:
     /// dynamic imports can read private/server/IR or privately-imported data outside `import_trace`,
-    /// so the module cannot be reused through an interface cache key.
-    dynamic_imports: bool,
+    /// so the module cannot be reused through an interface cache key. The modules it reached that way outside the
+    /// module's own import closure (`Core::imported_outside`): those are in no cache key at all.
+    dynamic_imports: Option<std::collections::BTreeSet<String>>,
     proofs: proof_worker::Owners,
     /// While the reference cells Lean code sets are recorded to be set back ([`begin_prefix_refs`]), the cell invocation
     /// before.
@@ -2943,7 +2944,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         pkg_root: None,
         file_name_log: FileNameLog::default(),
         paths_not_named: false,
-        dynamic_imports: false,
+        dynamic_imports: None,
         proofs: proof_worker::Owners::default(),
         prefix_refs: None,
         diagnostic_file: None,
@@ -5655,7 +5656,7 @@ pub fn begin_stand_in_module<C: Core>(
 pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
     if let Some(mut meta) = Meta::enter(e) {
         meta.rt.io.start_observing(None);
-        meta.rt.host.dynamic_imports = false;
+        meta.rt.host.dynamic_imports = None;
     }
 }
 
@@ -5680,7 +5681,7 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     meta.rt.host.paths_not_named = observed.cwd || !observed.real.is_empty() || !observed.env.is_empty() || !observed.spawned.is_empty();
     Some(FileReads {
         untracked: !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp,
-        dynamic_imports: std::mem::take(&mut meta.rt.host.dynamic_imports),
+        dynamic_imports: meta.rt.host.dynamic_imports.take().map(|m| m.into_iter().collect()),
         files: observed
             .read_details
             .iter()
@@ -5698,7 +5699,8 @@ pub struct FileReads {
     pub untracked: bool,
     /// Whether elaboration called `Lean.importModules` with at least one module, which can read beyond the module's
     /// header interface level and disables interface-key reuse in [`crate::build::user_cache::UserCache`].
-    pub dynamic_imports: bool,
+    /// The modules it reached that way outside the module's own import closure.
+    pub dynamic_imports: Option<Vec<String>>,
 }
 
 /// Record the reference cells Lean code sets from here on, to set them back ([`undo_prefix_refs`]): the first commands

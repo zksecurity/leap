@@ -18700,7 +18700,9 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
         list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
     }
     if !list.is_empty() {
-        rt.host.dynamic_imports = true;
+        let imported: Vec<Name> = list.iter().map(|&(m, ..)| m).collect();
+        let outside = rt.elab().m.imported_outside(&imported);
+        rt.host.dynamic_imports.get_or_insert_default().extend(outside);
     }
     // As Lean's `withImporting` runs the import: with the importing flag set, and the initializers' permission
     // (`enableInitializersExecution`) used up, whatever the import's outcome.

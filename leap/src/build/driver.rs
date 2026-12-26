@@ -419,6 +419,7 @@ fn build_with(
     // program's run builds its one module afresh.
     let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none())
         .then(|| super::user_cache::UserCache::open().for_lean_file(*lean_file));
+    if let Some(cache) = &cache { cache.over(&set.dir); }
     let preferred_stand_ins = if cache.is_some() {
         load_preferred_stand_ins(leap_only)
     } else {
@@ -1633,6 +1634,14 @@ fn build_with(
                         file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
                     )
                 {
+                    // A module it imported dynamically outside its imports is one of the set's: no other is loaded. The
+                    // toolchain's are in every key.
+                    let toolchain_end = set.layers.map_or(set.modules.len(), |l| l.toolchain).min(layout.deps);
+                    let imported: Option<Vec<(String, crate::artifact::Hash)>> = reads.dynamic_imports.as_ref().map(|names| {
+                        let names: rustc_hash::FxHashSet<&str> = names.iter().map(String::as_str).collect();
+                        layout.names[..layout.deps].iter().zip(&set_hashes).skip(toolchain_end).filter(|(n, _)| names.contains(n.as_str()))
+                            .map(|(n, &hash)| (n.clone(), hash)).collect()
+                    });
                     cache.record_module(
                         module,
                         key,
@@ -1642,7 +1651,7 @@ fn build_with(
                         &messages,
                         &reads.files,
                         reads.untracked,
-                        reads.dynamic_imports,
+                        imported.as_deref(),
                         &layout.files[k],
                         &workspace,
                         Some(m),
