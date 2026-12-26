@@ -69,7 +69,7 @@ def part(binary, tree, directory):
     return {'build': recipe(record) if record and record['commit'] == run('git', '-C', tree, 'rev-parse', 'HEAD') else None,
             'scripts': hashlib.sha256(b''.join((here / s).read_bytes() for s in SCRIPTS)).hexdigest()[:12],
             'CPU model': run(here / 'cpu-id.sh'), 'cores': os.cpu_count(), 'GiB of memory': round(memory / (1 << 20)),
-            'kernel': os.uname().release, 'width': os.environ.get('BENCH_WIDTH', '8'),
+            'kernel': os.uname().release, 'CPUs': os.environ.get('BENCH_CPUS', '0-7'),
             'lanes': os.environ.get('LEAP_BUILD_LANES') or "leap's choice", 'modules': modules(directory)}
 
 

@@ -286,7 +286,7 @@ def milestone_conditions(result):
     """What two milestone results must have in common to compare (bench/comparison.py). A CPU model's 8-core build speed is
     its own, which the single-core calibration does not measure (one model calibrates faster and builds slower than another)."""
     return {'build': comparison.recipe(result.get('build')), 'shape': result.get('shape'), 'Mathlib': result.get('mathlib'),
-            'cores': result.get('width'), 'lanes': result.get('forcedLanes') or "leap's choice",
+            'CPUs': result.get('cpus'), 'lanes': result.get('forcedLanes') or "leap's choice",
             'CPU model': cpu_model(result), 'kernel': kernel_release(result)}
 
 
