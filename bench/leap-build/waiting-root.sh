@@ -153,15 +153,15 @@ print("what a linter reads at the end of the root is read again")
 # The root changes while the build runs, before it is elaborated: into other imports, whose build is not the first's, and
 # into more than imports, which the kernel gets in this build.
 root = (proj / "Proj.lean").read_text()
-def rewrites(text): return source["M9"] + f"#eval IO.FS.writeFile \"Proj.lean\" {json.dumps(text)}\n"
 kept = source["M9"]
-write("M9", rewrites(root + "-- Changed.\n"))
+def rewrites(name, text): return kept + f"theorem M9.{name} : 1 = 1 := rfl\n#eval IO.FS.writeFile \"Proj.lean\" {json.dumps(text)}\n"
+write("M9", rewrites("imports", root + "-- Changed.\n"))
 rows, _ = build()
 assert rows["Proj"].get("waiting") and (proj / "Proj.lean").read_text() != root, rows["Proj"]
 (proj / "Proj.lean").write_text(root)
 rows, _ = build()
 assert "artifact" in rows["Proj"] and not rows["Proj"].get("cached"), rows["Proj"]
-write("M9", kept + "-- Again.\n" + rewrites(root + "theorem more : 1 = 1 := rfl\n")[len(kept):])
+write("M9", rewrites("declares", root + "theorem more : 1 = 1 := rfl\n"))
 rows, out = build()
 assert "artifact" in rows["Proj"] and "Proj" in in_set(work / "waits") and out.count("does more than import") == 1, (rows["Proj"], out)
 (proj / "Proj.lean").write_text(root)
