@@ -6488,11 +6488,11 @@ fn report_panic_to(parent: i32, fd: &str) {
     #[cfg(target_os = "linux")]
     let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
     #[cfg(target_os = "macos")]
-    let Ok(pipe) = {
+    let Ok(pipe) = ({
         let _ = parent;
         let Ok(fd_num) = fd.parse::<i32>() else { return };
         leap_sys::process::adopt_inherited_pipe(fd_num)
-    } else { return };
+    }) else { return };
     let pipe = std::sync::Mutex::new(Some(pipe));
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

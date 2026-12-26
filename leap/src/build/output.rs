@@ -289,7 +289,12 @@ mod tests {
     #[test]
     fn diagnostic_is_one_line_and_rejects_truncated_datagrams() {
         let errors = Errors::open().unwrap();
-        UnixDatagram::unbound().unwrap().send_to_addr(&[0; MAX_MESSAGE + 1], &errors.socket.local_addr().unwrap()).unwrap();
+        // Test uses UnixDatagram::send_to_addr directly on Linux to guarantee a truncated datagram arrives.
+        #[cfg(target_os = "linux")]
+        std::os::unix::net::UnixDatagram::unbound().unwrap()
+            .send_to_addr(&[0; MAX_MESSAGE + 1], &errors.socket.local_addr().unwrap()).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let _ = crate::ipc_socket::send_dgram(&errors.name, &[0; MAX_MESSAGE + 1]);
         send(&errors.name, "write a\n\x1b[2J: disk full").unwrap();
         assert_eq!(errors.diagnostic().as_deref(), Some("write a  [2J: disk full"));
     }

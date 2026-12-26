@@ -57,11 +57,13 @@ pub struct DirWatch {
     _dir: File,
 }
 
-impl DirWatch {
-    pub fn as_raw_fd(&self) -> RawFd {
+impl AsRawFd for DirWatch {
+    fn as_raw_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
+}
 
+impl DirWatch {
     #[cfg(target_os = "linux")]
     pub fn as_file(&self) -> &File {
         &self.fd

@@ -5804,7 +5804,7 @@ impl Watch {
 
     /// Block until an event arrives after the last drain, or `timeout` passes.
     fn wait(&self, timeout: Option<Duration>) {
-        let fd = self.0.as_raw_fd();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&self.0);
         let timeout = timeout.map_or(-1, |t| t.as_millis() as libc::c_int);
         while let Err(err) = leap_sys::process::poll_read(fd, timeout) {
             assert_eq!(err.kind(), std::io::ErrorKind::Interrupted, "poll checkpoint watch: {err}");
