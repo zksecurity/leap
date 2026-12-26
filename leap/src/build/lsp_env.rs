@@ -2118,7 +2118,7 @@ impl LspSession {
             let (parse_msgs, _) = self.cx.e.take_command_messages();
             cmd_msgs.extend(parse_msgs);
 
-            if is_eoi {
+            if is_eoi && !self.cx.e.has_end_of_input_elaborator(&stx) {
                 service_coop!(eof);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
@@ -2244,6 +2244,7 @@ impl LspSession {
             let mut cmd_const_names: Vec<crate::name::Name> = Vec::new();
             let mut captured_lint: Option<crate::elab::lean_meta::PendingCommandLint> = None;
             self.cx.e.enter_top_level_command(&stx, &self.fe.file.src);
+            self.cx.e.end_of_input = is_eoi;
             self.cx.e.suppress_elab_errors = stx.has_missing()
                 && self.cx.e.scope_option("showPartialSyntaxErrors").as_deref() != Some("true");
 

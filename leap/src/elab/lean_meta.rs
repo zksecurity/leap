@@ -9512,6 +9512,17 @@ impl<C: Core> Elab<C> {
         self.try_command_elabs(stx, false)
     }
 
+    /// Whether a dependency or the module has an elaborator or macro of its own for the end of input `stx`. It is then
+    /// elaborated as any command; Lean's own `elabEoi` does nothing (`elab_eoi`).
+    pub(crate) fn has_end_of_input_elaborator(&mut self, stx: &crate::parse::stx::Stx) -> bool {
+        let Some(k) = stx.node_kind() else { return false };
+        let declared = Meta::enter(self).is_some_and(|mut meta| {
+            let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, k));
+            !meta.imported(Table::Commands, key).is_empty()
+        });
+        declared || self.has_dependency_macro_of(&stx.to_syntax()) || !self.module_macros_for(k).is_empty()
+    }
+
     pub(super) fn lean_meta_core_command(&mut self, stx: &crate::parse::stx::Stx) -> Option<R<()>> {
         match self.try_command_elabs(stx, true) {
             Ok(CommandStep::Missing) => None,
