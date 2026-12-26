@@ -8731,7 +8731,7 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return err("delta deriving without the meta layer") };
         let n = syntax::lean_name_owned(&mut meta.rt.host, decl);
         let source = meta.rt.host.source.clone();
-        let cs: Vec<Obj> = classes.iter().map(|c| parser::encode_stx(&mut meta.rt.host, source.borrow(), &crate::parse::stx::Stx::of_syntax(c)).erase()).collect();
+        let cs: Vec<Obj> = classes.iter().map(|c| parser::encode_stx(&mut meta.rt.host, source.borrow(), &c.to_stx()).erase()).collect();
         let cs = Obj::array_of(cs.into_iter());
         let f = meta.rt.host.fns.def_deriving_command;
         let cmd = partial(&mut meta.rt, f, vec![n.erase(), cs.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("delta deriving: {t}")))?;
