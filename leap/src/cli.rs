@@ -12604,7 +12604,8 @@ fn lean_main_in(args: &[String], dir: &Path) -> i32 {
         return 0;
     }
     if args.iter().any(|a| a == "--githash" || a == "-g") {
-        println!("{STOCK_GITHASH}");
+        let patch = resolve_lean_patch_for_dir(dir).unwrap_or_else(|e| fail(&e));
+        println!("{}", patch.githash);
         return 0;
     }
     if args.iter().any(|a| a == "--print-prefix") {
@@ -12630,11 +12631,11 @@ fn lean_main_in(args: &[String], dir: &Path) -> i32 {
     fail("expected `--server`, `--version`, `--githash`, `--help`, `--print-prefix`, `--print-libdir`, `--run FILE [ARG…]`, or `[-D name=value]... FILE`")
 }
 
-fn caller_lean_githash() -> String {
+fn caller_lean_githash(patch: &lean_rt::patches::LeanPatch) -> String {
     std::env::var("LEAN_GITHASH")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| STOCK_GITHASH.to_owned())
+        .unwrap_or_else(|| patch.githash.to_owned())
 }
 
 /// Replace the first `:`-separated path equal to `old` with `new`, optionally prepending `new` if absent.
@@ -12737,10 +12738,11 @@ fn normalize_lake_env_for_leap(
 fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<String>)> {
     let exe = std::env::current_exe().ok();
     let root = exe_root();
-    let caller_githash = caller_lean_githash();
-    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or_else(|_| TOOLCHAIN.to_owned());
+    let patch = init_lean_patch_for_dir(workspace).unwrap_or_else(|e| fail(&e));
+    let caller_githash = caller_lean_githash(patch);
+    let patch_toolchain = format!("leanprover/lean4:v{}", patch.version);
+    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or_else(|_| patch_toolchain.clone());
     let (mut vars, prefix) = if has_lakefile(workspace) {
-        check_lean_toolchain(workspace);
         let ws = Workspace::new(workspace.to_path_buf());
         ws.allow(ProjectWork::None);
         let mut cfg = BuildCfg::new(LogStream::Other, opts);
@@ -12755,7 +12757,7 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
             &prefix,
             &caller_githash,
             no_cache_override,
-            TOOLCHAIN,
+            &patch_toolchain,
         )
         .unwrap_or_else(|e| fail(&e));
         (vars, prefix)
