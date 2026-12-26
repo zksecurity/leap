@@ -3330,8 +3330,9 @@ fn constant_info_in<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> Optio
 
 fn indexed_constant_info<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> Option<State> {
     // The engine's lookup decides visibility (the hidden target) on every access; the caches only keep objects. An
-    // auxiliary declaration's version is its kind and terms.
-    let resolve: fn(&C, Name) -> Option<Resolved<'_>> = if KERNEL { C::resolve_kernel } else { C::resolve };
+    // auxiliary declaration's version is its kind and terms. Lean's non-exporting `find?` and `ConstMap.find?`
+    // (`env.constants.find?`) must not inherit an enclosing native `View::Public` or `View::Exported` scope.
+    let resolve: fn(&C, Name) -> Option<Resolved<'_>> = if KERNEL { C::resolve_kernel } else { C::resolve_non_exporting };
     // The runtime stays held while the lookup reads the engine and the caches through shared borrows.
     h.elab_held();
     let aux = match resolve(&h.elab_ref().m, n)? {
@@ -5128,7 +5129,7 @@ fn find_form_miss<C: Core>(
             super::proof_worker::Owners::nested(rt, n)?;
             let m = &rt.host.elab_ref().m;
             if public && (!m.contains_public(n) || !m.has_exposed_body(n)) { return Ok(None); }
-            let Some(Resolved::Indexed { i, axiom: false }) = m.resolve(n) else { return Ok(None); };
+            let Some(Resolved::Indexed { i, axiom: false }) = m.resolve_non_exporting(n) else { return Ok(None); };
             Ok(m.env().pending_theorem(i).cloned())
         })?;
         if let Some(c) = signature {
@@ -5398,18 +5399,18 @@ fn indexed_public_constant<C: Core>(h: &mut H<C>, n: Name) -> Option<State> {
     {
         if matches!(export, Exported::AsIs) { return Some(c.clone()); }
         if let Some(o) = h.exts.public_axioms.get(&n.0) { return Some(o.clone()); }
-        let c = m.find(n)?.exported_axiom();
+        let c = m.find_non_exporting(n)?.exported_axiom();
         let o = State::from(encode_constant_info(h, &c)?);
         h.exts.public_axioms.insert(n.0, o.clone());
         return Some(o);
     }
-    if !m.find(n)?.has_value() || m.has_exposed_body(n) {
+    if !m.find_non_exporting(n)?.has_value() || m.has_exposed_body(n) {
         return constant_info(h, n);
     }
     if let Some(o) = h.exts.public_axioms.get(&n.0) {
         return Some(o.clone());
     }
-    let c = h.elab_held().m.find(n)?.exported_axiom();
+    let c = h.elab_held().m.find_non_exporting(n)?.exported_axiom();
     let o = State::from(encode_constant_info(h, &c)?);
     h.exts.public_axioms.insert(n.0, o.clone());
     Some(o)
@@ -6545,11 +6546,11 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
         return Ok(1);
     }
     if rt.host.exts.added_at.contains_key(&n.0) {
-        return Ok((!hidden(rt, env, n) && rt.elab().m.contains(n)) as u64);
+        return Ok((!hidden(rt, env, n) && rt.elab().m.resolve_non_exporting(n).is_some()) as u64);
     }
     // Only what is found is kept: `find` notes a miss of the hidden target, and an auxiliary declaration can make
     // a miss a hit.
-    let found = rt.elab().m.contains(n);
+    let found = rt.elab().m.resolve_non_exporting(n).is_some();
     if found && !name.is_scalar() {
         rt.host.exts.found.insert(name);
         if !rt.elab().command.async_realized.contains(&n) && rt.elab().is_imported_const(n) {
@@ -15054,7 +15055,7 @@ fn proof_extension_state<C: Core>(
     };
     let Some((parent, i)) = branch else { return Ok(None) };
     if hidden(rt, env, parent) || m.branch_installation(parent) != Some(i as u32)
-        || !matches!(m.resolve(parent), Some(Resolved::Indexed { i: j, .. }) if i == j)
+        || !matches!(m.resolve_non_exporting(parent), Some(Resolved::Indexed { i: j, .. }) if i == j)
     { return Ok(None); }
     super::proof_worker::Owners::demand(rt, parent, false)?;
     let m = &rt.host.elab_ref().m;
@@ -18371,7 +18372,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     }
     let meta_ctx = lean_rt::calls::fresh_meta_context(rt, Obj::scalar(0))?;
     let older = !rt.elab().m.is_hidden(for_const);
-    let again = rt.elab().m.find(n).is_some();
+    // Whether `n` is already in the module's constant store (independent of any enclosing native
+    // public/exported view), so we do not re-emit its realization metadata records below.
+    let again = rt.elab().m.resolve_non_exporting(n).is_some();
     let env0 = core_state.with_value(rt, |st| State::of(st.env()));
     let caller_gen = core_state.with_value(rt, |st| st.aux_decl_n_gen().to_owned());
     let prefix = {
@@ -18482,7 +18485,8 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             return Ok(r);
         }
         drop(r);
-        if rt.elab().m.find(n).is_none() {
+        // Matches stock `Lean.Meta.realizeConst`: `((← getEnv).setExporting false).contains constName`.
+        if rt.elab().m.resolve_non_exporting(n).is_none() {
             let s = format!("Lean.Meta.realizeConst: {} was not added to the environment", rt.elab().m.st_ref().names.display(n));
             return super::boundary::meta_error(rt, &s);
         }
