@@ -1033,7 +1033,7 @@ impl<C: Core> Elab<C> {
         self.clear_command_tasks();
         self.module = module;
         self.module_file = module_file;
-        self.parser_scopes = 0;
+        self.environment_scopes = Default::default();
         self.realized_kernel_groups.clear();
         self.realized_kernel_group_of.clear();
         self.new_entries.clear();
@@ -3567,6 +3567,7 @@ impl<C: Core> Elab<C> {
             self.settle_scope_layers();
             self.aux_restore.retain(|r| r.suspended.is_none());
         }
+        self.environment_scopes.settle();
         let mut effects = std::mem::take(&mut self.effects);
         // A name Lean code declared again after going back from the environment of its earlier constant: its last
         // constant is the module's.
@@ -3774,23 +3775,27 @@ impl<C: Core> Elab<C> {
     /// now the native ones, its environment's scoped entries already pushed and popped with them (`pushScope`,
     /// `popScopes`, `activateScoped`): the scopes it closed and opened.
     pub(crate) fn follow_lean_scopes(&mut self) {
-        let (old, new) = (self.parser_scopes, self.command.scopes.len());
+        let len = self.command.scopes.len();
+        let (old, new) = self.environment_scopes.now_and_for(len);
         if old == new {
             return;
         }
         let layer = self.m.local_entry_layer();
         for depth in (new + 1..=old).rev() {
-            self.leave_local_simp_scope(depth);
+            self.leave_local_simp_scope(depth + len - new);
             self.effects.parser.push(ParserEffect::PopScope(layer));
+            self.environment_scopes.pop(layer);
         }
         for d in old..new {
             self.effects.parser.push(ParserEffect::PushScope(layer));
+            self.environment_scopes.push(layer);
+            // The command's scope that the environment's scope `d` is, the innermost ones being the new ones.
+            let Some(d) = (d + len).checked_sub(new) else { continue };
             let ns = self.command.scopes.get(d + 1).map_or(self.command.scope.ns, |o| o.saved.ns);
             if ns != self.command.scopes[d].saved.ns {
                 self.effects.parser.push(ParserEffect::Activate(ns, layer));
             }
         }
-        self.parser_scopes = new;
     }
 
     /// `addScopes`' check of a header: one with a numeric component (a hygienic name's macro scopes) opens no scope.
@@ -3844,8 +3849,8 @@ impl<C: Core> Elab<C> {
         };
         self.lean_meta_scope(op);
         match e {
-            ParserEffect::PushScope(_) => self.parser_scopes += 1,
-            ParserEffect::PopScope(_) => self.parser_scopes -= 1,
+            ParserEffect::PushScope(layer) => self.environment_scopes.push(layer),
+            ParserEffect::PopScope(layer) => self.environment_scopes.pop(layer),
             _ => {}
         }
         self.effects.parser.push(e);

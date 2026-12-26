@@ -26,6 +26,7 @@ pub mod congr_simp;
 pub mod conv;
 pub mod decl;
 mod command_worker;
+mod environment_scopes;
 pub mod deriving;
 mod deprecated_syntax;
 mod deriving_stx;
@@ -168,6 +169,12 @@ pub trait ParserFrontend<C: crate::core::Core> {
     fn apply(&mut self, e: &mut Elab<C>, effects: Vec<command::ParserEffect>) -> Result<Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>, String>;
     /// Apply the parser registrations and scopes of the selected environment.
     fn select_layers(&mut self, e: &mut Elab<C>, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> Result<(), String>;
+    /// The position after the effects applied so far in the command.
+    fn mark(&self) -> usize;
+    /// The effects applied from position `mark` on that the selected environment contains.
+    fn since(&self, mark: usize) -> Vec<command::ParserEffect>;
+    /// Take back the effects applied from position `mark` on, whose environment is dropped.
+    fn restore(&mut self, e: &mut Elab<C>, mark: usize) -> Result<(), String>;
     /// Recover the concrete frontend after the command finishes.
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
 }
@@ -617,9 +624,8 @@ pub struct Elab<C: Core> {
     pub command_aux_name_idx: usize,
     /// Monotonic identifier for newly created enclosing scopes (`OuterScope::id`).
     pub next_scope_id: u64,
-    /// The scopes open in the parser view: `scopes`' depth, except while Lean code elaborates commands on scopes of
-    /// its own (`liftCommandElabM`'s), which the file's parser does not see.
-    pub parser_scopes: usize,
+    /// The scopes open in the environment, which can be others than the command's (`command.scopes`).
+    pub environment_scopes: environment_scopes::EnvironmentScopes,
     /// The effects of the commands since `take_effects`.
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
@@ -1099,7 +1105,7 @@ impl<C: Core> Elab<C> {
             command_pos: 0,
             end_of_input: false,
             next_scope_id: 1,
-            parser_scopes: 0,
+            environment_scopes: Default::default(),
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,

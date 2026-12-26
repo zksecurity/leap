@@ -3123,7 +3123,10 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let enabled = rt.elab().info.enabled;
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
-    let outer_scope_options = rt.elab().command.scope.options.clone();
+    let caller_scopes = super::scopes::enter_state(rt, csref);
+    // The universe names of the declaration whose tactic or term runs the command.
+    let e = rt.elab();
+    let outer_levels = (std::mem::take(&mut e.level_names), std::mem::take(&mut e.scope_level_names), std::mem::take(&mut e.extra_level_names));
     let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry, &outer_info.assignment);
     rt.elab().info = outer_info;
     rt.elab().m.engine().restore_command_settings(outer_meta_settings);
@@ -3140,9 +3143,9 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     state::resume_command(rt, outer);
     // The scopes the elaborator leaves are the caller's.
     let scopes = super::scopes::all(rt);
-    // `forwarded_command`'s `with_native_from` restored `m.opts()` to the outer command's; restore
-    // `scope.options` so `options::caller(rt)` stays in sync with `m.opts()`.
-    rt.elab().command.scope.options = outer_scope_options;
+    super::scopes::leave_state(rt, csref, caller_scopes, scopes.as_ref().ok());
+    let e = rt.elab();
+    (e.level_names, e.scope_level_names, e.extra_level_names) = outer_levels;
     let (scopes, set) = match scopes {
         Ok(l) => (Ok(()), Some(l)),
         Err(e) => (Err(e), None),
@@ -4508,6 +4511,9 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Command.elabCommand (stx)` in `CommandElabM`.
     fn elab_command[C: Core](rt: H<C>) for lean_rt::overrides::CommandElabCommand => (stx, cctx, csref, w) -> Obj<IoResult<Any>> {
+        if let Some(elaborator) = super::scopes::start_elaborator(rt, csref) {
+            return rt.apply_obj(elaborator, [stx.erase(), cctx.to_owned().erase(), csref.to_owned().erase(), Obj::scalar(0)]);
+        }
         if !elaborates_command_in(rt, csref) { return rt.fallback_fn((stx, cctx, csref, w)); }
         elab_command_of(rt, stx.borrow(), cctx, csref, CommandEntry::Command)
     }
