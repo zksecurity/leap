@@ -1033,8 +1033,7 @@ impl<C: Core> Elab<C> {
         self.clear_command_tasks();
         self.module = module;
         self.module_file = module_file;
-        self.parser_scopes = 0;
-        self.lifted_scopes = 0;
+        self.environment_scopes = Default::default();
         self.realized_kernel_groups.clear();
         self.realized_kernel_group_of.clear();
         self.new_entries.clear();
@@ -3572,6 +3571,7 @@ impl<C: Core> Elab<C> {
             self.settle_scope_layers();
             self.aux_restore.retain(|r| r.suspended.is_none());
         }
+        self.environment_scopes.settle();
         let mut effects = std::mem::take(&mut self.effects);
         // A name Lean code declared again after going back from the environment of its earlier constant: its last
         // constant is the module's.
@@ -3780,7 +3780,7 @@ impl<C: Core> Elab<C> {
     /// `popScopes`, `activateScoped`): the scopes it closed and opened.
     pub(crate) fn follow_lean_scopes(&mut self) {
         let len = self.command.scopes.len();
-        let (old, new) = (self.parser_scopes, len.saturating_add_signed(self.lifted_scopes));
+        let (old, new) = self.environment_scopes.now_and_for(len);
         if old == new {
             return;
         }
@@ -3788,9 +3788,11 @@ impl<C: Core> Elab<C> {
         for depth in (new + 1..=old).rev() {
             self.leave_local_simp_scope(depth + len - new);
             self.effects.parser.push(ParserEffect::PopScope(layer));
+            self.environment_scopes.pop(layer);
         }
         for d in old..new {
             self.effects.parser.push(ParserEffect::PushScope(layer));
+            self.environment_scopes.push(layer);
             // The command's scope that the environment's scope `d` is, the innermost ones being the new ones.
             let Some(d) = (d + len).checked_sub(new) else { continue };
             let ns = self.command.scopes.get(d + 1).map_or(self.command.scope.ns, |o| o.saved.ns);
@@ -3798,7 +3800,6 @@ impl<C: Core> Elab<C> {
                 self.effects.parser.push(ParserEffect::Activate(ns, layer));
             }
         }
-        self.parser_scopes = new;
     }
 
     /// `addScopes`' check of a header: one with a numeric component (a hygienic name's macro scopes) opens no scope.
@@ -3852,30 +3853,11 @@ impl<C: Core> Elab<C> {
         };
         self.lean_meta_scope(op);
         match e {
-            ParserEffect::PushScope(_) => self.parser_scopes += 1,
-            // The outermost scope stays, as `popScope` leaves an extension its last state.
-            ParserEffect::PopScope(_) => self.parser_scopes = self.parser_scopes.saturating_sub(1),
+            ParserEffect::PushScope(layer) => self.environment_scopes.push(layer),
+            ParserEffect::PopScope(layer) => self.environment_scopes.pop(layer),
             _ => {}
         }
         self.effects.parser.push(e);
-    }
-
-    /// The scopes open in the environment, for `close_environment_scopes`.
-    pub(super) fn environment_scopes(&self) -> EnvironmentScopes {
-        EnvironmentScopes { open: self.parser_scopes, lifted: self.lifted_scopes }
-    }
-
-    /// Close the scopes opened in the environment since `at`, which end with the environment of the branch that the
-    /// commands opening them ran in. The states of Lean's scoped extensions are the branch's still (`extensions`) or
-    /// have been restored.
-    pub(super) fn close_environment_scopes(&mut self, at: EnvironmentScopes, extensions: bool) {
-        while self.parser_scopes > at.open {
-            if extensions { self.lean_meta_scope(super::lean_meta::ScopeOp::Pop); }
-            let layer = self.m.local_entry_layer();
-            self.effects.parser.push(ParserEffect::PopScope(layer));
-            self.parser_scopes -= 1;
-        }
-        self.lifted_scopes = at.lifted;
     }
 
     /// Lean's `end_local_scope depth`: the innermost `depth` scopes stop delimiting local entries (`setDelimitsLocal`),
@@ -3962,13 +3944,6 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-}
-
-/// `Elab::environment_scopes`.
-#[derive(Clone, Copy)]
-pub(super) struct EnvironmentScopes {
-    open: usize,
-    lifted: isize,
 }
 
 /// A reducibility status's name in the records; semireducible, the default, has none.

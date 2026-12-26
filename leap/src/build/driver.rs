@@ -6417,6 +6417,14 @@ impl CommandParser {
     pub(super) fn into_parts(self) -> (Box<crate::parse::module::Frontend>, Box<crate::parse::parsers::Parsers>, Vec<(Option<Name>, crate::parse::state::Entry)>) {
         (self.fe, self.ps, self.entries)
     }
+    /// The parser state from the command's start with the effects of the selected environment.
+    fn replay(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>) -> Result<(), String> {
+        let journal = self.journal.as_ref().expect("effects were applied");
+        self.fe.restore(&journal.start);
+        self.entries.truncate(journal.entries);
+        let selected = journal.applied.iter().filter(|(_, visible)| *visible).map(|(effect, _)| effect.clone()).collect();
+        self.run(e, selected).map(|_| ())
+    }
     fn run(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, effects: Vec<crate::elab::command::ParserEffect>) -> Result<Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>, String> {
         let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
         let mut src = crate::parse::parsers::Src::new(e, boot);
@@ -6447,10 +6455,29 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
             }
             *visible = selected;
         }
-        self.fe.restore(&journal.start);
-        self.entries.truncate(journal.entries);
-        let selected = journal.applied.iter().filter(|(_, visible)| *visible).map(|(effect, _)| effect.clone()).collect();
-        self.run(e, selected).map(|_| ())
+        self.replay(e)
+    }
+
+    fn mark(&self) -> usize {
+        self.journal.as_ref().map_or(0, |journal| journal.applied.len())
+    }
+
+    fn since(&self, mark: usize) -> Vec<crate::elab::command::ParserEffect> {
+        let applied = self.journal.iter().flat_map(|journal| journal.applied.iter().skip(mark));
+        applied.filter(|(_, visible)| *visible).map(|(effect, _)| effect.clone()).collect()
+    }
+
+    fn restore(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, mark: usize) -> Result<(), String> {
+        if mark >= self.mark() { return Ok(()); }
+        let dropped = self.since(mark);
+        self.journal.as_mut().expect("effects were applied").applied.truncate(mark);
+        if dropped.is_empty() { return Ok(()); }
+        for effect in &dropped {
+            if let crate::elab::command::ParserEffect::Register(crate::parse::state::Entry::Parser { decl, .. }, ..) = effect {
+                self.ps.forget_decl_for_owner(*decl, e.module);
+            }
+        }
+        self.replay(e)
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {

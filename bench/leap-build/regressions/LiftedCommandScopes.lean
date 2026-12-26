@@ -557,6 +557,133 @@ error: Unknown identifier `after_example`
 -/
 #guard_msgs in
 #check after_example
+-- The state a command runs on is told by the state, not by its context, which Lean code can change.
+section
+attribute [local instance] one
+run_meta liftCommandElabM do
+  withReader (fun ctx => {ctx with cmdPos := ⟨1⟩}) do
+    elabCommand (← `(attribute [local instance] $(mkIdent `two)))
+/--
+info: two
+-/
+#guard_msgs in
+#synth Mark
+end
+#guard_msgs (drop error) in
+#synth Mark
+section
+attribute [local instance] one
+/--
+info: one
+-/
+#guard_msgs in
+run_meta liftCommandElabM do
+  withReader (fun ctx => {ctx with cmdPos := ⟨1⟩}) do
+    elabCommand (← `(#synth Mark))
+run_cmd withReader (fun ctx => {ctx with cmdPos := 0}) do
+  elabCommand (← `(attribute [local instance] $(mkIdent `two)))
+  elabCommand (← `(section))
+  elabCommand (← `(attribute [local instance] $(mkIdent `one)))
+/--
+info: two
+-/
+#guard_msgs in
+#synth Mark
+end
+/--
+info: two
+-/
+#guard_msgs in
+#synth Mark
+end
+#guard_msgs (drop error) in
+#synth Mark
+-- A scope left open goes with the environment it is in, when Lean code or a tactic goes back to an earlier one.
+section
+local notation "undone_a" => 1
+run_meta withoutModifyingEnv <| liftCommandElabM (elabCommand (← `(section)))
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check undone_a
+end
+/--
+error: Unknown identifier `undone_a`
+-/
+#guard_msgs in
+#check undone_a
+section
+local notation "undone_b" => 1
+def undone1 : Nat := by
+  run_tac withoutModifyingEnv <| liftCommandElabM (elabCommand (← `(section)))
+  exact 1
+theorem undone2 : True := by
+  run_tac withoutModifyingEnv <| liftCommandElabM (elabCommand (← `(section)))
+  trivial
+example : True := by
+  run_tac withoutModifyingEnv <| liftCommandElabM (elabCommand (← `(section)))
+  trivial
+theorem undone3 : True := by
+  first
+  | (run_tac liftCommandElabM (elabCommand (← `(section)))); fail
+  | trivial
+def undone4 : Nat := by
+  first
+  | (run_tac liftCommandElabM (elabCommand (← `(section)))); fail
+  | exact 1
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check undone_b
+end
+def undone_b := true
+/--
+info: true
+-/
+#guard_msgs in
+#eval undone_b
+def undone5 : Nat := by
+  first
+  | (run_tac liftCommandElabM (elabCommand (← `(notation "undone_c" => 1)))); fail
+  | exact 1
+def undone_c := true
+/--
+info: true
+-/
+#guard_msgs in
+#eval undone_c
+-- A linter's commands run in the scopes of the command it lints, and leave none.
+def linting : Linter where run := fun stx => do
+  if stx.isOfKind ``Lean.Parser.Command.synth then
+    elabCommand (← `(#synth Mark))
+    elabCommand (← `(section))
+    elabCommand (← `(local notation "from_linter" => 9))
+run_cmd lintersRef.modify (·.push linting)
+section
+attribute [local instance] one
+local notation "linted" => 5
+#synth Mark
+set_option Elab.async false in
+#synth Mark
+/--
+info: 5 : Nat
+-/
+#guard_msgs in
+#check linted
+end
+run_cmd lintersRef.modify (·.pop)
+/--
+error: Unknown identifier `linted`
+-/
+#guard_msgs in
+#check linted
+/--
+error: Unknown identifier `from_linter`
+-/
+#guard_msgs in
+#check from_linter
 -- An `end` of a scope that only the list has closes nothing else.
 elab "extra_end" : command => do
   modify fun s => { s with scopes := s.scopes ++ s.scopes }

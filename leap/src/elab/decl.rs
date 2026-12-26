@@ -2396,7 +2396,8 @@ impl<C: Core> Elab<C> {
         let matchers = self.module_matchers.len();
         let saved_namespaces = fork.then(|| self.command.file_namespaces.clone());
         let saved_scope = fork.then(|| self.command.scope.clone());
-        let scopes = self.environment_scopes();
+        let (parser, syntax) = (self.effects.parser.len(), self.syntax_mark());
+        let lean_scopes = if fork { self.lean_scopes_mark() } else { 0 };
         let lean_branch_exts = if fork { self.proof_branch_exts_mark() } else { None };
         if fork {
             self.proof_branch_starts.insert(decl_name, self.effects.consts.len());
@@ -2513,7 +2514,9 @@ impl<C: Core> Elab<C> {
                 self.command.scope = scope;
                 self.command.scope.sync(&mut self.m);
             }
-            self.close_environment_scopes(scopes, true);
+            self.effects.parser.truncate(parser);
+            self.restore_syntax(syntax);
+            self.end_lean_scopes(lean_scopes);
         }
         result
     }

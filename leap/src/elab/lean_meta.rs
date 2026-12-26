@@ -3824,7 +3824,8 @@ impl<C: Core> Meta<C> {
     fn run_command(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
         let cmd = closure(&mut self.rt, f).map_err(|Trap(t)| format!("meta layer: {t}"))?;
         self.run_lean_command(stx.clone(), |rt, spec| {
-            lean_rt::calls::run_command(rt, spec, cmd.clone(), stx.clone(), lean_rt::typed::Erased)
+            let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
+            lean_rt::calls::run_command(rt, spec, cmd, stx.clone(), lean_rt::typed::Erased)
         })
     }
 
@@ -3913,7 +3914,8 @@ impl<C: Core> Meta<C> {
         };
         rt.host.lean_commands -= 1;
         rt.host.parsing.parsed_header = None;
-        let scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
+        let mut scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
+        scope_frame.end_state();
         rt.host.exts.frames_epoch = frames0;
         rt.host.command_aux = aux;
         rt.host.command = false;
@@ -8607,7 +8609,8 @@ impl<C: Core> Elab<C> {
         let reference = syntax::to_lean_owned(&mut meta.rt.host, &deriving_ref);
         let mut threw = false;
         let r = meta.run_lean_command(reference, |rt, spec| {
-            let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+            let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
+            let result = lean_rt::calls::run_compile_command(rt, spec, cmd, lean_rt::typed::Erased)?;
             let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
             threw = pair.fst().unbox() != 0;
             Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
@@ -8640,7 +8643,8 @@ impl<C: Core> Elab<C> {
         let cmd = partial(&mut meta.rt, f, vec![n.erase(), cs.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("delta deriving: {t}")))?;
         let mut threw = false;
         let r = meta.run_lean_command(Obj::<lean_rt::views::Syntax>::missing(), |rt, spec| {
-            let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+            let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
+            let result = lean_rt::calls::run_compile_command(rt, spec, cmd, lean_rt::typed::Erased)?;
             let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
             threw = pair.fst().unbox() != 0;
             Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
