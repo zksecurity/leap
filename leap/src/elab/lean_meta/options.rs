@@ -495,6 +495,11 @@ pub(super) fn in_server<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
     bool_in(setup.borrow().options(), key.borrow(), false)
 }
 
+pub(super) fn postpone_compile_in(opts: Ref<'_, lean::Options>) -> bool {
+    let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("compiler"), "postponeCompile");
+    bool_in(opts, key.borrow(), false)
+}
+
 pub(super) fn header<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
     if let Some((_, setup, _)) = &rt.host.file_setup {
         return Ok(setup.borrow().options().to_owned());
