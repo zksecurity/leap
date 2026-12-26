@@ -569,6 +569,7 @@ derive_key_frame Kernel.nbe.Engine.charge_probe
 derive_key_frame Kernel.nbe.Engine.fail_depth_limit
 derive_key_frame Kernel.nbe.Engine.level_eq
 derive_key_frame Kernel.nbe.Engine.fail_str
+derive_key_frame Kernel.nbe.Engine.frame_start
 derive_key_frame Kernel.nbe.Engine.push
 derive_key_frame Kernel.nbe.Engine.nat
 derive_key_frame Kernel.nbe.Engine.neutral_apply_head_inner
@@ -676,9 +677,9 @@ derive_key_frame Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_key_frame Kernel.nbe.region.Engine.exit_conv_region
 derive_key_frame Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_key_frame Kernel.nbe.region.Engine.set_domain
+derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_key_frame Kernel.nbe.region.Engine.reinstall_plan
 derive_key_frame Kernel.nbe.region.Engine.transfer_region_loop3
 derive_key_frame Kernel.nbe.region.Engine.transfer_region_loop4
