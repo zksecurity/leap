@@ -396,8 +396,8 @@ pub struct MetaHost<C: Core> {
     /// elaborator runs): `applied_parser_effects` stays until the outermost one has taken up its environment.
     lean_commands: u32,
     forwarding_parser_entries: bool,
-    /// Lake's module settings and raw import options, keyed by the resolved configuration.
-    file_setup: Option<(String, Obj<lean_rt::views::LeapLakeSetup>)>,
+    /// Lake's module settings, raw import options, and CLI `-DmaxErrors` limit, keyed by the resolved configuration.
+    file_setup: Option<(String, Obj<lean_rt::views::LeapLakeSetup>, usize)>,
     /// Lean's built-in frontend `OptionDecls` captured after startup initializers (before any user module
     /// initializers run), matching stock `Lean/Shell.lean:271` phase-1 lookup and `LakeOptions.lean:53`.
     frontend_option_decls: Option<Obj<lean_rt::views::TreeImpl<lean_rt::views::Name, Any>>>,
@@ -5491,7 +5491,9 @@ fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name:
         .and_then(|()| options::prepare_import(rt, settings))
         .map(|()| {
             let server = options::in_server(rt);
+            let max_errors = (!server).then(|| options::cli_max_errors(rt));
             rt.elab().m.set_server_level(module, server);
+            rt.elab().set_max_errors(max_errors);
         })
 }
 
@@ -5593,7 +5595,9 @@ pub fn begin_stand_in_module<C: Core>(
         .and_then(|()| options::prepare_import(rt, settings))
         .map(|()| {
             let server = options::in_server(rt);
+            let max_errors = (!server).then(|| options::cli_max_errors(rt));
             rt.elab().m.set_server_level(module, server);
+            rt.elab().set_max_errors(max_errors);
         })
         .and_then(|()| traces::begin_profile(rt))
         .and_then(|()| {
