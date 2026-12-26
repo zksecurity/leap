@@ -2017,19 +2017,6 @@ impl<C: Core> Elab<C> {
         id.ident_name().into_iter().collect()
     }
 
-    /// The given name, or an inaccessible one for none or `_` (Lean's `mkAuxNameImp`).
-    pub(super) fn intro_name(&mut self, given: Option<Name>, binder: Name) -> Name {
-        let underscore = self.m.n("_");
-        match given {
-            Some(n) if n != underscore => n,
-            _ => {
-                // An anonymous binder's name is a fresh `a` first.
-                let binder = if binder.is_anon() { let a = self.m.n("a"); self.inaccessible(a) } else { binder };
-                self.inaccessible(binder)
-            }
-        }
-    }
-
     /// Run the `rfl` syntax with the macro alternatives registered in the current environment.
     pub(super) fn tac_rfl(&mut self, goals: &mut Goals) -> R<()> {
         let stx = Syntax::node(self.k.tactic_rfl, vec![Syntax::atom("rfl")]);

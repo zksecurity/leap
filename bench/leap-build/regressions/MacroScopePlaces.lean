@@ -701,6 +701,13 @@ def ack : Nat → Nat → Nat | 0, n => n + 1 | m+1, 0 => ack m 1 | m+1, n+1 => 
 set_option linter.unusedVariables false in
 def count (n : Nat) : Nat := if h : n = 0 then 0 else count (n - 1) + count (n - 2) decreasing_by all_goals (next_scope[67, 76]; omega)
 
+/-- An arrow whose binder has no name. -/
+elab "anonymous_arrow%" : term => return mkForall .anonymous .default (mkConst ``True) (mkConst ``True)
+example : anonymous_arrow% = anonymous_arrow% := by conv => lhs; arg 2; tactic => next_scope[20]; rfl
+example : anonymous_arrow% = anonymous_arrow% := by conv => lhs; ext; tactic => next_scope[20]; rfl
+set_option tactic.hygienic false in
+example : (∀ x : True, True) = (∀ x : True, True) := by conv => lhs; ext; tactic => have : True := x; rfl
+
 /--
 info: isZero: [(n, [6]), (n, [6, 14]), (x, [21])]
 ---

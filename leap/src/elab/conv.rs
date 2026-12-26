@@ -395,7 +395,10 @@ impl<C: Core> Elab<C> {
             let saved = self.m.lctx();
             let r = (|| {
                 let p = self.m.st().lam(n, bi, d, b);
-                let n = self.intro_name(name, n);
+                let n = match name {
+                    Some(name) => name,
+                    None => self.fresh_binder_name_for_tactic(n),
+                };
                 let a = self.m.push_local(n, d, None, bi, false);
                 let pa = self.m.st().instantiate1(b, a);
                 let (qa, ng) = self.conv_goal_for(pa)?;
@@ -546,7 +549,7 @@ impl<C: Core> Elab<C> {
             } else {
                 let saved = self.m.lctx();
                 let r: R<_> = (|| {
-                    let name = self.intro_name(None, n);
+                    let name = self.inaccessible(n);
                     let a = self.m.push_local(name, d, None, binder, false);
                     let qa = self.m.st().instantiate1(b, a);
                     let (qb, next) = self.conv_goal_for(qa)?;
