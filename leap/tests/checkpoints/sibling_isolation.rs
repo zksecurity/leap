@@ -2653,9 +2653,15 @@ fn import_modules_prior_diamond_and_corruption_guards() {
     let mut restored = lb_after_diamond;
     restored["modules"]["Extra"] = serde_json::Value::String(extra_prior_hex.clone());
     std::fs::write(&last_built_path, serde_json::to_vec(&restored).unwrap()).unwrap();
-    let art_rel = format!("{}/{}.leap", &extra_prior_hex[..2], &extra_prior_hex);
-    let _ = std::fs::remove_file(ws.join(".lake/leap/set/artifacts").join(&art_rel));
-    let _ = std::fs::remove_file(home.join(".cache/leap/artifacts").join(&art_rel));
+    let art_name = format!("{extra_prior_hex}.oleap");
+    let set_art = ws.join(".lake/leap/set/artifacts").join(&art_name);
+    let user_art = home.join(".cache/leap/artifacts").join(&art_name);
+    let removed_set = std::fs::remove_file(&set_art).is_ok();
+    let removed_user = std::fs::remove_file(&user_art).is_ok();
+    assert!(
+        removed_set || removed_user,
+        "expected prior artifact `{art_name}` in set or user cache before deleting"
+    );
     std::fs::write(ws.join("Reader.lean"), format!("{reader_src}-- deleted-art\n")).unwrap();
     let out = run_leap(&["build", "Reader"]);
     assert!(
