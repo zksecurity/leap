@@ -2737,7 +2737,8 @@ fn import_modules_lsp_parity_match_stock() {
 
     let lakefile = concat!(
         "name = \"implsp\"\n",
-        "defaultTargets = [\"Extra\", \"Reader\"]\n\n",
+        "defaultTargets = [\"ExtraBase\", \"Extra\", \"Reader\"]\n\n",
+        "[[lean_lib]]\nname = \"ExtraBase\"\n",
         "[[lean_lib]]\nname = \"Extra\"\n",
         "[[lean_lib]]\nname = \"Reader\"\n",
     );
@@ -2745,8 +2746,9 @@ fn import_modules_lsp_parity_match_stock() {
         std::fs::create_dir_all(dir.join("Extra")).unwrap();
         std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
         std::fs::write(dir.join("lakefile.toml"), lakefile).unwrap();
+        std::fs::write(dir.join("ExtraBase.lean"), "def baseSecret : Nat := 100\n").unwrap();
         std::fs::write(dir.join("Extra/Present.lean"), "def present : Nat := 1\n").unwrap();
-        std::fs::write(dir.join("Extra.lean"), "def secret : Nat := 111\n").unwrap();
+        std::fs::write(dir.join("Extra.lean"), "import ExtraBase\ndef secret : Nat := baseSecret + 11\n").unwrap();
         std::fs::write(dir.join("Reader.lean"), "def readerVal : Nat := 55\n").unwrap();
     }
 

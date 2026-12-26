@@ -644,8 +644,24 @@ impl WorkspaceImportResolver {
         ) else {
             return Err(u);
         };
+        if !self.selected.get(u as usize).copied().unwrap_or(false)
+            && self.conflicts_with_last_built(&name, res.artifact)
+        {
+            return Err(u);
+        }
         self.resolved.insert(u, res.clone());
         Ok(res)
+    }
+
+    /// Whether a cache-key hit `artifact` for an unselected module conflicts with its last build on disk
+    /// (`last-built.json`): e.g. built at A, built at B, then edited back to A without rebuilding.
+    /// Stock loads B's `.olean`, so Mode A yields to Mode B (`try_prior_root`) to load B.
+    fn conflicts_with_last_built(&mut self, mod_name: &str, artifact: Hash) -> bool {
+        self.ensure_prior_artifacts();
+        self.prior_artifacts
+            .as_ref()
+            .and_then(|m| m.get(mod_name))
+            .is_some_and(|(last_hash, _)| *last_hash != artifact)
     }
 
     fn kernel_hash_of(&self, meta: &crate::meta::Meta, u: u32) -> Option<Hash> {
@@ -1152,6 +1168,32 @@ impl WorkspaceImportResolver {
                     }
                 }
 
+                if !self.current_removed_on_disk {
+                    // Editor sessions (`for_lsp`) carry no build-plan settings or native keys, so skip Mode A
+                    // key lookups and route every missing workspace root through Mode B (prior-built artifact
+                    // on disk, rechecked in a root kernel session).
+                    match try_prior_root(
+                        self,
+                        &root_name,
+                        public,
+                        all,
+                        is_meta,
+                        &fresh_plan_seen,
+                        &mut prior_nodes,
+                        &mut prior_visited,
+                        &mut prior_visiting,
+                    ) {
+                        Ok(node) => {
+                            used_prior = true;
+                            root_outcomes.push((RootOutcome::Prior(node), public, all, is_meta));
+                            continue;
+                        }
+                        Err(PriorErr::RemovedCurrent(missing)) | Err(PriorErr::Missing(missing)) => {
+                            return Err(self.format_missing_module(&missing, current_name.as_deref()));
+                        }
+                    }
+                }
+
                 // Try Mode A (fresh resolution) for all missing workspace modules of this root.
                 let mut root_fresh: Vec<(u32, ResolvedWorkspaceArtifact)> = Vec::new();
                 let mut root_waits: Vec<usize> = Vec::new();
@@ -1440,6 +1482,10 @@ impl WorkspaceImportResolver {
                                 cat_out_of_date = Some(pm.name.clone());
                                 break;
                             };
+                            if self.conflicts_with_last_built(&pm.name, res.artifact) {
+                                cat_out_of_date = Some(pm.name.clone());
+                                break;
+                            }
                             local_resolved.push(res);
                         }
                         if cat_cycle.is_none()
@@ -1815,7 +1861,7 @@ impl WorkspaceImportResolver {
                     let declarations: Arc<[u8]> = if added.is_empty() {
                         Arc::from([])
                     } else {
-                        Arc::from(crate::build::write::Writer::transport(&meta.st, &added))
+                        Arc::from(crate::build::write::Writer::transport_in(&meta.st, &meta.env, &added))
                     };
                     let (expose_all, expose_private_of) =
                         meta.installed_modules().expect("installed modules").body_visibility(u);

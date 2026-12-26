@@ -1356,6 +1356,7 @@ impl LspSession {
                         ));
                         break;
                     }
+                    lean_meta::add_build_module(&dep_mod.header.module);
                     let t_rst0 = log_startup.then(std::time::Instant::now);
                     cx.e.reset();
                     if let Some(t0) = t_rst0 {

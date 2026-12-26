@@ -2,10 +2,15 @@
 1. Cold unbuilt target `Extra` (no `Extra.*` built yet): exact `unknown module prefix 'Extra'` parity.
 2. Unbuilt submodule `Extra.Missing` after building `Extra.Present` (leap with `--no-olean`): exact
    `object file '<PROJ>/.lake/build/lib/lean/Extra/Missing.olean' of module Extra.Missing does not exist` parity.
-3. Built sibling `Extra`: `importModules #[{ module := `Extra }]` loads `Extra` (`secret == 111`) in both servers.
+3. Built sibling `Extra` (importing `ExtraBase`): `importModules #[{ module := `Extra }]` loads `Extra`
+   (`secret == 111`) in both servers.
 4. Edited un-rebuilt `Extra.lean`: both servers still load prior `Extra` (`secret == 111`).
 5. Built self-import: after building `Reader`, opening `Reader.lean` calling `importModules #[{ module := `Reader }]`
    loads `Reader`'s own previously built artifact (`readerVal == 55`) in both servers.
+6. Rebuilt-import diamond in the editor: `Extra` built against `ExtraBase` (`100`), then `ExtraBase` edited to `200`
+   and rebuilt alone; `Reader.lean` importing `ExtraBase` and calling `importModules #[{ module := `Extra }]` evaluates
+   `secret == 211` (rechecked against live `ExtraBase` in leap) matching `lake serve`.
+7. Build A -> build B -> edit back to A without rebuild: both batch build and editor load B (`222`), not cached A.
 """
 import os
 import subprocess
@@ -73,17 +78,22 @@ def assert_parity(label: str, text: str, expect_errors: bool) -> list[tuple]:
     return leap
 
 
-READ_EXTRA = """import Lean
+def read_extra(expected: int, import_base: bool = False) -> str:
+    imp = "import ExtraBase\n" if import_base else ""
+    return f"""{imp}import Lean
 open Lean in
 run_meta do
-  let env ← importModules #[{ module := `Extra }] {}
+  let env ← importModules #[{{ module := `Extra }}] {{}}
   match env.find? `secret with
   | some (.defnInfo d) =>
-    let val ← (Meta.whnf d.value).run' {} {} |>.run' { fileName := "", fileMap := default } { env }
-    let some n := val.rawNatLit? | throwError "expected nat literal, got {val}"
-    unless n == 111 do throwError "expected 111, got {n}"
+    let val ← (Meta.whnf d.value).run' {{}} {{}} |>.run' {{ fileName := "", fileMap := default }} {{ env }}
+    let some n := val.rawNatLit? | throwError "expected nat literal, got {{val}}"
+    unless n == {expected} do throwError "expected {expected}, got {{n}}"
   | _ => throwError "missing secret"
 """
+
+
+READ_EXTRA = read_extra(111)
 
 READ_EXTRA_MISSING = """import Lean
 open Lean in
@@ -130,4 +140,36 @@ run_build([stock_lake, "build", "Reader"], stock_dir, env=stock_env)
 run_build([leap_bin, "build", "--no-olean", "Reader"], leap_dir)
 assert_parity("built_self_import", READ_SELF, expect_errors=False)
 
-print("OK: all 5 LSP importModules parity cases matched stock")
+# 6. Diamond in the editor: rebuild Extra (with a theorem proof) against ExtraBase=100, then edit & rebuild only ExtraBase=200.
+# Opening Reader importing ExtraBase and calling `importModules #[Extra]` must recheck Extra (including its lazy theorem
+# proof) against live ExtraBase (200) and see `secret == 211`, matching stock `lake serve`.
+for d in (stock_dir, leap_dir):
+    (d / "Extra.lean").write_text(
+        "import ExtraBase\ndef secret : Nat := baseSecret + 11\ntheorem secret_eq : secret = baseSecret + 11 := rfl\n"
+    )
+run_build([stock_lake, "build", "Extra"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "Extra"], leap_dir)
+for d in (stock_dir, leap_dir):
+    (d / "ExtraBase.lean").write_text("def baseSecret : Nat := 200\n")
+run_build([stock_lake, "build", "ExtraBase"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "ExtraBase"], leap_dir)
+assert_parity("editor_diamond_rebuilt_base", read_extra(211, import_base=True), expect_errors=False)
+
+# 7. Build A (211) -> build B (222) -> edit Extra.lean back to A (211) without rebuilding:
+# both batch `build Reader` and editor `serve` must load B (`222`), matching stock's `.olean` on disk.
+for d in (stock_dir, leap_dir):
+    (d / "Extra.lean").write_text("import ExtraBase\ndef secret : Nat := baseSecret + 11\n")
+run_build([stock_lake, "build", "Extra"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "Extra"], leap_dir)
+for d in (stock_dir, leap_dir):
+    (d / "Extra.lean").write_text("import ExtraBase\ndef secret : Nat := baseSecret + 22\n")
+run_build([stock_lake, "build", "Extra"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "Extra"], leap_dir)
+for d in (stock_dir, leap_dir):
+    (d / "Extra.lean").write_text("import ExtraBase\ndef secret : Nat := baseSecret + 11\n")
+    (d / "Reader.lean").write_text(read_extra(222))
+run_build([stock_lake, "build", "Reader"], stock_dir, env=stock_env)
+run_build([leap_bin, "build", "--no-olean", "Reader"], leap_dir)
+assert_parity("aba_reverted_unrebuilt_extra", read_extra(222), expect_errors=False)
+
+print("OK: all 7 LSP + A->B->A importModules parity cases matched stock")
