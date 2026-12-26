@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use super::{MetaHost, terms};
 use crate::core::Core;
-use lean_rt::{interp::{R, Rt}, obj::*, typed::Erased, view::{IoResult, List, StRef}, views::{self as lean, ExprView}};
+use lean_rt::{interp::{R, Rt}, obj::*, typed::Erased, view::{IoResult, List, Prod, StRef}, views::{self as lean, ExprView}};
 
 type H<C> = MetaHost<C>;
 
@@ -151,6 +151,30 @@ annotation_prims!(simp_match_discrs_only, simp_match_discrs_only_boxed, 0, Grind
 annotation_prims!(pre_match_cond, pre_match_cond_boxed, 1, GrindIsPreMatchCond, GrindIsPreMatchCondBoxed);
 annotation_prims!(match_cond, match_cond_boxed, 2, GrindIsMatchCond, GrindIsMatchCondBoxed);
 
+thread_local! {
+    static PARAM_CODE_ACTION: Obj<lean::Name> = Obj::<lean::Name>::of_str("grind.param.codeAction");
+}
+
+lean_rt::prim! {
+    /// Lean.Meta.Grind.save in EMatchTheorem.lean. The modifier search always runs in Lean.
+    /// For a silent parameter its only observable result is the first successful theorem:
+    /// the first pattern is necessarily new and later candidates cannot replace it.
+    fn save_pattern[C: Core](rt: H<C>) for lean_rt::overrides::GrindSave =>
+        (syntax, thm, is_param, min_indexable, state, mctx, ms, core, cs, world) -> Obj<IoResult<Prod<Any, lean::GrindSelectState>>> {
+        if !is_param || PARAM_CODE_ACTION.with(|key| super::options::bool_in(core.to_cold().options(), key.borrow(), false)) {
+            return rt.fallback_fn((syntax, thm, is_param, min_indexable, state, mctx, ms, core, cs, world));
+        }
+        let state = if state.borrow().thms().is_empty() {
+            let mut s = state.into_mut();
+            s.update_thms(|thms| thms.push(thm));
+            s.into_obj()
+        } else {
+            state
+        };
+        Ok(Obj::<IoResult<_>>::ok(Obj::pair(Obj::scalar(0), state)))
+    }
+}
+
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     congruence::register(rt);
     maps::register(rt);
@@ -165,6 +189,7 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     simprocs::register(rt);
     ematch::register(rt);
     rt.over_sig(register_parent::<C>());
+    rt.over_sig(save_pattern::<C>());
 }
 
 #[cfg(test)]
