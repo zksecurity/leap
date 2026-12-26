@@ -892,23 +892,17 @@ def handleSignatureHelp (doc : EditableDocument) (initParams : InitializeParams)
   | .error e => return encodeErr e.code e.message
   | .ok p => runRequestJson doc initParams (FileWorker.handleSignatureHelp p)
 
-def handleSemanticTokensFull (doc : EditableDocument) (initParams : InitializeParams)
-    (paramsJson : String) (isComplete : Bool) : IO String := do
-  match parseJsonParam (α := SemanticTokensParams) paramsJson with
-  | .error e => return encodeErr e.code e.message
-  | .ok _ =>
-    let rc ← mkRequestContext doc initParams
-    let act : RequestM SemanticTokens := do
-      let (snaps, _, _) ← doc.cmdSnaps.getFinishedPrefix
-      FileWorker.computeSemanticTokens doc 0 none snaps
-    match ← (act.run rc).toBaseIO with
-    | .error e => return encodeErr e.code e.message
-    | .ok val => return encodeOkPartial (toJson val) isComplete
-
-def handleSemanticTokensRange (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
-  match parseJsonParam (α := SemanticTokensRangeParams) paramsJson with
-  | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (FileWorker.handleSemanticTokensRange p)
+def collectSyntaxSemanticTokens (text : FileMap) (stx : Syntax) : Array Nat := Id.run do
+  let toks := FileWorker.collectSyntaxBasedSemanticTokens text stx
+  let mut out : Array Nat := Array.mkEmpty (toks.size * 5)
+  for tok in toks do
+    out := out
+      |>.push tok.range.start.byteIdx
+      |>.push tok.range.stop.byteIdx
+      |>.push tok.type.toNat
+      |>.push tok.priority
+      |>.push tok.modifiers.toBits
+  return out
 
 def initInlayHintState (firstAfterEdit : Bool) : IO FileWorker.InlayHintState :=
   pure { FileWorker.InlayHintState.init with isFirstRequestAfterEdit := firstAfterEdit }

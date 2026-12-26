@@ -32,6 +32,10 @@ theorem tailProof : slowTail = 20000 := by
 BASE_PREFIX = """\
 import Lean.Elab.Command
 
+/-! # Module doc heading
+With **bold**, *italic*, `inline code`, and [a link](https://example.com).
+-/
+
 -- Emit a custom `Lean.Elab.InlayHint` directly so this fixture exercises LSP
 -- `InlayHintState` caching, edit shifting, and refresh independently of #928
 -- (native auto-bound implicit inlay hints).
@@ -49,11 +53,18 @@ elab "#emit_hint" : command => do
 
 #emit_hint
 
+/-- Docstring for `topVal` with `x` and **emphasis**. -/
 def topVal (x y : Nat) : Nat :=
-  x + y + x
+  let rec loop : Nat → Nat
+    | 0 => x + y + x
+    | n + 1 => loop n
+  loop (x.succ |>.pred)
 
 theorem topTry : 1 + 0 = 1 := by
   simp?
+
+theorem topSorry : True := by
+  sorry
 
 def topComp (n : Nat) : Nat := n.su
 
@@ -104,8 +115,10 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         client.did_open(main_uri, V1_SRC, version=1)
         client.wait_for_diagnostics(main_uri, 1)
 
-        # 1. Baseline responses on v1 (complete document), including a real inlay hint.
+        # 1. Baseline responses on v1 (complete document), including inlay hints and full semantic tokens.
         v1_lines = V1_SRC.count("\n")
+        sem_v1 = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": main_uri}})
+        assert "error" not in sem_v1, (label, sem_v1)
         inlay_v1 = client.request(
             "textDocument/inlayHint",
             {
@@ -247,9 +260,8 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         client.wait_for_diagnostics(main_uri, 3)
 
         # 4. semanticTokens/full interrupted by a didChange:
-        #    Stock returns a partial SemanticTokens result and arms workspace/semanticTokens/refresh;
-        #    Leap answers ContentModified (-32801) to avoid synchronous prefix tokenisation on the
-        #    elaboration thread (#943) while still arming workspace/semanticTokens/refresh.
+        #    Both stock and Leap return a partial SemanticTokens result over the finished pre-edit
+        #    prefix and arm workspace/semanticTokens/refresh.
         srv_mark_v4 = len(client.server_requests)
         v4_src = v2_fast_src.replace(FAST_TAIL, SLOW_TAIL.replace("20000", "20001"), 1)
         client.did_change(main_uri, 4, [{"text": v4_src}])
@@ -263,17 +275,19 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
             },
         )
         r_sf = client.await_response("textDocument/semanticTokens/full", id_sf, q_sf)
-        if label == "stock":
-            assert "error" not in r_sf and isinstance((r_sf.get("result") or {}).get("data"), list), (label, r_sf)
-        else:
-            assert (r_sf.get("error") or {}).get("code") == -32801, (label, r_sf)
+        assert "error" not in r_sf and isinstance((r_sf.get("result") or {}).get("data"), list), (label, r_sf)
+        assert len(r_sf["result"]["data"]) > 0, (label, "expected non-empty partial semantic tokens", r_sf)
         saw_sem_refresh = wait_server_request(client, "workspace/semanticTokens/refresh", srv_mark_v4, timeout=5.0)
         client.wait_for_diagnostics(main_uri, 5)
+        sem_v5 = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": main_uri}})
+        assert "error" not in sem_v5, (label, sem_v5)
 
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0
 
         return {
+            "sem_v1": sem_v1.get("result"),
+            "sem_v5": sem_v5.get("result"),
             "inlay_v1": inlay_v1_res,
             "inlay_scroll": inlay_scroll.get("result"),
             "inlay_v2_first": inlay_v2_first.get("result"),
@@ -299,7 +313,7 @@ stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect("stock", [stock_lake, "serve", "--", str(project_dir)], extra_env=stock_env)
 leap_res = collect("leap", [leap_bin, "serve"])
 
-for key in ("inlay_v1", "inlay_scroll", "inlay_v2_first", "inlay_v2_second", "hl", "sr", "ca_titles", "cr_detail"):
+for key in ("sem_v1", "sem_v5", "inlay_v1", "inlay_scroll", "inlay_v2_first", "inlay_v2_second", "hl", "sr", "ca_titles", "cr_detail"):
     assert leap_res[key] == stock_res[key], (
         f"{key} mismatch:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
