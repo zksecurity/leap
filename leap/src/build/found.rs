@@ -359,6 +359,19 @@ mod tests {
     }
 
     #[test]
+    fn a_build_is_of_the_package_that_has_its_source() {
+        let f = Fixture::new("source");
+        let both = f.layout(&[("a", &["Dep"]), ("b", &["Dep"])]);
+        for (package, there) in [("a", [true, false]), ("b", [false, true])] {
+            let plan = [Module { file: f.dir.join(package).join("Dep.lean"), ..module("Dep") }];
+            f.manifest(&["Dep"], 1);
+            let making = Making::new(&f.dir.join("ws"), &both, &plan, SystemTime::now() + Duration::from_secs(1));
+            record(&f.dir.join("ws/set"), &making, |_| true, &Earlier::read(&f.dir.join("ws/set"))).unwrap();
+            assert_eq!([("a", "Dep"), ("b", "Dep")].map(|(p, m)| f.has(&f.layout(&[(p, &[m])]), "Dep")), there, "of {package}");
+        }
+    }
+
+    #[test]
     fn a_build_counts_until_stock_builds_the_module() {
         let f = Fixture::new("stock");
         let ws = f.layout(&[("ws", &["Lib"])]);

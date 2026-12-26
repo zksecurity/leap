@@ -8273,7 +8273,7 @@ impl Workspace {
                     },
                     (None, Some(below)) if cached.contains(&name) => (FoundBuild::Cached, below.clone()),
                     _ => return Err(NoBuilds::Missing(Box::new(MissingImport {
-                        known: imports.contains(&name) && packages.workspace.module_pkg(&name).is_some(), built: imports.iter().filter(|i| **i != name).cloned().collect(),
+                        known: imports.contains(&name) && packages.workspace.module_pkg(&name).is_some(), built: builds.into_keys().collect(),
                         import: name, plan: packages.clone() }))),
                 }
             };

@@ -1665,6 +1665,20 @@ fn lean_runs_over_the_builds_that_are_there() {
     let (code, out, err) = run(&leap, &["env", "lean", "--run", "OfC.lean"]);
     assert!(code == Some(1) && out.starts_with("OfC.lean:1:0: error: unknown module prefix 'Dep'\n"), "{code:?}\n{out}\n{err}");
     assert!(set() == before, "the script changed the workspace's builds");
+    // Of a module that two packages have, the build is that of the one it was built for.
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n");
+    write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Same\"\n");
+    write("p/Same.lean", "def same := 13\n");
+    write("dep/Same.lean", "def same := 42\n");
+    write("p/OfSame.lean", "import Same\n#eval same\n");
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    builds(&leap, "@dep/Same");
+    for file in ["p/Same.lean", "dep/Same.lean"] { fs::remove_file(root.join(file)).unwrap(); }
+    assert_eq!(run(&leap, &["env", "lean", "OfSame.lean"]), (Some(0), "42\n".to_owned(), String::new()));
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n");
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    let (code, out, err) = run(&leap, &["env", "lean", "OfSame.lean"]);
+    assert!(code == Some(1) && out.starts_with("OfSame.lean:1:0: error: unknown module prefix 'Same'\n"), "{code:?}\n{out}\n{err}");
 }
 
 /// The set that a file is checked over is a new one, also where a killed command that had the same process ID left its own.
