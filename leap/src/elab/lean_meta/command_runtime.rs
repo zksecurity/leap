@@ -140,7 +140,7 @@ pub(super) struct Observations {
     file_name: bool,
     file_log: super::FileNameObservations,
     externs: Vec<u32>,
-    dynamic_imports: Option<std::collections::BTreeSet<String>>,
+    dynamic_imports: Option<super::DynamicImports>,
 }
 
 impl Observations {
@@ -160,7 +160,7 @@ impl Observations {
         rt.host.file_name_log.observations.extend(self.file_log);
         if self.file_name { rt.set_file_name_observed(true); }
         if let Some(imported) = self.dynamic_imports {
-            rt.host.dynamic_imports.get_or_insert_default().extend(imported);
+            rt.host.dynamic_imports.get_or_insert_default().merge(imported);
         }
         // Shared imports give externs the same function numbers.
         rt.externs_reached.extend(self.externs);

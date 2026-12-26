@@ -153,6 +153,7 @@ fn a_tasks_metavariables_keep_their_identity_when_restored() {
 
 /// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
 /// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
+/// One that catches the error of such an import is built again when the dependency has the module.
 #[test]
 fn import_modules_of_a_dependency_is_in_the_cache_entry() {
     use std::fs;
@@ -201,7 +202,21 @@ fn import_modules_of_a_dependency_is_in_the_cache_entry() {
     assert!(!ok && text.contains("foo is false"), "the same workspace, with the dependency changed:\n{text}");
     write(&ws, "true");
     let (ok, text) = build(&ws);
-    assert!(ok, "the dependency as it was:\n{text}");
+    assert!(ok && text.contains(", 0 built"), "the dependency as it was:\n{text}");
+
+    let (lacks, has) = (root.join("lacks"), root.join("has"));
+    for (dir, imported) in [(&lacks, "Bar"), (&has, "Foo")] {
+        write(dir, "true");
+        fs::rename(dir.join("dep/Dep/Foo.lean"), dir.join(format!("dep/Dep/{imported}.lean"))).unwrap();
+        fs::write(dir.join("Proj/Uses.lean"), format!("import Dep.{imported}\ndef uses : Bool := foo\n")).unwrap();
+        fs::write(dir.join("Proj/Read.lean"), "import Lean\nopen Lean\nrun_cmd do\n  \
+            let there ← try let _ ← importModules #[{ module := `Dep.Foo }] {}; pure true catch _ => pure false\n  \
+            if there then throwError \"now it is there\"\n").unwrap();
+    }
+    let (ok, text) = build(&lacks);
+    assert!(ok, "without the dependency's module:\n{text}");
+    let (ok, text) = build(&has);
+    assert!(!ok && text.contains("now it is there"), "with the dependency's module:\n{text}");
 }
 
 /// A section variable's instance of a universe-polymorphic class is closed in the local context Lean code checks a
