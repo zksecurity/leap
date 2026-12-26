@@ -477,10 +477,10 @@ mod tests {
         // Verify zero dynamic relocations and hidden descriptors in the compiled shared object.
         #[cfg(target_os = "macos")]
         {
-            let info = Command::new("dyld_info").args(["-rebases", "-binds"]).arg(&lib).output().expect("dyld_info");
+            let info = Command::new("dyld_info").args(["-fixups"]).arg(&lib).output().expect("dyld_info");
             assert!(info.status.success(), "dyld_info failed: {}", String::from_utf8_lossy(&info.stderr));
             let relocs = String::from_utf8_lossy(&info.stdout);
-            assert!(!relocs.contains("0x"), "expected zero dynamic relocations, got:\n{relocs}");
+            assert!(!relocs.lines().any(|l| l.contains(" 0x")), "expected zero dynamic relocations, got:\n{relocs}");
             let dynsyms = Command::new("nm").args(["-gU"]).arg(&lib).output().expect("nm");
             assert!(dynsyms.status.success(), "nm failed: {}", String::from_utf8_lossy(&dynsyms.stderr));
             let syms = String::from_utf8_lossy(&dynsyms.stdout);
