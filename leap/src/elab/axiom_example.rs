@@ -234,6 +234,7 @@ impl<C: Core> Elab<C> {
         let outer = self.in_example;
         let r = f(self);
         let made: Vec<Name> = self.effects.consts.iter().map(|c| c.name).chain(self.aux_decls.iter().map(|d| d.name)).collect();
+        self.note_code_left(&made);
         // A replay can give the example effects for a constant already installed in its parent.
         let installed: Vec<Name> = made.iter().copied().filter(|&n| {
             self.m.env().index_of(n).is_some_and(|i| i >= first_installation)
