@@ -6063,7 +6063,7 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
 pub fn stock_header(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
     let files = StockFiles::of(olean)?;
     let (path, hash) = &files.olean[0];
-    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &STOCK_TOOLCHAIN).map_err(|r| r.0)?;
+    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &stock_toolchain()).map_err(|r| r.0)?;
     let data = image.module_data(0)?;
     let imports = data.imports().iter().map(|i| crate::build::plan::Import {
         module: crate::name::lean_module_text(i.module()), import_all: i.import_all(), is_exported: i.is_exported(), is_meta: i.is_meta() }).collect();

@@ -9726,7 +9726,7 @@ fn stock_built_olean(m: &crate::build::plan::Module, search_path: &[String]) -> 
     let olean = crate::build::lsp_env::find_olean(&m.name, search_path, &[])?;
     let mut header = [0u8; 80];
     std::io::Read::read_exact(&mut std::fs::File::open(&olean).ok()?, &mut header).ok()?;
-    (header.starts_with(b"olean") && &header[40..80] == STOCK_GITHASH.as_bytes()).then_some(olean)
+    (header.starts_with(b"olean") && &header[40..80] == lean_rt::patches::active().githash.as_bytes()).then_some(olean)
 }
 
 fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
