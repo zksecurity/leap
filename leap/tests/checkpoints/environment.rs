@@ -175,9 +175,11 @@ fn elaborators_of_the_end_of_the_file_run() {
             @[macro Lean.Parser.Command.eoi] def expands : Macro := fun _ => `(#print Nat.add_zero)\n"),
         ("Checks.lean", "import Lean\nopen Lean Elab Command\n\
             @[command_elab Lean.Parser.Command.eoi] def checks : CommandElab := fun _ => do\n  \
-              unless (← getEnv).contains `required do logError \"required is missing\"\ndef required := 1\n"),
-        ("Fails.lean", "import Checks\nnamespace Inner\ndef required := 2\n"),
-        ("Holds.lean", "import Declines\nimport Checks\n"),
+              let required := (← getMainModule) ++ `required\n  \
+              unless (← getEnv).contains required do logError m!\"{required} is missing\"\n\
+            def Checks.required := 1\n"),
+        ("Fails.lean", "import Checks\ndef other := 2\n"),
+        ("Holds.lean", "import Declines\nimport Checks\ndef Holds.required := 3\n"),
     ];
     // What the build says of module `m`: its messages, without the times.
     let about = |text: &str| -> Vec<String> {
@@ -206,8 +208,10 @@ fn elaborators_of_the_end_of_the_file_run() {
     for (s, l) in stock.iter().zip(leap) {
         assert_eq!((s.2, &s.3), (l.2, &l.3), "{}: stock:\n{}\nleap:\n{}", s.1, s.4, l.4);
     }
+    let built: Vec<bool> = stock.iter().map(|r| r.2).collect();
+    assert_eq!(built, [true, true, true, false, true], "Later, Declines, Expands, Fails, Holds");
     let said = |m: &str, what: &str| stock.iter().any(|r| r.1 == m && r.3.iter().any(|l| l.contains(what)));
-    assert!(said("Later", "hook ran in Uses") && said("Later", "hook ran in Later") && said("Fails", "required is missing"));
+    assert!(said("Later", "hook ran in Uses") && said("Later", "hook ran in Later") && said("Fails", "Fails.required is missing"));
 }
 
 /// A section variable's instance of a universe-polymorphic class is closed in the local context Lean code checks a
