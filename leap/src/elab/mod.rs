@@ -26,6 +26,7 @@ pub mod congr_simp;
 pub mod conv;
 pub mod decl;
 mod command_worker;
+mod environment_scopes;
 pub mod deriving;
 mod deprecated_syntax;
 mod deriving_stx;
@@ -168,6 +169,12 @@ pub trait ParserFrontend<C: crate::core::Core> {
     fn apply(&mut self, e: &mut Elab<C>, effects: Vec<command::ParserEffect>) -> Result<Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>, String>;
     /// Apply the parser registrations and scopes of the selected environment.
     fn select_layers(&mut self, e: &mut Elab<C>, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> Result<(), String>;
+    /// The position after the effects applied so far in the command.
+    fn mark(&self) -> usize;
+    /// The effects applied from position `mark` on that the selected environment contains.
+    fn since(&self, mark: usize) -> Vec<command::ParserEffect>;
+    /// Take back the effects applied from position `mark` on, whose environment is dropped.
+    fn restore(&mut self, e: &mut Elab<C>, mark: usize) -> Result<(), String>;
     /// Recover the concrete frontend after the command finishes.
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
 }
@@ -618,9 +625,8 @@ pub struct Elab<C: Core> {
     pub command_aux_name_idx: usize,
     /// Monotonic identifier for newly created enclosing scopes (`OuterScope::id`).
     pub next_scope_id: u64,
-    /// The scopes open in the parser view: `scopes`' depth, except while Lean code elaborates commands on scopes of
-    /// its own (`liftCommandElabM`'s), which the file's parser does not see.
-    pub parser_scopes: usize,
+    /// The scopes open in the environment, which can be others than the command's (`command.scopes`).
+    pub environment_scopes: environment_scopes::EnvironmentScopes,
     /// The effects of the commands since `take_effects`.
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
@@ -771,7 +777,7 @@ pub struct Elab<C: Core> {
     /// `isBuiltinSimproc`'s answers: Lean's builtin simproc declarations, fixed once its initializers ran.
     pub builtin_simprocs: rustc_hash::FxHashMap<Name, bool>,
     pub extra_mod_uses_of: rustc_hash::FxHashMap<(Name, Name, bool, bool), std::rc::Rc<[(Name, bool, bool)]>>,
-    /// The handler declarations `expandEval` records for a tactic kind and whether any applicable macro
+    /// The handler declarations `expandEval` records for a tactic kind and whether any applicable handler
     /// is non-core, by module, kind, the active namespaces' hash and the exporting view (`lean_tactic_handler`).
     pub(in crate::elab) lean_handlers: rustc_hash::FxHashMap<(Name, Name, u64, bool), lean_meta::TacticHandler>,
     /// Set by `eval_native_tactic` when the native elaborator has no handler of the tactic's kind.
@@ -779,10 +785,10 @@ pub struct Elab<C: Core> {
     /// The macros of a kind that apply, by module, kind, the active namespaces' hash and the exporting view
     /// (`macro_candidates`).
     pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), std::rc::Rc<[(u32, bool, Name)]>>,
-    /// Last `lend::meta_epoch()` and `MetaHost::macro_state_version` at which `lean_handlers` and
+    /// Last `lend::meta_epoch()` and `MetaHost::handler_state_version` at which `lean_handlers` and
     /// `macro_candidates_of` were synchronized.
     pub(in crate::elab) handler_meta_epoch: u64,
-    pub(in crate::elab) handler_macro_version: u64,
+    pub(in crate::elab) handler_state_version: u64,
     /// The entries their matcher, sparse-case and reducibility registrations replaced, restored at `reset`.
     aux_restore: Vec<AuxRegistration>,
     /// The matchers and sparse `casesOn`s the module made before the current declaration (Lean's module-local
@@ -1110,7 +1116,7 @@ impl<C: Core> Elab<C> {
             command_pos: 0,
             end_of_input: false,
             next_scope_id: 1,
-            parser_scopes: 0,
+            environment_scopes: Default::default(),
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,
@@ -1184,7 +1190,7 @@ impl<C: Core> Elab<C> {
             native_tactic_unhandled: false,
             macro_candidates_of: Default::default(),
             handler_meta_epoch: 0,
-            handler_macro_version: 0,
+            handler_state_version: 0,
             aux_restore: Vec::new(),
             module_matchers: ModuleCache::new(&module_marks, ListKind::Matchers),
             module_aux_lemmas: ModuleCache::new(&module_marks, ListKind::Lemmas),

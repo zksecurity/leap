@@ -355,7 +355,7 @@ impl Lane {
         let started = starts.into_iter().map(|runtime| -> Result<_, Decline> {
             let file = Arc::clone(&file);
             let source = Some(Source::capture(rt).map_err(Decline::Capture)?);
-            let setup = rt.host.file_setup.as_ref().map(|(s, _)| s.clone());
+            let setup = rt.host.file_setup.as_ref().map(|(s, _, _)| s.clone());
             let (release, released) = channel();
             let start = CommandWorker::launch_native(runtime, move || Reader {
                 file, source, setup, engine: Default::default(), released, verify,

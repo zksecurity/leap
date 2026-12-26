@@ -319,6 +319,50 @@ fn body_info_name_obj<C: Core>(rt: &mut Rt<H<C>>) -> Obj<lean::Name> {
     n
 }
 
+/// Call stock `Lean.Elab.Term.addAutoBoundImplicitsInlayHint` in a minimal Core/Meta context to
+/// construct the exact `CustomInfo` (`Lean.Elab.InlayHint`, including its `deferredResolution`
+/// closure) that stock Lean pushes for auto-bound implicit parameters.
+fn auto_bound_inlay_hint_info<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Obj,
+    autos: Obj<Array<lean::Expr>>,
+    position: u32,
+    lctx: Obj<lean::LocalContext>,
+) -> R<Obj<lean::Info>> {
+    use lean_rt::typed::Value;
+    let mut meta_ctx = lean_rt::calls::meta_context_default(rt)?.into_mut();
+    meta_ctx.set_lctx(lctx);
+    let meta_ctx = meta_ctx.into_obj();
+    let core_ctx = super::metam::core_context(rt, 512);
+    let core_state = super::metam::core_state(rt, env);
+    let f = super::fun(rt, "Lean.Elab.Term.addAutoBoundImplicitsInlayHint");
+    let z = || Value::Obj(Obj::scalar(0));
+    let out = rt.call_values(
+        f,
+        vec![
+            Value::Obj(autos.erase()),
+            Value::Obj(Obj::<lean_rt::view::Nat>::small(position as usize).erase()),
+            z(),
+            z(),
+            Value::Obj(meta_ctx.erase()),
+            z(),
+            Value::Obj(core_ctx.erase()),
+            Value::Obj(core_state.clone().erase()),
+            z(),
+        ],
+    )?;
+    if out.borrow().tag() != 0 {
+        return Err(Trap("Lean.Elab.Term.addAutoBoundImplicitsInlayHint failed".into()));
+    }
+    let st = core_state.borrow().get(rt);
+    let trees = st.info_state().trees().tail();
+    let tree = trees.get(0).ok_or_else(|| Trap("addAutoBoundImplicitsInlayHint pushed no info leaf".into()))?;
+    match tree.view() {
+        lean::InfoTreeView::Node(n) => Ok(n.i().to_owned()),
+        _ => Err(Trap("addAutoBoundImplicitsInlayHint pushed non-node tree".into())),
+    }
+}
+
 impl Conv {
     fn new([fvar_prefix, mvar_prefix, lmvar_prefix, ngen_prefix]: [Obj<lean::Name>; 4], var_bases: [u64; 3], env: Obj, mctx: Option<Obj<MetavarContext>>, mctx_shell: Option<Shell>, live: bool, keep_var_names: bool) -> Self {
         let fvar_only_prefix = Obj::<lean::Name>::of_str("_leap_fvar");
@@ -1053,6 +1097,15 @@ impl Conv {
             Info::ChoiceResolution { stx, chosen_alt_idx } => {
                 let stx = self.syntax(rt, stx);
                 choice_resolution_info(rt, stx, Obj::<lean_rt::view::Nat>::of_u64(*chosen_alt_idx as u64))?
+            }
+            Info::AutoBoundImplicitsInlayHint { autos, position, lctx } => {
+                let lctx = self.lctx(rt, *lctx)?;
+                let mut xs = Vec::with_capacity(autos.len());
+                for &a in autos {
+                    xs.push(self.term(rt, a)?);
+                }
+                let autos_arr = Obj::array_of(xs.into_iter());
+                auto_bound_inlay_hint_info(rt, self.env.clone(), autos_arr, *position, lctx)?
             }
         };
         out.borrow().note_task_free_info();
@@ -3025,9 +3078,14 @@ pub(super) fn push_core_trees<C: Core>(rt: &mut Rt<H<C>>, s_ref: Ref<'_, lean_rt
 }
 
 /// The trees in the info state of the command state `s_ref` (`Command.State` in a reference) of Lean code, which can
-/// hold the trees the native elaborator gave it live, frozen (`Leap.freezeInfoTree`) before a command the code has
-/// the native elaborator elaborate ends the declaration their terms are of.
-pub(super) fn freeze_command_trees<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>) -> R<()> {
+/// hold the trees the native elaborator gave it live (including native holes filled in `caller_holes`), frozen
+/// (`Leap.freezeInfoTree`) before a command the code has the native elaborator elaborate ends the declaration their
+/// terms are of.
+pub(super) fn freeze_command_trees<C: Core>(
+    rt: &mut Rt<H<C>>,
+    cell: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>,
+    caller_holes: &InfoAssignment,
+) -> R<()> {
     let mut elems: Vec<Obj<lean::InfoTree>> = Vec::new();
     let mut unfrozen_idx: Vec<usize> = Vec::new();
     let mut unfrozen_ts: Vec<Tree> = Vec::new();
@@ -3050,7 +3108,7 @@ pub(super) fn freeze_command_trees<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_, lea
     if unfrozen_ts.is_empty() {
         return Ok(());
     }
-    let frozen = convert(rt, &unfrozen_ts, &InfoAssignment::default())?;
+    let frozen = convert(rt, &unfrozen_ts, caller_holes)?;
     for (i, f) in unfrozen_idx.into_iter().zip(frozen) {
         elems[i] = f.0;
     }

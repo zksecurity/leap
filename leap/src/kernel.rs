@@ -15,6 +15,7 @@ use leap_kernel::term::{self as kt, Node, Univ};
 use rustc_hash::FxHashMap;
 
 pub mod report;
+pub(crate) mod running;
 pub mod worker;
 
 /// Only a declaration refusal carries a Lean Kernel.Exception. The error text travels

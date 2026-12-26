@@ -8947,6 +8947,26 @@ impl<C: Core> crate::elab::Elab<C> {
         result.unwrap_or_else(|e| panic!("meta layer: restoring proof-branch extensions: {e:?}"))
     }
 
+    /// The position of the next change of scopes of Lean's scoped extensions, for `end_lean_scopes`.
+    pub(in crate::elab) fn lean_scopes_mark(&mut self) -> usize {
+        if !super::Meta::<C>::loaded() { return 0; }
+        super::Meta::enter(self).map_or(0, |meta| meta.rt.host.exts.scope_log.len())
+    }
+
+    /// Close the scopes that Lean's scoped extensions opened from `mark` on and have open: they end with the
+    /// environment of the proof's branch.
+    pub(in crate::elab) fn end_lean_scopes(&mut self, mark: usize) {
+        if !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let open = rt.host.exts.scope_log[mark..].iter().fold(0usize, |open, op| match op {
+            ScopeOp::Push => open + 1,
+            ScopeOp::Pop => open.saturating_sub(1),
+            ScopeOp::Activate(_) | ScopeOp::DelimitsLocal(_) => open,
+        });
+        for _ in 0..open { scope_op(rt, ScopeOp::Pop); }
+    }
+
     /// Register `ns` in `Lean.namespacesExt` for the active forked proof branch or realization
     /// without emitting a module-level `Record::Tag(Tag::Namespace, ns)`.
     pub(in crate::elab) fn register_branch_local_namespace(&mut self, ns: Name) {
