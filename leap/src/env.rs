@@ -2286,6 +2286,25 @@ impl Env {
             self.revise(n, i as u32);
         }
     }
+    /// Attach an already-allocated constant `i` (loaded on an off-main branch for `importModules`) onto the current
+    /// main revision so subsequent modules in the same lane see it in their base revision.
+    pub(crate) fn attach_index(&mut self, n: Name, i: usize) {
+        let slot = n.0 as usize;
+        while self.index.len() <= slot {
+            self.index.push(u32::MAX);
+        }
+        let old = self.index[slot];
+        if old == i as u32 {
+            return;
+        }
+        if old != u32::MAX {
+            let list = self.tables.repeated.entry(n).or_insert_with(|| vec![old]);
+            if !list.contains(&(i as u32)) {
+                list.push(i as u32);
+            }
+        }
+        self.revise(n, i as u32);
+    }
     pub fn len(&self) -> usize {
         self.tables.imported.len() + self.consts.len()
     }

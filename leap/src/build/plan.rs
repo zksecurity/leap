@@ -307,14 +307,18 @@ impl Module {
 }
 
 const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0007";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0007";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0008";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
-/// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
+/// preserve precomputed native keys, precompiled dependency module names, and the CLI-validated workspace catalog
+/// for on-demand `importModules` resolution without shipping full dependency rows or reading unvalidated cache files.
 #[derive(Default)]
 pub struct RunPlanMeta {
     pub native_keys: Option<std::collections::HashMap<String, String>>,
     pub precompiled_deps: Vec<String>,
+    pub workspace_catalog: Option<WorkspaceCatalog>,
+    pub verified_natives: Vec<(String, String)>,
+    pub kept_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -831,17 +835,31 @@ impl Plan {
     }
 
     /// Encode a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`), optionally carrying precomputed transitive native
-    /// fingerprints for the kept modules and the names of precompiled dependency modules omitted by trimming.
+    /// fingerprints for the kept modules, precompiled dependency module names omitted by trimming, and the
+    /// CLI-validated workspace catalog, verified native libraries, and kept path for on-demand `importModules`.
     pub fn to_run_bin(
         &self,
         native_keys: Option<&std::collections::HashMap<String, String>>,
         precompiled_deps: &[String],
+        workspace_catalog: Option<&WorkspaceCatalog>,
+        verified_natives: &[(String, String)],
+        kept_dir: Option<&Path>,
     ) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let keys: Option<Vec<(String, String)>> = native_keys.map(|m| {
             m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         });
-        let body = bincode::serialize(&(bin, keys, precompiled_deps)).expect("serialize binary run plan");
+        let catalog_json: Option<Vec<u8>> = workspace_catalog
+            .map(|cat| serde_json::to_vec(cat).expect("serialize workspace catalog"));
+        let body = bincode::serialize(&(
+            bin,
+            keys,
+            precompiled_deps,
+            catalog_json,
+            verified_natives,
+            kept_dir.map(Path::to_path_buf),
+        ))
+        .expect("serialize binary run plan");
         let mut out = Vec::with_capacity(RUN_PLAN_BIN_MAGIC.len() + body.len());
         out.extend_from_slice(RUN_PLAN_BIN_MAGIC);
         out.extend_from_slice(&body);
@@ -858,11 +876,30 @@ impl Plan {
     /// Decode a per-invocation run plan previously encoded by [`Plan::to_run_bin`].
     pub fn from_run_bin(bytes: &[u8]) -> Option<(Plan, RunPlanMeta)> {
         let body = bytes.strip_prefix(RUN_PLAN_BIN_MAGIC)?;
-        let (bin, keys, precompiled_deps): (PlanBin, Option<Vec<(String, String)>>, Vec<String>) =
-            bincode::deserialize(body).ok()?;
+        let (bin, keys, precompiled_deps, catalog_json, verified_natives, kept_dir): (
+            PlanBin,
+            Option<Vec<(String, String)>>,
+            Vec<String>,
+            Option<Vec<u8>>,
+            Vec<(String, String)>,
+            Option<PathBuf>,
+        ) = bincode::deserialize(body).ok()?;
         let plan = bin.into_plan().ok()?;
         let native_keys = keys.map(|v| v.into_iter().collect());
-        Some((plan, RunPlanMeta { native_keys, precompiled_deps }))
+        let workspace_catalog = match catalog_json {
+            Some(bytes) => Some(serde_json::from_slice(&bytes).ok()?),
+            None => None,
+        };
+        Some((
+            plan,
+            RunPlanMeta {
+                native_keys,
+                precompiled_deps,
+                workspace_catalog,
+                verified_natives,
+                kept_dir,
+            },
+        ))
     }
 
     /// The directories of the workspace's `.olean` files, where `lean` finds them under `lake env`.
@@ -3212,6 +3249,64 @@ pub fn resolve_targets_from_catalog(
     }
 }
 
+/// Resolve specific workspace module names and their transitive closure from a validated [`WorkspaceCatalog`]
+/// for on-demand `Lean.importModules`, without requiring plain target syntax or scanning unrelated root modules.
+pub fn resolve_modules_from_catalog(
+    catalog: &WorkspaceCatalog,
+    module_names: &[String],
+    kept_path: &Path,
+    cwd: &Path,
+) -> Result<Plan, String> {
+    if catalog.packages.is_empty() {
+        return Err("workspace catalog has no packages".into());
+    }
+    let parsed_libs: Vec<ParsedLib<'_>> = catalog.libs.iter().map(ParsedLib::new).collect();
+    let mut resolved_targets: Vec<Target> = Vec::new();
+    let mut seed_modules: Vec<SeedModuleMeta> = Vec::new();
+    let mut seen_seeds: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    for mod_name in module_names {
+        let Some((resolved_name, seed)) = find_target_module(catalog, &parsed_libs, mod_name) else {
+            return Err(format!("unknown module '{mod_name}': not among the build's modules"));
+        };
+        if seen_seeds.insert(seed.name.clone()) {
+            seed_modules.push(seed);
+        }
+        resolved_targets.push(Target { target: resolved_name.clone(), modules: vec![resolved_name], exe: None });
+    }
+    let resolve_started = super::plan_cache::now();
+    let (kept_names, kept_abs, kept_cap, kept_stat) = read_kept_captured(kept_path);
+    let meta = WorkspaceMeta {
+        elab_only_targets: Vec::new(),
+        root: catalog.root.clone(),
+        root_base_name: catalog.root_base_name.clone(),
+        targets: resolved_targets,
+        seed_modules,
+        root_modules: Vec::new(),
+        libs: catalog.libs.clone(),
+        exes: catalog.exes.clone(),
+        packages: catalog.packages.clone(),
+        env: catalog.env.clone(),
+        custom_targets: Vec::new(),
+        root_lean_options: catalog.root_lean_options.clone(),
+        root_lean_args: catalog.root_lean_args.clone(),
+        more_global_server_args: catalog.more_global_server_args.clone(),
+        root_server_options: catalog.root_server_options.clone(),
+        pkg_configs: Vec::new(),
+        git_checkouts: catalog.git_checkouts.clone(),
+        kept_checked: false,
+        kept_text: None,
+        headers: catalog.headers,
+    };
+    resolve_from_meta_with_kept(
+        meta,
+        kept_path,
+        cwd,
+        Some((resolve_started, kept_names, kept_abs, kept_cap, kept_stat)),
+        super::plan_cache::CapturedObs::default(),
+    )
+    .map(|(plan, _)| plan)
+}
+
 /// Dependency modules `deps` in canonical topological order ([`crate::artifact::canonical_order`]), of their imports among
 /// them and their names: the same order whatever order they come in.
 fn canonical(deps: Vec<&Module>) -> Vec<&Module> {
@@ -5070,7 +5165,7 @@ mod tests {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let precompiled_deps = vec!["Dep.Native".to_owned()];
-        let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps);
+        let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps, None, &[], None);
         let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode run plan binary");
         assert_eq!(decoded.modules.len(), 1);
         assert_eq!(decoded.precompiled_modules(&meta.precompiled_deps), vec!["Dep.Native".to_owned()]);

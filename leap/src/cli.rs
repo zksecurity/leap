@@ -3371,6 +3371,8 @@ struct Workspace {
     cached_plan: std::cell::Cell<bool>,
     /// The plan cache's entry of the last plan, when it has one.
     plan_entry: std::cell::RefCell<Option<(PathBuf, crate::artifact::Hash)>>,
+    /// The validated workspace catalog produced or verified during planning in this process.
+    last_catalog: std::cell::RefCell<Option<crate::build::plan::WorkspaceCatalog>>,
     /// Native build outputs produced inline by the last plan's resolver run, kept in memory so concurrent builds
     /// cannot clobber a shared `natives-built.json`.
     inline_natives: std::cell::RefCell<Option<Vec<BuiltNative>>>,
@@ -3446,6 +3448,7 @@ impl Workspace {
             state,
             cached_plan: std::cell::Cell::new(false),
             plan_entry: Default::default(),
+            last_catalog: Default::default(),
             inline_natives: Default::default(),
             inline_stock: Default::default(),
             plan_store: Default::default(),
@@ -3791,6 +3794,7 @@ impl Workspace {
                 checked_paths,
                 real_paths,
             } => {
+                *self.last_catalog.borrow_mut() = Some(catalog);
                 if !is_no_targets {
                     let _ = write_atomic(diag_plan_path, &plan_bytes);
                 }
@@ -3968,6 +3972,7 @@ impl Workspace {
                     plan_obs.real.insert(path);
                 }
                 self.cached_plan.set(false);
+                *self.last_catalog.borrow_mut() = Some(catalog.clone());
                 *self.inline_natives.borrow_mut() = None;
                 *self.inline_stock.borrow_mut() = None;
                 let source_set: std::collections::HashSet<&Path> = plan
@@ -4622,6 +4627,7 @@ impl Workspace {
                 plan_observed.clear_captured();
                 catalog_obs.clear_captured();
                 let catalog_entry_bg = self.workspace_catalog_entry(&resolver, &leap);
+                *self.last_catalog.borrow_mut() = Some(catalog.clone());
                 let catalog_payload = catalog_snap
                     .and_then(|cat_snap| serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap)));
                 let keeps = self.keeps_plans();
@@ -4640,7 +4646,10 @@ impl Workspace {
                 }
                 return Ok(plan);
             }
-            if again { return Ok(plan); }
+            if again {
+                *self.last_catalog.borrow_mut() = Some(catalog);
+                return Ok(plan);
+            }
         }
         unreachable!("the second run returns")
     }
@@ -5405,6 +5414,7 @@ impl Workspace {
             let run_plan_guard = self.write_run_plan(
                 plan,
                 native_files,
+                verified_natives,
                 &oleans,
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
@@ -5692,11 +5702,27 @@ impl Workspace {
     /// When `trim` is `Some((present, ws_covered, native_keys))` (workspace builds with no stock `.olean` conversions),
     /// omits modules already provided by `build_base` and embeds precomputed transitive native fingerprints for the kept
     /// modules so the child supervisor and worker do not serialize/deserialize thousands of already-built modules.
+    fn validated_catalog(&self) -> Option<crate::build::plan::WorkspaceCatalog> {
+        if let Some(cat) = self.last_catalog.borrow().clone() {
+            return Some(cat);
+        }
+        self.flush_plan_store();
+        let leap = std::env::current_exe().expect("this executable");
+        let resolver = self.resolver_path();
+        let given = resolver_given(&resolver, &self.base);
+        let entry = self.workspace_catalog_entry(&resolver, &leap);
+        let (bytes, _, _) = plan_cache::lookup_value_with_snapshot(&entry, &given)?;
+        let cat: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
+        *self.last_catalog.borrow_mut() = Some(cat.clone());
+        Some(cat)
+    }
+
     #[allow(clippy::type_complexity)]
     fn write_run_plan(
         &self,
         plan: &Plan,
         native_files: Vec<crate::build::plan::NativeFile>,
+        verified_natives: &rustc_hash::FxHashSet<(String, String)>,
         oleans: &rustc_hash::FxHashMap<String, PathBuf>,
         trim: Option<(
             &rustc_hash::FxHashSet<&str>,
@@ -5756,7 +5782,16 @@ impl Workspace {
         };
         let path = self.state.join(format!("plan-run-{}.bin", unique_suffix()));
         let guard = TempPath::new(path.clone());
-        let bytes = run_plan.to_run_bin(kept_native_keys.as_ref(), &precompiled_deps);
+        let workspace_catalog = self.validated_catalog();
+        let verified_list: Vec<(String, String)> = verified_natives.iter().cloned().collect();
+        let kept_dir = self.kept();
+        let bytes = run_plan.to_run_bin(
+            kept_native_keys.as_ref(),
+            &precompiled_deps,
+            workspace_catalog.as_ref(),
+            &verified_list,
+            Some(kept_dir.as_path()),
+        );
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
         guard
     }
@@ -7814,6 +7849,7 @@ impl Workspace {
             state: self.state.clone(),
             cached_plan: Default::default(),
             plan_entry: Default::default(),
+            last_catalog: Default::default(),
             inline_natives: Default::default(),
             inline_stock: Default::default(),
             plan_store: Default::default(),
@@ -8001,9 +8037,13 @@ impl Workspace {
         let mine: Vec<usize> = all.iter().copied().filter(|i| kept.contains(i)).collect();
         let omitted = all.len() - mine.len();
         if omitted > 0 {
-            // Those that depend on their path themselves, also another package's, which take the modules that import them along.
-            let tied: Vec<&str> = entries.iter().filter(|(_, _, e)| e.path_dependent || e.has_external_abs).map(|(m, _, _)| m.as_str()).collect();
-            eprintln!("left out as path-dependent, with the modules that import them: {}", tied.join(", "));
+            // Those that are path-dependent or loaded unimported workspace modules on demand, with the modules that import them.
+            let tied: Vec<&str> = entries
+                .iter()
+                .filter(|(_, _, e)| e.path_dependent || e.has_external_abs || e.on_demand_imports)
+                .map(|(m, _, _)| m.as_str())
+                .collect();
+            eprintln!("left out as non-portable (path-dependent or on-demand imports), with the modules that import them: {}", tied.join(", "));
         }
         // The cache the entries are read from: the home cache, also when this run caches apart from it.
         let root = crate::elab::lean_meta::cache_base_dir().unwrap_or_else(crate::elab::lean_meta::cache_dir);
@@ -9754,8 +9794,9 @@ fn cached_artifacts(cache: &crate::build::user_cache::UserCache, base: &crate::b
 }
 
 /// Indices of portable dependency entries to include in a release dependency archive: omits any module that is itself
-/// `path_dependent` or transitively imports an omitted dependency module (whose artifact hash and elaborated content
-/// depend on the packer's checkout path). Assumes `dependencies` and `entries` are aligned in topological import order.
+/// `path_dependent`, depends on an external absolute path, loaded unimported workspace modules on demand
+/// (`on_demand_imports`), or transitively imports an omitted dependency module. Assumes `dependencies` and `entries`
+/// are aligned in topological import order.
 fn portable_pack_indices(
     dependencies: &[&crate::build::plan::Module],
     entries: &[(String, crate::artifact::Hash, crate::build::user_cache::Entry)],
@@ -9764,7 +9805,11 @@ fn portable_pack_indices(
     let mut kept = Vec::with_capacity(entries.len());
     for (i, (dep, (name, _, entry))) in dependencies.iter().zip(entries).enumerate() {
         debug_assert_eq!(dep.name, *name);
-        if entry.path_dependent || entry.has_external_abs || dep.imports.iter().any(|imp| omitted.contains(imp.module.as_str())) {
+        if entry.path_dependent
+            || entry.has_external_abs
+            || entry.on_demand_imports
+            || dep.imports.iter().any(|imp| omitted.contains(imp.module.as_str()))
+        {
             omitted.insert(dep.name.as_str());
             continue;
         }
@@ -10777,7 +10822,7 @@ pub(crate) fn lsp_workspace_modules(
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
-    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
+    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), last_catalog: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
     try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
         |_| (Vec::new(), Vec::new(), Vec::new()),
         |plan| {
@@ -13273,7 +13318,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
     }
     let ws = Workspace {
-        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), last_catalog: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), over_stock: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     };
 
     let file_lex = clean_lexical_path(&file_path);
@@ -15167,6 +15212,7 @@ package dep
             inline_natives: std::cell::RefCell::new(None),
             inline_stock: std::cell::RefCell::new(None),
             plan_entry: std::cell::RefCell::new(None),
+            last_catalog: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
             work: Default::default(), headers: Default::default(), over_stock: Default::default(),
@@ -15548,6 +15594,7 @@ package dep
                 missing_reads: Vec::new(),
                 stock_files: Vec::new(),
                 path_dependent,
+                on_demand_imports: false,
                 has_external_abs: false,
                 stand_in: None,
                 self_digests: None,
@@ -15567,6 +15614,17 @@ package dep
             mk_entry("Dep.Sibling", 5, false),
         ];
         assert_eq!(super::portable_pack_indices(&deps, &entries), vec![0, 4]);
+
+        // Modules marked `on_demand_imports` (even when not path-dependent) and their transitive importers are also omitted.
+        let mut on_demand_entries = vec![
+            mk_entry("Dep.Pure", 1, false),
+            mk_entry("Dep.Embed", 2, false),
+            mk_entry("Dep.Down1", 3, false),
+            mk_entry("Dep.Down2", 4, false),
+            mk_entry("Dep.Sibling", 5, false),
+        ];
+        on_demand_entries[1].2.on_demand_imports = true;
+        assert_eq!(super::portable_pack_indices(&deps, &on_demand_entries), vec![0, 4]);
     }
 
     #[test]
@@ -16536,6 +16594,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: None,
             self_digests: sd,
@@ -16718,6 +16777,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: None,
             self_digests: None,
@@ -17163,6 +17223,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in,
             self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
@@ -17350,6 +17411,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: Some(false),
             self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
@@ -17679,6 +17741,7 @@ package dep
                 missing_reads: Vec::new(),
                 stock_files: Vec::new(),
                 path_dependent: false,
+                on_demand_imports: false,
                 has_external_abs: false,
                 stand_in,
                 self_digests: None,
@@ -17774,6 +17837,7 @@ package dep
             inline_natives: std::cell::RefCell::new(None),
             inline_stock: std::cell::RefCell::new(None),
             plan_entry: std::cell::RefCell::new(None),
+            last_catalog: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
             work: Default::default(), headers: Default::default(), over_stock: Default::default(),

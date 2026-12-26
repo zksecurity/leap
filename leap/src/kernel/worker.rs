@@ -263,6 +263,26 @@ pub struct SectionAt {
     pub hash: crate::artifact::Hash,
 }
 
+/// A leased dependency kernel image on disk, keeping its cache lease alive while referenced by [`KernelSources`].
+#[derive(Clone)]
+pub(crate) struct DepImageRef {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) sections: Vec<(u32, crate::artifact::Hash)>,
+    pub(crate) _lease: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+/// On-demand builder for a dependency kernel image when a build started from a workspace kernel image without
+/// materializing the dependency image up front.
+pub(crate) type DepImageBuilder = std::sync::Arc<dyn Fn() -> Result<DepImageRef, String> + Send + Sync>;
+
+/// Declarations of an on-demand interface-hit module whose direct import's kernel inputs changed.
+/// Checked directly inside each root session that needs it without writing to the build-wide trust log.
+#[derive(Clone)]
+pub(crate) struct RecheckModule {
+    pub(crate) provenance: Provenance,
+    pub(crate) declarations: std::sync::Arc<[u8]>,
+}
+
 /// What a build's kernel was given besides its modules' checks, which an import root's kernel takes again
 /// ([`BuildKernel::open_root`]): the dependencies' image and its sections, the modules named, the sections of the build's
 /// modules it installed or committed, in order, and the partial definitions the modules export as axioms.
@@ -271,6 +291,12 @@ pub struct KernelSources {
     /// Packed dependency slots in the kernel image, and its first free slot.
     pub(crate) image_slots: Option<(Vec<u32>, u32)>,
     pub image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
+    /// Dependency-only kernel image preserved when `image` is replaced with a workspace kernel image, so an import
+    /// root whose workspace modules were rebuilt after the workspace image was captured can replay against the clean
+    /// dependency base without colliding on stale workspace slots.
+    pub(crate) dep_image: Option<DepImageRef>,
+    /// Lazy fallback builder for `dep_image` when the dependency image was not yet materialized on disk.
+    pub(crate) dep_image_builder: Option<DepImageBuilder>,
     /// First workspace module index (`full_deps` in a build, `layout.deps` in LSP): modules at or above this index are
     /// workspace modules, logically loaded for `importModules` only when imported by the current module.
     pub(crate) workspace_start: Option<u32>,
@@ -279,6 +305,9 @@ pub struct KernelSources {
     /// takes (`Core::import_root`). The boolean records whether the section was imported from the shared user cache
     /// (`ImportCachedSection`) rather than committed in this build (`ImportSection`).
     pub imported: Vec<(NativeModule, SectionAt, bool)>,
+    /// On-demand interface-hit modules whose direct import changed for the kernel, keyed by module index.
+    /// Root kernels check their declarations directly instead of importing a stale cached section.
+    pub(crate) on_demand_recheck: FxHashMap<u32, RecheckModule>,
     /// The partial definitions the build's modules export as axioms, by module (`Artifacts::partial_axioms`).
     pub partial_axioms: Vec<(u32, WireName)>,
     /// The non-partial definitions the build's modules export as axioms, grouped by module.
@@ -312,17 +341,33 @@ impl KernelSources {
         module
     }
 
-    /// The imported sections in the closure of `imports`, in installation order.
+    /// The imported sections in the closure of `imports`, in topological order (dependencies before dependents),
+    /// regardless of the order entries sit in `self.imported`.
     pub(crate) fn closure(&self, imports: &[u32]) -> Vec<&(NativeModule, SectionAt, bool)> {
-        let mut wanted: rustc_hash::FxHashSet<u32> = imports.iter().copied().collect();
-        let mut taken = vec![false; self.imported.len()];
-        for (i, (module, _, _)) in self.imported.iter().enumerate().rev() {
-            if wanted.contains(&module.index) {
-                taken[i] = true;
-                wanted.extend(module.imports.iter().map(|&(index, _)| index));
+        let pos: rustc_hash::FxHashMap<u32, usize> = self.imported.iter().enumerate().map(|(i, (m, _, _))| (m.index, i)).collect();
+        let mut visited = vec![false; self.imported.len()];
+        let mut order: Vec<usize> = Vec::new();
+        fn visit(
+            idx: u32,
+            imported: &[(NativeModule, SectionAt, bool)],
+            pos: &rustc_hash::FxHashMap<u32, usize>,
+            visited: &mut [bool],
+            order: &mut Vec<usize>,
+        ) {
+            let Some(&i) = pos.get(&idx) else { return };
+            if visited[i] {
+                return;
             }
+            visited[i] = true;
+            for &(dep, _) in &imported[i].0.imports {
+                visit(dep, imported, pos, visited, order);
+            }
+            order.push(i);
         }
-        self.imported.iter().zip(taken).filter_map(|(m, t)| t.then_some(m)).collect()
+        for &imp in imports {
+            visit(imp, &self.imported, &pos, &mut visited, &mut order);
+        }
+        order.into_iter().map(|i| &self.imported[i]).collect()
     }
 }
 
@@ -356,6 +401,12 @@ enum Request {
     /// Take the dependencies' kernel image at the path, as `LoadBootstrapImage` does, as an import root's kernel
     /// (`snapshot::load_bootstrap_mapped_root`), which publishes nothing.
     LoadRootImage(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>),
+    /// Load a non-root kernel input in root mode (`is_root = true`) solely to check on-demand modules' declarations
+    /// inside this worker process without writing to the build-wide trust log. Checked sections stay in process-local
+    /// memory for a following `LoadRootImage` + `ImportRootChecked` on the same base image.
+    LoadRootCheckImage(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>),
+    /// Import a section previously checked and committed by this very root worker during `LoadRootCheckImage`.
+    ImportRootChecked(WireModule, crate::artifact::Hash),
     /// Become the kernel of an import root of no imports: one without declarations (`Input::new_root`).
     NewRoot,
     /// Enter the import root `index` named `name` over its direct imports, which the root's kernel has (from its image
@@ -2163,6 +2214,257 @@ impl BuildKernel {
         Ok(kernel)
     }
 
+    /// Choose the base image for a root or on-demand check kernel: fall back to the dependencies-only image
+    /// whenever the workspace image has a stale slot for any section in `imported` or any module rechecked on demand.
+    fn select_root_image<'a>(
+        sources: &'a KernelSources,
+        imported: &[(NativeModule, SectionAt, bool)],
+        extra_recheck: Option<u32>,
+        built_dep_image: &'a mut Option<DepImageRef>,
+    ) -> Result<(&'a std::path::PathBuf, &'a [(u32, crate::artifact::Hash)]), String> {
+        let mut use_dep_image = false;
+        if let Some((_, img_secs)) = &sources.image {
+            if let Some(target_idx) = extra_recheck
+                && img_secs.iter().any(|&(k, _)| k == target_idx)
+            {
+                use_dep_image = true;
+            }
+            if !use_dep_image {
+                for (module, at, _) in imported {
+                    let mapped_idx = sources.image_index(module.index);
+                    let rechecked = sources.on_demand_recheck.contains_key(&module.index);
+                    if img_secs.iter().any(|&(k, h)| k == mapped_idx && (rechecked || h != at.hash)) {
+                        use_dep_image = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if use_dep_image {
+            if let Some(dep) = sources.dep_image.as_ref() {
+                Ok((&dep.path, &dep.sections))
+            } else if let Some(builder) = sources.dep_image_builder.as_ref() {
+                let dep = built_dep_image.insert(builder()?);
+                Ok((&dep.path, &dep.sections))
+            } else {
+                Err("an import root's kernel needs the dependencies' image because the workspace image has stale slots".into())
+            }
+        } else {
+            let (p, s) = sources.image.as_ref()
+                .ok_or("an import root's kernel needs the dependencies' image")?;
+            Ok((p, s))
+        }
+    }
+
+    /// Check one module inside an already-entered root session (`is_root == true`), returning its computed
+    /// kernel section hash without writing to the build-wide trust log.
+    fn check_module_in_root(
+        w: &mut Worker,
+        mut mapped: NativeModule,
+        provenance: Provenance,
+        declarations: &[u8],
+        rechecked_hashes: &FxHashMap<u32, crate::artifact::Hash>,
+    ) -> Result<crate::artifact::Hash, String> {
+        for (imp_idx, imp_hash) in &mut mapped.imports {
+            if let Some(&h) = rechecked_hashes.get(imp_idx) {
+                *imp_hash = h;
+            }
+        }
+        let wire = w.wire_module(mapped);
+        w.request(&Request::BeginModule(wire));
+        w.done()?;
+        if !declarations.is_empty() {
+            w.request(&Request::CheckStrict(declarations.to_vec(), Limits::NONE.check_limit()));
+            w.done()?;
+        }
+        w.request(&Request::CommitModule(provenance));
+        let bytes = w.answer()??;
+        crate::artifact::Hash::try_from(bytes.as_slice())
+            .map_err(|_| format!("root commit returned {} bytes instead of a 32-byte hash", bytes.len()))
+    }
+
+    /// Run one image load + replay pass onto `w`: either a non-root check pass (`use_root_input == false`) that
+    /// checks `sources.on_demand_recheck` modules via `BeginModule`/`CheckStrict`/`CommitModule` into the worker's
+    /// local `root_checked` map, or a root pass (`use_root_input == true`) that installs those self-checked sections
+    /// via `ImportRootChecked` onto a real root `Input`.
+    #[allow(clippy::too_many_arguments)]
+    fn replay_root_pass(
+        w: &mut Worker,
+        sources: &KernelSources,
+        path: &std::path::Path,
+        sections: &[(u32, crate::artifact::Hash)],
+        imported: &[(NativeModule, SectionAt, bool)],
+        extra_register: Option<(u32, &str)>,
+        use_root_input: bool,
+        rechecked_hashes: &mut FxHashMap<u32, crate::artifact::Hash>,
+    ) -> Result<(), String> {
+        if use_root_input {
+            w.request(&Request::LoadRootImage(path.to_path_buf(), sections.to_vec()));
+        } else {
+            w.request(&Request::LoadRootCheckImage(path.to_path_buf(), sections.to_vec()));
+        }
+        w.done()?;
+        let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
+        if !img_unexposed.is_empty() {
+            w.request(&Request::RegisterUnexposedDefs(img_unexposed));
+            w.done()?;
+        }
+        let mut to_register = sources.registered.clone();
+        let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
+        let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
+        for (module, _, _) in imported {
+            let mapped_idx = sources.image_index(module.index);
+            if !in_image.contains_key(&mapped_idx) && registered_ids.insert(mapped_idx) {
+                to_register.push((mapped_idx, module.name.clone()));
+            }
+        }
+        if let Some((target_idx, target_name)) = extra_register
+            && !in_image.contains_key(&target_idx)
+            && registered_ids.insert(target_idx)
+        {
+            to_register.push((target_idx, target_name.to_owned()));
+        }
+        if !to_register.is_empty() {
+            w.request(&Request::RegisterModules(to_register));
+            w.done()?;
+        }
+        let mut in_flight = 0usize;
+        for (module, at, from_user_cache) in imported {
+            let mut mapped = sources.image_module(module.clone());
+            if let Some(names) = sources.unexposed_defs.get(&module.index) {
+                mapped.unexposed_defs = names.clone();
+            }
+            if !use_root_input
+                && let Some(recheck) = sources.on_demand_recheck.get(&module.index)
+            {
+                while in_flight > 0 {
+                    w.done()?;
+                    in_flight -= 1;
+                }
+                let idx = mapped.index;
+                let h = Self::check_module_in_root(
+                    w,
+                    mapped,
+                    recheck.provenance,
+                    &recheck.declarations,
+                    rechecked_hashes,
+                )?;
+                rechecked_hashes.insert(idx, h);
+                continue;
+            }
+            if use_root_input
+                && let Some(&rechecked_hash) = rechecked_hashes.get(&mapped.index)
+            {
+                for (imp_idx, imp_hash) in &mut mapped.imports {
+                    if let Some(&h) = rechecked_hashes.get(imp_idx) {
+                        *imp_hash = h;
+                    }
+                }
+                if in_flight >= 32 {
+                    w.done()?;
+                    in_flight -= 1;
+                }
+                let wire = w.wire_module(mapped);
+                w.request(&Request::ImportRootChecked(wire, rechecked_hash));
+                in_flight += 1;
+                continue;
+            }
+            if in_image.get(&mapped.index) == Some(&at.hash) {
+                continue;
+            }
+            if in_flight >= 32 {
+                w.done()?;
+                in_flight -= 1;
+            }
+            let sec = crate::build::partial::kernel_section(at);
+            let wire = w.wire_module(mapped);
+            if *from_user_cache {
+                w.request(&Request::ImportCachedSection(wire, sec));
+            } else {
+                w.request(&Request::ImportSection(wire, sec));
+            }
+            in_flight += 1;
+        }
+        while in_flight > 0 {
+            w.done()?;
+            in_flight -= 1;
+        }
+        Ok(())
+    }
+
+    /// Load the selected root image onto `w` (putting the worker permanently into root mode) and replay
+    /// `imported` in installation order. When `for_enter_root` is true and any import needs an on-demand recheck,
+    /// first checks those modules inside this worker via `LoadRootCheckImage` and then installs the self-checked
+    /// sections into the real root `Input` via `LoadRootImage` + `ImportRootChecked`.
+    fn load_root_image_and_replay(
+        w: &mut Worker,
+        sources: &KernelSources,
+        imported: &[(NativeModule, SectionAt, bool)],
+        extra_register: Option<(u32, &str)>,
+        for_enter_root: bool,
+    ) -> Result<FxHashMap<u32, crate::artifact::Hash>, String> {
+        let mut built_dep_image = None;
+        let (path, sections) = Self::select_root_image(
+            sources,
+            imported,
+            extra_register.map(|(idx, _)| idx),
+            &mut built_dep_image,
+        )?;
+        let mut rechecked_hashes: FxHashMap<u32, crate::artifact::Hash> = FxHashMap::default();
+        let has_recheck = imported.iter().any(|(m, _, _)| sources.on_demand_recheck.contains_key(&m.index));
+        if !for_enter_root || has_recheck {
+            Self::replay_root_pass(
+                w,
+                sources,
+                path,
+                sections,
+                imported,
+                if for_enter_root { None } else { extra_register },
+                false,
+                &mut rechecked_hashes,
+            )?;
+        }
+        if for_enter_root {
+            Self::replay_root_pass(
+                w,
+                sources,
+                path,
+                sections,
+                imported,
+                extra_register,
+                true,
+                &mut rechecked_hashes,
+            )?;
+        }
+        Ok(rechecked_hashes)
+    }
+
+    /// Verify an on-demand interface-hit module's declarations against `imported` inside a root session
+    /// (`is_root == true`), without writing `begun` or `committed` rows to the build-wide trust log.
+    pub(crate) fn check_on_demand_module(
+        parent_pid: Option<u32>,
+        sources: &KernelSources,
+        imported: &[(NativeModule, SectionAt, bool)],
+        mapped_native: NativeModule,
+        provenance: Provenance,
+        declarations: &[u8],
+    ) -> Result<(), String> {
+        let mut kernel = match parent_pid {
+            Some(pid) => Self::open_session_on(pid)?,
+            None => Self::start_with_trust_log(sources.trust_log.as_deref())?,
+        };
+        let Self::Background(w) = &mut kernel else { unreachable!("a started kernel is a worker") };
+        let rechecked_hashes = Self::load_root_image_and_replay(
+            w,
+            sources,
+            imported,
+            Some((mapped_native.index, &mapped_native.name)),
+            false,
+        )?;
+        Self::check_module_in_root(w, mapped_native, provenance, declarations, &rechecked_hashes)?;
+        Ok(())
+    }
+
     /// Take `new` (a kernel [`Self::from_sources`]) in place of this one, whose process ended: the counters carry on.
     pub fn replace_lost(&mut self, new: Self) {
         let (Self::Background(old), Self::Background(mut new)) = (&mut *self, new) else { unreachable!("file builds use the kernel process") };
@@ -2237,41 +2539,7 @@ impl BuildKernel {
             w.done()?;
             return Ok(kernel);
         }
-        let (path, sections) = sources.image.as_ref().ok_or("an import root's kernel needs the dependencies' image")?;
-        w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
-        w.done()?;
-        let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
-        if !img_unexposed.is_empty() {
-            w.request(&Request::RegisterUnexposedDefs(img_unexposed));
-            w.done()?;
-        }
-        if !sources.registered.is_empty() {
-            w.request(&Request::RegisterModules(sources.registered.clone()));
-            w.done()?;
-        }
-        let mut in_flight = 0usize;
-        for (module, at, from_user_cache) in imported {
-            if in_flight >= 32 {
-                w.done()?;
-                in_flight -= 1;
-            }
-            let mut mapped = sources.image_module(module.clone());
-            if let Some(names) = sources.unexposed_defs.get(&module.index) {
-                mapped.unexposed_defs = names.clone();
-            }
-            let sec = crate::build::partial::kernel_section(at);
-            let wire = w.wire_module(mapped);
-            if *from_user_cache {
-                w.request(&Request::ImportCachedSection(wire, sec));
-            } else {
-                w.request(&Request::ImportSection(wire, sec));
-            }
-            in_flight += 1;
-        }
-        while in_flight > 0 {
-            w.done()?;
-            in_flight -= 1;
-        }
+        let _ = Self::load_root_image_and_replay(w, sources, imported, None, true)?;
         w.request(&Request::EnterRoot {
             index: sources.image_index(root),
             name: name.to_owned(),
@@ -3874,7 +4142,7 @@ impl Kept {
 fn settles(request: &Request) -> bool {
     matches!(request, Request::RegisterModule { .. } | Request::RegisterModules(..) | Request::RegisterUnexposedDefs(..) | Request::ImportSection(..) | Request::ImportCachedSection(..)
         | Request::AllowPreexisting(..) | Request::WriteBootstrapImage(..) | Request::LoadBootstrapImage(..) | Request::LoadAndReplayBootstrap(..)
-        | Request::LoadRootImage(..) | Request::NewRoot | Request::EnterRoot { .. } | Request::BeginModule(_) | Request::CommitModule(_) | Request::RollbackModule | Request::Fork(..)
+        | Request::LoadRootImage(..) | Request::LoadRootCheckImage(..) | Request::ImportRootChecked(..) | Request::NewRoot | Request::EnterRoot { .. } | Request::BeginModule(_) | Request::CommitModule(_) | Request::RollbackModule | Request::Fork(..)
         | Request::WriteImage(..) | Request::StartWriteImage(..) | Request::AwaitWriteImage(..) | Request::PublishFrozen | Request::Retire | Request::Quit)
 }
 
@@ -4640,6 +4908,7 @@ struct Session {
     frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
     id: EndpointId,
     threads: std::num::NonZeroUsize,
+    root_only: bool,
 }
 
 /// How long an idle session thread stays parked for fast reuse before exiting so mimalloc reclaims its thread-heap.
@@ -4773,7 +5042,12 @@ fn publish_frozen(
     }
 }
 
-fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>, name: &str, threads: usize) -> Result<EndpointId, String> {
+fn open_session_slot(
+    frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
+    name: &str,
+    threads: usize,
+    root_only: bool,
+) -> Result<EndpointId, String> {
     use std::os::linux::net::SocketAddrExt;
     let address = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
     let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
@@ -4817,7 +5091,7 @@ fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen
     slot.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
     host.live += 1;
     let threads = std::num::NonZeroUsize::new(threads.max(1)).unwrap();
-    let session = Session { listener, frozen, id, threads };
+    let session = Session { listener, frozen, id, threads, root_only };
     if tx.send(session).is_err() {
         *slot.session.lock().unwrap() = (0, None);
         host.txs[slot.index as usize] = None;
@@ -4830,7 +5104,7 @@ fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen
 }
 
 fn open_session_from_frozen(frozen: std::sync::Arc<leap_kernel::snapshot::Frozen>, name: &str, threads: usize) -> Result<EndpointId, String> {
-    open_session_slot(Some(frozen), name, threads)
+    open_session_slot(Some(frozen), name, threads, false)
 }
 
 fn write_ctrl_err(stream: &mut std::os::unix::net::UnixStream, msg: &str) {
@@ -4892,7 +5166,7 @@ fn listen_for_forks() -> Result<(), String> {
                     if stream.read_exact(&mut name_buf).is_err() { continue; }
                     let res = String::from_utf8(name_buf)
                         .map_err(|e| format!("kernel root name: {e}"))
-                        .and_then(|sock_name| open_session_slot(None, &sock_name, 1));
+                        .and_then(|sock_name| open_session_slot(None, &sock_name, 1, true));
                     match res {
                         Ok(id) => {
                             let mut reply = [0u8; 17];
@@ -5170,7 +5444,7 @@ fn start_uncounted(name: String, body: Box<dyn FnOnce() + Send>) -> std::io::Res
 /// Serve a session's client from a thaw of the base it was opened on, with counters from zero, until it closes the
 /// connection or quits.
 fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
-    let Session { listener, frozen, id, threads } = session;
+    let Session { listener, frozen, id, threads, root_only } = session;
     let stream = loop {
         let (stream, _) = listener.accept().map_err(|e| format!("accept a kernel session's client: {e}"))?;
         if leap_sys::process::peer_is_self_uid(&stream).unwrap_or(false) {
@@ -5188,7 +5462,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     let mut endpoint = Endpoint::begin(id);
     send(&mut output, &endpoint.response(Ok(id.bytes()), None, false))?;
     let mut no_frozen = None;
-    let res = match requests(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust())? {
+    let res = match requests_in(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust(), root_only)? {
         Stop::Closed => Ok(()),
         Stop::Quit => send(&mut output, &endpoint.response(Ok(Vec::new()), None, true)),
         Stop::Fork(..) | Stop::StartWriteImage(_, _) | Stop::Retire => Err("a session opens no sessions and is not retired".into()),
@@ -5300,6 +5574,18 @@ fn requests(
     frozen: &mut Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
     trust: &std::sync::Mutex<TrustState>,
 ) -> Result<Stop, String> {
+    requests_in(kernel, input, output, endpoint, frozen, trust, false)
+}
+
+fn requests_in(
+    kernel: &mut Kernel,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    endpoint: &mut Endpoint,
+    frozen: &mut Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
+    trust: &std::sync::Mutex<TrustState>,
+    root_only: bool,
+) -> Result<Stop, String> {
     let mut initial = Store::empty();
     // The decoder's zero level and empty level list survive request-local arena resets.
     initial.lv.checkpoint();
@@ -5311,7 +5597,22 @@ fn requests(
     let mut tentative = Tentative(Vec::new());
     let mut retiring = false;
     let mut imports_since_trim: u32 = 0;
-    let mut is_root = false;
+    let mut is_root = root_only;
+    // Process-local sections checked by this root worker during `LoadRootCheckImage`, never leaving this worker
+    // or writing to the build-wide trust log. Each entry binds the exact `NativeModule<u32>` metadata checked
+    // in pass one alongside its committed bytes, and `root_checked_base` pins the exact base-image `Arc<Mmap>`
+    // so pass two reuses the identical mapped image without reopening or remapping.
+    struct RootCheckedEntry {
+        bytes: Vec<u8>,
+        name: String,
+        imports: Vec<(u32, crate::artifact::Hash)>,
+        partial_axioms: Vec<u32>,
+        expose_all: bool,
+        expose_private_of: Vec<u32>,
+        unexposed_defs: HiddenNames,
+    }
+    let mut root_checked: FxHashMap<(u32, crate::artifact::Hash), RootCheckedEntry> = FxHashMap::default();
+    let mut root_checked_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>, std::sync::Arc<memmap2::Mmap>)> = None;
     // An import root's view, once entered: the checkpoint it lasts in, never committed.
     let mut root: Option<leap_kernel::parse::Checkpoint> = None;
     let mut check_details = VecDeque::new();
@@ -5333,6 +5634,7 @@ fn requests(
                 | Request::LoadBootstrapImage(..)
                 | Request::LoadAndReplayBootstrap(..)
                 | Request::LoadRootImage(..)
+                | Request::LoadRootCheckImage(..)
                 | Request::WriteBootstrapImage(..)
                 | Request::WriteImage(..)
                 | Request::Quit
@@ -5368,17 +5670,21 @@ fn requests(
                 }
                 res
             }
-            Request::AllowPreexisting(pairs) => (|| -> Result<Vec<u8>, String> {
-                let mut t = trust.lock().unwrap();
-                t.try_sync_from_log()?;
-                if t.build_started {
-                    return Err("cannot register preexisting kernel sections after build started".into());
-                }
-                for (idx, hash) in pairs {
-                    t.mark_committed(idx, hash)?;
-                }
-                Ok(Vec::new())
-            })(),
+            Request::AllowPreexisting(pairs) => if is_root {
+                Err("AllowPreexisting is not allowed in a root kernel".into())
+            } else {
+                (|| -> Result<Vec<u8>, String> {
+                    let mut t = trust.lock().unwrap();
+                    t.try_sync_from_log()?;
+                    if t.build_started {
+                        return Err("cannot register preexisting kernel sections after build started".into());
+                    }
+                    for (idx, hash) in pairs {
+                        t.mark_committed(idx, hash)?;
+                    }
+                    Ok(Vec::new())
+                })()
+            },
             Request::ImportSection(wm, at) => {
                 endpoint.wire_axioms.extend(wm.new_axioms);
                 let m = wm.module;
@@ -5391,7 +5697,7 @@ fn requests(
                             if t.committed.contains(&(m.index, at.hash)) {
                                 Ok(())
                             } else if !t.build_started {
-                                t.mark_committed(m.index, at.hash)
+                                if is_root { Ok(()) } else { t.mark_committed(m.index, at.hash) }
                             } else if module.0.is_none() && t.is_in_trusted_store(&at.path) {
                                 Ok(())
                             } else {
@@ -5427,42 +5733,51 @@ fn requests(
                     }
                 };
                 allowed.and_then(|()| import_section(kernel, &mut endpoint.wire_axioms, &m, &at)).map(|()| {
-                    installed = Some(Installed::Cached(m.index, at.hash));
+                    installed = Some(if is_root { Installed::Import } else { Installed::Cached(m.index, at.hash) });
                     Vec::new()
                 })
             }
-            Request::WriteBootstrapImage(path, set, base) => {
+            Request::WriteBootstrapImage(path, set, base) => if is_root {
+                Err("a root kernel cannot write a bootstrap image".into())
+            } else {
                 let base = base.as_ref().map(|(p, secs)| (p.as_path(), secs.as_slice()));
                 let reply = write_bootstrap_image(&path, &set, base);
                 Ok(bincode::serialize(&reply).expect("serialize kernel image reply"))
-            }
-            Request::LoadBootstrapImage(path, sections, hidden) => load_bootstrap_image(&path, &sections)
-                .and_then(|(mut input, map)| {
-                    let _ = crate::expr::release_mmap_pages(&map);
-                    let has_hidden = !hidden.is_empty();
-                    // Validate the export forms on the incoming image before replacing the worker's live state.
-                    register_hidden(&mut input, hidden)?;
-                    is_root = false;
-                    imports_since_trim = 0;
-                    endpoint.imports_since_image_trim = 0;
-                    endpoint.imports_since_collect = 0;
-                    endpoint.replayed_count = 0;
-                    *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
-                    endpoint.image = Some(map);
-                    kernel.replace_input(input);
-                    if !in_session() && module.0.is_none() {
-                        publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
-                        // Keep name and declaration pages visible to startup working-set recording.
-                        // Release the transient wire names and discarded decode pages before opening lanes.
-                        if has_hidden {
-                            collect_pages();
-                        } else if let Some(map) = endpoint.image.as_deref() {
-                            let _ = crate::expr::release_mmap_pages(map);
+            },
+            Request::LoadBootstrapImage(path, sections, hidden) => if is_root {
+                Err("a root kernel cannot load a bootstrap image".into())
+            } else {
+                load_bootstrap_image(&path, &sections)
+                    .and_then(|(mut input, map)| {
+                        let _ = crate::expr::release_mmap_pages(&map);
+                        let has_hidden = !hidden.is_empty();
+                        // Validate the export forms on the incoming image before replacing the worker's live state.
+                        register_hidden(&mut input, hidden)?;
+                        is_root = false;
+                        imports_since_trim = 0;
+                        endpoint.imports_since_image_trim = 0;
+                        endpoint.imports_since_collect = 0;
+                        endpoint.replayed_count = 0;
+                        *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
+                        endpoint.image = Some(map);
+                        kernel.replace_input(input);
+                        if !in_session() && module.0.is_none() {
+                            publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
+                            // Keep name and declaration pages visible to startup working-set recording.
+                            // Release the transient wire names and discarded decode pages before opening lanes.
+                            if has_hidden {
+                                collect_pages();
+                            } else if let Some(map) = endpoint.image.as_deref() {
+                                let _ = crate::expr::release_mmap_pages(map);
+                            }
                         }
-                    }
-                    Ok(Vec::new())
-                }),
+                        Ok(Vec::new())
+                    })
+            },
             Request::LoadAndReplayBootstrap(base, set) => (|| -> Result<Vec<u8>, String> {
+                if is_root {
+                    return Err("a root kernel cannot load a bootstrap image".into());
+                }
                 {
                     let mut t = trust.lock().unwrap();
                     t.try_sync_from_log()?;
@@ -5513,9 +5828,36 @@ fn requests(
                 endpoint.replayed_count = set.sections.len() - start;
                 Ok(Vec::new())
             })(),
-            Request::LoadRootImage(path, sections) => load_root_image(&path, &sections)
-                .map(|(input, map)| {
+            Request::LoadRootImage(path, sections) => if root.is_some() || module.0.is_some() {
+                Err("cannot load a root image inside a module or entered root".into())
+            } else {
+                let pinned = match &root_checked_base {
+                    Some((p, s, map)) if p == &path && s == &sections => Some(map.clone()),
+                    _ => {
+                        root_checked.clear();
+                        root_checked_base = None;
+                        None
+                    }
+                };
+                load_root_image_with_pinned(&path, &sections, pinned)
+                    .map(|(input, map)| {
+                        is_root = true;
+                        imports_since_trim = 0;
+                        endpoint.imports_since_image_trim = 0;
+                        endpoint.imports_since_collect = 0;
+                        let _ = crate::expr::release_mmap_pages(&map);
+                        endpoint.image = Some(map);
+                        kernel.replace_input(input);
+                        Vec::new()
+                    })
+            },
+            Request::LoadRootCheckImage(path, sections) => if root.is_some() || module.0.is_some() {
+                Err("cannot load a root check image inside a module or entered root".into())
+            } else {
+                root_checked.clear();
+                load_bootstrap_image(&path, &sections).map(|(input, map)| {
                     is_root = true;
+                    root_checked_base = Some((path, sections, map.clone()));
                     imports_since_trim = 0;
                     endpoint.imports_since_image_trim = 0;
                     endpoint.imports_since_collect = 0;
@@ -5523,9 +5865,43 @@ fn requests(
                     endpoint.image = Some(map);
                     kernel.replace_input(input);
                     Vec::new()
-                }),
+                })
+            },
+            Request::ImportRootChecked(wm, hash) => {
+                endpoint.wire_axioms.extend(wm.new_axioms);
+                let m = wm.module;
+                if !is_root {
+                    Err("ImportRootChecked is only allowed in a root kernel".into())
+                } else if let Some(entry) = root_checked.get(&(m.index, hash)) {
+                    if m.name != entry.name
+                        || m.imports != entry.imports
+                        || m.partial_axioms != entry.partial_axioms
+                        || m.expose_all != entry.expose_all
+                        || m.expose_private_of != entry.expose_private_of
+                        || m.unexposed_defs != entry.unexposed_defs
+                    {
+                        Err(format!(
+                            "refusing to import root-checked section for module {} with changed metadata",
+                            m.name
+                        ))
+                    } else {
+                        import_section_bytes(kernel, &mut endpoint.wire_axioms, &m, hash, &entry.bytes).map(|()| {
+                            installed = Some(Installed::Import);
+                            Vec::new()
+                        })
+                    }
+                } else {
+                    Err(format!(
+                        "refusing to import unchecked root section for module {} ({})",
+                        m.name,
+                        crate::artifact::hex(&hash)
+                    ))
+                }
+            }
             Request::NewRoot => {
                 is_root = true;
+                root_checked.clear();
+                root_checked_base = None;
                 imports_since_trim = 0;
                 endpoint.imports_since_image_trim = 0;
                 endpoint.imports_since_collect = 0;
@@ -5538,7 +5914,12 @@ fn requests(
                     return Err("an import root is entered once, in a kernel of its own".into());
                 }
                 enter_root(kernel, index, &name, &imports, &partial_axioms, expose_all, &expose_private_of)
-                    .map(|checkpoint| { root = Some(checkpoint); Vec::new() })
+                    .map(|checkpoint| {
+                        root_checked.clear();
+                        root_checked_base = None;
+                        root = Some(checkpoint);
+                        Vec::new()
+                    })
             }
             // A module the kernel cannot enter (an import clash) leaves no transaction behind.
             Request::BeginModule(wm) => {
@@ -5546,7 +5927,9 @@ fn requests(
                 let m = wm.module;
                 let idx = m.index;
                 module.begin(kernel, &mut endpoint.wire_axioms, m).and_then(|()| {
-                    if let Err(e) = trust.lock().unwrap().mark_begun(idx) {
+                    if !is_root
+                        && let Err(e) = trust.lock().unwrap().mark_begun(idx)
+                    {
                         let _ = module.rollback(kernel);
                         return Err(e);
                     }
@@ -5554,10 +5937,34 @@ fn requests(
                 })
             }
             Request::CommitModule(provenance) => {
-                module.commit(kernel, &mut endpoint.wire_axioms, provenance).map(|(index, hash, mut bytes)| {
-                    installed = Some(Installed::Commit(index, hash));
-                    bytes.splice(0..0, hash);
-                    bytes
+                module.commit(kernel, &mut endpoint.wire_axioms, provenance).and_then(|(committed_mod, hash, mut bytes)| {
+                    let index = committed_mod.index;
+                    if is_root {
+                        // Register the committed module's unexposed definitions before any downstream
+                        // rechecked module begins in this check pass, matching `import_section_bytes` in
+                        // replay pass two and regular builds' post-commit registration.
+                        if !committed_mod.unexposed_defs.is_empty() {
+                            register_hidden(&mut kernel.input, vec![(index, committed_mod.unexposed_defs.clone())])?;
+                        }
+                        root_checked.insert(
+                            (index, hash),
+                            RootCheckedEntry {
+                                bytes,
+                                name: committed_mod.name,
+                                imports: committed_mod.imports,
+                                partial_axioms: committed_mod.partial_axioms,
+                                expose_all: committed_mod.expose_all,
+                                expose_private_of: committed_mod.expose_private_of,
+                                unexposed_defs: committed_mod.unexposed_defs,
+                            },
+                        );
+                        installed = Some(Installed::Import);
+                        Ok(hash.to_vec())
+                    } else {
+                        installed = Some(Installed::Commit(index, hash));
+                        bytes.splice(0..0, hash);
+                        Ok(bytes)
+                    }
                 })
             }
             Request::RollbackModule => module.rollback(kernel).map(|()| Vec::new()),
@@ -5626,6 +6033,7 @@ fn requests(
                 tentative.layer(kernel, |kernel| kernel.inductive(st, &block)).map(|out| Writer::transport(st, &out.iter().collect::<Vec<_>>()))
             }
             Request::Fork(name, threads) => {
+                if is_root { return Err("a root kernel cannot fork".into()); }
                 if module.0.is_some() { return Err("opening a kernel session inside a module".into()); }
                 if let Err(e) = trust.lock().unwrap().mark_started() {
                     Err(e)
@@ -5638,7 +6046,9 @@ fn requests(
                     return Ok(Stop::Fork(name, threads));
                 }
             }
-            Request::WriteImage(path, sections) => if module.0.is_some() {
+            Request::WriteImage(path, sections) => if is_root {
+                Err("a root kernel cannot write an image".into())
+            } else if module.0.is_some() {
                 Err("restaging a kernel worker inside a module".into())
             } else {
                 let res = leap_kernel::snapshot::write_bootstrap(&kernel.input, &path, &sections, crate::artifact::toolchain())
@@ -5650,7 +6060,9 @@ fn requests(
                 res
             },
             Request::StartWriteImage(path, sections) => {
-                if module.0.is_some() {
+                if is_root {
+                    Err("a root kernel cannot write an image".into())
+                } else if module.0.is_some() {
                     Err("restaging a kernel worker inside a module".into())
                 } else {
                     return Ok(Stop::StartWriteImage(path, sections));
@@ -6053,7 +6465,7 @@ impl ModuleTransaction {
     }
     /// Commit the module. A commit the kernel refuses discards the module there (`commit_module_artifact` rolls it
     /// back), and the conversion memo goes back with it: the transaction ends either way.
-    fn commit(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, provenance: Provenance) -> Result<(u32, crate::artifact::Hash, Vec<u8>), String> {
+    fn commit(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, provenance: Provenance) -> Result<(NativeModule<u32>, crate::artifact::Hash, Vec<u8>), String> {
         let (module, checkpoint, memo) = self.0.take().expect("active module");
         let seen = axioms.seen(kernel, &module)?;
         let section = match module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| input.commit_module_artifact(checkpoint, m, provenance.kernel())) {
@@ -6065,7 +6477,7 @@ impl ModuleTransaction {
                 return Err(kernel.to.input_error(e));
             }
         };
-        Ok((module.index, section.hash, section.bytes))
+        Ok((module, section.hash, section.bytes))
     }
     /// A refused commit already discarded the module. An installed module cannot reach rollback on failure.
     fn rollback(&mut self, kernel: &mut Kernel) -> Result<(), String> {
@@ -6300,15 +6712,25 @@ fn load_bootstrap_image_with(
     Ok((input, map))
 }
 
-/// The dependencies' kernel image at `path`, mapped, as an import root's kernel.
-fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Hash)]) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
-    let cached = ROOT_IMAGE_CACHE.lock().unwrap().as_ref().filter(|(p, _)| p == path).and_then(|(_, w)| w.upgrade());
-    let map = match cached {
+/// The dependencies' kernel image at `path`, mapped, as an import root's kernel. When `pinned` is `Some`,
+/// reuses that exact `Arc<Mmap>` from the matching pass-one `LoadRootCheckImage` instead of reopening `path`.
+fn load_root_image_with_pinned(
+    path: &std::path::Path,
+    sections: &[(u32, crate::artifact::Hash)],
+    pinned: Option<std::sync::Arc<memmap2::Mmap>>,
+) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
+    let map = match pinned {
         Some(m) => m,
         None => {
-            let m = map_image(path)?;
-            *ROOT_IMAGE_CACHE.lock().unwrap() = Some((path.to_path_buf(), std::sync::Arc::downgrade(&m)));
-            m
+            let cached = ROOT_IMAGE_CACHE.lock().unwrap().as_ref().filter(|(p, _)| p == path).and_then(|(_, w)| w.upgrade());
+            match cached {
+                Some(m) => m,
+                None => {
+                    let m = map_image(path)?;
+                    *ROOT_IMAGE_CACHE.lock().unwrap() = Some((path.to_path_buf(), std::sync::Arc::downgrade(&m)));
+                    m
+                }
+            }
         }
     };
     let input = leap_kernel::snapshot::load_bootstrap_mapped_root(map.clone(), sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN)
@@ -6399,6 +6821,21 @@ pub(crate) fn damaged_sections(sections: &[(String, SectionAt)]) -> Vec<(crate::
 }
 
 /// Install `module` from the kernel section at `at`. The kernel validates and replays the bytes it is handed.
+fn import_section_bytes(
+    kernel: &mut Kernel,
+    axioms: &mut AxiomNames<'_>,
+    module: &NativeModule<u32>,
+    hash: crate::artifact::Hash,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let seen = axioms.seen(kernel, module)?;
+    if let Err(e) = module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| import_artifact(input, m, bytes, hash)) {
+        kernel.invalidate_handles();
+        return Err(kernel.to.input_error(e));
+    }
+    module.unexposed_defs.register(&mut kernel.input, module.index)
+}
+
 fn import_section(
     kernel: &mut Kernel,
     axioms: &mut AxiomNames<'_>,
@@ -6406,12 +6843,7 @@ fn import_section(
     at: &SectionAt,
 ) -> Result<(), String> {
     let bytes = read_section_bytes(at)?;
-    let seen = axioms.seen(kernel, module)?;
-    if let Err(e) = module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| import_artifact(input, m, &bytes, at.hash)) {
-        kernel.invalidate_handles();
-        return Err(kernel.to.input_error(e));
-    }
-    module.unexposed_defs.register(&mut kernel.input, module.index)
+    import_section_bytes(kernel, axioms, module, at.hash, &bytes)
 }
 
 fn release_checking_memory(kernel: &mut Kernel) -> Result<(), String> {
@@ -10368,10 +10800,13 @@ mod tests {
         let trust_log = w.trust_log_path().map(std::path::Path::to_path_buf);
         let sources = KernelSources {
             image: Some((base_img.clone(), vec![(0, h0)])),
+            dep_image: None,
+            dep_image_builder: None,
             image_slots: None,
             workspace_start: None,
             registered: vec![(1, "M1".into())],
             imported: vec![(m1.clone(), at1.clone(), false)],
+            on_demand_recheck: Default::default(),
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
@@ -10905,10 +11340,13 @@ mod tests {
 
         let sources = KernelSources {
             image: Some((boot_img.clone(), vec![(0, h0)])),
+            dep_image: None,
+            dep_image_builder: None,
             image_slots: None,
             workspace_start: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
             imported: vec![(m1.clone(), at1.clone(), false), (m2.clone(), at2.clone(), true), (m4.clone(), at4.clone(), true)],
+            on_demand_recheck: Default::default(),
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
@@ -10924,7 +11362,10 @@ mod tests {
         assert!(revived.declared(&st, c_n));
         drop(revived);
 
-        // 2. Opening an import root over a still-uncommitted user-cache section (M4) must also succeed.
+        // 2. Opening an import root over a still-uncommitted user-cache section (M4) must also succeed,
+        // and root sessions (including on-demand rechecks) must never write `begun` or `committed` rows to the
+        // build-wide trust log.
+        let trust_log_before_root = trust_log.as_ref().map(|p| std::fs::read(p).unwrap());
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
             &sources,
@@ -10939,6 +11380,102 @@ mod tests {
         ).unwrap();
         assert!(root_k.declared(&st, e_n));
         drop(root_k);
+        assert_eq!(trust_log.as_ref().map(|p| std::fs::read(p).unwrap()), trust_log_before_root);
+
+        // 2a. An on-demand recheck in root mode checks M4 directly and still leaves the build-wide trust log untouched.
+        let mut recheck_map = FxHashMap::default();
+        recheck_map.insert(
+            4u32,
+            RecheckModule {
+                provenance: Provenance::Source,
+                declarations: std::sync::Arc::from(Writer::transport(&st, &[&c_e])),
+            },
+        );
+        let sources_recheck = KernelSources {
+            on_demand_recheck: recheck_map,
+            ..sources.clone()
+        };
+        let mut root_rechecked = BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
+            &sources_recheck,
+            &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            5,
+            "RootM5Rechecked",
+            &[4],
+            &[],
+            true,
+            &[],
+            0,
+        ).unwrap();
+        assert!(root_rechecked.declared(&st, e_n));
+        drop(root_rechecked);
+        assert_eq!(trust_log.as_ref().map(|p| std::fs::read(p).unwrap()), trust_log_before_root);
+
+        // 2b. When `sources.image` has a stale workspace slot for an imported module and `dep_image` is absent,
+        // `open_root_with` invokes `dep_image_builder` instead of falling back to the stale workspace image.
+        let stale_ws_img = dir.join("stale-ws.image");
+        std::fs::copy(&boot_img, &stale_ws_img).unwrap();
+        let builder_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let builder_calls_clone = builder_calls.clone();
+        let boot_img_clone = boot_img.clone();
+        let sources_stale_ws = KernelSources {
+            image: Some((stale_ws_img, vec![(0, h0), (1, [0xEE; 32])])),
+            dep_image: None,
+            dep_image_builder: Some(std::sync::Arc::new(move || {
+                builder_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(DepImageRef {
+                    path: boot_img_clone.clone(),
+                    sections: vec![(0, h0)],
+                    _lease: None,
+                })
+            })),
+            image_slots: None,
+            workspace_start: Some(1),
+            registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
+            imported: vec![(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            on_demand_recheck: Default::default(),
+            partial_axioms: Vec::new(),
+            unexposed_defs: Default::default(),
+            trust_log: trust_log.clone(),
+        };
+        let mut root_from_builder = BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
+            &sources_stale_ws,
+            &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            5,
+            "RootM5FromBuilder",
+            &[4],
+            &[],
+            true,
+            &[],
+            0,
+        ).unwrap();
+        assert_eq!(builder_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(root_from_builder.declared(&st, e_n));
+        drop(root_from_builder);
+
+        // Without either `dep_image` or `dep_image_builder`, a stale workspace slot must return an error, never
+        // load the stale workspace image over the occupied slot.
+        let sources_no_fallback = KernelSources {
+            dep_image_builder: None,
+            ..sources_stale_ws
+        };
+        let no_fb_err = match BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
+            &sources_no_fallback,
+            &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            5,
+            "RootM5NoFallback",
+            &[4],
+            &[],
+            true,
+            &[],
+            0,
+        ) {
+            Ok(_) => panic!("stale workspace slot without dep image fallback must fail"),
+            Err(e) => e,
+        };
+        assert!(no_fb_err.contains("stale slots"), "unexpected error: {no_fb_err}");
 
         // 3. Trust boundaries remain intact: an uncommitted section outside user cache is refused even when
         // marked `from_user_cache = true`, and an uncommitted section with `from_user_cache = false` is refused.
@@ -11343,6 +11880,195 @@ mod tests {
         ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).unwrap();
         ed.rollback_module().unwrap();
         drop(ed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_mode_enforces_unexposed_defs_rejects_allow_preexisting_and_metadata_mismatch() {
+        use crate::env::{Block, Const, Hints, Kind, Store};
+        use crate::kernel::worker::HiddenNames;
+        let dir = std::env::temp_dir().join(format!("leap-root-unexposed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+
+        let mut st = Store::empty();
+        let zero = crate::level::LevelStore::ZERO;
+        let one = st.lv.succ(zero);
+        let prop = st.sort(zero);
+        let ty0 = st.sort(one);
+        let env = crate::env::Env::new(Vec::new());
+
+        // M0 (base image): trivial definition `baseOk : Type := Prop`.
+        let base_ok = Const {
+            name: st.names.of("baseOk"),
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        // Module A (index 1, rechecked): non-partial `hiddenVal : Type := Prop`, marked unexposed.
+        let hidden_name = st.names.of("hiddenVal");
+        let hidden_val = Const {
+            name: hidden_name,
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let hidden_expr = st.cnst(hidden_name, &[]);
+        // Module B (index 2, rechecked): `unfoldHidden : (hiddenVal -> Prop) -> (Prop -> Prop) := fun f => f`.
+        // Accepted only when `hiddenVal`'s body is exposed (`import all A`), refused on ordinary `import A`.
+        let f_name = st.names.of("f");
+        let x_name = st.names.of("x");
+        let hidden_to_prop = st.pi(x_name, crate::expr::BI::Default, hidden_expr, prop);
+        let prop_to_prop = st.pi(x_name, crate::expr::BI::Default, prop, prop);
+        let unfold_ty = st.pi(f_name, crate::expr::BI::Default, hidden_to_prop, prop_to_prop);
+        let bvar0 = st.bvar(0);
+        let unfold_val = st.lam(f_name, crate::expr::BI::Default, hidden_to_prop, bvar0);
+        let unfold_hidden = Const {
+            name: st.names.of("unfoldHidden"),
+            lparams: vec![],
+            ty: unfold_ty,
+            kind: Kind::Def { value: unfold_val, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        let m0 = NativeModule {
+            index: 0,
+            name: "M0".into(),
+            imports: Vec::new(),
+            partial_axioms: Vec::new(),
+            expose_all: true,
+            expose_private_of: Vec::new(),
+            unexposed_defs: Default::default(),
+        };
+        let mut prod = BuildKernel::start_bin(&bin).unwrap();
+        prod.register_modules(&[(0, "M0".into())]).unwrap();
+        prod.begin_module(m0.clone()).unwrap();
+        prod.check(&st, &env, &[&base_ok]).unwrap();
+        let (h0, _) = prod.commit_module(Provenance::Source).unwrap();
+        let img = dir.join("base.img");
+        prod.write_image(&img).unwrap();
+        let snap = vec![(0u32, h0)];
+        drop(prod);
+
+        let a_decls: std::sync::Arc<[u8]> = std::sync::Arc::from(crate::build::write::Writer::transport(&st, &[&hidden_val]));
+        let b_decls: std::sync::Arc<[u8]> = std::sync::Arc::from(crate::build::write::Writer::transport(&st, &[&unfold_hidden]));
+        let a_hidden: HiddenNames = vec![vec![Component::Str("hiddenVal".into())]].into();
+        let dummy_at = SectionAt { path: dir.join("stale.sec"), offset: 0, len: 0, hash: [0xAB; 32] };
+        let a_mod = NativeModule {
+            index: 1,
+            name: "ModA".into(),
+            imports: vec![(0, h0)],
+            partial_axioms: Vec::new(),
+            expose_all: false,
+            expose_private_of: Vec::new(),
+            unexposed_defs: a_hidden.clone(),
+        };
+        let b_mod = |expose_all_a: bool| NativeModule {
+            index: 2,
+            name: "ModB".into(),
+            imports: vec![(1, dummy_at.hash)],
+            partial_axioms: Vec::new(),
+            expose_all: false,
+            expose_private_of: if expose_all_a { vec![1] } else { Vec::new() },
+            unexposed_defs: Default::default(),
+        };
+
+        let mut sources = KernelSources::default();
+        sources.image = Some((img.clone(), snap.clone()));
+        sources.registered = vec![(1, "ModA".into()), (2, "ModB".into())];
+        sources.unexposed_defs.insert(1, a_hidden.clone());
+        sources.on_demand_recheck.insert(1, RecheckModule { provenance: Provenance::Source, declarations: a_decls.clone() });
+        sources.on_demand_recheck.insert(2, RecheckModule { provenance: Provenance::Source, declarations: b_decls.clone() });
+
+        // 1. Ordinary import (expose_private_of = []): ModA's unexposed_defs must be registered right after
+        //    ModA commits in pass one, so ModB unfolding `hiddenVal` is refused in pass one.
+        let imported_ord = vec![
+            (a_mod.clone(), dummy_at.clone(), true),
+            (b_mod(false), dummy_at.clone(), true),
+        ];
+        let err = BuildKernel::open_root_with(
+            || BuildKernel::start_bin(&bin),
+            &sources,
+            &imported_ord,
+            3,
+            "Root",
+            &[2],
+            &[],
+            false,
+            &[],
+            0,
+        )
+        .err()
+        .expect("rechecked ModB with ordinary import of ModA must fail when unfolding unexposed def");
+        assert!(
+            err.contains("type mismatch") || err.contains("Def") || err.contains("unfoldHidden"),
+            "expected kernel type-checking refusal for hidden body, got: {err}"
+        );
+
+        // 2. `import all ModA` (expose_private_of = [1]): ModB sees `hiddenVal`'s body and both pass one
+        //    (check) and pass two (pinned base image + ImportRootChecked) succeed.
+        let imported_all = vec![
+            (a_mod.clone(), dummy_at.clone(), true),
+            (b_mod(true), dummy_at.clone(), true),
+        ];
+        let root_ok = BuildKernel::open_root_with(
+            || BuildKernel::start_bin(&bin),
+            &sources,
+            &imported_all,
+            3,
+            "Root",
+            &[2],
+            &[],
+            false,
+            &[],
+            0,
+        );
+        assert!(root_ok.is_ok(), "rechecked ModB with `import all ModA` must succeed: {:?}", root_ok.err());
+        drop(root_ok);
+
+        // 3. `AllowPreexisting` is refused in root mode, and `ImportRootChecked` refuses changed metadata.
+        let mut raw = BuildKernel::start_bin(&bin).unwrap();
+        let BuildKernel::Background(w) = &mut raw else { unreachable!() };
+        w.request(&Request::LoadRootCheckImage(img.clone(), snap.clone()));
+        w.done().unwrap();
+        w.request(&Request::AllowPreexisting(vec![(1, [1; 32])]));
+        let err = w.done().expect_err("AllowPreexisting must be refused in root mode");
+        assert!(err.contains("AllowPreexisting"), "unexpected error: {err}");
+
+        w.request(&Request::RegisterModules(vec![(1, "ModA".into())]));
+        w.done().unwrap();
+        let checked_hash = BuildKernel::check_module_in_root(
+            w,
+            a_mod.clone(),
+            Provenance::Source,
+            &a_decls,
+            &FxHashMap::default(),
+        )
+        .unwrap();
+        w.request(&Request::LoadRootImage(img.clone(), snap.clone()));
+        w.done().unwrap();
+        w.request(&Request::RegisterModules(vec![(1, "ModA".into())]));
+        w.done().unwrap();
+        let mut tampered = a_mod.clone();
+        tampered.unexposed_defs = Default::default();
+        let wire = w.wire_module(tampered);
+        w.request(&Request::ImportRootChecked(wire, checked_hash));
+        let err = w.done().expect_err("ImportRootChecked must refuse tampered metadata");
+        assert!(err.contains("changed metadata"), "unexpected error: {err}");
+        drop(raw);
+
+        // 4. `KernelSources::closure` returns dependencies before dependents even if `imported` is out of order.
+        let mut rev_sources = KernelSources::default();
+        rev_sources.imported.push((b_mod(true), dummy_at.clone(), true));
+        rev_sources.imported.push((a_mod.clone(), dummy_at.clone(), true));
+        let got: Vec<u32> = rev_sources.closure(&[2]).into_iter().map(|(m, _, _)| m.index).collect();
+        assert_eq!(got, vec![1, 2], "closure must place dependency ModA before dependent ModB");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

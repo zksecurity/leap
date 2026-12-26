@@ -235,7 +235,9 @@ impl Meta {
         let sources = &self.root_kernels.sources;
         let batch_axioms = (!sources.partial_axioms.is_empty() && sources.imported.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
             .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
-        sources.imported.iter().map(|(module, at, from_user_cache)| {
+        sources.imported.iter()
+            .filter(|(module, _, _)| !self.on_demand_unadopted.contains_key(&module.index))
+            .map(|(module, at, from_user_cache)| {
             let partial_axioms = match &batch_axioms {
                 Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
                 None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
@@ -475,7 +477,7 @@ impl Meta {
     /// module's (`realization_environment(true)`). The root's import closure does not have the build's current module,
     /// whose constants and instances come after the import's.
     pub fn import_root_environment(&mut self, root: Name) -> Environment {
-        let modules = self.modules.as_ref().expect("an import root without the build's modules");
+        let modules = self.installed_modules().expect("an import root without the build's modules");
         let r = modules.index(root).expect("an import root among the modules");
         let (visible, loaded) = (modules.visible(r), modules.loaded(r));
         let import_all_modules = modules.view(&visible).into_iter()
@@ -484,14 +486,20 @@ impl Meta {
         // The constants Lean code adds to the environment are the root's, which its view sees.
         let mut root_modules = modules.clone();
         root_modules.current = Some(r);
-        let mut info = self.info.clone_module_view(&self.st.names, &root_modules, &visible, self.local.base);
-        info.instances.truncate(self.local.base);
+        let info = self.info.clone_module_view_with_records(
+            &mut self.st.names,
+            &root_modules,
+            &visible,
+            self.local.base,
+            &self.on_demand_records,
+        );
         let mut local = super::localinst::LocalInsts::imported(&info);
         local.base = info.instances.len();
         let trie = info.inst_trie.clone();
         let parameters = self.xcands.parameters(info.instances.len());
+        let revision = self.on_demand_env_revision.unwrap_or_else(|| self.env.revision());
         Environment {
-            exporting: false, revision: self.env.revision(), constants: self.env.len(),
+            exporting: false, revision, constants: self.env.len(),
             visible_constants: Some(visible.clone()),
             registrations: self.xcache.registrations(), parameters, local, info, modules: Some(root_modules),
             wf: self.env.tables.wf.clone(), wf_multi: self.env.tables.wf_multi.clone(),
@@ -519,7 +527,7 @@ impl Meta {
         }
     }
 
-    fn installed_slot(&mut self) -> &mut Option<crate::modules::Modules> {
+    pub(crate) fn installed_slot(&mut self) -> &mut Option<crate::modules::Modules> {
         match &mut self.realization_parent {
             Some(parent) => &mut parent.installed,
             None => &mut self.modules,
@@ -675,6 +683,8 @@ impl Meta {
         Self::swap_variables(a, b);
         shared!(
             st, env, kernel, root_kernels,
+            installed_workspace, on_demand_loaded, on_demand_used, on_demand_env_revision,
+            on_demand_const_indices, on_demand_records, on_demand_sync,
             realization_stores, realization_envs, realization_memos, membership_pool
         );
         std::mem::swap(&mut a.st.fvar_alias, &mut b.st.fvar_alias);
@@ -1158,5 +1168,41 @@ mod tests {
         assert_eq!(pooled.whnf_memo.slots_len(), 0);
         assert_eq!(pooled.infer_memo.slots_len(), 0);
         assert_eq!(pooled.imv_memo.slots_len(), 0);
+    }
+
+    #[test]
+    fn kernel_imported_sections_excludes_unadopted_on_demand_modules() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        m.modules = Some(crate::modules::Modules::empty());
+        let entry = |index: u32, name: &str| {
+            (
+                crate::kernel::worker::NativeModule {
+                    index,
+                    name: name.to_string(),
+                    imports: Vec::new(),
+                    partial_axioms: Vec::new(),
+                    expose_all: false,
+                    expose_private_of: Vec::new(),
+                    unexposed_defs: Default::default(),
+                },
+                crate::kernel::worker::SectionAt {
+                    path: std::path::PathBuf::from(format!("{name}.leap")),
+                    offset: 0,
+                    len: 0,
+                    hash: [index as u8; 32],
+                },
+                false,
+            )
+        };
+        m.root_kernels.sources.imported.push(entry(1, "StaticMod"));
+        m.root_kernels.sources.imported.push(entry(2, "ProvisionalMod"));
+        m.on_demand_unadopted.insert(2, [2u8; 32]);
+
+        let before: Vec<u32> = m.kernel_imported_sections().into_iter().map(|(nm, _, _)| nm.index).collect();
+        assert_eq!(before, vec![1], "shared-worker replay must skip unadopted on-demand sections");
+
+        m.on_demand_unadopted.remove(&2);
+        let after: Vec<u32> = m.kernel_imported_sections().into_iter().map(|(nm, _, _)| nm.index).collect();
+        assert_eq!(after, vec![1, 2], "adopted module should appear in shared-worker replay");
     }
 }

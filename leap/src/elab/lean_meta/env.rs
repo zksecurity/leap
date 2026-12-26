@@ -18718,6 +18718,9 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
     let env = match realize::reused_import_root(rt, &key, opts)? {
         Some(env) => env,
         None => {
+            if let Err(err) = super::ensure_workspace_imports(rt, &key.0) {
+                return Ok(Err(user_error_raw(&format!("importModules: {err}"))));
+            }
             rt.host.exts.import_roots += 1;
             let root_name = Obj::<lean::Name>::of_str(&format!("_leap_import_root_{}", rt.host.exts.import_roots));
             let root = super::syntax::native_name_ref(&mut rt.host, root_name.borrow());
@@ -18728,8 +18731,10 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
                     return Ok(Err(user_error_raw(&format!("unknown module '{m}': not among the build's modules"))));
                 }
                 Err(crate::core::ImportRootError::Current(m)) => {
-                    let m = rt.elab().m.st_ref().names.module_text(m);
-                    return Ok(Err(user_error_raw(&format!("importModules: the imports reach {m}, the module the program is"))));
+                    let cur = rt.elab().m.st_ref().names.module_text(m);
+                    let target = key.0.first().map(|&(n, ..)| rt.elab().m.st_ref().names.module_text(n)).unwrap_or_else(|| cur.clone());
+                    let msg = crate::build::workspace_imports::format_static_cycle_error(&target, &cur);
+                    return Ok(Err(user_error_raw(&format!("importModules: {msg}"))));
                 }
                 Err(crate::core::ImportRootError::NotLoaded(m)) => {
                     let m = rt.elab().m.st_ref().names.module_text(m);

@@ -541,8 +541,19 @@ impl<C: Core> Elab<C> {
 
     /// Record an imported or Lean-realized `FunIndInfo` in the current elaborator's definition metadata.
     pub(crate) fn record_fun_ind_info(&mut self, name: Name, fun_name: Name, level_mask: Vec<bool>, params: &[String]) {
+        let owner = self.current_def_owner();
+        self.record_fun_ind_info_for(owner, name, fun_name, level_mask, params);
+    }
+
+    pub(crate) fn record_fun_ind_info_for(
+        &mut self,
+        owner: Name,
+        name: Name,
+        fun_name: Name,
+        level_mask: Vec<bool>,
+        params: &[String],
+    ) {
         if let Some(info) = FunIndInfo::from_record(name, fun_name, level_mask, params) {
-            let owner = self.current_def_owner();
             self.command.definitions.fun_ind_infos.insert((name, owner), info);
         }
     }
@@ -688,6 +699,10 @@ impl<C: Core> Elab<C> {
     /// Install the recursion metadata [`Self::recursion_json`] recorded under each function of its clique.
     pub fn restore_recursion(&mut self, cliques: &serde_json::Value) {
         let owner = self.current_def_owner();
+        self.restore_recursion_for(owner, cliques);
+    }
+
+    pub(crate) fn restore_recursion_for(&mut self, owner: Name, cliques: &serde_json::Value) {
         fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T { serde_json::from_value(v.clone()).expect("recursion metadata") }
         for clique in cliques.as_array().expect("recursion cliques") {
             let names = &mut self.m.st().names;

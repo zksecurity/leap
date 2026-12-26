@@ -84,6 +84,11 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(self.run_with(marker=copy.deepcopy(marker)), marker)
         self.assertEqual((self.made, list(self.kept)), ([], ["P/A/B.lean"]))
 
+    def test_on_demand_imports_marker_stays(self) -> None:
+        marker = {"path_dependent": True, "on_demand_imports": True}
+        self.assertEqual(self.run_with(marker=copy.deepcopy(marker)), marker)
+        self.assertEqual((self.made, list(self.kept)), ([], []))
+
     def test_a_source_behind_a_link_stays(self) -> None:
         for directory in self.dirs:
             package = Path(directory, ".lake/packages/p")

@@ -2640,6 +2640,12 @@ impl Modules {
     pub fn of_const(&self, i: usize) -> u32 {
         self.of_const[i]
     }
+    /// Whether constant `i` belongs to a concrete module other than `self.current` (such as an on-demand imported
+    /// workspace module loaded during elaboration).
+    #[inline]
+    pub fn is_other_module_const(&self, i: usize) -> bool {
+        self.of_const.get(i).is_some_and(|&m| m != crate::info::ALWAYS && Some(m) != self.current)
+    }
     /// The owner and adopters whose loaded module data contains constant `i`. A private
     /// realization contributes to `const2ModIdx` only when the import loads its private part.
     pub fn holders<'a>(&'a self, v: Option<&'a ModuleSet>, i: usize) -> impl Iterator<Item = u32> + 'a {

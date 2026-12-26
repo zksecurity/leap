@@ -2074,6 +2074,28 @@ pub struct Meta {
     /// The constant index right after the current module's imports (`enter_module`): its revision and length; before
     /// a module, every constant is an import.
     pub(crate) import_revision: Option<(usize, usize)>,
+    /// Workspace modules installed into this process's `env`/`info`/`exts`/`root_kernels.sources` (built or restored
+    /// from cache), mapped to their artifact hash.
+    pub(crate) installed_workspace: FxHashMap<u32, crate::artifact::Hash>,
+    /// Workspace modules installed on demand via `Lean.importModules` that the regular static installer has not
+    /// yet adopted into the live kernel, mapped to the digest of their non-kernel artifact sections.
+    pub(crate) on_demand_unadopted: FxHashMap<u32, crate::artifact::Hash>,
+    /// Workspace modules cleared for `importModules` in the current module (verified against `UserCache` and installed).
+    pub(crate) on_demand_loaded: rustc_hash::FxHashSet<u32>,
+    /// Whether the current module loaded or referenced an unimported workspace module via `Lean.importModules`,
+    /// recording `on_demand_imports` on its cache entry so portable cache packing skips it.
+    pub(crate) on_demand_used: bool,
+    /// Revision on the off-main `env` branch holding workspace modules loaded on demand during the current module.
+    pub(crate) on_demand_env_revision: Option<usize>,
+    /// `(module, name, env_index)` for constants appended on the off-main branch, settled onto the main branch on the
+    /// next `enter_module`.
+    pub(crate) on_demand_const_indices: Vec<(u32, Name, usize)>,
+    /// Decoded `Record`s of on-demand workspace modules, folded into `import_root_environment`'s `Info` without
+    /// mutating the current module's `self.info`.
+    pub(crate) on_demand_records: Vec<(u32, std::sync::Arc<Vec<crate::record::Record>>)>,
+    /// Pending driver-level bookkeeping (`cx.artifacts`, `cx.export`, `meta.kernel`, `held.present`) for workspace
+    /// modules installed on demand during elaboration of the current module.
+    pub(crate) on_demand_sync: Vec<OnDemandSync>,
     /// The modules the current module's environment has, all when none (`Modules::loaded`).
     pub loaded: Option<crate::modules::ModuleSet>,
     /// Effective `import all` modules, in environment order, excluding the current module.
@@ -2114,6 +2136,17 @@ pub struct Meta {
     pub data_names: u32,
     pub(crate) environment_limit: usize,
     realization_parent: Option<realize::Parent>,
+}
+
+/// Driver bookkeeping deferred from an on-demand `Lean.importModules` install until the current module finishes
+/// and `driver.rs` regains access to `Cx.artifacts` and `Cx.export`.
+pub(crate) struct OnDemandSync {
+    pub(crate) index: u32,
+    pub(crate) name: String,
+    pub(crate) partial_axioms: Vec<(u32, crate::kernel::worker::WireName)>,
+    pub(crate) unexposed_defs: crate::kernel::worker::HiddenNames,
+    pub(crate) parser_module: crate::parse::state::Module,
+    pub(crate) has_parser_entries: bool,
 }
 
 pub type Found = Rc<std::cell::RefCell<FoundSet>>;
@@ -2364,6 +2397,14 @@ impl Meta {
             visible: None,
             visible_constants: None,
             import_revision: None,
+            installed_workspace: Default::default(),
+            on_demand_unadopted: Default::default(),
+            on_demand_loaded: Default::default(),
+            on_demand_used: false,
+            on_demand_env_revision: None,
+            on_demand_const_indices: Vec::new(),
+            on_demand_records: Vec::new(),
+            on_demand_sync: Vec::new(),
             loaded: None,
             import_all_modules: Vec::new(),
             exporting: true,

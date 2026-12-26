@@ -44,7 +44,7 @@ mod kernel_exception;
 mod layers;
 mod lazy_value;
 mod library_search;
-mod lend;
+pub(crate) mod lend;
 use lend::Lend;
 use std::sync::Arc;
 mod lsp_server;
@@ -6281,6 +6281,19 @@ pub(crate) fn install_module_entries<C: Core>(
     ir_exts: Option<Vec<String>>, ir_decls: Option<Vec<String>>,
 ) -> Result<(), String> {
     let Some(mut meta) = Meta::enter(e) else { return Ok(()); };
+    install_module_entries_in_rt(
+        &mut meta.rt, module, artifact, entries_immutable, cold_entries_immutable,
+        cold_entries_exts, ir_immutable, ir_exts, ir_decls,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install_module_entries_in_rt<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, module: &str, artifact: &crate::artifact::Artifact,
+    entries_immutable: Option<bool>, cold_entries_immutable: Option<bool>,
+    cold_entries_exts: Option<Vec<String>>, ir_immutable: Option<bool>,
+    ir_exts: Option<Vec<String>>, ir_decls: Option<Vec<String>>,
+) -> Result<(), String> {
     let has_cold_split = cold_entries_exts.is_some() || artifact.has_section(crate::artifact::Section::ColdEntries);
     let pending_cold = pending_cold_of(artifact, cold_entries_immutable, cold_entries_exts);
     let pending_ir = pending_ir_of(artifact, ir_immutable, ir_exts, ir_decls);
@@ -6290,12 +6303,12 @@ pub(crate) fn install_module_entries<C: Core>(
             .map_err(|e| format!("{module}: {e}"))?;
         // In a multi-module build zygote, pack immutable `Section::Entries` directly into the single shared
         // `ZygotePack` VMA and index it once so forked lanes inherit it without per-lane open/mmap/index churn.
-        if !meta.rt.host.exts.in_lane_mode()
+        if !rt.host.exts.in_lane_mode()
             && is_multi_module_build()
             && entries_immutable != Some(false)
             && let Some(region) = env::zygote_pack_append(&artifact.file, offset, len, &entries_hash)
         {
-            env::install_module_entries(&mut meta.rt, module, region, content, true, pending_cold, has_cold_split, pending_ir);
+            env::install_module_entries(rt, module, region, content, true, pending_cold, has_cold_split, pending_ir);
             return Ok(());
         }
         let pending_entries = env::PendingModuleEntries {
@@ -6305,13 +6318,13 @@ pub(crate) fn install_module_entries<C: Core>(
             hash: entries_hash,
             immutable: entries_immutable,
         };
-        env::install_pending_module_entries(&mut meta.rt, module, pending_entries, content, pending_cold, has_cold_split, pending_ir);
+        env::install_pending_module_entries(rt, module, pending_entries, content, pending_cold, has_cold_split, pending_ir);
         return Ok(());
     }
     // Without a separate IR section the entries contain the IR declarations.
     let (region, content) = map_region(module, &artifact.hash, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory());
     let immutable = entries_immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
-    env::install_module_entries(&mut meta.rt, module, region, content, immutable, pending_cold, has_cold_split, None);
+    env::install_module_entries(rt, module, region, content, immutable, pending_cold, has_cold_split, None);
     Ok(())
 }
 
@@ -7809,6 +7822,39 @@ pub fn add_build_module(name: &str) {
 
 pub(self) fn is_build_module(name: &str) -> bool {
     BUILD_MODULES.with(|b| b.borrow().contains(name))
+}
+
+thread_local! {
+    static WORKSPACE_IMPORTS: std::cell::RefCell<Option<crate::build::workspace_imports::WorkspaceImportResolver>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+pub(crate) fn set_workspace_import_resolver(resolver: Option<crate::build::workspace_imports::WorkspaceImportResolver>) {
+    WORKSPACE_IMPORTS.with(|r| *r.borrow_mut() = resolver);
+}
+
+pub(crate) fn with_workspace_import_resolver(
+    f: impl FnOnce(&mut crate::build::workspace_imports::WorkspaceImportResolver),
+) {
+    WORKSPACE_IMPORTS.with(|r| {
+        if let Some(resolver) = r.borrow_mut().as_mut() {
+            f(resolver);
+        }
+    });
+}
+
+pub(super) fn ensure_workspace_imports<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    imports: &[(crate::name::Name, bool, bool, bool)],
+) -> Result<(), String> {
+    let mut resolver = WORKSPACE_IMPORTS.with(|r| r.borrow_mut().take());
+    let result = match resolver.as_mut() {
+        Some(resolver) => resolver.ensure_loaded(rt, imports),
+        None => Ok(()),
+    };
+    WORKSPACE_IMPORTS.with(|r| *r.borrow_mut() = resolver);
+    result
 }
 
 #[cfg(test)]

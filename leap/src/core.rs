@@ -131,6 +131,8 @@ pub trait Core: 'static {
     fn module_base_len(&self) -> usize;
     /// Constants added on the current module/realization branch since [`Self::module_base_len`].
     fn local_const_len(&self) -> usize;
+    /// Whether constant `i` belongs to a concrete module other than the current one.
+    fn is_other_module_const(&self, _i: usize) -> bool { false }
     fn info(&self) -> &Info;
     fn info_mut(&mut self) -> &mut Info;
     fn k(&self) -> &Known;
@@ -945,46 +947,64 @@ impl Core for Meta {
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self { Meta::fork_realization(self, env) }
     fn restore_realization(&mut self, inner: Self) { Meta::restore_realization(self, inner) }
     fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError> {
-        let modules = self.modules.as_mut().expect("an import root without the build's modules");
-        let imports = imports.iter()
-            .map(|&(m, public, all, meta)| modules.index(m).map(|i| (i, public, all, meta)).ok_or(ImportRootError::Unknown(m)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let current = modules.current;
-        if let Some(current) = current && imports.iter().any(|&(i, ..)| modules.loaded(i).contains(current)) {
-            return Err(ImportRootError::Current(modules.name(current)));
-        }
-        let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
+        let on_demand = &self.on_demand_loaded;
         let mut uses_workspace = false;
-        let mut check_loaded = |j: u32| -> bool {
-            if workspace_start.is_some_and(|ws| j >= ws) {
-                if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
-                    return false;
+        let mut used_on_demand = false;
+        let resolved_imports: Vec<(u32, bool, bool, bool)> = {
+            let modules = self.installed_modules().expect("an import root without the build's modules");
+            let imports = imports.iter()
+                .map(|&(m, public, all, meta)| modules.index(m).map(|i| (i, public, all, meta)).ok_or(ImportRootError::Unknown(m)))
+                .collect::<Result<Vec<_>, _>>()?;
+            let current = modules.current;
+            if let Some(current) = current && imports.iter().any(|&(i, ..)| modules.loaded(i).contains(current)) {
+                return Err(ImportRootError::Current(modules.name(current)));
+            }
+            let current_loaded = current.map(|c| modules.loaded(c));
+            let mut check_loaded = |j: u32| -> bool {
+                if workspace_start.is_some_and(|ws| j >= ws) {
+                    let statically_loaded = current_loaded.as_ref().is_some_and(|cl| cl.contains(j));
+                    if !statically_loaded && !on_demand.contains(&j) {
+                        return false;
+                    }
+                    if !statically_loaded {
+                        used_on_demand = true;
+                    }
+                    uses_workspace = true;
                 }
-                uses_workspace = true;
+                let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
+                let mapped = self.root_kernels.sources.image_index(j);
+                sections.iter().any(|&(k, _)| k == mapped)
+                    || self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == j)
+            };
+            if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
+                return Err(ImportRootError::NotLoaded(modules.name(i)));
             }
-            let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
-            let mapped = self.root_kernels.sources.image_index(j);
-            sections.iter().any(|&(k, _)| k == mapped)
-                || self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == j)
+            for &(i, ..) in &imports {
+                let closure = modules.loaded(i);
+                if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
+                    return Err(ImportRootError::NotLoaded(modules.name(j)));
+                }
+            }
+            imports
         };
-        if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
-            return Err(ImportRootError::NotLoaded(modules.name(i)));
+        let (r, visible, view, order, import_indices, expose_all, expose_private_of) = {
+            let modules = self.installed_slot().as_mut().expect("an import root without the build's modules");
+            let r = modules.add_module(root, &resolved_imports, is_module);
+            modules.set_server_level(r, server);
+            let visible = modules.visible(r);
+            let (view, order) = (modules.view(&visible), modules.import_order(r, &visible));
+            let import_indices: Vec<u32> = resolved_imports.iter().map(|&(i, ..)| i).collect();
+            let (expose_all, expose_private_of) = modules.body_visibility(r);
+            (r, visible, view, order, import_indices, expose_all, expose_private_of)
+        };
+        if used_on_demand {
+            self.on_demand_used = true;
         }
-        for &(i, ..) in &imports {
-            let closure = modules.loaded(i);
-            if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
-                return Err(ImportRootError::NotLoaded(modules.name(j)));
-            }
-        }
-        let r = modules.add_module(root, &imports, is_module);
-        modules.set_server_level(r, server);
-        let visible = modules.visible(r);
-        let (view, order) = (modules.view(&visible), modules.import_order(r, &visible));
+        let modules = self.installed_modules().expect("an import root without the build's modules");
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
-        let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let closure = sources.closure(&imports);
+        let closure = sources.closure(&import_indices);
         let batch_axioms = (!sources.partial_axioms.is_empty() && closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
             .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
         let sections = closure.into_iter().map(|(module, at, from_user_cache)| {
@@ -994,9 +1014,8 @@ impl Core for Meta {
             };
             (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
         }).collect();
-        let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.module_text(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
+            name: self.st.names.module_text(root), imports: import_indices, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }
@@ -1021,7 +1040,13 @@ impl Core for Meta {
         self.import_revision.map_or(self.env.imported_len(), |(_, n)| n)
     }
     fn local_const_len(&self) -> usize {
-        self.env.len().min(self.environment_limit).saturating_sub(self.module_base_len())
+        let limit = self.env.len().min(self.environment_limit);
+        let base = self.module_base_len();
+        let od = self.on_demand_const_indices.iter().filter(|&&(_, _, idx)| idx >= base && idx < limit).count();
+        limit.saturating_sub(base + od)
+    }
+    fn is_other_module_const(&self, i: usize) -> bool {
+        self.modules.as_ref().is_some_and(|ms| ms.is_other_module_const(i))
     }
     fn info(&self) -> &Info {
         &self.info
@@ -1309,7 +1334,8 @@ impl Core for Meta {
             self.env.forget(n);
             // Its earlier installations, which branches Lean code went back from had, leave with it.
             let base = self.module_base_len();
-            self.env.unlist(n, |i| i < base);
+            let modules = self.modules.as_ref();
+            self.env.unlist(n, |i| i < base || modules.is_some_and(|ms| ms.is_other_module_const(i)));
         }
         retracted.retain(|installation| !names.contains(&installation.name));
         // The caches keyed by the names or by terms naming them answer for the constants that left.
