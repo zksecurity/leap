@@ -2207,13 +2207,20 @@ impl BuildKernel {
     fn select_root_image<'a>(
         sources: &'a KernelSources,
         imported: &[(NativeModule, SectionAt, bool)],
-        extra_recheck: Option<u32>,
+        extra_register: Option<(u32, &str)>,
         built_dep_image: &'a mut Option<DepImageRef>,
     ) -> Result<(&'a std::path::PathBuf, &'a [(u32, crate::artifact::Hash)]), String> {
         let mut use_dep_image = false;
         if let Some((_, img_secs)) = &sources.image {
-            if let Some(target_idx) = extra_recheck
-                && img_secs.iter().any(|&(k, _)| k == target_idx)
+            let img_ids: FxHashSet<u32> = img_secs.iter().map(|&(k, _)| k).collect();
+            let img_names: FxHashSet<&str> = sources
+                .registered
+                .iter()
+                .filter(|(k, _)| img_ids.contains(k))
+                .map(|(_, n)| n.as_str())
+                .collect();
+            if let Some((target_idx, target_name)) = extra_register
+                && (img_ids.contains(&target_idx) || img_names.contains(target_name))
             {
                 use_dep_image = true;
             }
@@ -2221,7 +2228,9 @@ impl BuildKernel {
                 for (module, at, _) in imported {
                     let mapped_idx = sources.image_index(module.index);
                     let rechecked = sources.on_demand_recheck.contains_key(&module.index);
-                    if img_secs.iter().any(|&(k, h)| k == mapped_idx && (rechecked || h != at.hash)) {
+                    if img_secs.iter().any(|&(k, h)| k == mapped_idx && (rechecked || h != at.hash))
+                        || (!img_ids.contains(&mapped_idx) && img_names.contains(module.name.as_str()))
+                    {
                         use_dep_image = true;
                         break;
                     }
@@ -2297,9 +2306,28 @@ impl BuildKernel {
             w.request(&Request::RegisterUnexposedDefs(img_unexposed));
             w.done()?;
         }
-        let mut to_register = sources.registered.clone();
-        let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
         let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
+        let mut needed: FxHashMap<&str, u32> = FxHashMap::default();
+        for (module, _, _) in imported {
+            needed.insert(module.name.as_str(), sources.image_index(module.index));
+        }
+        if let Some((target_idx, target_name)) = extra_register {
+            needed.insert(target_name, target_idx);
+        }
+        let mut to_register: Vec<(u32, String)> = Vec::with_capacity(sources.registered.len());
+        let mut registered_ids: FxHashSet<u32> = FxHashSet::default();
+        let mut registered_names: FxHashSet<&str> = FxHashSet::default();
+        for (k, n) in &sources.registered {
+            if needed.get(n.as_str()).is_some_and(|&want| want != *k) {
+                continue;
+            }
+            if !registered_names.insert(n.as_str()) {
+                continue;
+            }
+            if registered_ids.insert(*k) {
+                to_register.push((*k, n.clone()));
+            }
+        }
         for (module, _, _) in imported {
             let mapped_idx = sources.image_index(module.index);
             if !in_image.contains_key(&mapped_idx) && registered_ids.insert(mapped_idx) {
@@ -2395,7 +2423,7 @@ impl BuildKernel {
         let (path, sections) = Self::select_root_image(
             sources,
             imported,
-            extra_register.map(|(idx, _)| idx),
+            extra_register,
             &mut built_dep_image,
         )?;
         let mut rechecked_hashes: FxHashMap<u32, crate::artifact::Hash> = FxHashMap::default();

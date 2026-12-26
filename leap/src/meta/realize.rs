@@ -480,8 +480,9 @@ impl Meta {
         let modules = self.installed_modules().expect("an import root without the build's modules");
         let r = modules.index(root).expect("an import root among the modules");
         let (visible, loaded) = (modules.visible(r), modules.loaded(r));
-        let import_all_modules = modules.view(&visible).into_iter()
-            .filter_map(|(n, _)| (n != root && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
+        let import_all_modules = (0..modules.len() as u32)
+            .filter_map(|m| (m != r && visible.contains(m) && visible.private(m)).then(|| modules.name(m)))
+            .collect();
         let rank = modules.import_rank(r).into();
         // The constants Lean code adds to the environment are the root's, which its view sees.
         let mut root_modules = modules.clone();

@@ -2147,6 +2147,7 @@ pub(crate) struct OnDemandSync {
     pub(crate) unexposed_defs: crate::kernel::worker::HiddenNames,
     pub(crate) parser_module: crate::parse::state::Module,
     pub(crate) has_parser_entries: bool,
+    pub(crate) is_prior_side: bool,
 }
 
 pub type Found = Rc<std::cell::RefCell<FoundSet>>;

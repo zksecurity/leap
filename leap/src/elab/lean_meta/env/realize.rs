@@ -1875,9 +1875,9 @@ mod tests {
                 rt.elab().m.enter_module(consumer);
                 rt.elab().module = consumer;
                 let id = rt.host.exts.intern_module("Projection.Dependency");
-                let public = build_module_data(rt, dep, id, Some(OLeanLevel::Exported)).unwrap();
-                let private = build_module_data(rt, dep, id, Some(OLeanLevel::Private)).unwrap();
-                let ir = build_module_data(rt, dep, id, None).unwrap();
+                let public = build_module_data(rt, dep, d, id, Some(OLeanLevel::Exported)).unwrap();
+                let private = build_module_data(rt, dep, d, id, Some(OLeanLevel::Private)).unwrap();
+                let ir = build_module_data(rt, dep, d, id, None).unwrap();
                 let data = Obj::array([ir.clone().into_obj(), private.clone().into_obj()].into_iter());
                 let map = imported_consts_handle(&rt.host.exts, data.borrow());
                 let name = super::super::super::syntax::lean_name_owned(&mut rt.host, n);
@@ -1905,7 +1905,7 @@ mod tests {
                 assert_eq!(module_data_field(rt, private.ref_handle(), CONST_NAMES).unwrap().array_size(), 1);
 
                 let key = (vec![(dep, true, false, false)], OLeanLevel::Exported, 0, false);
-                let native = rt.elab().m.import_root(root, &key.0, true, false).ok().unwrap();
+                let native = rt.elab().m.import_root(root, &key.0, None, true, false).ok().unwrap();
                 let opts = super::super::super::options::caller(rt).unwrap().erase();
                 let initial = import_root_environment(rt, root, native.environment, &[], &[], key.clone(), native.uses_workspace, opts.borrow()).unwrap().ok().unwrap();
                 let old = super::Env::lean(initial.borrow()).kernel().field(7).field(7).to_owned();

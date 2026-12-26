@@ -7451,14 +7451,17 @@ pub(crate) fn with_workspace_import_resolver(
     });
 }
 
+pub(crate) use env::OLeanLevel;
+
 pub(super) fn ensure_workspace_imports<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     imports: &[(crate::name::Name, bool, bool, bool)],
-) -> Result<(), String> {
+    level: OLeanLevel,
+) -> Result<Option<Vec<(u32, bool, bool, bool)>>, String> {
     let mut resolver = WORKSPACE_IMPORTS.with(|r| r.borrow_mut().take());
     let result = match resolver.as_mut() {
-        Some(resolver) => resolver.ensure_loaded(rt, imports),
-        None => Ok(()),
+        Some(resolver) => resolver.ensure_loaded(rt, imports, level),
+        None => Ok(None),
     };
     WORKSPACE_IMPORTS.with(|r| *r.borrow_mut() = resolver);
     result

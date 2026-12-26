@@ -1609,24 +1609,82 @@ fn import_modules_loads_unimported_built_workspace_module() {
     }
     assert!(found_on_demand, "expected on_demand_imports UserCache entry for Reader artifact {reader_art}");
 
-    // 3. Edit `Extra.lean` without rebuilding it: `leap build Reader` (Extra not in build) refuses clearly.
-    std::fs::write(ws.join("Extra.lean"), extra_v2).unwrap();
-    std::fs::write(ws.join("Reader.lean"), format!("{}\n-- bump1\n", reader_src(222))).unwrap();
-    let out = run_leap("1", &["build", "Reader"]);
+    // 3. Edit `Extra.lean` without rebuilding it: both stock `lake build Reader` and `leap build Reader`
+    //    succeed using the previously built `Extra` (`secret = 111`) instead of refusing (#718).
+    std::fs::write(ws_stock.join("Extra.lean"), extra_v2).unwrap();
+    std::fs::write(ws_stock.join("Reader.lean"), format!("{}\n-- stale-body\n", reader_src(111))).unwrap();
+    let out = run_fixture_command(
+        Command::new(&lake)
+            .current_dir(&ws_stock)
+            .args(["build", "Reader"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH"),
+    );
     assert!(
-        !out.status.success(),
-        "import_ws_unimported: Reader unexpectedly succeeded with un-rebuilt edited Extra\nstdout:\n{}\nstderr:\n{}",
+        out.status.success(),
+        "import_ws_unimported: stock lake build Reader after editing Extra failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    std::fs::write(ws.join("Extra.lean"), extra_v2).unwrap();
+    std::fs::write(ws.join("Reader.lean"), format!("{}\n-- stale-body\n", reader_src(111))).unwrap();
+    let out = run_leap("1", &["build", "Reader"]);
     assert!(
-        combined.contains("Extra") && combined.contains("changed since its last build") && combined.contains("leap build Extra"),
-        "expected out-of-date error naming Extra, got:\n{combined}"
+        out.status.success(),
+        "import_ws_unimported: leap build Reader after editing Extra failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
     );
 
-    // 4. Plain `leap build` (both `Extra` and `Reader` in the running build) must succeed at both 1 and 2 lanes,
-    // regardless of which module is scheduled first!
+    // 3b. Even if `Extra.lean` is edited to add an unbuilt import (without rebuilding `Extra`), and
+    //     `ExtraBase.lean` is separately rebuilt (dropping `Extra` from `.lake/leap/set`), `leap build Reader`
+    //     still loads the previously built `Extra` (`secret = 111`) over the rebuilt `ExtraBase` (#718).
+    let extra_base_v2 = "def baseSecret : Nat := 100\ndef extraBaseAdded : Nat := 7\n";
+    let extra_broken_imports = "import NonExistentUnbuiltMod\ndef secret : Nat := 999\n";
+    for dir in [&ws_stock, &ws] {
+        std::fs::write(dir.join("ExtraBase.lean"), extra_base_v2).unwrap();
+        std::fs::write(dir.join("Extra.lean"), extra_broken_imports).unwrap();
+        std::fs::write(dir.join("Reader.lean"), format!("{}\n-- stale-imports\n", reader_src(111))).unwrap();
+    }
+    for args in [&["build", "ExtraBase"][..], &["build", "Reader"][..]] {
+        let out = run_fixture_command(
+            Command::new(&lake)
+                .current_dir(&ws_stock)
+                .args(args)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        assert!(
+            out.status.success(),
+            "import_ws_unimported: stock lake {:?} after ExtraBase rebuild + broken Extra imports failed\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    let out = run_leap("1", &["build", "ExtraBase"]);
+    assert!(
+        out.status.success(),
+        "import_ws_unimported: leap build ExtraBase failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let out = run_leap("1", &["build", "Reader"]);
+    assert!(
+        out.status.success(),
+        "import_ws_unimported: leap build Reader after ExtraBase rebuild + broken Extra imports failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // 4. Plain `leap build` (both `Extra` and `Reader` in the running build) must wait for fresh `Extra` and
+    //    succeed at both 1 and 2 lanes, regardless of which module is scheduled first!
+    std::fs::write(ws.join("Extra.lean"), extra_v2).unwrap();
+    std::fs::write(ws.join("Reader.lean"), format!("{}\n-- bump1\n", reader_src(222))).unwrap();
     let out = run_leap("1", &["build"]);
     assert!(
         out.status.success(),
@@ -2197,6 +2255,216 @@ fn import_modules_two_lanes_catalog_and_repack_isolated() {
     assert!(
         out.status.success(),
         "two-lane catalog + on-demand recheck build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+/// Warm cyclic `Lean.importModules` after an initial build matches stock Lean (#718):
+/// - Two mutually `importModules`-referencing modules succeed after an initial build (both one-by-one and together).
+/// - A `module` file (`Pkg.Root`) with a private `import Pkg.Tool` can be loaded at `level := .exported` from
+///   `Pkg.Tool` during `leap build Pkg.Root` without failing on `Pkg.Tool` being rebuilt.
+/// - A previously built `Root` whose prior artifact did not yet import `Tool` loads cleanly when `Root.lean` is
+///   later edited to import `Tool` while `Tool` calls `importModules #[Root]`.
+#[test]
+fn import_modules_warm_cycles_match_stock() {
+    let fixture = Project::temporary("import_ws_warm_cycles");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+
+    let run_lake = |dir: &std::path::Path, args: &[&str]| {
+        run_fixture_command(
+            Command::new(&lake)
+                .current_dir(dir)
+                .args(args)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        )
+    };
+    let run_leap = |dir: &std::path::Path, lanes: &str, args: &[&str]| {
+        run_fixture_command(
+            Command::new(&leap)
+                .current_dir(dir)
+                .args(args)
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env("LEAP_BUILD_LANES", lanes)
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE"),
+        )
+    };
+
+    // --- 1. Warm dynamic cycle: CycleA and CycleB built initially, then edited to load each other ---
+    let dyn_lakefile = concat!(
+        "name = \"warmdyncyc\"\n",
+        "defaultTargets = [\"CycleA\", \"CycleB\"]\n\n",
+        "[[lean_lib]]\nname = \"CycleA\"\n",
+        "[[lean_lib]]\nname = \"CycleB\"\n",
+    );
+    let cyc_a_v1 = "def valA : Nat := 1\n";
+    let cyc_b_v1 = "def valB : Nat := 1\n";
+    let cyc_a_v2 = concat!(
+        "import Lean\n",
+        "def valA : Nat := 2\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `CycleB }] {}\n",
+        "  unless (env.find? `valB).isSome do throwError \"missing valB\"\n",
+    );
+    let cyc_b_v2 = concat!(
+        "import Lean\n",
+        "def valB : Nat := 2\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `CycleA }] {}\n",
+        "  unless (env.find? `valA).isSome do throwError \"missing valA\"\n",
+    );
+    let ws_dyn_stock = root.join("dyn-stock");
+    let ws_dyn_leap = root.join("dyn-leap");
+    for dir in [&ws_dyn_stock, &ws_dyn_leap] {
+        std::fs::create_dir_all(dir).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", dyn_lakefile),
+            ("CycleA.lean", cyc_a_v1),
+            ("CycleB.lean", cyc_b_v1),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    }
+    assert!(run_lake(&ws_dyn_stock, &["build"]).status.success());
+    assert!(run_leap(&ws_dyn_leap, "2", &["build"]).status.success());
+    for dir in [&ws_dyn_stock, &ws_dyn_leap] {
+        std::fs::write(dir.join("CycleA.lean"), cyc_a_v2).unwrap();
+        std::fs::write(dir.join("CycleB.lean"), cyc_b_v2).unwrap();
+    }
+    assert!(run_lake(&ws_dyn_stock, &["build", "CycleA"]).status.success());
+    assert!(run_lake(&ws_dyn_stock, &["build", "CycleB"]).status.success());
+    let out = run_leap(&ws_dyn_leap, "1", &["build", "CycleA"]);
+    assert!(
+        out.status.success(),
+        "warm leap build CycleA failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let out = run_leap(&ws_dyn_leap, "1", &["build", "CycleB"]);
+    assert!(
+        out.status.success(),
+        "warm leap build CycleB failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    // Rebuilding both together after an initial build succeeds cleanly at both 1 and 2 lanes.
+    for (tag, lanes) in [("j1", "1"), ("j2", "2")] {
+        std::fs::write(ws_dyn_leap.join("CycleA.lean"), format!("{cyc_a_v2}-- {tag}\n")).unwrap();
+        std::fs::write(ws_dyn_leap.join("CycleB.lean"), format!("{cyc_b_v2}-- {tag}\n")).unwrap();
+        let out = run_leap(&ws_dyn_leap, lanes, &["build"]);
+        assert!(
+            out.status.success(),
+            "warm mutual dynamic cycle (-j {lanes}) failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // --- 2. Warm static cycle via `module` private import at `level := .exported` ---
+    let mod_lakefile = concat!(
+        "name = \"warmmodcyc\"\n",
+        "[[lean_lib]]\nname = \"Pkg\"\n",
+    );
+    let pkg_tool_v1 = "module\npublic def toolVal : Nat := 1\n";
+    let pkg_root_v1 = "module\nimport Pkg.Tool\npublic def rootVal : Nat := 10\n";
+    let pkg_tool_v2 = concat!(
+        "module\n",
+        "import Lean\n",
+        "public def toolVal : Nat := 2\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `Pkg.Root }] {} (level := .exported)\n",
+        "  unless env.contains `rootVal do throwError \"missing rootVal\"\n",
+        "  if env.contains `toolVal then throwError \"unexpected private toolVal at .exported\"\n",
+    );
+    let ws_mod_stock = root.join("mod-stock");
+    let ws_mod_leap = root.join("mod-leap");
+    for dir in [&ws_mod_stock, &ws_mod_leap] {
+        std::fs::create_dir_all(dir.join("Pkg")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", mod_lakefile),
+            ("Pkg/Tool.lean", pkg_tool_v1),
+            ("Pkg/Root.lean", pkg_root_v1),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    }
+    assert!(run_lake(&ws_mod_stock, &["build", "Pkg.Root"]).status.success());
+    assert!(run_leap(&ws_mod_leap, "2", &["build", "Pkg.Root"]).status.success());
+    for dir in [&ws_mod_stock, &ws_mod_leap] {
+        std::fs::write(dir.join("Pkg/Tool.lean"), pkg_tool_v2).unwrap();
+    }
+    let out = run_lake(&ws_mod_stock, &["build", "Pkg.Root"]);
+    assert!(out.status.success(), "stock module private-import .exported cycle failed:\n{}", String::from_utf8_lossy(&out.stdout));
+    for (tag, lanes) in [("j1", "1"), ("j2", "2")] {
+        std::fs::write(ws_mod_leap.join("Pkg/Tool.lean"), format!("{pkg_tool_v2}-- {tag}\n")).unwrap();
+        let out = run_leap(&ws_mod_leap, lanes, &["build", "Pkg.Root"]);
+        assert!(
+            out.status.success(),
+            "leap module private-import .exported cycle (-j {lanes}) failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // --- 3. Warm static cycle where prior `Root` artifact did not yet import `Tool` ---
+    let add_lakefile = concat!(
+        "name = \"warmaddcyc\"\n",
+        "defaultTargets = [\"Tool\", \"Root\"]\n\n",
+        "[[lean_lib]]\nname = \"Tool\"\n",
+        "[[lean_lib]]\nname = \"Root\"\n",
+    );
+    let add_tool_v1 = "def toolVal : Nat := 1\n";
+    let add_root_v1 = "def rootVal : Nat := 10\n";
+    let add_tool_v2 = concat!(
+        "import Lean\n",
+        "def toolVal : Nat := 2\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `Root }] {}\n",
+        "  unless env.contains `rootVal do throwError \"missing prior rootVal\"\n",
+    );
+    let add_root_v2 = "import Tool\ndef rootVal : Nat := toolVal + 20\n";
+    let ws_add_stock = root.join("add-stock");
+    let ws_add_leap = root.join("add-leap");
+    for dir in [&ws_add_stock, &ws_add_leap] {
+        std::fs::create_dir_all(dir).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", add_lakefile),
+            ("Tool.lean", add_tool_v1),
+            ("Root.lean", add_root_v1),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    }
+    assert!(run_lake(&ws_add_stock, &["build"]).status.success());
+    assert!(run_leap(&ws_add_leap, "2", &["build"]).status.success());
+    for dir in [&ws_add_stock, &ws_add_leap] {
+        std::fs::write(dir.join("Tool.lean"), add_tool_v2).unwrap();
+        std::fs::write(dir.join("Root.lean"), add_root_v2).unwrap();
+    }
+    let out = run_lake(&ws_add_stock, &["build"]);
+    assert!(out.status.success(), "stock newly-added static cycle build failed:\n{}", String::from_utf8_lossy(&out.stdout));
+    let out = run_leap(&ws_add_leap, "2", &["build"]);
+    assert!(
+        out.status.success(),
+        "leap newly-added static cycle build failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );

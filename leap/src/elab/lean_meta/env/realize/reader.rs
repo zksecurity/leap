@@ -678,11 +678,11 @@ impl Reader<'_> {
                 Handle::Header(module) => header(self.rt, *module).map_err(|Trap(t)| t)?.into_obj(),
                 Handle::ModuleData(source, private, root) => match source {
                     ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private, root.get()).to_owned(),
-                    ModuleDataSource::Build(m) => build_module_data(
-                        self.rt, *m, ModuleId(0), Some(OLeanLevel::declaration(*private)),
+                    ModuleDataSource::Build(m, mod_idx) => build_module_data(
+                        self.rt, *m, *mod_idx, ModuleId(0), Some(OLeanLevel::declaration(*private)),
                     ).map_err(|Trap(t)| t)?.into_obj(),
-                    ModuleDataSource::Ir(m, id) => build_module_data(
-                        self.rt, *m, *id, None,
+                    ModuleDataSource::Ir(m, mod_idx, id) => build_module_data(
+                        self.rt, *m, *mod_idx, *id, None,
                     ).map_err(|Trap(t)| t)?.into_obj(),
                 },
                 Handle::Server(data) => Obj::external_word(K_SERVER_EXTS, *data),
