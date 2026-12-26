@@ -261,10 +261,12 @@ theorem editN (a b : ℕ) : a + b = b + a := by omega
 #check editN
 LEAN
 fi
-python3 - "$out" "$side" "$shape" "$revision" "$mathlib" "$status" "$wall" "$work/before" "$work/after" "$calibrated" \
+BENCH=$here/bench BUILT=$repo/leap/target/measure/leap-elab python3 -B - "$out" "$side" "$shape" "$revision" "$mathlib" "$status" "$wall" "$work/before" "$work/after" "$calibrated" \
   "$work/steal-before" "$work/steal-after" "$("$here/bench/cpu-id.sh")" "$width" "$cpus" "$lanes" "$effective_lanes" "$startup_list" "$work/phases" <<'RESULT'
 import json, os, sys
 from pathlib import Path
+sys.path.insert(0, os.environ['BENCH'])
+import comparison
 out, side, shape, revision, mathlib, status, wall, before, after, calibrated, steal_before, steal_after, cpu, width, cpus, lanes, effective_lanes, startup_list, phases = sys.argv[1:]
 (s0, t0), (s1, t1) = (map(int, Path(p).read_text().split()) for p in (steal_before, steal_after))
 out = Path(out)
@@ -275,7 +277,8 @@ marks = [float(x) for x in Path(phases).read_text().split()] if shape in ('cache
 (out / 'result.json').write_text(json.dumps({
     'side': side, 'shape': shape, 'width': int(width), 'cpus': cpus,
     'forcedLanes': int(lanes) if lanes else None, 'effectiveLanes': int(effective_lanes or 0), 'startupList': startup_list,
-    'revision': revision, 'mathlib': mathlib, 'exit': int(status), 'wallSeconds': float(wall), 'window': json.loads((out / 'window.json').read_text()),
+    'revision': revision, 'build': comparison.build(os.environ['BUILT']) if side == 'leap' and shape not in ('cached', 'bare') else None,
+    'mathlib': mathlib, 'exit': int(status), 'wallSeconds': float(wall), 'window': json.loads((out / 'window.json').read_text()),
     # Shapes cached and bare: the seconds of the cache's download, bare's with the packages' sources; the rest of wallSeconds is the build.
     'downloadSeconds': marks[1] - marks[0] if len(marks) == 2 else None,
     'peakCgroup': peak[0], 'peakCgroupPrivate': peak[6], 'peakCgroupShmem': peak[7], 'peakCgroupMapped': peak[8],
