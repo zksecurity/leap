@@ -2517,7 +2517,7 @@ fn import_modules_prior_diamond_and_corruption_guards() {
     );
     let base_v1 = "def baseVal : Nat := 100\n";
     let base_v2 = "def baseVal : Nat := 100\ndef newLiveDef : Nat := 77\n";
-    let extra_v1 = "import ExtraBase\ndef secret : Nat := baseVal + 11\n";
+    let extra_v1 = "import ExtraBase\ndef secret : Nat := baseVal + 11\ntheorem secret_eq : secret = baseVal + 11 := rfl\n";
     let extra_v2_unbuilt = "import ExtraBase\ndef secret : Nat := baseVal + 999\n";
     let reader_src = concat!(
         "import Lean\n",

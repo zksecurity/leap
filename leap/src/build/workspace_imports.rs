@@ -1694,7 +1694,7 @@ impl WorkspaceImportResolver {
                     let declarations: Arc<[u8]> = if added.is_empty() {
                         Arc::from([])
                     } else {
-                        Arc::from(crate::build::write::Writer::transport(&meta.st, &added))
+                        Arc::from(crate::build::write::Writer::transport_in(&meta.st, &meta.env, &added))
                     };
                     let (expose_all, expose_private_of) =
                         meta.installed_modules().expect("installed modules").body_visibility(u);
