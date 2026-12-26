@@ -3013,9 +3013,14 @@ pub(super) fn push_core_trees<C: Core>(rt: &mut Rt<H<C>>, s_ref: Ref<'_, lean_rt
 }
 
 /// The trees in the info state of the command state `s_ref` (`Command.State` in a reference) of Lean code, which can
-/// hold the trees the native elaborator gave it live, frozen (`Leap.freezeInfoTree`) before a command the code has
-/// the native elaborator elaborate ends the declaration their terms are of.
-pub(super) fn freeze_command_trees<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>) -> R<()> {
+/// hold the trees the native elaborator gave it live (including native holes filled in `caller_holes`), frozen
+/// (`Leap.freezeInfoTree`) before a command the code has the native elaborator elaborate ends the declaration their
+/// terms are of.
+pub(super) fn freeze_command_trees<C: Core>(
+    rt: &mut Rt<H<C>>,
+    cell: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>,
+    caller_holes: &InfoAssignment,
+) -> R<()> {
     let mut elems: Vec<Obj<lean::InfoTree>> = Vec::new();
     let mut unfrozen_idx: Vec<usize> = Vec::new();
     let mut unfrozen_ts: Vec<Tree> = Vec::new();
@@ -3038,7 +3043,7 @@ pub(super) fn freeze_command_trees<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_, lea
     if unfrozen_ts.is_empty() {
         return Ok(());
     }
-    let frozen = convert(rt, &unfrozen_ts, &InfoAssignment::default())?;
+    let frozen = convert(rt, &unfrozen_ts, caller_holes)?;
     for (i, f) in unfrozen_idx.into_iter().zip(frozen) {
         elems[i] = f.0;
     }
