@@ -73,6 +73,8 @@ pub enum Info {
     Choice { elaborator: Elaborator, stx: Syntax },
     /// `ChoiceResolutionInfo`: which alternative of a `choice` syntax node was chosen.
     ChoiceResolution { stx: Syntax, chosen_alt_idx: usize },
+    /// `Lean.Elab.InlayHint` emitted by `Term.addAutoBoundImplicitsInlayHint`.
+    AutoBoundImplicitsInlayHint { autos: Vec<Expr>, position: u32, lctx: Ctx },
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +194,7 @@ impl Tree {
                     Info::DotTermCompletion { expr, expected, .. } => out.extend(std::iter::once(*expr).chain(*expected)),
                     Info::Field { val, .. } => out.push(*val),
                     Info::Body { value, .. } => out.extend(*value),
+                    Info::AutoBoundImplicitsInlayHint { autos, .. } => out.extend(autos.iter().copied()),
                     Info::Tactic { before, after, .. } => {
                         out.extend(before.goals.iter().chain(&after.goals).map(|&g| goal(g)));
                     }

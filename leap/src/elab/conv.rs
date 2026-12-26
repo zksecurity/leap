@@ -198,7 +198,7 @@ impl<C: Core> Elab<C> {
             }
         }
         let handler = self.lean_tactic_handler(k)?;
-        if handler.has_non_core_macro {
+        if handler.has_non_core {
             if let Some(r) = self.lean_meta_tactic(stx, goals) {
                 return r;
             }

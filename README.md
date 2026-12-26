@@ -2,7 +2,7 @@
 
 Leap is a **fast, experimental Lean 4 toolchain** written from scratch in Rust. It runs on existing Lean 4 projects as a drop-in `lake` replacement.
 
-Leap's own Lean kernel has a [machine-checked proof of soundness and consistency](kernel/verification/README.md) and is >20x faster than the official kernel on Mathlib in the [Lean Kernel Arena](https://arena.lean-lang.org/). At the time of writing it's by far the fastest formally verified checker.
+Leap's own Lean kernel has a [machine-checked proof of soundness and consistency](kernel/verification/README.md) and is >20x faster than the official kernel on Mathlib in the [Lean Kernel Arena](https://arena.lean-lang.org/). At the time of writing it's among the fastest formally verified checkers.
 
 Leap currently supports Lean **4.35**, **4.36** and **4.37**. It successfully builds most major Lean projects, targeting full compatibility. 
 

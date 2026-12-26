@@ -330,6 +330,7 @@ pub(super) fn finish<C: Core, T>(
     rt: &mut Rt<H<C>>, env0: &super::env::State,
     r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize,
 ) -> R<Ran<T>> {
+    super::scopes::drop_ended_states(rt);
     let out = match r.borrow().view() {
         EstOutView::Ok(v) => v.field0().to_owned(),
         EstOutView::Error(v) => {

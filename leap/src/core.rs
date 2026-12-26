@@ -138,6 +138,8 @@ pub trait Core: 'static {
     fn fresh_name(&mut self, base: &str) -> Name;
     /// A constant visible to the elaborator (not the declaration being elaborated).
     fn find(&self, n: Name) -> Option<&Const>;
+    /// See `Meta::find_non_exporting`.
+    fn find_non_exporting(&self, n: Name) -> Option<&Const>;
     /// Whether `find(n)` would return `Some(_)`, without decoding lazy constants.
     fn contains(&self, n: Name) -> bool { self.find(n).is_some() }
     /// The same lookup in the kernel's environment, including kernel-only installations.
@@ -145,6 +147,8 @@ pub trait Core: 'static {
     fn contains_kernel(&self, n: Name) -> bool { self.find_kernel(n).is_some() }
     /// See `Meta::resolve`.
     fn resolve(&self, n: Name) -> Option<crate::meta::Resolved<'_>>;
+    /// See `Meta::resolve_non_exporting`.
+    fn resolve_non_exporting(&self, n: Name) -> Option<crate::meta::Resolved<'_>>;
     /// See `Meta::resolve_kernel`.
     fn resolve_kernel(&self, n: Name) -> Option<crate::meta::Resolved<'_>>;
     /// See `Meta::materialize`.
@@ -1038,6 +1042,9 @@ impl Core for Meta {
     fn find(&self, n: Name) -> Option<&Const> {
         Meta::find(self, n)
     }
+    fn find_non_exporting(&self, n: Name) -> Option<&Const> {
+        Meta::find_non_exporting(self, n)
+    }
     fn contains(&self, n: Name) -> bool {
         Meta::contains(self, n)
     }
@@ -1049,6 +1056,9 @@ impl Core for Meta {
     }
     fn resolve(&self, n: Name) -> Option<crate::meta::Resolved<'_>> {
         Meta::resolve(self, n)
+    }
+    fn resolve_non_exporting(&self, n: Name) -> Option<crate::meta::Resolved<'_>> {
+        Meta::resolve_non_exporting(self, n)
     }
     fn resolve_kernel(&self, n: Name) -> Option<crate::meta::Resolved<'_>> {
         Meta::resolve_kernel(self, n)
