@@ -65,7 +65,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opts = super::options::caller(rt)?;
     let module_n = rt.elab().module;
     // Lean code's `mainModule` is its quotation context.
-    let qctx = crate::elab::hygiene::quot_context(&mut rt.elab().m.st().names, module_n);
+    let qctx = crate::elab::hygiene::quot_context(module_n);
     let main_module = syntax::lean_name_owned(&mut rt.host, qctx);
     let ns = rt.elab().command.scope.ns;
     let ns = syntax::lean_name_owned(&mut rt.host, ns);
@@ -182,7 +182,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let postponed = if input.command { Vec::new() } else { rt.elab().m.postponed_levels().to_vec() };
     let postponed = super::postponed::encode(rt, &postponed, None)?;
     let [p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, cu, tc, ho] = flags;
-    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::small(curr), Obj::<Nat>::small(next), prefix,
+    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::of_u64(curr), Obj::<Nat>::of_u64(next), prefix,
         Obj::<Nat>::small(first_name), ref_stx, lctx, insts, mctx, config_key, decl_name, levels, autos, section, var_decls, var_uids,
         macro_stack, fixed, header, includes, omits, outer, Obj::<Nat>::of_u64(depth.current), max_depth, postponed,
         p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, cu, tc, ho)
@@ -304,23 +304,6 @@ pub(super) const PROOF_RUN_MAX_EPOCHS: usize = 32_000;
 const PROOF_RUN_OVERFLOW_BASE: usize = PROOF_RUN_BASE + PROOF_RUN_MAX_EPOCHS * PROOF_RUN_STRIDE;
 const PROOF_RUN_LIMIT: usize = 1 << 30;
 
-/// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
-pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    super::advance_macro_scope(state.get_owned().borrow().next_macro_scope())
-}
-
-pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    let next = Obj::<lean_rt::view::Nat>::small(crate::elab::hygiene::next_scope() as usize);
-    if state.get_owned().borrow().next_macro_scope().same(next.borrow()) {
-        return Ok(());
-    }
-    state.modify(rt, |st| {
-        let mut st = st.into_mut();
-        st.set_next_macro_scope(next);
-        (st.into_obj(), ())
-    })
-}
-
 /// Take up the `EST.Out.ok (Out α)` a runner returns (`r`, owned) of a run that started in environment `env0` and at
 /// constants epoch `epoch0`: the next macro scope, the constants the run dropped, what the run's Lean code changed in the
 /// environment's extensions (in a file build, as a command's are taken up: Lean code shares one environment with the code
@@ -341,7 +324,7 @@ pub(super) fn finish<C: Core, T>(
     };
     drop(r);
     let out_ref = out.borrow();
-    super::advance_macro_scope(out_ref.next_macro_scope())?;
+    super::set_macro_scope(out_ref.next_macro_scope())?;
     finish_environment(rt, env0, out_ref.env(), epoch0)?;
     state::sync(rt, out_ref.mctx())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;

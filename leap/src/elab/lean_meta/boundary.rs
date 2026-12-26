@@ -2136,18 +2136,47 @@ pub(super) fn set_decl_ngen<C: Core>(h: &mut MetaHost<C>, g: Ref<'_, lean::DeclN
     e.aux_name_parents = parents;
     Ok(())
 }
-/// The generator of the Core state `state` (an `ST.Ref`, borrowed) becomes the native elaborator's.
-pub(super) fn decl_ngen_from_core<C: Core>(h: &mut MetaHost<C>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
-    set_decl_ngen(h, state.get_owned().borrow().aux_decl_n_gen())
+/// The generator and the next macro scope of the Core state `state` (an `ST.Ref`, borrowed) become the native
+/// elaborator's.
+pub(super) fn counters_from_core<C: Core>(h: &mut MetaHost<C>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
+    let state = state.get_owned();
+    let state = state.borrow();
+    super::set_macro_scope(state.next_macro_scope())?;
+    set_decl_ngen(h, state.aux_decl_n_gen())
 }
-/// The native elaborator's generator becomes that of the Core state `state` (an `ST.Ref`, borrowed).
-pub(super) fn decl_ngen_to_core<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
+/// The native elaborator's generator and next macro scope become those of the Core state `state` (an `ST.Ref`, borrowed).
+pub(super) fn counters_to_core<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
     let g = decl_ngen(&mut rt.host);
+    let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
     state.modify(rt, |st| {
         let mut st = st.into_mut();
         st.set_aux_decl_n_gen(g);
+        st.set_next_macro_scope(next);
         (st.into_obj(), ())
     })
+}
+/// Go on for Lean code in `CoreM` that calls the native elaborator: in its reader's quotation context and macro scope
+/// (`cctx`), from the counters of its state `csref`. For `leave_core`.
+pub(super) fn enter_core<C: Core>(rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>, csref: Ref<'_, StRef<lean::CoreState>>) -> R<crate::elab::hygiene::NativeReader> {
+    counters_from_core(&mut rt.host, csref)?;
+    let context = super::syntax::native_name_ref(&mut rt.host, cctx.to_cold().quot_context());
+    let scope = super::macro_scope(cctx.to_cold().curr_macro_scope())?;
+    Ok(rt.elab().enter_lean_reader(Some(context), scope))
+}
+/// `f` between `enter_core` and `leave_core`, whatever it returns.
+pub(super) fn in_core<C: Core, T>(
+    rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>, csref: Ref<'_, StRef<lean::CoreState>>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+) -> R<T> {
+    let outer = enter_core(rt, cctx, csref)?;
+    let result = f(rt);
+    let left = leave_core(rt, csref, outer);
+    let result = result?;
+    left.map(|()| result)
+}
+/// Return to the Lean code of `enter_core`: its state gets the counters.
+pub(super) fn leave_core<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_, StRef<lean::CoreState>>, outer: crate::elab::hygiene::NativeReader) -> R<()> {
+    rt.elab().leave_lean_reader(outer);
+    counters_to_core(rt, csref)
 }
 /// The environment of the Core state `csref` holds, owned.
 pub(super) fn state_env(csref: Ref<'_, StRef<lean::CoreState>>) -> Obj {
@@ -3093,7 +3122,18 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let stx = super::parser::stx_of(&mut rt.host, syntax)?;
     let suppress = cctx.suppress_elab_errors();
     let check_deprecated = crate::elab::DeprecationCheck::of_lean_index(cctx.check_deprecated());
-    csref.with_value(rt, |st| super::advance_macro_scope(st.next_macro_scope()))?;
+    // The command goes on in the caller's quotation context, from its state's contexts and macro scopes, and the state gets
+    // those after it.
+    let module = rt.elab().module;
+    let (caller, reader) = {
+        use crate::elab::hygiene::{enter_command_state, CommandQuotation, Contexts};
+        let state = csref.get_owned();
+        let state = state.borrow();
+        let context = cctx.quot_context().get().map(|name| super::syntax::native_name_ref(&mut rt.host, name));
+        let (scope, next) = (super::macro_scope(cctx.curr_macro_scope())?, super::macro_scope(state.next_macro_scope())?);
+        let used = Contexts::of_names(state.used_quot_ctxts());
+        (enter_command_state(module, CommandQuotation { used, next }), rt.elab().enter_lean_reader(context, scope))
+    };
     // The Lean caller's state, which it goes on with whatever the command does (its declarations keep the engine's
     // terms: `Elab::reset` defers to the command the Lean code runs in).
     let outer = rt.host.sync.suspend_command();
@@ -3147,9 +3187,15 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         Ok(l) => (Ok(()), Some(l)),
         Err(e) => (Err(e), None),
     };
+    let used = super::used_quot_ctxts(rt);
+    let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
+    rt.elab().leave_lean_reader(reader);
+    crate::elab::hygiene::leave_command_state(caller);
+    let used = used?;
     csref.modify(rt, |st| {
         let mut st = st.into_mut();
-        st.set_next_macro_scope(Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize));
+        st.set_used_quot_ctxts(used);
+        st.set_next_macro_scope(next);
         if let Some(l) = set { st.set_scopes(l); }
         (st.into_obj(), ())
     })?;
@@ -3772,7 +3818,9 @@ fn set_computed_fields_of<C: Core>(rt: &mut Rt<H<C>>, computed: Ref<'_, Array<Pr
         blocks.push((ind, fields));
     }
     let before = rt.elab().effects.consts.len();
-    let r = entered_try!(rt, old, for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r));
+    let r = entered_try!(rt, old, in_core(rt, m.cctx, m.csref, |rt| {
+        for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r)
+    }));
     let names: Vec<crate::name::Name> = rt.elab().effects.consts[before..].iter().map(|c| c.name).collect();
     super::env::added_constants(rt, &names, m.csref)?;
     if let Err(e) = r {
@@ -3796,12 +3844,11 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
             rt.elab().m.st_ref().names.display(n).to_string()
         }
     };
-    entered_try!(rt, old, decl_ngen_from_core(&mut rt.host, m.csref));
     let exporting = m.csref.with_value(rt, |st| super::env::Env::lean(st.env()).exporting());
     // Marked in the caller's environment, after what it went back from left (`for_core_state`).
     // Enter the caller's message log so `warn_if_uses_sorry` sees errors logged in `m.csref`.
     let saved_msgs = super::messages::enter(rt, super::messages::Caller::Core(m.csref.to_owned()));
-    let aux_res = for_core_state(rt, m.csref, |rt| {
+    let aux_res = in_core(rt, m.cctx, m.csref, |rt| for_core_state(rt, m.csref, |rt| {
         let e = rt.elab();
         let before = e.aux_decls.len();
         // The caller's flag, which `mkAuxLemma` reads (`isExporting`) for its cache key and the lemma's visibility; its
@@ -3811,11 +3858,10 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
         let r = e.mk_aux_theorem_kind(ty, value, zeta, &kind, base, cache);
         e.set_exporting(exporting);
         (r, before)
-    });
+    }));
     let leave_msgs = super::messages::leave(rt, saved_msgs);
     let (r, before) = entered_try!(rt, old, leave_msgs.and(aux_res));
     let names: Vec<crate::name::Name> = rt.elab().aux_decls[before..].iter().map(|d| d.name).collect();
-    decl_ngen_to_core(rt, m.csref)?;
     super::env::added_constants(rt, &names, m.csref)?;
     let r = match r {
         Ok(r) => r,

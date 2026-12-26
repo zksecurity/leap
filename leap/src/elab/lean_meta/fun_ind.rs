@@ -42,8 +42,7 @@ fn get_fun_induct_in<C: Core>(
         (true, false) => "fun_cases",
         (true, true) => "fun_cases_unfolding",
     };
-    super::boundary::decl_ngen_from_core(&mut rt.host, csref)?;
-    let (principle, added, replays, success) = super::boundary::for_core_state(rt, csref, |rt| {
+    let (principle, added, replays, success) = super::boundary::in_core(rt, cctx, csref, |rt| super::boundary::for_core_state(rt, csref, |rt| {
         let e = rt.elab();
         let principle = e.m.st().names.str(native_name, suffix);
         let consts = e.effects.consts.len();
@@ -62,8 +61,7 @@ fn get_fun_induct_in<C: Core>(
         added.extend(e.aux_decls[aux..].iter().map(|c| c.name));
         let replays: Vec<_> = { let at = replayed.min(e.replayed.len()); e.replayed.drain(at..).collect() };
         (principle, added, replays, result.is_ok() && e.m.find(principle).is_some())
-    })?;
-    super::boundary::decl_ngen_to_core(rt, csref)?;
+    }))?;
     env::added_constants(rt, &added, csref)?;
     env::replayed_constants(rt, &replays, csref)?;
     let result = if success { Obj::some(lean_name_owned(&mut rt.host, principle)) } else { Obj::none() };
@@ -174,9 +172,6 @@ impl<C: Core> crate::elab::Elab<C> {
                 return Ok(Ok(None));
             }
             let f = rt.ir_fn::<lean_rt::overrides::GetFunInduct>()?;
-            if let Some(cell) = rt.host.core_state() {
-                super::frame::take_macro_scope(cell.borrow())?;
-            }
             let ref_stx = super::syntax::to_lean_owned(&mut rt.host, &reference);
             let epoch0 = rt.host.exts.newest_epoch();
             let spec = super::frame::current_scope_spec(rt, super::frame::FrameIn {
@@ -195,12 +190,8 @@ impl<C: Core> crate::elab::Elab<C> {
             });
             rt.host.replace_core_state(outer_core);
             let out = out?;
-            super::boundary::decl_ngen_from_core(&mut rt.host, csref.borrow())?;
+            super::boundary::counters_from_core(&mut rt.host, csref.borrow())?;
             let final_state = csref.borrow().get_owned();
-            super::advance_macro_scope(final_state.borrow().next_macro_scope())?;
-            if let Some(cell) = rt.host.core_state() {
-                super::frame::give_macro_scope(rt, cell.borrow())?;
-            }
             super::frame::finish_environment(rt, &env0, final_state.borrow().env(), epoch0)?;
             super::messages::finish_core(rt, initial, csref.borrow())?;
             let res = match out.borrow().view() {
