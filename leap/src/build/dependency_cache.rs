@@ -16,8 +16,13 @@ use crate::artifact::Hash;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The release server's cache of the binary's Lean version: `https://leap.mitscha-baude.at/cache/LEAN`.
-pub(crate) const DEFAULT_URL: &str = concat!("https://leap.mitscha-baude.at/cache/", env!("LEAN_VERSION"));
+/// The release server's cache base URL; each Lean patch lives under `<base>/<LEAN>`.
+const DEFAULT_URL_PREFIX: &str = "https://leap.mitscha-baude.at/cache";
+
+/// The release server's directory for the active Lean patch version: `https://leap.mitscha-baude.at/cache/LEAN`.
+pub(crate) fn default_url() -> String {
+    format!("{DEFAULT_URL_PREFIX}/{}", lean_rt::patches::active().version)
+}
 
 /// What a pack's record names as the deferred pack: the one beside the pack, whose URL `get` gives it.
 const DEFERRED: &str = "beside";
@@ -30,9 +35,15 @@ const FRAME: usize = 16;
 /// pack is about 3% larger than with a 128 MiB window, whose decoder would hold about 120 MiB more.
 pub(super) const WINDOW_LOG: u32 = 23;
 
-/// The server's directory of the binary's Lean version: `LEAP_CACHE_URL`, else [`DEFAULT_URL`].
+/// The server's directory of the active Lean patch version: `LEAP_CACHE_URL`, else [`default_url`].
 pub(crate) fn url() -> String {
-    std::env::var("LEAP_CACHE_URL").unwrap_or_else(|_| DEFAULT_URL.to_string()).trim_end_matches('/').to_string()
+    std::env::var("LEAP_CACHE_URL").unwrap_or_else(|_| default_url()).trim_end_matches('/').to_string()
+}
+
+/// Marker path in `cache` for manifest `key` under the active Lean patch version (`downloads/<LEAN>/<KEY>`),
+/// keeping per-patch manifest downloads isolated when two patches share dependency revisions.
+fn download_marker(cache: &Path, key: &Hash) -> PathBuf {
+    cache.join("downloads").join(lean_rt::patches::active().version).join(crate::artifact::hex(key))
 }
 
 /// How long a server's answer that it has no manifest of a key stands.
@@ -224,7 +235,7 @@ pub(crate) fn toolchain_image(root: &Path, toolchain: &Hash) -> Option<(PathBuf,
 /// The artifacts the server's manifest of `key` brought into the user's cache `cache`, which a `get` unpacked
 /// (`downloads/KEY`): none when it did not.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
-    let marker = cache.join("downloads").join(crate::artifact::hex(key));
+    let marker = download_marker(cache, key);
     let text = match std::fs::read_to_string(&marker) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -606,7 +617,7 @@ impl Drop for Staged {
 
 /// Whether `cache` has the manifest of `key` unpacked.
 pub(crate) fn had(key: &Hash, cache: &Path) -> bool {
-    cache.join("downloads").join(crate::artifact::hex(key)).exists()
+    download_marker(cache, key).exists()
 }
 
 /// Whether `cache` has the manifest of `key` unpacked without what its build derived from the dependency set that a
@@ -620,7 +631,7 @@ pub(crate) fn derived_missing(key: &Hash, cache: &Path, graph: &DependencyGraph)
 /// of dependency modules `graph` takes it: the manifest's names of it, which its admission recorded
 /// (`downloads/KEY.derived`), each in the user's snapshot cache, the snapshot when it is of the workspace's set.
 fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
-    let marker = cache.join("downloads").join(crate::artifact::hex(key)).with_extension("derived");
+    let marker = download_marker(cache, key).with_extension("derived");
     let Ok(text) = std::fs::read(&marker) else { return false };
     let Ok(refs) = serde_json::from_slice::<Option<DerivedRefs>>(&text) else { return false };
     let Some(refs) = refs else { return true };
@@ -633,7 +644,7 @@ fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
 /// [`download`] from the server directory `server`.
 fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&DependencyGraph>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
     let url = format!("{server}/{}", manifest_path(key));
-    let marker = cache.join("downloads").join(crate::artifact::hex(key));
+    let marker = download_marker(cache, key);
     // What the build derived, asked for, is had apart: a get that took the package for another workspace took none.
     let derived_marker = derived.filter(|graph| !derived_had(key, cache, graph)).map(|graph| (marker.with_extension("derived"), graph));
     let had = had(key, cache);
@@ -1443,7 +1454,7 @@ pub(super) mod tests {
         let refused = root.join("refused");
         assert!(admitted(&refused, "P", &[own]).is_err());
         assert!(!refused.join("index").join(crate::artifact::hex(&own)).exists());
-        assert!(!refused.join("downloads").join(crate::artifact::hex(&key)).exists());
+        assert!(!download_marker(&refused, &key).exists());
         assert!(refused.join(&artifact).exists());
         let taken = root.join("taken");
         assert!(matches!(admitted(&taken, "P", &[own, other]), Ok(Got::Unpacked { .. })));
@@ -1793,7 +1804,8 @@ pub(super) mod tests {
         assert!(get_with(offline, &key, &cache, Some(&set_graph()), |_| fixture(), || {}).is_err());
         // The snapshot and an image in the cache, as the marker names them: had; each let go, missing.
         let refs = DerivedRefs { image: Some("i".into()), ..refs };
-        std::fs::write(cache.join("downloads").join(crate::artifact::hex(&key)).with_extension("derived"), serde_json::to_string(&Some(&refs)).unwrap()).unwrap();
+        std::fs::create_dir_all(download_marker(&cache, &key).parent().unwrap()).unwrap();
+        std::fs::write(download_marker(&cache, &key).with_extension("derived"), serde_json::to_string(&Some(&refs)).unwrap()).unwrap();
         let snapshots = cache.join("snapshots");
         let image_name = super::super::cache::KernelImageKeys::dependencies().key(&set.key);
         let snapshot_name = super::super::cache::dependency_set(&set.key);
@@ -1976,7 +1988,7 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(cache.join(&artifact)).unwrap(), &whole[..record.cut as usize]);
         super::super::partial::complete(&cache, &hash, &cache.join(&artifact)).unwrap();
         assert_eq!(std::fs::read(cache.join(&artifact)).unwrap(), whole);
-        assert!(cache.join("downloads").join(crate::artifact::hex(&key)).is_file());
+        assert!(download_marker(&cache, &key).is_file());
         assert!(!staged(&cache));
         // `get --full`'s completion: the deferred frames downloaded together, the artifacts completed from them.
         let full = root.join("cache-full");
@@ -1988,7 +2000,7 @@ pub(super) mod tests {
         // A server without the manifest: missing, and not asked again for a while.
         let none = root.join("cache-none");
         assert!(matches!(get_from(&serve(root.join("empty")), &key, &none, true, || {}), Ok(Got::Missing)));
-        assert!(none.join("downloads").join(format!("{}.missing", crate::artifact::hex(&key))).is_file());
+        assert!(download_marker(&none, &key).with_extension("missing").is_file());
 
         let mut corrupt = bytes.clone();
         corrupt[64] ^= 0xff;
@@ -2008,7 +2020,7 @@ pub(super) mod tests {
             }
             assert!(!cache.join(&artifact).exists(), "{name}");
             assert!(!cache.join("index").join(crate::artifact::hex(&entry_key)).exists(), "{name}");
-            assert!(!cache.join("downloads").join(crate::artifact::hex(&key)).exists(), "{name}");
+            assert!(!download_marker(&cache, &key).exists(), "{name}");
             assert!(!staged(&cache), "{name}");
         }
         let _ = std::fs::remove_dir_all(&root);

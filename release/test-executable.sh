@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run with a release directory and its exact, unpublished native kit.
+# Run with a release directory, an unpublished native kit and its Lean patch.
 set -euo pipefail
 root=$(realpath "$1")
 archive=$(realpath "$2")
+export LEAP_TEST_PATCH=$3
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export HOME=$work/home
@@ -17,11 +18,15 @@ for component in toolchain sysroot elan programs src; do
 done
 cp -a "$root/bin/." "$work/release/bin/"
 leap=$work/release/bin/leap
-python3 - "$root/metadata.json" "$work/release/metadata.json" <<'PY'
+python3 - "$root/metadata.json" "$work/release/metadata.json" "$LEAP_TEST_PATCH" <<'PY'
 import json, sys
 from pathlib import Path
 meta=json.loads(Path(sys.argv[1]).read_text())
-Path("lean-toolchain").write_text(meta["toolchain"] + "\n")
+Path("lean-toolchain").write_text(f"leanprover/lean4:v{sys.argv[3]}\n")
+for other in meta["patches"]:
+    if other != sys.argv[3]:
+        Path("other-patch").write_text(other)
+        break
 series=meta["toolchain"].split(":v")[1].rsplit(".", 1)[0]
 meta["tag"]=series + "-999.0"
 Path(sys.argv[2]).write_text(json.dumps(meta))
@@ -33,7 +38,7 @@ while [ "$#" -gt 0 ] && [ "$1" != --output ]; do shift; done
 test "$#" = 3
 case "$3" in
   */manifests/*.json.zst) echo "$3" >>"$HOME/requests"; printf 404; exit 0 ;;
-  https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-linux-*.tar.zst) ;;
+  https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-"$LEAP_TEST_PATCH"-linux-*.tar.zst) ;;
   *) exit 1 ;;
 esac
 cp "$LEAP_TEST_KIT" "$2"
@@ -168,13 +173,22 @@ name = "hello"
 root = "Main"
 TOML
   printf '%s\n' 'import Dep' 'example : other = 1 := rfl' >Other.lean
-  echo 'def main : IO Unit := IO.println "mixed"' >Main.lean
+  # Read the linked runtime's patch. Identical C can link against different versions.
+  echo 'def main : IO Unit := IO.println Lean.versionStringCore' >Main.lean
   "$work/release/bin/lake" update
   rm -f "$HOME/requests"
   "$leap" -j 2 build Other hello
   grep -q '/manifests/' "$HOME/requests"
   if launcher; then echo 'expected native code in mixed build' >&2; exit 1; fi
-  test "$("$file")" = mixed
+  test "$("$file")" = "$LEAP_TEST_PATCH"
+  # The other patch has no kit here. A run must not keep the linked program
+  # from this patch, even though no source file changed.
+  if [[ -f "$work/project/other-patch" ]]; then
+    other=$(cat "$work/project/other-patch")
+    echo "leanprover/lean4:v$other" >lean-toolchain
+    run | grep -Fx "$other"
+    launcher
+  fi
 )
 
 # An external archive, a raw object and a stripped link. Check that the kit
@@ -238,13 +252,15 @@ import hashlib, json, os, sys
 from pathlib import Path
 root, fixture = map(Path, sys.argv[1:3])
 meta = json.loads((root / "metadata.json").read_bytes())
-kit = Path(os.environ["HOME"]) / ".cache/leap/executable-kits" / meta["executableKit"]
+entry = meta["executableKits"][os.environ["LEAP_TEST_PATCH"]]
+kit = Path(os.environ["HOME"]) / ".cache/leap/executable-kits" / entry["sha256"]
 table = kit / "abi.tsv"
 with table.open("a") as out:
     print(*sys.argv[3:], sep="\t", file=out)
-meta["executableAbi"] = hashlib.sha256(table.read_bytes()).hexdigest()
-for file in [kit / "identity.json", fixture / "metadata.json"]:
-    file.write_text(json.dumps(meta))
+entry["abi"] = hashlib.sha256(table.read_bytes()).hexdigest()
+identity = kit / "identity.json"
+identity.write_text(json.dumps({**json.loads(identity.read_bytes()), "abi":entry["abi"]}))
+(fixture / "metadata.json").write_text(json.dumps(meta))
 PYTHON
 }
 inject Init.System.IO l_IO_getStdout signature

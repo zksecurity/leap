@@ -15,7 +15,10 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
     let missing = "no native ABI record for this build";
     let root = distribution_root().ok_or(missing)?;
     let meta = read(&root.join("metadata.json"))?;
-    let sum = meta["executableKit"].as_str().ok_or(missing)?;
+    let patch = lean_rt::patches::active().version;
+    let entry = &meta["executableKits"][patch];
+    let sum = entry["sha256"].as_str().ok_or(missing)?;
+    let abi = entry["abi"].as_str().ok_or(missing)?;
     if sum.len() != 64
         || !sum.bytes().all(|b| b.is_ascii_hexdigit())
         || meta["toolchain"] != TOOLCHAIN
@@ -36,25 +39,21 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
             return Err("the native kit is not installed. Run leap build online to fetch it".into());
         }
         let tag = release_tag(&root).ok_or(missing)?;
-        let name = format!("leap-kit-{tag}-linux-{}.tar.zst", std::env::consts::ARCH);
+        let name = format!("leap-kit-{tag}-{patch}-linux-{}.tar.zst", std::env::consts::ARCH);
         let url = format!("https://github.com/zksecurity/leap/releases/download/{tag}/{name}");
         install(&dir, &kit, &url, sum).unwrap_or_else(|e| fail(&format!("installing {name}: {e}")));
     }
     let record = read(&kit.join("identity.json"))?;
-    for key in [
-        "buildId",
-        "baseKey",
-        "toolchain",
-        "platform",
-        "revision",
-        "executableAbi",
-    ] {
+    for key in ["buildId", "baseKey", "toolchain", "platform", "revision"] {
         if record[key] != meta[key] {
             return Err(format!("native kit {key} mismatch"));
         }
     }
+    if record["patch"] != patch || record["abi"] != abi {
+        return Err(format!("native kit does not match Lean {patch}"));
+    }
     let table = std::fs::read(kit.join("abi.tsv")).map_err(|_| missing)?;
-    if meta["executableAbi"] != format!("{:x}", Sha256::digest(&table)) {
+    if abi != format!("{:x}", Sha256::digest(&table)) {
         return Err("native ABI record is damaged".into());
     }
     Ok(kit)

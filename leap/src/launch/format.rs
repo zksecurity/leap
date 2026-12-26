@@ -21,6 +21,8 @@ pub struct Payload {
     pub modules: String,
     /// The number of its first modules that are the set the workspace's own modules were built over (`Layers::base`).
     pub base: usize,
+    /// The Lean patch version the program was built for (`leap/lean-meta/lean-patches.tsv`).
+    pub lean_version: String,
 }
 
 /// `bytes` followed by `payload`, as a program executable has them.
@@ -80,7 +82,7 @@ mod tests {
     #[test]
     fn a_payload_reads_back_from_after_the_launcher() {
         let p = Payload { runtime: "/opt/leap/leap-elab".into(), toolchain: "ab".repeat(32), root: "Main".into(),
-            modules: "Init 00\nMain 11\n".into(), base: 1 };
+            modules: "Init 00\nMain 11\n".into(), base: 1, lean_version: "4.37.1".into() };
         let mut bytes = b"\x7fELF launcher bytes".to_vec();
         append(&mut bytes, &p);
         assert_eq!(payload(&bytes), Some(p));
@@ -102,7 +104,7 @@ mod tests {
 
         let prog = dir.join("prog");
         let p = Payload { runtime: "/opt/leap/leap-elab".into(), toolchain: "cd".repeat(32), root: "Main".into(),
-            modules: "Init 00\nMain 11\n".into(), base: 1 };
+            modules: "Init 00\nMain 11\n".into(), base: 1, lean_version: "4.37.0".into() };
         let mut bytes = b"\x7fELF launcher bytes".to_vec();
         append(&mut bytes, &p);
         std::fs::write(&prog, &bytes).unwrap();

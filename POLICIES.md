@@ -10,6 +10,8 @@ When a new release goes out, it will support at least one (the current latest) L
 
 A leap version is released for all maintained Lean versions together: `main`'s and those on the list of old-version branches below. It carries the same fixes and improvements on each of them, except for changes that only concern one Lean version.
 
+Lean's patch releases (`4.37.0`, `4.37.1`) share one leap release as long as Lean's own code is the same in them. leap follows the patch version the project pins.
+
 ## Branches
 
 `main` builds the newest released Lean version. When `main` moves to a new Lean version, the previous one continues on a `lean-X.Y` branch. The next Lean version is being prepared on the `next` branch before its release; it tracks upstream Lean developments and adapts to them quickly.

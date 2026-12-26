@@ -19,10 +19,10 @@ const DATA_OFFSET: usize = HEADER + 8;
 const FIRST_OBJ: usize = DATA_OFFSET + 8;
 /// Stock Lean 4.37's `.olean` format version (`OLEAN_VERSION` in `src/library/module.cpp`).
 pub const OLEAN_VERSION: u8 = 4;
-/// The Lean version whose images these are (`leap/lean-meta/lean-toolchain`), at offset 7 of the header (33-byte NUL-padded field).
-const LEAN_VERSION: &str = env!("LEAN_VERSION");
-const LEAN_GITHASH: &str = env!("LEAN_GITHASH");
-const _: () = assert!(LEAN_VERSION.len() < 33);
+/// Base Lean version (`leap/lean-meta/lean-toolchain`) stamped into leap's own internal `.leap` sections.
+const BASE_LEAN_VERSION: &str = env!("LEAN_VERSION");
+const BASE_LEAN_GITHASH: &str = env!("LEAN_GITHASH");
+const _: () = assert!(BASE_LEAN_VERSION.len() < 33);
 /// The header's version byte of an image holding closures (`CompactedRegion.save`'s `allowClosures`). Its closures name
 /// their functions, which the reading process resolves ([`closures`]), so stock Lean, whose version 3 relocates native
 /// function pointers instead, refuses it.
@@ -208,17 +208,13 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// Map `path`, whose pointers may also point into the regions `deps`.
+/// Map external `.olean`/`.ir` image `path`, whose pointers may also point into the regions `deps`,
+/// validating its header against the active Lean patch version.
 pub fn read(path: &std::path::Path, deps: &[Region]) -> Result<Region, Error> {
     let f = File::open(path)?;
     let metadata = f.metadata()?;
     let fingerprint = file_fingerprint(&metadata, deps);
-    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps)
-}
-
-/// The Lean version string validated in region headers.
-pub fn lean_version() -> &'static str {
-    LEAN_VERSION
+    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version)
 }
 
 /// Cached header metadata for a single compacted-region artifact section, keyed by its 32-byte
@@ -307,7 +303,7 @@ pub fn map_section_cached(
             return map_region_bytes(path, file, offset, size, hdr.base, root, fingerprint, &[]);
         }
     }
-    map_file(path, file, offset, size, fingerprint, &[])
+    map_file(path, file, offset, size, fingerprint, &[], BASE_LEAN_VERSION)
 }
 
 struct FileMap {
@@ -409,7 +405,7 @@ pub fn prepare_packed_section(buf: &mut [u8], target_base: usize) -> Result<Opti
     if &buf[0..5] != b"olean" || buf[5] != OLEAN_VERSION {
         return Ok(None);
     }
-    if &buf[7..7 + LEAN_VERSION.len()] != LEAN_VERSION.as_bytes() || buf[7 + LEAN_VERSION.len()] != 0 {
+    if &buf[7..7 + BASE_LEAN_VERSION.len()] != BASE_LEAN_VERSION.as_bytes() || buf[7 + BASE_LEAN_VERSION.len()] != 0 {
         return Ok(None);
     }
     let old_base = usize::from_le_bytes(buf[80..88].try_into().unwrap());
@@ -565,7 +561,7 @@ pub fn release_arena_slice(bytes: &[u8]) {
     RegionRange { begin: bytes.as_ptr() as usize, size: aligned }.release_pages();
 }
 
-fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region]) -> Result<Region, Error> {
+fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region], expected_version: &str) -> Result<Region, Error> {
     if size < FIRST_OBJ {
         return Err(Error::Format(format!("{}: too short", path.display())));
     }
@@ -575,8 +571,8 @@ fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, finger
     if &hdr[0..5] != b"olean" || (hdr[5] != OLEAN_VERSION && hdr[5] != CLOSURE_VERSION) {
         return Err(Error::Format(format!("{}: not a version {OLEAN_VERSION} olean image (got version {})", path.display(), hdr[5])));
     }
-    if &hdr[7..7 + LEAN_VERSION.len()] != LEAN_VERSION.as_bytes() || hdr[7 + LEAN_VERSION.len()] != 0 {
-        return Err(Error::Format(format!("{}: not written by Lean {LEAN_VERSION}", path.display())));
+    if &hdr[7..7 + expected_version.len()] != expected_version.as_bytes() || hdr[7 + expected_version.len()] != 0 {
+        return Err(Error::Format(format!("{}: not written by Lean {expected_version}", path.display())));
     }
     let base = usize::from_le_bytes(hdr[80..88].try_into().unwrap());
     let data_size = usize::from_le_bytes(hdr[HEADER..DATA_OFFSET].try_into().unwrap());
@@ -773,10 +769,10 @@ pub struct Compacted {
     pub has_mutable_cells: bool,
 }
 
-/// The objects reachable from `root` as a compacted region at base address `base`, which [`map_section`] maps
-/// ([`Compactor::compact`] of a new compactor without dependencies).
+/// The objects reachable from `root` as an internal compacted section at base address `base`, carrying the base
+/// Lean version, which [`map_section`] maps.
 pub fn compact(root: crate::obj::Ref<'_>, base: usize, external: &mut dyn FnMut(crate::obj::Ref<'_>) -> Result<crate::obj::Obj, String>) -> Result<Compacted, Error> {
-    Compactor::new(base, Vec::new()).compact(root, external, None)
+    Compactor::new_internal(base, Vec::new()).compact(root, external, None)
 }
 
 /// Open-addressed Fibonacci hash table mapping non-zero 8-byte-aligned object addresses to image addresses.
@@ -979,12 +975,27 @@ pub struct Compactor {
     deps_span: usize,
     /// The objects written for externals, kept so that their addresses keep standing for them.
     replacements: Vec<crate::obj::Obj>,
+    /// Lean version and githash stamped into written headers: active patch for external `.olean` files
+    /// ([`Compactor::new`]), base version for internal `.leap` sections ([`Compactor::new_internal`]).
+    header_version: &'static str,
+    header_githash: &'static str,
 }
 
 const PART_ALIGN: usize = 1 << 16;
 
 impl Compactor {
+    /// A compactor for external `.olean` / `CompactedRegion` files, stamping the active Lean patch header.
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
+        let active = crate::patches::active();
+        Self::with_header(base, deps, active.version, active.githash)
+    }
+
+    /// A compactor for leap's own internal `.leap` artifact sections, stamping the base Lean version header.
+    fn new_internal(base: usize, deps: Vec<Region>) -> Compactor {
+        Self::with_header(base, deps, BASE_LEAN_VERSION, BASE_LEAN_GITHASH)
+    }
+
+    fn with_header(base: usize, deps: Vec<Region>, header_version: &'static str, header_githash: &'static str) -> Compactor {
         let (deps_min, deps_span) = if deps.is_empty() {
             (0, 0)
         } else {
@@ -992,7 +1003,7 @@ impl Compactor {
             let max = deps.iter().map(|d| d.begin.saturating_add(d.size)).max().unwrap_or(min);
             (min, max - min)
         };
-        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new() }
+        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_version, header_githash }
     }
 
     /// Sentinel stored in `self.at` while an object's children are on the traversal stack (cycle detection).
@@ -1471,8 +1482,8 @@ impl Compactor {
         let data_size = out.len() - DATA_OFFSET;
         out[..5].copy_from_slice(b"olean");
         out[5] = if has_closures { CLOSURE_VERSION } else { OLEAN_VERSION };
-        out[7..7 + LEAN_VERSION.len()].copy_from_slice(LEAN_VERSION.as_bytes());
-        let gh = LEAN_GITHASH.as_bytes();
+        out[7..7 + self.header_version.len()].copy_from_slice(self.header_version.as_bytes());
+        let gh = self.header_githash.as_bytes();
         out[40..40 + gh.len().min(40)].copy_from_slice(&gh[..gh.len().min(40)]);
         out[80..88].copy_from_slice(&part_base.to_le_bytes());
         out[HEADER..DATA_OFFSET].copy_from_slice(&data_size.to_le_bytes());
@@ -1895,7 +1906,7 @@ mod tests {
         let mut bytes = vec![0; FIRST_OBJ + 8];
         bytes[..5].copy_from_slice(b"olean");
         bytes[5] = OLEAN_VERSION;
-        bytes[7..7 + super::LEAN_VERSION.len()].copy_from_slice(super::LEAN_VERSION.as_bytes());
+        bytes[7..7 + super::BASE_LEAN_VERSION.len()].copy_from_slice(super::BASE_LEAN_VERSION.as_bytes());
         bytes[HEADER..DATA_OFFSET].copy_from_slice(&8usize.to_le_bytes());
         bytes[DATA_OFFSET..FIRST_OBJ].copy_from_slice(&1usize.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();

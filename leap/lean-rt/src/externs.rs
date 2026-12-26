@@ -908,7 +908,7 @@ pub fn table<H: Host>() -> Vec<Extern<H>> {
         t("lean_void_mk", "ST.Internal.Void.mk", Opaque, sys::void_mk()),
         t("lean_version_get_major", "_private.Init.Meta.Defs.0.Lean.version.getMajor", Opaque, sys::version_major()),
         t("lean_version_get_minor", "_private.Init.Meta.Defs.0.Lean.version.getMinor", Opaque, sys::version_minor()),
-        t("lean_version_get_patch", "_private.Init.Meta.Defs.0.Lean.version.getPatch", Opaque, sys::zero_nat()),
+        t("lean_version_get_patch", "_private.Init.Meta.Defs.0.Lean.version.getPatch", Opaque, sys::version_patch()),
         t("lean_get_internal_linker_flags", "_private.Lean.Compiler.FFI.0.Lean.Compiler.FFI.getBuiltinInternalLinkerFlags", Opaque, sys::internal_linker_flags()),
         t("lean_get_linker_flags", "_private.Lean.Compiler.FFI.0.Lean.Compiler.FFI.getBuiltinLinkerFlags", Opaque, sys::linker_flags()),
         t("lean_get_leanc_extra_flags", "_private.Lean.Compiler.FFI.0.Lean.Compiler.FFI.getLeancExtraFlags", Opaque, sys::leanc_extra_flags()),

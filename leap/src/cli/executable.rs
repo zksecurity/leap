@@ -228,7 +228,11 @@ pub(super) struct Programs {
 
 pub(super) fn program_dir(ws: &Workspace, file: &Path) -> PathBuf {
     let id = hex(blake3::hash(file.as_os_str().as_encoded_bytes()).as_bytes());
-    ws.state.join("executables").join(id)
+    // Identical C can still link to a different runtime after a patch change.
+    ws.state
+        .join("executables")
+        .join(lean_rt::patches::active().version)
+        .join(id)
 }
 
 impl Programs {

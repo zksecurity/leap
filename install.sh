@@ -67,9 +67,9 @@ else
   tag=$(printf '%s\n' "$versions" | awk '$3 == "active" {print $2}')
 fi
 case $tag in v[0-9]* | [0-9]*.*-[0-9]*.*) ;; *) fail "not a release tag: $tag" ;; esac
-lean=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2; exit}')
-[ -n "$lean" ] || fail "no release $tag in $repo/release/tags.txt"
-toolchain=leanprover--lean4---v$lean
+leans=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2}' | sort -V)
+[ -n "$leans" ] || fail "no release $tag in $repo/release/tags.txt"
+lean=$(printf '%s\n' "$leans" | tail -n 1)
 name=leap-$tag-linux-$arch
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -108,7 +108,9 @@ rm -rf "$dir.tmp"
 mkdir "$dir.tmp"
 tar -C "$dir.tmp" -xzf "$tmp/$name.tar.gz"
 # Reinstalling a tag replaces the executable and the artifacts its commands open lazily.
-if [ -d "$dir" ]; then
+if [ -L "$dir" ]; then
+  rm -f "$dir"
+elif [ -d "$dir" ]; then
   (
     if ! flock -xn 9; then
       rm -rf "$dir.tmp"
@@ -119,13 +121,30 @@ if [ -d "$dir" ]; then
 fi
 mv "$dir.tmp/$name" "$dir"
 rmdir "$dir.tmp"
+# Older patch versions of a multi-patch release link into the newest patch's directory so one unpack serves all of them.
+for patch in $leans; do
+  [ "$patch" = "$lean" ] && continue
+  mkdir -p "$home/toolchains/$patch"
+  link=$home/toolchains/$patch/$tag
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    (
+      if ! flock -xn 9; then
+        fail "$link is in use; retry after its commands finish"
+      fi
+      rm -rf "$link"
+    ) 9< "$link"
+  fi
+  ln -sfn "../$lean/$tag" "$link"
+done
 # current is the newest line installed: it moves to this release unless that is of an older Lean version.
 current_lean=$(readlink "$home/current" 2> /dev/null | cut -d/ -f2)
 if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | sort -V | tail -n 1)" = "$lean" ]; then
   ln -sfn "toolchains/$lean/$tag" "$home/current"
 fi
 mkdir -p "$HOME/.cache/leap/toolchains"
-ln -sfn "$dir/toolchain" "$HOME/.cache/leap/toolchains/$toolchain"
+for patch in $leans; do
+  ln -sfn "$home/toolchains/$patch/$tag/toolchain" "$HOME/.cache/leap/toolchains/leanprover--lean4---v$patch"
+done
 
 # The front (`leap-launch`), copied from current beside its place and renamed into it.
 cp "$home/current/bin/leap-launch" "$home/bin/leap.tmp" || fail "missing $home/current/bin/leap-launch"

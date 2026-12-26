@@ -12,7 +12,7 @@ Train a separate x86-64 profile for each Lean version. Run `bench/pgo.sh COMMIT 
 
 ### Executable builds
 
-Each platform has a separate `leap-kit-TAG-PLATFORM.tar.zst`. [The kit builder](executable-kit.sh) takes Clang, LLD, the headers and static libraries from the exact stock Lean installation. It compares the compiler flags and the core declarations with those of the released Leap toolchain. A change to the list of differences in `executable-abi/` requires review. The main download pins both the kit and the comparison table by SHA-256.
+Each platform has a separate `leap-kit-TAG-PATCH-PLATFORM.tar.zst` for each full Lean version (for example, `4.37.1`). The active project patch selects the headers and linked runtime even when two patches have identical IR. [The kit builder](executable-kit.sh) takes Clang, LLD, the headers and static libraries from the exact stock Lean installation. It compares the compiler flags and the core declarations with those of the released Leap toolchain. A change to the list of differences in `executable-abi/` requires review. The main download pins both the kit and the comparison table by SHA-256.
 
 `leap build NAME` downloads this kit on the first native executable build. That build needs C output from the executable’s imports, including any dependencies that have only cached module artifacts. Each module emits C in its own elaboration environment. The workspace keeps the C beside its input record under `.lake/leap/executables`. Lake tracks the objects and link inputs there. Building a library alone requires none of these files.
 
