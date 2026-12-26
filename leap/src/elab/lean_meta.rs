@@ -396,8 +396,8 @@ pub struct MetaHost<C: Core> {
     /// elaborator runs): `applied_parser_effects` stays until the outermost one has taken up its environment.
     lean_commands: u32,
     forwarding_parser_entries: bool,
-    /// Lake's module settings and raw import options, keyed by the resolved configuration.
-    file_setup: Option<(String, Obj<lean_rt::views::LeapLakeSetup>)>,
+    /// Lake's module settings, raw import options, and CLI `-DmaxErrors` limit, keyed by the resolved configuration.
+    file_setup: Option<(String, Obj<lean_rt::views::LeapLakeSetup>, usize)>,
     /// Lean's built-in frontend `OptionDecls` captured after startup initializers (before any user module
     /// initializers run), matching stock `Lean/Shell.lean:271` phase-1 lookup and `LakeOptions.lean:53`.
     frontend_option_decls: Option<Obj<lean_rt::views::TreeImpl<lean_rt::views::Name, Any>>>,
@@ -441,7 +441,9 @@ pub struct MetaHost<C: Core> {
     /// The current scope's `openDecls`, cached by `Rc` identity (`scopes::open_decls_cached`).
     open_decls_cache: Option<(std::sync::Arc<Vec<crate::elab::OpenDecl>>, Obj<lean_rt::view::List<lean_rt::views::OpenDecl>>)>,
     /// Cached enclosing scopes, outermost first: `(OuterScope::id, header, Lean CommandScope, Lean List CommandScope ending at this scope)`.
-    outer_scopes: Vec<(u64, crate::name::Name, Obj<lean_rt::views::CommandScope>, Obj<lean_rt::view::List<lean_rt::views::CommandScope>>)>,
+    outer_scopes: Vec<scopes::OuterList>,
+    /// The native scopes of the command states that Lean code has run commands on.
+    state_scopes: Vec<scopes::StateScopes>,
     /// The last top-level command syntax converted to Lean, reused between a builtin command and its frontend linters.
     last_cmd_stx: Option<(crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
     scope_frame: Option<scopes::CommandFrame>,
@@ -3060,6 +3062,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         section_vars: None,
         open_decls_cache: None,
         outer_scopes: Vec::new(),
+        state_scopes: Vec::new(),
         last_cmd_stx: None,
         scope_frame: None,
         macro_methods: Obj::scalar(0),
@@ -3821,7 +3824,8 @@ impl<C: Core> Meta<C> {
     fn run_command(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
         let cmd = closure(&mut self.rt, f).map_err(|Trap(t)| format!("meta layer: {t}"))?;
         self.run_lean_command(stx.clone(), |rt, spec| {
-            lean_rt::calls::run_command(rt, spec, cmd.clone(), stx.clone(), lean_rt::typed::Erased)
+            let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
+            lean_rt::calls::run_command(rt, spec, cmd, stx.clone(), lean_rt::typed::Erased)
         })
     }
 
@@ -3910,7 +3914,8 @@ impl<C: Core> Meta<C> {
         };
         rt.host.lean_commands -= 1;
         rt.host.parsing.parsed_header = None;
-        let scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
+        let mut scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
+        scope_frame.end_state();
         rt.host.exts.frames_epoch = frames0;
         rt.host.command_aux = aux;
         rt.host.command = false;
@@ -3992,6 +3997,7 @@ impl<C: Core> Meta<C> {
         match scopes.get() {
             None => scope_frame.restore(rt.elab()),
             Some(scopes) => {
+                scopes::enter_final(rt, scopes);
                 let applied = scopes::set_native(rt, scopes).map_err(tr).and_then(|r| r.map_err(|e| format!("{e:?}")));
                 if let Err(error) = applied {
                     return failed(rt, scope_frame, error);
@@ -4003,6 +4009,7 @@ impl<C: Core> Meta<C> {
                 }
             }
         }
+        scopes::drop_ended_states(rt);
         // The info trees the command recorded, the native elaborator's where it ran the code.
         let trees = info::lean_trees(trees);
         rt.elab().push_lean_info_trees(trees);
@@ -5491,7 +5498,9 @@ fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name:
         .and_then(|()| options::prepare_import(rt, settings))
         .map(|()| {
             let server = options::in_server(rt);
+            let max_errors = (!server).then(|| options::cli_max_errors(rt));
             rt.elab().m.set_server_level(module, server);
+            rt.elab().set_max_errors(max_errors);
         })
 }
 
@@ -5593,7 +5602,9 @@ pub fn begin_stand_in_module<C: Core>(
         .and_then(|()| options::prepare_import(rt, settings))
         .map(|()| {
             let server = options::in_server(rt);
+            let max_errors = (!server).then(|| options::cli_max_errors(rt));
             rt.elab().m.set_server_level(module, server);
+            rt.elab().set_max_errors(max_errors);
         })
         .and_then(|()| traces::begin_profile(rt))
         .and_then(|()| {
@@ -8602,7 +8613,8 @@ impl<C: Core> Elab<C> {
         let reference = syntax::to_lean_owned(&mut meta.rt.host, &deriving_ref);
         let mut threw = false;
         let r = meta.run_lean_command(reference, |rt, spec| {
-            let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+            let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
+            let result = lean_rt::calls::run_compile_command(rt, spec, cmd, lean_rt::typed::Erased)?;
             let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
             threw = pair.fst().unbox() != 0;
             Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
@@ -8635,7 +8647,8 @@ impl<C: Core> Elab<C> {
         let cmd = partial(&mut meta.rt, f, vec![n.erase(), cs.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("delta deriving: {t}")))?;
         let mut threw = false;
         let r = meta.run_lean_command(Obj::<lean_rt::views::Syntax>::missing(), |rt, spec| {
-            let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+            let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
+            let result = lean_rt::calls::run_compile_command(rt, spec, cmd, lean_rt::typed::Erased)?;
             let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
             threw = pair.fst().unbox() != 0;
             Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))

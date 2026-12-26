@@ -2649,7 +2649,7 @@ fn run_leap_lean(
     defines: &[(String, String)],
     mode: LeanInvocationMode,
 ) -> i32 {
-    let mut raw_max_errors: usize = 100;
+    let mut raw_max_errors: usize = crate::elab::log::DEFAULT_MAX_ERRORS;
     let mut include_end_pos = false;
     if mode == LeanInvocationMode::RawLean {
         for (k, v) in defines {
@@ -2664,15 +2664,15 @@ fn run_leap_lean(
                         return 1;
                     }
                 },
-                "maxErrors" => {
-                    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                "maxErrors" => match crate::elab::log::parse_max_errors(v) {
+                    Some(n) => raw_max_errors = n,
+                    None => {
                         eprintln!(
                             "error: invalid -D parameter, invalid configuration option '{v}' value, it must be a natural number"
                         );
                         return 1;
                     }
-                    raw_max_errors = v.parse::<usize>().unwrap_or(usize::MAX);
-                }
+                },
                 _ => {}
             }
         }
@@ -2760,9 +2760,7 @@ fn run_leap_lean(
                         _ => String::new(),
                     };
                     if max_reached {
-                        println!(
-                            "{file}:{line}:{col}{end}: error: maximum number of errors ({raw_max_errors}; from option `maxErrors`) reached, exiting"
-                        );
+                        println!("{file}:{line}:{col}{end}: error: {}", crate::elab::log::max_errors_message(raw_max_errors));
                         break;
                     }
                     println!("{file}:{line}:{col}{end}: error: {msg}");
