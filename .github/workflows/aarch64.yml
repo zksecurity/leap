@@ -1,8 +1,8 @@
 # leap on Linux aarch64, on GitHub's hosted arm64 runners: the non-required check `Actions / aarch64` of each pull request
 # that changes what depends on the architecture (native code, the runtime and its fibers, the system layer, the Rust
-# toolchain with its LLVM), with no secrets and a read-only token. It runs lean-native's and lean-rt's tests, which
-# compile and run native code, then builds leap-elab and the native library of the whole toolchain and checks its calls
-# (bench/gate/aarch64-calls.py). Everything else of the CI runs on x86-64 alone.
+# toolchain with its LLVM), with no secrets and a read-only token. It tests leap-sys, lean-native and lean-rt, then builds
+# leap-elab and the native library of the whole toolchain and checks its calls (bench/gate/aarch64-calls.py).
+# Everything else of the CI runs on x86-64 alone.
 name: aarch64
 on:
   pull_request:
@@ -33,6 +33,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/lean
+      - name: leap-sys tests
+        run: cd leap/leap-sys && cargo test --release --locked --lib
       - name: lean-native's and lean-rt's tests
         run: |
           (cd leap && cargo test --release -p lean-native)
