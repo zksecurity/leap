@@ -62,6 +62,7 @@ active_series=${active%.*}
 stub "$active_series-0.6" "$active"
 stub v0.1.5 4.35.0
 stub 4.35-0.6 4.35.0
+bash "$here/test-install-commit.sh" "$site/install.sh" 4.35-0.6 "$active_series-0.6"
 project p35 4.35.0
 project p_active "$active"
 project p30 4.30.0
