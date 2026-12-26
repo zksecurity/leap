@@ -4802,7 +4802,9 @@ impl Workspace {
         // interrupted runs before starting this build.
         sweep_abandoned_build_dirs_in(&self.state);
         crate::build::cache::sweep_ws_kernel_staging(&crate::elab::lean_meta::cache_dir());
-        let making = crate::build::found::Making::new(&self.dir, &plan.workspace, &plan.modules, *COMMAND_BEGUN);
+        // Where the workspace's set will have the modules from; a set of this command's own goes with it.
+        let making = self.own_set.borrow().is_none()
+            .then(|| crate::build::found::Making::new(&self.dir, &plan.workspace, &plan.modules, *COMMAND_BEGUN));
         // Per-invocation build directory so concurrent CLI and LSP builds never remove or overwrite each other's
         // in-flight `status.jsonl`, `artifacts/`, `lanes/`, `.targets`, or `.log`.
         let run_out = self.state.join(format!("build-{}", unique_suffix()));
@@ -4910,7 +4912,7 @@ impl Workspace {
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let head = base.join("head.jsonl");
             let is_own = set_dir != self.set();
-            let earlier = (!is_own).then(|| crate::build::found::Earlier::read(&set_dir));
+            let places = making.filter(|_| !is_own).map(|making| (making, crate::build::found::Earlier::read(&set_dir)));
             let made: rustc_hash::FxHashSet<String> = if is_own { Default::default() } else { built_raw.iter().map(|(m, _)| m.clone()).collect() };
             // The set over stock's build starts from the workspace's.
             if is_own || !crate::build::deps::DependencySet::try_update_incremental(
@@ -4932,7 +4934,7 @@ impl Workspace {
                     &head,
                 );
             }
-            if let Some(earlier) = earlier {
+            if let Some((making, earlier)) = places {
                 let base = load_manifest(&base);
                 let base: rustc_hash::FxHashSet<&str> = base.names().collect();
                 crate::build::found::record(&set_dir, &making, |m| made.contains(m) || base.contains(m), &earlier).unwrap_or_else(|e| fail(&e));
