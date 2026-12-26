@@ -37,7 +37,7 @@ impl<C: Core> Elab<C> {
         let before = self.aux_decls.len();
         let attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
         // A public axiom's type is a signature: elaborated in the public scope, as stock's `withExporting`.
-        let r = self.with_public_def_view(|me| me.axiom_type(&d.arg(2), short, &user_univs, &attrs));
+        let r = self.with_public_def_view(|me| me.axiom_type(&d.arg(1), &d.arg(2), short, &user_univs, &attrs));
         self.m.set_lctx(lctx);
         self.level_names = saved_univs;
         let (lparams, ty) = r?;
@@ -70,7 +70,7 @@ impl<C: Core> Elab<C> {
 
     /// The axiom's type and universe parameters from its signature `sig` (`declSig`).
     /// The axiom's type, its own name `short` not bound implicitly in it (`withAutoBoundImplicitForbiddenPred`).
-    fn axiom_type(&mut self, sig: &Syntax, short: Name, user_univs: &[Name], attrs: &[Syntax]) -> R<(Vec<Name>, Expr)> {
+    fn axiom_type(&mut self, decl_id: &Syntax, sig: &Syntax, short: Name, user_univs: &[Name], attrs: &[Syntax]) -> R<(Vec<Name>, Expr)> {
         let vars = self.command.scope.vars.clone();
         let (var_fvars, var_autos) = self.with_auto_bound(|me| {
             let mut xs = Vec::new();
@@ -91,13 +91,14 @@ impl<C: Core> Elab<C> {
         let scope_univs: Vec<Name> = self.level_names.iter().copied().filter(|u| !explicit.contains(u)).collect();
         let binders: Vec<Syntax> = sig.arg(0).args().to_vec();
         let ty_stx = sig.arg(1).arg(1);
-        let ((xs, ty), autos) = self.with_deprecation_attrs(attrs, |me| me.with_auto_bound_forbidding(&[short], |me| me.elab_binders_then(&binders, |me, xs| {
+        let decl_name = self.decl_name;
+        let ((xs, ty), autos) = self.with_deprecation_attrs(attrs, |me| me.with_save_parent_decl_info_context(decl_name, |me| me.with_auto_bound_forbidding(&[short], |me| me.elab_binders_then(&binders, |me, xs| {
             let ty = me.elab_type(&ty_stx)?;
             me.synthesize(Postpone::No)?;
             Ok((xs, ty))
-        })))?;
+        }))))?;
         let ty = self.m.instantiate_mvars(ty);
-        let bound = self.collect_auto_bound(autos, xs)?;
+        let bound = self.collect_auto_bound(autos, xs, decl_id.tail_end_canonical())?;
         let ty = self.mk_forall_bound(&bound, ty, false)?;
         let var_ids: Vec<u32> = var_fvars.iter().map(|&x| self.m.fvar_id(x)).collect();
         let ty = self.m.mk_binding(false, &var_ids, ty, true)?;
@@ -129,7 +130,7 @@ impl<C: Core> Elab<C> {
         let saved = self.save_elab();
         let before = self.aux_decls.len();
         let var_res = self.with_command_aux_names(|me| {
-            me.with_exporting(me.command.scope.public, |me| me.elab_section_vars(&vars, vars.len()))
+            me.with_exporting(me.command.scope.public, |me| me.elab_section_vars(&vars, vars.len(), None))
         });
         if var_res.is_ok() {
             self.publish_aux_decls_from(before)?;
@@ -204,8 +205,8 @@ impl<C: Core> Elab<C> {
         // The branch can publish during compilation. Give it its own pending log,
         // and restore namespace membership even for entries already published.
         let entries = std::mem::take(&mut self.new_entries);
-        let namespaces = std::mem::take(&mut self.new_namespaces);
         let file_namespaces = self.command.file_namespaces.clone();
+        let extern_decls = self.command.extern_decls.clone();
         let effects = std::mem::take(&mut self.effects);
         let realized = self.command.async_realized.clone();
         let mod_uses = self.command.mod_uses.clone();
@@ -220,6 +221,7 @@ impl<C: Core> Elab<C> {
         let aux_restore = self.aux_restore.len();
         let marked_meta = self.command.marked_meta.len();
         let scope = self.command.scope.clone();
+        let syntax = self.syntax_mark();
         scope.sync(&mut self.m);
         // An example's constants, metadata and native caches live in a discarded environment branch.
         let env = self.m.realization_environment(false);
@@ -232,6 +234,7 @@ impl<C: Core> Elab<C> {
         let outer = self.in_example;
         let r = f(self);
         let made: Vec<Name> = self.effects.consts.iter().map(|c| c.name).chain(self.aux_decls.iter().map(|d| d.name)).collect();
+        self.note_code_left(&made);
         // A replay can give the example effects for a constant already installed in its parent.
         let installed: Vec<Name> = made.iter().copied().filter(|&n| {
             self.m.env().index_of(n).is_some_and(|i| i >= first_installation)
@@ -252,9 +255,10 @@ impl<C: Core> Elab<C> {
         super::lean_meta::forget_terms::<C>();
         self.command.scope = scope;
         self.new_entries = entries;
-        self.new_namespaces = namespaces;
         self.command.file_namespaces = file_namespaces;
+        self.command.extern_decls = extern_decls;
         self.effects = effects;
+        self.restore_syntax(syntax);
         self.command.async_realized = realized;
         self.command.mod_uses = mod_uses;
         self.branch_realized = branch_realized;

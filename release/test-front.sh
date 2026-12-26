@@ -10,6 +10,7 @@ elab=$(realpath "$1")
 launch=$(dirname "$elab")/leap-launch
 [ -x "$launch" ] || { echo "release/test-front.sh: missing leap-launch beside $elab" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
+platform=linux-$(uname -m)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 site=$tmp/site
@@ -25,7 +26,7 @@ expect() { [ "$1" = "$2" ] || fail "$3: got '$1', expected '$2'"; }
 # A stub release, published and listed: its commands print their name, their release's tag and their arguments;
 # `leap`'s `update` and `toolchain` run LEAP_ELAB.
 stub() {
-  local tag=$1 lean=$2 name=leap-$1-linux-x86_64
+  local tag=$1 lean=$2 name=leap-$1-$platform
   local root=$tmp/build/$name dir=$site/download/$tag
   mkdir -p "$root/bin" "$root/toolchain" "$dir"
   cat > "$root/bin/leap" <<'STUB'
@@ -61,14 +62,15 @@ active_series=${active%.*}
 stub "$active_series-0.6" "$active"
 stub v0.1.5 4.35.0
 stub 4.35-0.6 4.35.0
+bash "$here/test-install-commit.sh" "$site/install.sh" 4.35-0.6 "$active_series-0.6"
 project p35 4.35.0
 project p_active "$active"
 project p30 4.30.0
 
 # An install of the layout before the Lean version was in it: releases/TAG, bin/leap a link into current.
 mkdir -p "$HOME/.leap/releases" "$HOME/.leap/bin" "$HOME/.cache/leap/toolchains"
-tar -C "$HOME/.leap/releases" -xzf "$site/download/v0.1.5/leap-v0.1.5-linux-x86_64.tar.gz"
-mv "$HOME/.leap/releases/leap-v0.1.5-linux-x86_64" "$HOME/.leap/releases/v0.1.5"
+tar -C "$HOME/.leap/releases" -xzf "$site/download/v0.1.5/leap-v0.1.5-$platform.tar.gz"
+mv "$HOME/.leap/releases/leap-v0.1.5-$platform" "$HOME/.leap/releases/v0.1.5"
 ln -s releases/v0.1.5 "$HOME/.leap/current"
 ln -s ../current/bin/leap "$HOME/.leap/bin/leap"
 

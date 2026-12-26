@@ -1728,7 +1728,7 @@ if mode == "ok":
 elif mode == "missing-prim":
     forbidden = sys.argv[3:]
     err = d.get("firstError") or ""
-    assert d["errors"] >= 1 and "missing primitive" in err, f"expected missing primitive error: {d}"
+    assert d["errors"] >= 1 and "Could not find native implementation of external declaration" in err, f"expected missing extern error: {d}"
     for bad in forbidden:
         assert bad not in d["infos"], f"stale info {bad!r} in {d}"
 elif mode == "reopen-ok":
@@ -1738,14 +1738,14 @@ elif mode == "reopen-ok":
 elif mode == "stale-error":
     forbidden = sys.argv[3:]
     err = d.get("firstError") or ""
-    assert d["errors"] >= 1 and ("out of date" in err or "missing primitive" in err), f"expected stale/missing error: {d}"
+    assert d["errors"] >= 1 and ("out of date" in err or "Could not find native implementation of external declaration" in err), f"expected stale/missing error: {d}"
     for bad in forbidden:
         assert bad not in d["infos"], f"stale info {bad!r} in {d}"
 elif mode == "reopen-missing-prim":
     forbidden = sys.argv[3:]
     err = d.get("firstError") or ""
     assert not d["sawDepBuild"], f"unexpected dep build on reopen: {d}"
-    assert d["errors"] >= 1 and "missing primitive" in err, f"expected missing primitive error: {d}"
+    assert d["errors"] >= 1 and "Could not find native implementation of external declaration" in err, f"expected missing extern error: {d}"
     for bad in forbidden:
         assert bad not in d["infos"], f"stale info {bad!r} in {d}"
 else:
@@ -2560,11 +2560,11 @@ HOME_NAME=la-scratch la_run_lean la-late-import "$w/la-scratch" ./sub/LateImport
 if [ "$lake_error" = 1 ] && [ "$raw_error" = 1 ] && [ "$tab_error" = 1 ] && [ "$late_error" = 1 ] &&
    grep -Fxq 'error: ./sub/BadImport.lean:1:6: unexpected end of input' "$out/la-bad-import.log" &&
    grep -Fxq './sub/BadImport.lean:1:6: error: unexpected end of input; expected identifier' "$out/la-raw-import.log" &&
-   grep -Fq 'BadTab.lean:1:6: tabs are not allowed; please configure your editor to expand them' "$out/la-bad-tab.log" &&
+   grep -Fq 'BadTab.lean:1:6: error: tabs are not allowed; please configure your editor to expand them' "$out/la-bad-tab.log" &&
    ! grep -Fq 'List.{' "$out/la-bad-tab.log" &&
-   grep -Fq 'LateImport.lean:2:6: tabs are not allowed' "$out/la-late-import.log" &&
-   grep -Fq 'LateImport.lean:2:0: unexpected command' "$out/la-late-import.log" &&
-   grep -Fq 'LateImport.lean:3:0: List.{' "$out/la-late-import.log"; then
+   grep -Fq 'LateImport.lean:2:6: error: tabs are not allowed' "$out/la-late-import.log" &&
+   grep -Fq 'LateImport.lean:2:0: error: unexpected command' "$out/la-late-import.log" &&
+   grep -q '^List\.{' "$out/la-late-import.log"; then
   row scratch-import 1 "Lake and raw Lean diagnostics"
 else
   row scratch-import 0 "Lake exit $lake_error, raw exit $raw_error, tab exit $tab_error, late import exit $late_error, see la-bad-import.log, la-raw-import.log, la-bad-tab.log and la-late-import.log"
@@ -2738,7 +2738,8 @@ LEAN
   expect_ok_has "$dashd_dir/standalone" "A:200000/200000000/async=true" "$LEAP" lean Check.lean
   expect_ok_has "$dashd_dir/standalone" "A:20000/20000000/async=true" "$LAKE" env lean -DmaxHeartbeats=20000 Check.lean
   expect_ok_has "$dashd_dir/standalone" "A:20000/20000000/async=true" "$LEAN" -DmaxHeartbeats=20000 Check.lean
-  expect_ok_has "$dashd_dir/standalone" "Built InitOnly" "$LEAP" lean -DmaxHeartbeats=20000 InitOnly.lean
+  txt=$(run_in "$dashd_dir/standalone" "$LEAP" lean -DmaxHeartbeats=20000 InitOnly.lean)
+  [ -z "$txt" ] || { echo "expected no output for InitOnly.lean: $txt"; exit 1; }
   expect_fail_has "$dashd_dir/standalone" "heartbeats" "$LEAP" lean -DmaxHeartbeats=1 InitOnly.lean
 
   # 2. Workspace with external dependency under `.lake/packages/extdep`:
@@ -3006,7 +3007,10 @@ run_meta do
   logInfo m!"SCRONLY:{Lean.maxHeartbeats.get (← getOptions)}/we={Lean.warningAsError.get (← getOptions)}/ai={Lean.Elab.autoImplicit.get (← getOptions)}/pp={Lean.pp.all.get (← getOptions)}"
 def scrOnlyWarn (x : Nat) : Nat := 0
 LEAN
-  # Cold RawLean on declared dependency target: SDep.Base preserves Lake 50000 (cached, silent on stdout), SDep.Mid runs raw 200000, no `.lake/leap/set` created
+  # RawLean on a declared dependency target builds no import: SDep.Base is Lean's error until something has built it. Then it
+  # preserves Lake 50000 (silent on stdout), SDep.Mid runs raw 200000, and no `.lake/leap/set` is created.
+  expect_fail_has "$dashd_dir/ws-strict" "error: unknown module prefix 'SDep'" "$LEAP" env lean .lake/packages/sdep/SDep/Mid.lean
+  (cd "$dashd_dir/ws-strict" && "$TC/lake" build SDep.Base) >/dev/null 2>&1
   txt=$(run_in "$dashd_dir/ws-strict" "$LEAP" env lean .lake/packages/sdep/SDep/Mid.lean)
   printf '%s\n' "$txt" | grep -qF "SMID:200000/we=false"
   if printf '%s\n' "$txt" | grep -qF "SBASE:50000"; then echo "RawLean leaked dep logInfo SBASE:50000"; exit 1; fi
@@ -3139,7 +3143,7 @@ TOML
   [ "$(grep -c 'warning: .*dep/lakefile.lean:6:0: configuration diagnostic' <<< "$cold1")" = 1 ] || { echo "$cold1"; exit 1; }
   [ "$(snap_dir "$lcfg_dir/ws-dep/.lake/config")" = "$snap1" ] || { echo "cold leap lean clobbered .lake/config/1"; exit 1; }
   check_leap_traces "$lcfg_dir/ws-dep/.lake/leap/config"
-  warm1=$(run_lcfg "$lcfg_dir/ws-dep" "$LEAP" lean RootCfg.lean 2>&1)
+  warm1=$(run_lcfg "$lcfg_dir/ws-dep" "$LEAP" -v lean RootCfg.lean 2>&1)
   printf '%s\n' "$warm1" | grep -q "Using cached workspace plan"
   [ "$(snap_dir "$lcfg_dir/ws-dep/.lake/config")" = "$snap1" ] || { echo "warm leap lean clobbered .lake/config/1"; exit 1; }
   ! grep -q 'configuration diagnostic' <<< "$warm1" || { echo "$warm1"; exit 1; }
@@ -3213,7 +3217,7 @@ LEAN
   (cd "$lcfg_dir/ws-rev" && "$TC/lake" build) >/dev/null 2>&1
   snap3_stock=$(snap_dir "$lcfg_dir/ws-rev/.lake/config")
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/leap/config")" = "$snap3_leap" ] || { echo "stock modified .lake/leap/config"; exit 1; }
-  warm3=$(run_lcfg "$lcfg_dir/ws-rev" "$LEAP" lean RootCfg.lean 2>&1)
+  warm3=$(run_lcfg "$lcfg_dir/ws-rev" "$LEAP" -v lean RootCfg.lean 2>&1)
   printf '%s\n' "$warm3" | grep -q "Using cached workspace plan"
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/config")" = "$snap3_stock" ] || { echo "warm leap modified .lake/config"; exit 1; }
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/leap/config")" = "$snap3_leap" ] || { echo "warm leap modified .lake/leap/config"; exit 1; }
@@ -3534,7 +3538,7 @@ LEAN
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build) || { echo "default build failed: $out"; exit 1; }
   [ -f "$sfpi_dir/ws/.audit-ran" ] || { echo "expected .audit-ran from default build: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.audit-ran"
-  txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean A.lean) || { echo "leap lean A.lean failed: $txt"; exit 1; }
+  txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean A.lean) || { echo "leap lean A.lean failed: $txt"; exit 1; }
   printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached plan hit for A.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "default-plan leap lean A.lean ran unrelated custom target"; exit 1; }
   out=$(run_in "$sfpi_dir/ws" "$LEAP" lean --reconfigure A.lean) || { echo "reconfigure A.lean failed: $out"; exit 1; }
@@ -3544,7 +3548,7 @@ LEAN
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build B auditAction) || { echo "build B auditAction failed: $out"; exit 1; }
   [ -f "$sfpi_dir/ws/.audit-ran" ] || { echo "expected .audit-ran from B auditAction: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.audit-ran"
-  txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean B.lean) || { echo "leap lean B.lean failed: $txt"; exit 1; }
+  txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean B.lean) || { echo "leap lean B.lean failed: $txt"; exit 1; }
   printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached cross-target plan hit for B.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "cross-target leap lean B.lean ran unrelated custom target"; exit 1; }
 
@@ -3553,7 +3557,7 @@ LEAN
   [ -f "$sfpi_dir/ws/.native-ran" ] || { echo "expected .native-ran from NatLib PureLib: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.native-ran"
   rm -rf "$sfpi_dir/ws/.lake/leap/natives-check"
-  txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean PureLib.lean) || { echo "leap lean PureLib.lean failed: $txt"; exit 1; }
+  txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean PureLib.lean) || { echo "leap lean PureLib.lean failed: $txt"; exit 1; }
   printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached plan hit for PureLib.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.native-ran" ] || { echo "leap lean PureLib.lean triggered unrelated NatLib native hook"; exit 1; }
   # Needed native library (`leap lean NatLib.lean`) STILL runs its own native hook when natives-check is absent.
@@ -3571,7 +3575,7 @@ LEAN
   lean_txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean Shared.lean) || { echo "leap lean Shared.lean failed: $lean_txt"; exit 1; }
   printf '%s\n' "$lean_txt" | grep -qF "SHARED_PP:false" || { echo "cross-target sharedexe hijacked leap lean Shared.lean: $lean_txt"; exit 1; }
   # Second run hits the exact [file_spec] plan cache and preserves SHARED_PP:false.
-  lean_txt2=$(run_in "$sfpi_dir/ws" "$LEAP" lean Shared.lean) || { echo "repeat Shared.lean failed: $lean_txt2"; exit 1; }
+  lean_txt2=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean Shared.lean) || { echo "repeat Shared.lean failed: $lean_txt2"; exit 1; }
   printf '%s\n' "$lean_txt2" | grep -qF "Using cached workspace plan." || { echo "expected cached [file_spec] hit on repeat Shared.lean: $lean_txt2"; exit 1; }
   printf '%s\n' "$lean_txt2" | grep -qF "SHARED_PP:false" || { echo "repeat leap lean Shared.lean lost SHARED_PP:false: $lean_txt2"; exit 1; }
 
@@ -5592,6 +5596,11 @@ LEAN
   (cd "$ws" && PATH="$TC:$PATH" "$TC/lake" env "$TC/lean" Parity/Checks.lean) >"$outd/stock.out" 2>"$outd/stock.err"
   # Remove stock .lake artifacts so Leap elaborates both Parity.Base and Parity.Checks from source.
   rm -rf "$ws/.lake"
+  if ! (cd "$ws" && HOME="$adn_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$LEAP" build Parity.Base) >"$outd/leap-base.log" 2>&1; then
+    echo "leap build Parity.Base failed:"
+    cat "$outd/leap-base.log"
+    exit 1
+  fi
   (cd "$ws" && HOME="$adn_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$LEAP" env lean Parity/Checks.lean) >"$outd/leap.out" 2>"$outd/leap.err"
   if ! cmp -s "$outd/stock.out" "$outd/leap.out"; then
     echo "aux-decl-ngen-parity stdout mismatch"
@@ -6095,7 +6104,7 @@ LEAN
     cat "$cdsr_dir/leap-lone.log"
     exit 1
   fi
-  if ! grep -q 'missing primitive WsLone\.missingSym' "$cdsr_dir/leap-lone.log"; then
+  if ! grep -q "Could not find native implementation of external declaration 'WsLone\.missingSym'" "$cdsr_dir/leap-lone.log"; then
     echo "App.WsLoneUse failed for unexpected reason:"
     cat "$cdsr_dir/leap-lone.log"
     exit 1
@@ -6290,3 +6299,134 @@ PY
 mcs_rc=$?
 row mixed-cache-stability $(( mcs_rc == 0 )) "$mcs_detail"
 rm -rf "$mcs_dir" "$mcs_home" "$mcs_home_stale"
+
+# External Lake dependency stand-in provenance: a converted stock `.olean` in an external dependency
+# (both direct and transitive through a source-built external dependency module) must keep
+# `onStandIns: true` across the cold build, a fully cached rebuild over the packed dependency set,
+# and a partial workspace rebuild (direct + Zygote-cached modules), while an independent workspace
+# module stays `onStandIns: false`, and `--no-olean` clears `onStandIns` for both that build and
+# the subsequent cached rebuild.
+dsp_dir="$w/dep-standin-prov"
+dsp_home="$w/home-dep-standin-prov"
+mkdir -p "$dsp_dir/app/.lake/packages/dep/Dep" "$dsp_dir/app/App" "$dsp_home/.cache/leap/toolchains"
+ln -sfn "$set" "$dsp_home/.cache/leap/toolchains/$LEAN_ELAN"
+printf '%s\n' "$LEAN_TOOLCHAIN" > "$dsp_dir/app/.lake/packages/dep/lean-toolchain"
+cat > "$dsp_dir/app/.lake/packages/dep/lakefile.toml" <<'TOML'
+name = "dep"
+defaultTargets = ["Dep"]
+
+[[lean_lib]]
+name = "Dep"
+TOML
+cat > "$dsp_dir/app/.lake/packages/dep/Dep/Seed.lean" <<'LEAN'
+def depSeedVal : Nat := 41
+LEAN
+cat > "$dsp_dir/app/.lake/packages/dep/Dep/Mid.lean" <<'LEAN'
+import Dep.Seed
+def depMidVal : Nat := depSeedVal + 1
+LEAN
+cat > "$dsp_dir/app/.lake/packages/dep/Dep/Clean.lean" <<'LEAN'
+def depCleanVal : Nat := 7
+LEAN
+cat > "$dsp_dir/app/.lake/packages/dep/Dep.lean" <<'LEAN'
+import Dep.Mid
+import Dep.Clean
+LEAN
+printf '%s\n' "$LEAN_TOOLCHAIN" > "$dsp_dir/app/lean-toolchain"
+cat > "$dsp_dir/app/lakefile.toml" <<'TOML'
+name = "app"
+defaultTargets = ["App"]
+
+[[require]]
+name = "dep"
+path = ".lake/packages/dep"
+
+[[lean_lib]]
+name = "App"
+TOML
+cat > "$dsp_dir/app/App/Direct.lean" <<'LEAN'
+import Dep.Seed
+theorem appDirect : depSeedVal = 41 := rfl
+LEAN
+cat > "$dsp_dir/app/App/Trans.lean" <<'LEAN'
+import Dep.Mid
+theorem appTrans : depMidVal = 42 := rfl
+LEAN
+cat > "$dsp_dir/app/App/Clean.lean" <<'LEAN'
+import Dep.Clean
+theorem appClean : depCleanVal = 7 := rfl
+LEAN
+cat > "$dsp_dir/app/App.lean" <<'LEAN'
+import App.Direct
+import App.Trans
+import App.Clean
+LEAN
+
+dsp_detail=$(
+  set -e
+  # Only Dep.Seed gets a stock `.olean`; Dep.Mid and Dep.Clean are built from source by leap.
+  (cd "$dsp_dir/app" && "$TC/lake" build Dep.Seed) > "$dsp_dir/lake.log" 2>&1 || {
+    echo "lake build Dep.Seed failed:"; cat "$dsp_dir/lake.log"; exit 1;
+  }
+  run_dsp() {
+    local tag=$1; shift
+    (cd "$dsp_dir/app" && HOME="$dsp_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+      bash -c 'exec -a leap "$0" "$@"' "$BIN" build "$@") > "$dsp_dir/leap-$tag.log" 2>&1 || {
+      echo "leap build ($tag) failed:"; cat "$dsp_dir/leap-$tag.log"; exit 1;
+    }
+    cp "$dsp_dir/app/.lake/leap/build/status.jsonl" "$dsp_dir/status-$tag.jsonl"
+  }
+
+  # 1. Cold build: Dep.Seed converted from stock .olean; Dep.Mid and App.* built from source.
+  run_dsp cold
+  # 2. Fully cached second build over packed dependency set (`cached_build`).
+  run_dsp cached
+  # 3. Partial workspace rebuild over packed dependency set (App.Direct and App.Clean edited; App.Trans cached).
+  printf '\ndef directBump : Nat := 1\n' >> "$dsp_dir/app/App/Direct.lean"
+  printf '\ndef cleanBump : Nat := 1\n' >> "$dsp_dir/app/App/Clean.lean"
+  run_dsp edit
+  # 4. `--no-olean` rebuilds Dep.Seed from source and clears `onStandIns` everywhere.
+  run_dsp no-olean --no-olean
+  # 5. Fully cached `--no-olean` rebuild keeps `onStandIns: false` everywhere on the source-built dep set.
+  run_dsp cached-no-olean --no-olean
+
+  python3 - "$dsp_dir" <<'PY'
+import json, pathlib, sys
+d = pathlib.Path(sys.argv[1])
+def load(tag):
+    return {r["module"]: r for r in map(json.loads, (d / f"status-{tag}.jsonl").read_text().splitlines())}
+
+cold = load("cold")
+assert cold["Dep.Seed"].get("olean") is True and cold["Dep.Seed"]["onStandIns"] is False, cold["Dep.Seed"]
+assert "olean" not in cold["Dep.Mid"] and cold["Dep.Mid"]["onStandIns"] is True, cold["Dep.Mid"]
+assert "olean" not in cold["Dep.Clean"] and cold["Dep.Clean"]["onStandIns"] is False, cold["Dep.Clean"]
+for m in ("App.Direct", "App.Trans", "App"):
+    assert "olean" not in cold[m] and cold[m]["onStandIns"] is True, (m, cold[m])
+assert "olean" not in cold["App.Clean"] and cold["App.Clean"]["onStandIns"] is False, cold["App.Clean"]
+
+cached = load("cached")
+assert "Dep.Seed" not in cached, cached.keys()
+for m in ("App.Direct", "App.Trans", "App"):
+    assert cached[m].get("cached") is True and cached[m]["onStandIns"] is True, (m, cached[m])
+assert cached["App.Clean"].get("cached") is True and cached["App.Clean"]["onStandIns"] is False, cached["App.Clean"]
+
+edit = load("edit")
+assert edit["App.Direct"].get("cached") is not True and edit["App.Direct"]["onStandIns"] is True, edit["App.Direct"]
+assert edit["App.Trans"].get("cached") is True and edit["App.Trans"]["onStandIns"] is True, edit["App.Trans"]
+assert edit["App"]["onStandIns"] is True, edit["App"]
+assert edit["App.Clean"].get("cached") is not True and edit["App.Clean"]["onStandIns"] is False, edit["App.Clean"]
+
+no_olean = load("no-olean")
+assert "olean" not in no_olean["Dep.Seed"] and no_olean["Dep.Seed"]["onStandIns"] is False, no_olean["Dep.Seed"]
+for m in ("Dep.Mid", "Dep.Clean", "App.Direct", "App.Trans", "App.Clean", "App"):
+    assert "olean" not in no_olean[m] and no_olean[m]["onStandIns"] is False, (m, no_olean[m])
+
+cached_no_olean = load("cached-no-olean")
+for m in ("App.Direct", "App.Trans", "App.Clean", "App"):
+    assert cached_no_olean[m].get("cached") is True and cached_no_olean[m]["onStandIns"] is False, (m, cached_no_olean[m])
+PY
+  echo "ok"
+) 2>&1
+dsp_rc=$?
+row dep-standin-provenance $(( dsp_rc == 0 )) "$dsp_detail"
+rm -rf "$dsp_dir" "$dsp_home"

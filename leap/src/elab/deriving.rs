@@ -22,11 +22,10 @@ fn and_list(xs: &[String]) -> String {
     }
 }
 
-/// Lean's `Deriving.Context` (`mkContext`): the instance name, the types of the derived type's mutual block, an
-/// auxiliary function name for each, and whether the functions are `partial` (a nested or mutual block, or a
+/// Lean's `Deriving.Context` (`mkContext`): the types of the derived type's mutual block, an auxiliary function name
+/// for each (prefixed with the instance's name), and whether the functions are `partial` (a nested or mutual block, or a
 /// recursive type the class's functions do not recurse over structurally).
 pub(super) struct DerivCtx {
-    pub inst: Name,
     pub types: Vec<Induct>,
     pub aux: Vec<Name>,
     pub partial: bool,
@@ -135,7 +134,14 @@ impl<C: Core> Elab<C> {
     }
 
     /// A `derivingClass` (`@[expose]`? and the class) applied to `types` (`applyDerivingHandlers`).
-    fn derive_class(&mut self, cls: &Syntax, types: &[Name]) -> R<()> {
+    pub(super) fn derive_class(&mut self, cls: &Syntax, types: &[Name]) -> R<()> {
+        if !self.effects.commands.is_empty() {
+            self.queue_handler_command(super::command::HandlerCommand::DeriveClass {
+                cls: cls.clone(),
+                types: types.to_vec(),
+            });
+            return Ok(());
+        }
         // `applyDerivingHandlers`: in a `meta` scope when every type is `meta`,
         let meta = self.command.scope.meta;
         if !meta {
@@ -308,7 +314,7 @@ impl<C: Core> Elab<C> {
         } else {
             (1..=all.len()).map(|i| self.m.st().names.str(inst, &format!("{prefix}_{i}"))).collect()
         };
-        Ok(DerivCtx { inst, types, aux, partial: nnested > 0 || all.len() > 1 || (is_rec && !supports_rec) })
+        Ok(DerivCtx { types, aux, partial: nnested > 0 || all.len() > 1 || (is_rec && !supports_rec) })
     }
 
     /// `mkLocalInstanceLetDecls` and `mkLet`: `let localinst {indices} : class (@Tⱼ params indices) := ⟨auxⱼ⟩; …`
@@ -776,8 +782,9 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// The `instance` command of `mkInstanceCmds`: `instance inst {a…} [class aᵢ]… : class (@T a…) := ⟨fn⟩`.
-    pub(super) fn instance_cmd(&mut self, class: &str, ind: &Induct, inst: Name, aux: Name, anon_ctor: bool) -> R<Syntax> {
+    /// The `instance` command of `mkInstanceCmds`: `instance inst {a…} [class aᵢ]… : class (@T a…) := ⟨fn⟩`, `inst`
+    /// named after the rest (`mkInstName`).
+    pub(super) fn instance_cmd(&mut self, class: &str, ind: &Induct, aux: Name, anon_ctor: bool) -> R<Syntax> {
         let args = self.induct_arg_names(ind)?;
         let mut binders: Vec<Syntax> = args.iter().map(|a| self.ds_implicit_binder(a.clone())).collect();
         binders.extend(self.inst_implicit_binders(class, ind, &args)?);
@@ -788,6 +795,7 @@ impl<C: Core> Elab<C> {
         let ty = self.ds_app(cls_id, vec![t]);
         let v = Syntax::ident(aux);
         let v = if anon_ctor { self.ds_anon_ctor(v) } else { v };
+        let inst = self.derived_inst_name(class, ind)?;
         Ok(self.ds_instance(Some(inst), binders, ty, v))
     }
 
@@ -862,16 +870,18 @@ impl<C: Core> Elab<C> {
             self.ds_mutual(cmds)
         };
         let mut cmds = vec![aux_block];
-        let mut inst_names = Vec::new();
         for (ind_i, &aux_i) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
             if !block.contains(&ind_i.name) {
                 continue;
             }
-            let inst_i = self.derived_inst_name("BEq", ind_i)?;
-            inst_names.push(inst_i);
-            cmds.push(self.instance_cmd("BEq", ind_i, inst_i, aux_i, true)?);
+            cmds.push(self.instance_cmd("BEq", ind_i, aux_i, true)?);
         }
         self.deriving_trace("Elab.Deriving.beq", Part::Syntaxes(&cmds))?;
+        // `mkBEqInstance` names the instances again for their attribute: names still free, before it adds them.
+        let inst_names = block.iter().map(|&t| {
+            let ind = self.induct(t)?;
+            self.derived_inst_name("BEq", &ind)
+        }).collect::<R<Vec<_>>>()?;
         for cmd in cmds {
             self.ds_command(cmd);
         }
@@ -1041,7 +1051,7 @@ impl<C: Core> Elab<C> {
         // `mkAuxFunctions`: a `mutual` block, also of one function.
         let block = self.ds_mutual(defs);
         let aux = ctx.aux_of(Some(t)).expect("the type in its block");
-        let cmd = self.instance_cmd("DecidableEq", &ind, ctx.inst, aux, false)?;
+        let cmd = self.instance_cmd("DecidableEq", &ind, aux, false)?;
         self.dec_eq_trace(Part::Syntaxes(&[block.clone(), cmd.clone()]))?;
         self.ds_command(block);
         self.ds_command(cmd);
@@ -1458,8 +1468,7 @@ impl<C: Core> Elab<C> {
             if !block.contains(&ind_i.name) {
                 continue;
             }
-            let inst_i = self.derived_inst_name("Repr", ind_i)?;
-            cmds.push(self.instance_cmd("Repr", ind_i, inst_i, aux_i, true)?);
+            cmds.push(self.instance_cmd("Repr", ind_i, aux_i, true)?);
         }
         self.deriving_trace("Elab.Deriving.repr", Part::Syntaxes(&cmds))?;
         for cmd in cmds {
@@ -1644,8 +1653,7 @@ impl<C: Core> Elab<C> {
             if !block.contains(&ind_i.name) {
                 continue;
             }
-            let inst_i = self.derived_inst_name("Hashable", ind_i)?;
-            cmds.push(self.instance_cmd("Hashable", ind_i, inst_i, aux_i, true)?);
+            cmds.push(self.instance_cmd("Hashable", ind_i, aux_i, true)?);
         }
         self.deriving_trace("Elab.Deriving.hashable", Part::Syntaxes(&cmds))?;
         for cmd in cmds {

@@ -1,42 +1,47 @@
 #!/usr/bin/env bash
-# stateless-run builds the merge in /home/agent/land. Build BASE (bench/ci/job.sh's: what the merge is compared with)
-# on the same VM, each over its own artifact toolchain set (leap-toolchain.sh: the same one when their LeapMeta and Lean
-# core are the same), both of which the job's data holds.
+# shard-cli.sh base | OUT: the CI's cli job (bench/ci/job.sh) in the merge's checkout, /home/agent/land. `base` checks out
+# BASE (what the merge is compared with) beside it and builds its leap-elab, at the same time as job.sh builds the
+# merge's. With OUT, once both are built and the job's data is there: the smoke test and the scripts of bench/leap-build
+# at once, then, alone on the machine, the paired comparison of the merge with BASE, each over its own artifact toolchain
+# set (leap-toolchain.sh: the same one when their LeapMeta and Lean core are the same).
 set -euo pipefail
-out=$1
-tmp=$(mktemp -d)
 base=$(git rev-parse --verify "$BASE^{commit}")
 # The base is built as the merge is (bench/ci/job.sh's build: CARGO_INCREMENTAL=0), in a tree beside it whose path is
 # as long: a build embeds its tree's path, so the same code built under paths of two lengths is laid out differently,
 # and its memory differs by whole transparent huge pages. pr-performance.py finds it at $tmp/base.
 tree=${PWD%/*}/base
 [ "${#tree}" = "${#PWD}" ] || { echo "shard-cli: the base's tree $tree is not as long a path as $PWD" >&2; exit 1; }
-git worktree add --quiet --detach "$tree" "$base"
+RUSTUP_TOOLCHAIN=$(cd leap && rustup show active-toolchain | cut -d' ' -f1)
+export RUSTUP_TOOLCHAIN
+base_crate() { [ -f "$tree/leap/Cargo.toml" ] && echo leap || echo elab; }
+if [ "$1" = base ]; then
+  git worktree add --quiet --detach "$tree" "$base"
+  cd "$tree/$(base_crate)"
+  CARGO_INCREMENTAL=0 exec cargo build --locked --release -q
+fi
+out=$1
+tmp=$(mktemp -d)
 ln -s "$tree" "$tmp/base"
 toolchain=$(bench/leap-toolchain.sh .)
 base_toolchain=$(bench/leap-toolchain.sh "$tree")
 export LEAP_TOOLCHAIN="$toolchain" BASE_LEAP_TOOLCHAIN="$base_toolchain"
-RUSTUP_TOOLCHAIN=$(cd leap && rustup show active-toolchain | cut -d' ' -f1)
-export RUSTUP_TOOLCHAIN
-base_crate=$([ -f "$tree/leap/Cargo.toml" ] && echo leap || echo elab)
-(
-  cd "$tree/$base_crate"
-  CARGO_INCREMENTAL=0 cargo build --locked --release -q
-  LEAP_TOOLCHAIN=$base_toolchain ./native.sh
-)
-ln -sf leap-elab "$tree/$base_crate/target/release/leap"
+(cd "$tree/$(base_crate)" && LEAP_TOOLCHAIN=$base_toolchain ./native.sh)
+ln -sf leap-elab "$tree/$(base_crate)/target/release/leap"
 ln -sf leap-elab "$PWD/leap/target/release/leap"
-# Record the results of CLI smoke and of each build script independently so a failure still gives the contributor measurements.
-smoke_ok=0
-if bash bench/leap-build/smoke.sh; then
-  smoke_ok=1
-fi
-python3 -B bench/gate/pr-performance.py "$tmp" "$out"
-scripts_ok=1
-for script in early-cutoff exact-manifests readonly-dist plan-cache; do
-  bash "bench/leap-build/$script.sh" || { echo "shard-cli: $script failed" >&2; scripts_ok=0; }
+# Each has directories and a HOME of its own. A failed one leaves the contributor the measurements and the others' results.
+scripts=(smoke early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check)
+pids=()
+for script in "${scripts[@]}"; do
+  bash "bench/leap-build/$script.sh" > "$tmp/$script.log" 2>&1 & pids+=($!)
 done
-if [ "$smoke_ok" = 1 ] && [ "$scripts_ok" = 1 ]; then
-  touch "$out/smoke-passed"
-fi
-test -f "$out/smoke-passed"
+scripts_ok=1
+for i in "${!scripts[@]}"; do
+  ended=0
+  wait "${pids[i]}" || ended=$?
+  echo "== ${scripts[i]}"
+  cat "$tmp/${scripts[i]}.log"
+  [ "$ended" = 0 ] || { echo "shard-cli: ${scripts[i]} failed (exit $ended)" >&2; scripts_ok=0; }
+done
+python3 -B bench/gate/pr-performance.py "$tmp" "$out"
+[ "$scripts_ok" = 1 ] || exit 1
+touch "$out/smoke-passed"

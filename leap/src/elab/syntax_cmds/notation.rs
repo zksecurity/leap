@@ -153,7 +153,10 @@ fn elab_notation<H: Host>(h: &mut H, c: &NotationCmd, out: &mut Out) -> R<()> {
     let ps = null(h, parts);
     let term = h.st().names.of("term");
     let kind = attr_kind(h, &c.cmd, 2).map_err(|e| out.errors.push(e)).ok();
-    let cmd = SyntaxCmd { doc: c.doc.clone(), attrs, kind, prec: c.prec.clone(), name: c.name.clone(), prio, ps, cat: term };
+    let cmd = SyntaxCmd {
+        doc: c.doc.clone(), attrs, kind, prec: c.prec.clone(), name: c.name.clone(), prio, ps,
+        cat: term, cat_stx: Stx::Missing, unnamed_binder_span: (c.cmd.clone(), c.cmd.clone(), false),
+    };
     let k = elab_syntax(h, &cmd, out)?;
     h.finish_syntax(out)?;
     let vars: Vec<Name> = c.items.iter().filter(|i| kind_is(h, i, "Lean.Parser.Command.identPrec")).filter_map(|i| ident(&arg(i, 0))).collect();
@@ -179,8 +182,7 @@ fn elab_notation<H: Host>(h: &mut H, c: &NotationCmd, out: &mut Out) -> R<()> {
             // Its ``($qrhs)`` is prechecked as it elaborates (`elabPrecheckedQuot`).
             let r = h.precheck_notation(&qrhs, matches!(kind, Kind::Local));
             out.log(r);
-            let rhs = term_quot(h, qrhs.clone());
-            let rhs = Q::new(&mut *h).conv(&rhs)?;
+            let rhs = term_quot(h, qrhs.clone()).to_syntax();
             super::rules::rules(h, kind, k, name, vec![Alternative::generated(vec![Pat::Quot(pat.clone())], rhs)], &Stx::Missing, out)?;
             super::rules::native(h, kind, k, name, &[(Pat::Quot(pat.clone()), qrhs.clone())], out);
             Ok(())
@@ -295,14 +297,13 @@ fn unexpander_def<H: Host>(h: &mut H, name: Name, pat: &Stx, args: Vec<Stx>, out
         let a = null(q.h, args);
         node(q.h, "Lean.Parser.Term.app", vec![lhs, a])
     };
-    let quoted = term_quot(q.h, pat.clone());
-    let quoted = q.conv(&quoted)?;
+    let quoted = term_quot(q.h, pat.clone()).to_syntax();
     let rhs = q.capp("Lean.withRef", vec![Syntax::ident(f), quoted]);
     let unit = q.cid("Unit.unit");
     let throw = q.capp("MonadExcept.throw", vec![unit]);
     let x = q.fresh_pub("x");
     let alts = vec![Alternative::generated(vec![Pat::Quot(lhs)], rhs), Alternative::generated(vec![Pat::Hole], throw)];
-    let body = q.compile_alternatives(vec![Syntax::ident(x)], alts)?;
+    let body = q.h.with_fresh_macro_scope(|h| Q::new(h).compile_alternatives(vec![Syntax::ident(x)], alts))?;
     let value = q.fun_pub(x, body);
     super::rules::elab_def(h, name, "Lean.PrettyPrinter.Unexpander", &value, &Stx::Missing, out)
 }
@@ -497,10 +498,20 @@ fn macro_syntax<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<(Name, Vec<St
     }
     let ps = null(h, parts);
     let tail = arg(stx, 8);
-    let cat = ident(&arg(&tail, 1)).ok_or("unsupported syntax")?;
+    let cat_stx = arg(&tail, 1);
+    let cat = ident(&cat_stx).ok_or("unsupported syntax")?;
     let kind = attr_kind(h, stx, 2);
     let kind = kind.map_err(|e| out.errors.push(e)).ok();
-    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio, ps, cat };
+    let kw = arg(stx, 3);
+    let unnamed_binder_span = if kind_is(h, stx, "Lean.Parser.Command.elab") {
+        (kw.clone(), kw, true)
+    } else {
+        (kw, stx.clone(), false)
+    };
+    let cmd = SyntaxCmd {
+        doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5),
+        prio, ps, cat, cat_stx, unnamed_binder_span,
+    };
     let k = elab_syntax(h, &cmd, out)?;
     h.finish_syntax(out)?;
     Ok((k, pats, kind))
@@ -534,9 +545,8 @@ pub fn elab_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
         let empty = null(h, vec![]);
         let global = node(h, "Lean.Parser.Term.attrKind", vec![empty]);
         let no_attrs = null(h, vec![]);
-        super::rules::elab_aux(h, Kind::Global, &global, k, Some(cat), expty, &arg(stx, 0), &no_attrs, out, |q| {
-            let rhs = q.conv(&rhs)?;
-            Ok(vec![Alternative::generated(vec![Pat::Quot(pat)], rhs)])
+        super::rules::elab_aux(h, Kind::Global, &global, k, Some(cat), expty, &arg(stx, 0), &no_attrs, out, |_q| {
+            Ok(vec![Alternative::generated(vec![Pat::Quot(pat)], rhs.to_syntax())])
         })
     });
     out.log(r);
@@ -565,8 +575,7 @@ pub fn macro_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
             let cat = q.q_name(cat);
             let raw = q.app(raw, vec![cat]);
             let content = q.is_quot(&rhs).then(|| q.quot_content_pub(&rhs));
-            let rhs = q.conv(&rhs)?;
-            let rhs = q.capp("Functor.map", vec![raw, rhs]);
+            let rhs = q.capp("Functor.map", vec![raw, rhs.to_syntax()]);
             super::rules::rules(h, rules_kind, k, name, vec![Alternative::generated(vec![Pat::Quot(pat.clone())], rhs)], &Stx::Missing, out)?;
             if let Some(content) = content {
                 super::rules::native(h, rules_kind, k, name, &[(Pat::Quot(pat), content)], out);

@@ -20,6 +20,7 @@ use crate::shared::{AppendVec, LayeredMap, Shared};
 type SharedMap<K, V> = im::HashMap<K, V, FxBuildHasher>;
 
 const NUM_SETS: usize = 12;
+const NUM_TAG_SETS: usize = 11;
 const NUM_MAPS: usize = 9;
 const NUM_SECTIONS: usize = 29;
 
@@ -76,8 +77,9 @@ const SEC_ADDED_RECS: usize = 26;
 const SEC_ADDED_PAYLOAD: usize = 27;
 const SEC_AUX_INDEXES: usize = 28;
 
-// Sub-header inside SEC_AUX_INDEXES for RedIndex, DepSources, NamespaceIndex, and Tail bincode blob.
-const AUX_SUB_SECTIONS: usize = 10;
+// Sub-header inside SEC_AUX_INDEXES for RedIndex, DepSources, NamespaceIndex, Tail bincode blob,
+// and per-module owners of the 11 tag InfoNameSets.
+const AUX_SUB_SECTIONS: usize = 13;
 const AUX_RED_TABLE: usize = 0;
 const AUX_RED_HEADS: usize = 1;
 const AUX_RED_LINKS: usize = 2;
@@ -88,6 +90,134 @@ const AUX_NS_HEADS: usize = 6;
 const AUX_NS_LINKS: usize = 7;
 const AUX_TAIL: usize = 8;
 const AUX_RED_BITS: usize = 9;
+const AUX_SET_OWNER_DESCS: usize = 10;
+const AUX_SET_OWNER_TABLES: usize = 11;
+const AUX_SET_OWNERS: usize = 12;
+
+/// High bit on a flat record's `owner` field indicating that another record for the same key
+/// (with a different owner module) immediately follows in the record slice.
+const FLAT_MULTI_FLAG: u32 = 1 << 31;
+const FLAT_OWNER_MASK: u32 = !FLAT_MULTI_FLAG;
+const FLAT_ALWAYS: u32 = FLAT_OWNER_MASK;
+
+#[inline(always)]
+fn encode_flat_owner(owner: u32, more: bool) -> u32 {
+    let base = if owner == super::ALWAYS {
+        FLAT_ALWAYS
+    } else {
+        debug_assert!(owner < FLAT_ALWAYS, "module index {owner} overflows flat owner encoding");
+        owner
+    };
+    if more { base | FLAT_MULTI_FLAG } else { base }
+}
+
+#[inline(always)]
+fn flat_is_multi(raw: u32) -> bool {
+    (raw & FLAT_MULTI_FLAG) != 0
+}
+
+#[inline(always)]
+fn decode_flat_owner(raw: u32) -> u32 {
+    let base = raw & FLAT_OWNER_MASK;
+    if base == FLAT_ALWAYS { super::ALWAYS } else { base }
+}
+
+/// Active module-visibility scope shared by [`Info`]'s per-declaration maps and tag sets.
+#[derive(Clone)]
+pub(crate) struct InfoScope {
+    visible: Option<crate::modules::ModuleSet>,
+    current: u32,
+    rank: super::EntryRank,
+}
+
+impl InfoScope {
+    pub(crate) fn new(visible: Option<crate::modules::ModuleSet>, current: u32, rank: super::EntryRank) -> Self {
+        Self { visible, current, rank }
+    }
+
+    #[inline(always)]
+    fn sees(&self, owner: u32) -> bool {
+        owner == super::ALWAYS || self.visible.as_ref().is_none_or(|v| v.contains(owner))
+    }
+
+    #[inline(always)]
+    fn rank_of(&self, owner: u32) -> u32 {
+        self.rank.of(owner)
+    }
+
+    fn identity_key(&self) -> (Option<u64>, u32) {
+        (self.visible.as_ref().map(|v| v.identity()), self.current)
+    }
+}
+
+#[inline(always)]
+fn scope_sees(scope: Option<&Arc<InfoScope>>, owner: u32) -> bool {
+    owner == super::ALWAYS || scope.is_none_or(|s| s.sees(owner))
+}
+
+#[inline(always)]
+fn scope_sees_ref(scope: Option<&InfoScope>, owner: u32) -> bool {
+    owner == super::ALWAYS || scope.is_none_or(|s| s.sees(owner))
+}
+
+#[inline(always)]
+fn scope_current(scope: Option<&Arc<InfoScope>>) -> u32 {
+    scope.map_or(super::ALWAYS, |s| s.current)
+}
+
+#[inline(always)]
+fn scope_rank_ref(scope: Option<&InfoScope>, owner: u32) -> u32 {
+    scope.map_or(0, |s| s.rank_of(owner))
+}
+
+#[inline(always)]
+fn pick_visible_rec<T>(
+    recs: &[T],
+    idx: usize,
+    scope: Option<&InfoScope>,
+    owner_of: impl Fn(&T) -> u32,
+) -> Option<usize> {
+    let raw = owner_of(&recs[idx]);
+    if !flat_is_multi(raw) {
+        let owner = decode_flat_owner(raw);
+        return scope_sees_ref(scope, owner).then_some(idx);
+    }
+    pick_visible_rec_multi(recs, idx, scope, owner_of)
+}
+
+#[cold]
+#[inline(never)]
+fn pick_visible_rec_multi<T>(
+    recs: &[T],
+    idx: usize,
+    scope: Option<&InfoScope>,
+    owner_of: impl Fn(&T) -> u32,
+) -> Option<usize> {
+    let mut best: Option<(u32, u32, usize)> = None;
+    let mut j = idx;
+    loop {
+        let raw = owner_of(&recs[j]);
+        let owner = decode_flat_owner(raw);
+        if scope_sees_ref(scope, owner) {
+            let rank = scope_rank_ref(scope, owner);
+            if best.is_none_or(|(br, bo, _)| (rank, owner) > (br, bo)) {
+                best = Some((rank, owner, j));
+            }
+        }
+        if !flat_is_multi(raw) {
+            break;
+        }
+        j += 1;
+    }
+    best.map(|(_, _, i)| i)
+}
+
+#[derive(Clone, Copy)]
+enum FlatOwnerState {
+    Absent,
+    Single(u32, usize),
+    Multi,
+}
 
 const SET_EMPTY: u32 = 0;
 const SET_BITS: u32 = 1;
@@ -123,8 +253,25 @@ struct MapDesc {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SetOwnerDesc {
+    table_start: u32,
+    table_len: u32,
+    recs_start: u32,
+    recs_len: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SetOwnerRec {
+    key: u32,
+    owner: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ClassRec {
     key: u32,
+    owner: u32,
     out_start: u32,
     out_len: u32,
     level_start: u32,
@@ -135,6 +282,7 @@ struct ClassRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ProjRec {
     key: u32,
+    owner: u32,
     ctor: u32,
     nparams: u32,
     i: u32,
@@ -145,6 +293,7 @@ struct ProjRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct MatcherRec {
     key: u32,
+    owner: u32,
     num_params: u32,
     num_discrs: u32,
     uelim_pos: u32,
@@ -185,6 +334,7 @@ struct OverlapRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct StructRec {
     key: u32,
+    owner: u32,
     field_names: [u32; 2],
     fields: [u32; 2],
     parents: [u32; 2],
@@ -240,6 +390,7 @@ impl ParentRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct SparseCasesRec {
     key: u32,
+    owner: u32,
     ind: u32,
     major_pos: u32,
     arity: u32,
@@ -251,6 +402,7 @@ struct SparseCasesRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct CongrKindsRec {
     key: u32,
+    owner: u32,
     start: u32,
     len: u32,
 }
@@ -259,6 +411,7 @@ struct CongrKindsRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct U32MapRec {
     key: u32,
+    owner: u32,
     val: u32,
 }
 
@@ -266,6 +419,7 @@ struct U32MapRec {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct AuxParentRec {
     key: u32,
+    owner: u32,
     nparams: u32,
     from_class: u32,
 }
@@ -275,6 +429,7 @@ struct AuxParentRec {
 struct NoIndexRec {
     name: u32,
     inv: u32,
+    owner: u32,
     lists_start: u32,
     lists_len: u32,
 }
@@ -382,7 +537,13 @@ struct InfoTail {
     monotone_lemmas: im::Vector<(Name, Vec<Key>, u32)>,
     unification_hints: UnificationHints,
     congr_thms: SharedMap<Name, Vec<(CongrThm, u32)>>,
-    method_specs: SharedMap<Name, super::MethodSpecsAttr>,
+    method_specs: MethodSpecsTail,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MethodSpecsTail {
+    single: SharedMap<Name, (u32, super::MethodSpecsAttr)>,
+    multi: SharedMap<Name, Vec<(u32, super::MethodSpecsAttr)>>,
 }
 
 #[inline(always)]
@@ -498,12 +659,21 @@ struct FlatMap {
     table_byte_len: usize,
 }
 
+#[derive(Clone, Copy)]
+struct FlatSetOwner {
+    table_off: usize,
+    table_byte_len: usize,
+    recs_off: usize,
+    recs_len: usize,
+}
+
 /// Immutable mapped `elab.bin` backing shared across [`Info`] clones, views, and forked lanes.
 pub(super) struct FlatInfoInner {
     backing: Arc<memmap2::Mmap>,
     ranges: [(usize, usize); NUM_SECTIONS],
     aux_ranges: [(usize, usize); AUX_SUB_SECTIONS],
     sets: [FlatSet; NUM_SETS],
+    set_owners: [FlatSetOwner; NUM_TAG_SETS],
     maps: [FlatMap; NUM_MAPS],
     red_bits: (usize, usize),
 }
@@ -546,6 +716,111 @@ impl FlatInfo {
     #[inline(always)]
     fn set_len(&self, set_idx: usize) -> usize {
         self.0.sets[set_idx].len as usize
+    }
+
+    #[inline(always)]
+    fn set_owner_len(&self, set_idx: usize) -> usize {
+        self.0.set_owners[set_idx].recs_len
+    }
+
+    #[inline(always)]
+    fn set_owner_recs(&self, set_idx: usize) -> &[SetOwnerRec] {
+        let so = self.0.set_owners[set_idx];
+        bytemuck::cast_slice(&self.0.backing[so.recs_off..so.recs_off + so.recs_len * std::mem::size_of::<SetOwnerRec>()])
+    }
+
+    #[inline(always)]
+    fn set_owner_probe(&self, set_idx: usize, key: Name) -> Option<usize> {
+        let so = self.0.set_owners[set_idx];
+        if so.recs_len == 0 {
+            return None;
+        }
+        let recs = self.set_owner_recs(set_idx);
+        let table: &[u32] = bytemuck::cast_slice(&self.0.backing[so.table_off..so.table_off + so.table_byte_len]);
+        let mask = table.len() - 1;
+        let mut slot = name_hash(key.0) & mask;
+        loop {
+            let entry = table[slot];
+            if entry == 0 {
+                return None;
+            }
+            let idx = (entry - 1) as usize;
+            if recs[idx].key == key.0 {
+                return Some(idx);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    #[inline(always)]
+    fn set_contains_visible(&self, set_idx: usize, key: Name, scope: Option<&InfoScope>) -> bool {
+        if !self.set_contains(set_idx, key) {
+            return false;
+        }
+        let Some(scope) = scope else { return true };
+        if scope.visible.is_none() {
+            return true;
+        }
+        let Some(idx) = self.set_owner_probe(set_idx, key) else {
+            return false;
+        };
+        let recs = self.set_owner_recs(set_idx);
+        let raw = recs[idx].owner;
+        if !flat_is_multi(raw) {
+            return scope.sees(decode_flat_owner(raw));
+        }
+        self.set_contains_visible_multi(recs, idx, scope)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_contains_visible_multi(&self, recs: &[SetOwnerRec], mut j: usize, scope: &InfoScope) -> bool {
+        loop {
+            let raw = recs[j].owner;
+            if scope.sees(decode_flat_owner(raw)) {
+                return true;
+            }
+            if !flat_is_multi(raw) {
+                return false;
+            }
+            j += 1;
+        }
+    }
+
+    fn set_owner_state(&self, set_idx: usize, key: Name) -> FlatOwnerState {
+        if !self.set_contains(set_idx, key) {
+            return FlatOwnerState::Absent;
+        }
+        let Some(idx) = self.set_owner_probe(set_idx, key) else {
+            return FlatOwnerState::Absent;
+        };
+        let recs = self.set_owner_recs(set_idx);
+        let raw = recs[idx].owner;
+        if flat_is_multi(raw) {
+            FlatOwnerState::Multi
+        } else {
+            FlatOwnerState::Single(decode_flat_owner(raw), idx)
+        }
+    }
+
+    fn set_owners_of(&self, set_idx: usize, key: Name) -> smallvec::SmallVec<[u32; 2]> {
+        let mut out = smallvec::SmallVec::new();
+        if !self.set_contains(set_idx, key) {
+            return out;
+        }
+        let Some(mut j) = self.set_owner_probe(set_idx, key) else {
+            return out;
+        };
+        let recs = self.set_owner_recs(set_idx);
+        loop {
+            let raw = recs[j].owner;
+            out.push(decode_flat_owner(raw));
+            if !flat_is_multi(raw) {
+                break;
+            }
+            j += 1;
+        }
+        out
     }
 
     #[inline(always)]
@@ -623,16 +898,82 @@ impl FlatInfo {
     }
 
     #[inline(always)]
-    fn map_contains_name<T: bytemuck::Pod>(&self, map_idx: usize, sec: usize, key: Name, key_of: impl Fn(&T) -> u32) -> bool {
+    fn map_contains_name<T: bytemuck::Pod>(
+        &self,
+        map_idx: usize,
+        sec: usize,
+        key: Name,
+        scope: Option<&InfoScope>,
+        key_of: impl Fn(&T) -> u32,
+        owner_of: impl Fn(&T) -> u32,
+    ) -> bool {
         let m = self.0.maps[map_idx];
         if m.recs_len == 0 {
             return false;
         }
         if m.bits_byte_len != 0 {
-            return bit_has_bytes(&self.0.backing[m.bits_off..m.bits_off + m.bits_byte_len], key);
+            if !bit_has_bytes(&self.0.backing[m.bits_off..m.bits_off + m.bits_byte_len], key) {
+                return false;
+            }
+            if scope.is_none_or(|s| s.visible.is_none()) {
+                return true;
+            }
         }
         let recs = self.slice::<T>(sec);
-        self.probe_table_only(m, key, |i| key_of(&recs[i])).is_some()
+        let Some(idx) = self.probe_table_only(m, key, |i| key_of(&recs[i])) else {
+            return false;
+        };
+        pick_visible_rec(recs, idx, scope, owner_of).is_some()
+    }
+
+    fn map_owner_state<T: bytemuck::Pod>(
+        &self,
+        map_idx: usize,
+        sec: usize,
+        key: Name,
+        key_of: impl Fn(&T) -> u32,
+        owner_of: impl Fn(&T) -> u32,
+    ) -> FlatOwnerState {
+        if !self.map_may_contain(map_idx, key) {
+            return FlatOwnerState::Absent;
+        }
+        let recs = self.slice::<T>(sec);
+        let Some(idx) = self.probe_table_only(self.0.maps[map_idx], key, |i| key_of(&recs[i])) else {
+            return FlatOwnerState::Absent;
+        };
+        let raw = owner_of(&recs[idx]);
+        if flat_is_multi(raw) {
+            FlatOwnerState::Multi
+        } else {
+            FlatOwnerState::Single(decode_flat_owner(raw), idx)
+        }
+    }
+
+    fn map_owner_indices<T: bytemuck::Pod>(
+        &self,
+        map_idx: usize,
+        sec: usize,
+        key: Name,
+        key_of: impl Fn(&T) -> u32,
+        owner_of: impl Fn(&T) -> u32,
+    ) -> smallvec::SmallVec<[(u32, usize); 2]> {
+        let mut out = smallvec::SmallVec::new();
+        if !self.map_may_contain(map_idx, key) {
+            return out;
+        }
+        let recs = self.slice::<T>(sec);
+        let Some(mut j) = self.probe_table_only(self.0.maps[map_idx], key, |i| key_of(&recs[i])) else {
+            return out;
+        };
+        loop {
+            let raw = owner_of(&recs[j]);
+            out.push((decode_flat_owner(raw), j));
+            if !flat_is_multi(raw) {
+                break;
+            }
+            j += 1;
+        }
+        out
     }
 
     #[inline(always)]
@@ -654,53 +995,55 @@ impl FlatInfo {
     }
 
     #[inline(always)]
-    fn class_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<ClassRec>(MAP_CLASSES, SEC_CLASSES, key, |r| r.key)
+    fn class_at(&self, idx: usize) -> ClassRef<'_> {
+        let r = self.slice::<ClassRec>(SEC_CLASSES)[idx];
+        ClassRef {
+            out_params: self.u32_pool([r.out_start, r.out_len]),
+            out_level_params: self.u32_pool([r.level_start, r.level_len]),
+        }
     }
 
     #[inline(always)]
-    fn class_get(&self, key: Name) -> Option<ClassRef<'_>> {
+    fn class_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<ClassRec>(MAP_CLASSES, SEC_CLASSES, key, scope, |r| r.key, |r| r.owner)
+    }
+
+    #[inline(always)]
+    fn class_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<ClassRef<'_>> {
         if !self.map_may_contain(MAP_CLASSES, key) {
             return None;
         }
         let recs = self.slice::<ClassRec>(SEC_CLASSES);
         let idx = self.probe_table_only(self.0.maps[MAP_CLASSES], key, |i| recs[i].key)?;
-        let r = recs[idx];
-        Some(ClassRef {
-            out_params: self.u32_pool([r.out_start, r.out_len]),
-            out_level_params: self.u32_pool([r.level_start, r.level_len]),
-        })
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.class_at(idx))
     }
 
     #[inline(always)]
-    fn proj_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, key, |r| r.key)
+    fn proj_at(&self, idx: usize) -> ProjInfo {
+        let r = self.slice::<ProjRec>(SEC_PROJECTIONS)[idx];
+        ProjInfo { ctor: Name(r.ctor), nparams: r.nparams, i: r.i, from_class: r.from_class != 0 }
     }
 
     #[inline(always)]
-    fn proj_get(&self, key: Name) -> Option<ProjInfo> {
+    fn proj_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, key, scope, |r| r.key, |r| r.owner)
+    }
+
+    #[inline(always)]
+    fn proj_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<ProjInfo> {
         if !self.map_may_contain(MAP_PROJECTIONS, key) {
             return None;
         }
         let recs = self.slice::<ProjRec>(SEC_PROJECTIONS);
         let idx = self.probe_table_only(self.0.maps[MAP_PROJECTIONS], key, |i| recs[i].key)?;
-        let r = recs[idx];
-        Some(ProjInfo { ctor: Name(r.ctor), nparams: r.nparams, i: r.i, from_class: r.from_class != 0 })
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.proj_at(idx))
     }
 
     #[inline(always)]
-    fn matcher_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, key, |r| r.key)
-    }
-
-    #[inline(always)]
-    fn matcher_get(&self, key: Name) -> Option<MatcherRef<'_>> {
-        if !self.map_may_contain(MAP_MATCHERS, key) {
-            return None;
-        }
-        let recs = self.slice::<MatcherRec>(SEC_MATCHERS);
-        let idx = self.probe_table_only(self.0.maps[MAP_MATCHERS], key, |i| recs[i].key)?;
-        let r = recs[idx];
+    fn matcher_at(&self, idx: usize) -> MatcherRef<'_> {
+        let r = self.slice::<MatcherRec>(SEC_MATCHERS)[idx];
         let alt_infos = if r.alt_infos[1] == 0 {
             &[]
         } else {
@@ -713,7 +1056,7 @@ impl FlatInfo {
             &self.slice::<OverlapRec>(SEC_OVERLAPS)
                 [r.overlaps[0] as usize..(r.overlaps[0] + r.overlaps[1]) as usize]
         };
-        Some(MatcherRef {
+        MatcherRef {
             num_params: r.num_params,
             num_discrs: r.num_discrs,
             uelim_pos: (r.uelim_pos != u32::MAX).then_some(r.uelim_pos),
@@ -724,22 +1067,28 @@ impl FlatInfo {
                 overlaps,
                 u32_pool: self.slice::<u32>(SEC_U32_POOL),
             },
-        })
+        }
     }
 
     #[inline(always)]
-    fn struct_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, key, |r| r.key)
+    fn matcher_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, key, scope, |r| r.key, |r| r.owner)
     }
 
     #[inline(always)]
-    fn struct_get(&self, key: Name) -> Option<StructRef<'_>> {
-        if !self.map_may_contain(MAP_STRUCTURES, key) {
+    fn matcher_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<MatcherRef<'_>> {
+        if !self.map_may_contain(MAP_MATCHERS, key) {
             return None;
         }
-        let recs = self.slice::<StructRec>(SEC_STRUCTURES);
-        let idx = self.probe_table_only(self.0.maps[MAP_STRUCTURES], key, |i| recs[i].key)?;
-        let r = recs[idx];
+        let recs = self.slice::<MatcherRec>(SEC_MATCHERS);
+        let idx = self.probe_table_only(self.0.maps[MAP_MATCHERS], key, |i| recs[i].key)?;
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.matcher_at(idx))
+    }
+
+    #[inline(always)]
+    fn struct_at(&self, idx: usize) -> StructRef<'_> {
+        let r = self.slice::<StructRec>(SEC_STRUCTURES)[idx];
         let fields = if r.fields[1] == 0 {
             &[]
         } else {
@@ -750,84 +1099,124 @@ impl FlatInfo {
         } else {
             &self.slice::<ParentRec>(SEC_PARENTS)[r.parents[0] as usize..(r.parents[0] + r.parents[1]) as usize]
         };
-        Some(StructRef {
+        StructRef {
             field_names: self.name_pool(r.field_names),
             resolution_order: self.name_pool(r.res_order),
             inner: StructRefInner::Flat { fields, parents },
-        })
+        }
     }
 
     #[inline(always)]
-    fn sparse_cases_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, key, |r| r.key)
+    fn struct_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, key, scope, |r| r.key, |r| r.owner)
     }
 
     #[inline(always)]
-    fn sparse_cases_get(&self, key: Name) -> Option<SparseCasesOnRef<'_>> {
+    fn struct_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<StructRef<'_>> {
+        if !self.map_may_contain(MAP_STRUCTURES, key) {
+            return None;
+        }
+        let recs = self.slice::<StructRec>(SEC_STRUCTURES);
+        let idx = self.probe_table_only(self.0.maps[MAP_STRUCTURES], key, |i| recs[i].key)?;
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.struct_at(idx))
+    }
+
+    #[inline(always)]
+    fn sparse_cases_at(&self, idx: usize) -> SparseCasesOnRef<'_> {
+        let r = self.slice::<SparseCasesRec>(SEC_SPARSE_CASES)[idx];
+        SparseCasesOnRef {
+            ind: Name(r.ind),
+            major_pos: r.major_pos,
+            arity: r.arity,
+            ctors: self.name_pool([r.ctors_start, r.ctors_len]),
+        }
+    }
+
+    #[inline(always)]
+    fn sparse_cases_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, key, scope, |r| r.key, |r| r.owner)
+    }
+
+    #[inline(always)]
+    fn sparse_cases_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<SparseCasesOnRef<'_>> {
         if !self.map_may_contain(MAP_SPARSE_CASES, key) {
             return None;
         }
         let recs = self.slice::<SparseCasesRec>(SEC_SPARSE_CASES);
         let idx = self.probe_table_only(self.0.maps[MAP_SPARSE_CASES], key, |i| recs[i].key)?;
-        let r = recs[idx];
-        Some(SparseCasesOnRef {
-            ind: Name(r.ind),
-            major_pos: r.major_pos,
-            arity: r.arity,
-            ctors: self.name_pool([r.ctors_start, r.ctors_len]),
-        })
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.sparse_cases_at(idx))
     }
 
     #[inline(always)]
-    fn congr_kinds_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<CongrKindsRec>(MAP_CONGR_KINDS, SEC_CONGR_KINDS, key, |r| r.key)
+    fn congr_kinds_at(&self, idx: usize) -> Box<[CongrArgKind]> {
+        let r = self.slice::<CongrKindsRec>(SEC_CONGR_KINDS)[idx];
+        let bytes = &self.raw(SEC_CONGR_KIND_BYTES)[r.start as usize..(r.start + r.len) as usize];
+        bytes.iter().map(|&b| congr_arg_from_u8(b)).collect()
     }
 
     #[inline(always)]
-    fn congr_kinds_get(&self, key: Name) -> Option<Box<[CongrArgKind]>> {
+    fn congr_kinds_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<CongrKindsRec>(MAP_CONGR_KINDS, SEC_CONGR_KINDS, key, scope, |r| r.key, |r| r.owner)
+    }
+
+    #[inline(always)]
+    fn congr_kinds_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<Box<[CongrArgKind]>> {
         if !self.map_may_contain(MAP_CONGR_KINDS, key) {
             return None;
         }
         let recs = self.slice::<CongrKindsRec>(SEC_CONGR_KINDS);
         let idx = self.probe_table_only(self.0.maps[MAP_CONGR_KINDS], key, |i| recs[i].key)?;
-        let r = recs[idx];
-        let bytes = &self.raw(SEC_CONGR_KIND_BYTES)[r.start as usize..(r.start + r.len) as usize];
-        Some(bytes.iter().map(|&b| congr_arg_from_u8(b)).collect())
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.congr_kinds_at(idx))
     }
 
     #[inline(always)]
-    fn structural_rec_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<U32MapRec>(MAP_STRUCTURAL_REC, SEC_STRUCTURAL_REC, key, |r| r.key)
+    fn structural_rec_at(&self, idx: usize) -> u32 {
+        self.slice::<U32MapRec>(SEC_STRUCTURAL_REC)[idx].val
     }
 
     #[inline(always)]
-    fn structural_rec_get(&self, key: Name) -> Option<u32> {
+    fn structural_rec_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<U32MapRec>(MAP_STRUCTURAL_REC, SEC_STRUCTURAL_REC, key, scope, |r| r.key, |r| r.owner)
+    }
+
+    #[inline(always)]
+    fn structural_rec_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<u32> {
         if !self.map_may_contain(MAP_STRUCTURAL_REC, key) {
             return None;
         }
         let recs = self.slice::<U32MapRec>(SEC_STRUCTURAL_REC);
         let idx = self.probe_table_only(self.0.maps[MAP_STRUCTURAL_REC], key, |i| recs[i].key)?;
-        Some(recs[idx].val)
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.structural_rec_at(idx))
     }
 
     #[inline(always)]
-    fn aux_parent_proj_contains(&self, key: Name) -> bool {
-        self.map_contains_name::<AuxParentRec>(MAP_AUX_PARENT_PROJ, SEC_AUX_PARENT_PROJ, key, |r| r.key)
+    fn aux_parent_proj_at(&self, idx: usize) -> (u32, bool) {
+        let r = self.slice::<AuxParentRec>(SEC_AUX_PARENT_PROJ)[idx];
+        (r.nparams, r.from_class != 0)
     }
 
     #[inline(always)]
-    fn aux_parent_proj_get(&self, key: Name) -> Option<(u32, bool)> {
+    fn aux_parent_proj_contains(&self, key: Name, scope: Option<&InfoScope>) -> bool {
+        self.map_contains_name::<AuxParentRec>(MAP_AUX_PARENT_PROJ, SEC_AUX_PARENT_PROJ, key, scope, |r| r.key, |r| r.owner)
+    }
+
+    #[inline(always)]
+    fn aux_parent_proj_get(&self, key: Name, scope: Option<&InfoScope>) -> Option<(u32, bool)> {
         if !self.map_may_contain(MAP_AUX_PARENT_PROJ, key) {
             return None;
         }
         let recs = self.slice::<AuxParentRec>(SEC_AUX_PARENT_PROJ);
         let idx = self.probe_table_only(self.0.maps[MAP_AUX_PARENT_PROJ], key, |i| recs[i].key)?;
-        let r = recs[idx];
-        Some((r.nparams, r.from_class != 0))
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.aux_parent_proj_at(idx))
     }
 
     #[inline(always)]
-    fn no_index_get(&self, key: (Name, bool)) -> Option<Vec<Vec<Key>>> {
+    fn no_index_probe(&self, key: (Name, bool)) -> Option<usize> {
         if !self.map_may_contain(MAP_NO_INDEX, key.0) {
             return None;
         }
@@ -837,32 +1226,70 @@ impl FlatInfo {
         let mask = table.len() - 1;
         let inv = key.1 as u32;
         let mut slot = no_index_hash(key.0.0, inv) & mask;
-        let idx = loop {
+        loop {
             let entry = table[slot];
             if entry == 0 {
                 return None;
             }
             let i = (entry - 1) as usize;
             if recs[i].name == key.0.0 && recs[i].inv == inv {
-                break i;
+                return Some(i);
             }
             slot = (slot + 1) & mask;
-        };
-        let r = recs[idx];
+        }
+    }
+
+    fn no_index_at(&self, idx: usize) -> Vec<Vec<Key>> {
+        let r = self.slice::<NoIndexRec>(SEC_NO_INDEX)[idx];
         let lists = &self.slice::<RangeRec>(SEC_NO_INDEX_LISTS)
             [r.lists_start as usize..(r.lists_start + r.lists_len) as usize];
         let keys = self.slice::<KeyRec>(SEC_NO_INDEX_KEYS);
-        Some(
-            lists
-                .iter()
-                .map(|lr| {
-                    keys[lr.start as usize..(lr.start + lr.len) as usize]
-                        .iter()
-                        .map(|&kr| Key::of_rec(kr))
-                        .collect()
-                })
-                .collect(),
-        )
+        lists
+            .iter()
+            .map(|lr| {
+                keys[lr.start as usize..(lr.start + lr.len) as usize]
+                    .iter()
+                    .map(|&kr| Key::of_rec(kr))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn no_index_owner_state(&self, key: (Name, bool)) -> FlatOwnerState {
+        let Some(idx) = self.no_index_probe(key) else {
+            return FlatOwnerState::Absent;
+        };
+        let raw = self.slice::<NoIndexRec>(SEC_NO_INDEX)[idx].owner;
+        if flat_is_multi(raw) {
+            FlatOwnerState::Multi
+        } else {
+            FlatOwnerState::Single(decode_flat_owner(raw), idx)
+        }
+    }
+
+    fn no_index_owner_indices(&self, key: (Name, bool)) -> smallvec::SmallVec<[(u32, usize); 2]> {
+        let mut out = smallvec::SmallVec::new();
+        let Some(mut j) = self.no_index_probe(key) else {
+            return out;
+        };
+        let recs = self.slice::<NoIndexRec>(SEC_NO_INDEX);
+        loop {
+            let raw = recs[j].owner;
+            out.push((decode_flat_owner(raw), j));
+            if !flat_is_multi(raw) {
+                break;
+            }
+            j += 1;
+        }
+        out
+    }
+
+    #[inline(always)]
+    fn no_index_get(&self, key: (Name, bool), scope: Option<&InfoScope>) -> Option<Vec<Vec<Key>>> {
+        let idx = self.no_index_probe(key)?;
+        let recs = self.slice::<NoIndexRec>(SEC_NO_INDEX);
+        let idx = pick_visible_rec(recs, idx, scope, |r| r.owner)?;
+        Some(self.no_index_at(idx))
     }
 
     #[inline]
@@ -1367,20 +1794,67 @@ impl ZygoteBits {
     }
 }
 
+/// Per-key entry stored in the zygote or lane overlay layer.
+///
+/// Invariant: whenever a layer stores `Single(owner, _)`, no *other* owner has an entry for this
+/// key in any lower layer (`flat`, or `zygote` beneath `changes`). Lookups that hit `Single` can
+/// therefore resolve without checking lower layers.
+#[derive(Clone)]
+enum EntryVal<V> {
+    Single(u32, Option<V>),
+    Multi(Vec<(u32, Option<V>)>),
+}
+
+impl<V> EntryVal<V> {
+    #[inline]
+    fn contains_owner(&self, owner: u32) -> bool {
+        match self {
+            Self::Single(o, _) => *o == owner,
+            Self::Multi(vs) => vs.iter().any(|(o, _)| *o == owner),
+        }
+    }
+
+    fn get_owner(&self, owner: u32) -> Option<Option<&V>> {
+        match self {
+            Self::Single(o, v) => (*o == owner).then_some(v.as_ref()),
+            Self::Multi(vs) => vs.iter().find(|(o, _)| *o == owner).map(|(_, v)| v.as_ref()),
+        }
+    }
+}
+
+enum OverlayLookup<'a, V> {
+    Miss,
+    Resolved(Option<&'a V>),
+    Multi,
+}
+
+enum MultiHit<'a, V> {
+    Owned(&'a V),
+    FlatIdx(usize),
+}
+
+impl<V> Clone for MultiHit<'_, V> {
+    fn clone(&self) -> Self { *self }
+}
+
+impl<V> Copy for MultiHit<'_, V> {}
+
 #[derive(Clone, Default)]
 struct ZygoteNameSet {
     bits: ZygoteBits,
-    entries: FxHashMap<Name, bool>,
+    entries: FxHashMap<Name, EntryVal<()>>,
 }
 
 /// A set of [`Name`]s backed by an immutable mapped section of `elab.bin`, a mutable zygote delta layer
 /// (allocated lazily on the first write and frozen when a lane forks), and a persistent per-lane overlay.
+/// Entries are tagged with their owning module and filtered by the active [`InfoScope`].
 #[derive(Clone, Default)]
 pub struct InfoNameSet {
     mapped: Option<(FlatInfo, usize)>,
     zygote: Option<Arc<ZygoteNameSet>>,
     zygote_ver: u64,
-    changes: im::HashMap<Name, bool, FxBuildHasher>,
+    changes: im::HashMap<Name, EntryVal<()>, FxBuildHasher>,
+    scope: Option<Arc<InfoScope>>,
     bloom: u64,
     len: usize,
     frozen: bool,
@@ -1390,22 +1864,28 @@ pub struct InfoNameSetIdentity {
     mapped_base: Option<(std::sync::Weak<FlatInfoInner>, usize)>,
     zygote_base: Option<std::sync::Weak<ZygoteNameSet>>,
     zygote_ver: u64,
-    changes: im::HashMap<Name, bool, FxBuildHasher>,
+    changes: im::HashMap<Name, EntryVal<()>, FxBuildHasher>,
+    scope_id: Option<(Option<u64>, u32)>,
     len: usize,
 }
 
 impl InfoNameSet {
     pub(super) fn from_mapped(flat: FlatInfo, set_idx: usize) -> Self {
-        let len = flat.set_len(set_idx);
+        let len = flat.set_owner_len(set_idx);
         Self {
             mapped: Some((flat, set_idx)),
             zygote: None,
             zygote_ver: 0,
             changes: Default::default(),
+            scope: None,
             bloom: 0,
             len,
             frozen: false,
         }
+    }
+
+    pub(crate) fn set_scope(&mut self, scope: Option<Arc<InfoScope>>) {
+        self.scope = scope;
     }
 
     pub fn freeze_for_lane(&mut self) {
@@ -1418,12 +1898,17 @@ impl InfoNameSet {
             zygote_base: self.zygote.as_ref().map(Arc::downgrade),
             zygote_ver: self.zygote_ver,
             changes: self.changes.clone(),
+            scope_id: self.scope.as_ref().map(|s| s.identity_key()),
             len: self.len,
         }
     }
 
     pub fn same_identity(&self, id: &InfoNameSetIdentity) -> bool {
-        if self.len != id.len || self.zygote_ver != id.zygote_ver || !self.changes.ptr_eq(&id.changes) {
+        if self.len != id.len
+            || self.zygote_ver != id.zygote_ver
+            || !self.changes.ptr_eq(&id.changes)
+            || self.scope.as_ref().map(|s| s.identity_key()) != id.scope_id
+        {
             return false;
         }
         let mapped_eq = match (&self.mapped, &id.mapped_base) {
@@ -1441,20 +1926,104 @@ impl InfoNameSet {
         }
     }
 
-    #[inline(always)]
-    fn mapped_contains(&self, key: Name) -> bool {
-        self.mapped.as_ref().is_some_and(|(flat, idx)| flat.set_contains(*idx, key))
+    fn mapped_owner_state(&self, key: Name) -> FlatOwnerState {
+        self.mapped
+            .as_ref()
+            .map_or(FlatOwnerState::Absent, |(flat, idx)| flat.set_owner_state(*idx, key))
     }
 
-    #[inline(always)]
-    fn base_contains(&self, key: Name) -> bool {
+    fn mapped_has_owner(&self, key: Name, owner: u32) -> bool {
+        match self.mapped_owner_state(key) {
+            FlatOwnerState::Absent => false,
+            FlatOwnerState::Single(o, _) => o == owner,
+            FlatOwnerState::Multi => {
+                let (flat, idx) = self.mapped.as_ref().unwrap();
+                flat.set_owners_of(*idx, key).contains(&owner)
+            }
+        }
+    }
+
+    fn base_has_owner(&self, key: Name, owner: u32) -> bool {
         if let Some(z) = &self.zygote
             && z.bits.contains(key)
-            && let Some(&present) = z.entries.get(&key)
+            && let Some(ev) = z.entries.get(&key)
+            && let Some(opt) = ev.get_owner(owner)
         {
-            return present;
+            return opt.is_some();
         }
-        self.mapped_contains(key)
+        self.mapped_has_owner(key, owner)
+    }
+
+    fn base_has_other_owner(&self, key: Name, owner: u32) -> bool {
+        if let Some(z) = &self.zygote
+            && z.bits.contains(key)
+            && let Some(ev) = z.entries.get(&key)
+        {
+            return match ev {
+                EntryVal::Single(o, _) => *o != owner,
+                EntryVal::Multi(_) => true,
+            };
+        }
+        match self.mapped_owner_state(key) {
+            FlatOwnerState::Absent => false,
+            FlatOwnerState::Single(o, _) => o != owner,
+            FlatOwnerState::Multi => true,
+        }
+    }
+
+    fn has_owner(&self, key: Name, owner: u32) -> bool {
+        if self.bloom != 0 {
+            let mask = name_bloom(key);
+            if (self.bloom & mask) == mask
+                && let Some(ev) = self.changes.get(&key)
+                && let Some(opt) = ev.get_owner(owner)
+            {
+                return opt.is_some();
+            }
+        }
+        self.base_has_owner(key, owner)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn contains_multi(&self, key: Name) -> bool {
+        let mut merged: smallvec::SmallVec<[(u32, bool); 4]> = smallvec::SmallVec::new();
+        if let Some((flat, idx)) = &self.mapped {
+            for owner in flat.set_owners_of(*idx, key) {
+                merged.push((owner, true));
+            }
+        }
+        let mut apply_layer = |owner: u32, present: bool| {
+            if let Some(slot) = merged.iter_mut().find(|(o, _)| *o == owner) {
+                slot.1 = present;
+            } else {
+                merged.push((owner, present));
+            }
+        };
+        if let Some(z) = &self.zygote
+            && z.bits.contains(key)
+            && let Some(ev) = z.entries.get(&key)
+        {
+            match ev {
+                EntryVal::Single(o, opt) => apply_layer(*o, opt.is_some()),
+                EntryVal::Multi(vs) => {
+                    for (o, opt) in vs {
+                        apply_layer(*o, opt.is_some());
+                    }
+                }
+            }
+        }
+        if let Some(ev) = self.changes.get(&key) {
+            match ev {
+                EntryVal::Single(o, opt) => apply_layer(*o, opt.is_some()),
+                EntryVal::Multi(vs) => {
+                    for (o, opt) in vs {
+                        apply_layer(*o, opt.is_some());
+                    }
+                }
+            }
+        }
+        merged.iter().any(|&(o, present)| present && scope_sees(self.scope.as_ref(), o))
     }
 
     #[inline(always)]
@@ -1462,12 +2031,26 @@ impl InfoNameSet {
         if self.bloom != 0 {
             let mask = name_bloom(*key);
             if (self.bloom & mask) == mask
-                && let Some(&present) = self.changes.get(key)
+                && let Some(ev) = self.changes.get(key)
             {
-                return present;
+                return match ev {
+                    EntryVal::Single(o, opt) => opt.is_some() && scope_sees(self.scope.as_ref(), *o),
+                    EntryVal::Multi(_) => self.contains_multi(*key),
+                };
             }
         }
-        self.base_contains(*key)
+        if let Some(z) = &self.zygote
+            && z.bits.contains(*key)
+            && let Some(ev) = z.entries.get(key)
+        {
+            return match ev {
+                EntryVal::Single(o, opt) => opt.is_some() && scope_sees(self.scope.as_ref(), *o),
+                EntryVal::Multi(_) => self.contains_multi(*key),
+            };
+        }
+        self.mapped
+            .as_ref()
+            .is_some_and(|(flat, idx)| flat.set_contains_visible(*idx, *key, self.scope.as_deref()))
     }
 
     fn can_mut_zygote(&mut self) -> bool {
@@ -1480,61 +2063,179 @@ impl InfoNameSet {
     }
 
     pub fn insert(&mut self, key: Name) -> bool {
+        let owner = scope_current(self.scope.as_ref());
+        self.insert_in(key, owner)
+    }
+
+    pub(crate) fn insert_in(&mut self, key: Name, owner: u32) -> bool {
         if self.can_mut_zygote() {
-            if self.base_contains(key) {
+            if self.base_has_owner(key, owner) {
                 return false;
             }
-            let in_mapped = self.mapped_contains(key);
+            let flat_state = self.mapped_owner_state(key);
             let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteNameSet::default()))).unwrap();
-            if in_mapped {
-                z.entries.remove(&key);
-            } else {
-                z.bits.insert(key);
-                z.entries.insert(key, true);
+            match z.entries.get_mut(&key) {
+                Some(EntryVal::Single(o, slot)) if *o == owner => {
+                    if matches!(flat_state, FlatOwnerState::Single(fo, _) if fo == owner) {
+                        z.entries.remove(&key);
+                    } else {
+                        *slot = Some(());
+                    }
+                }
+                Some(ev @ EntryVal::Single(..)) => {
+                    let EntryVal::Single(o, slot) = ev.clone() else { unreachable!() };
+                    *ev = EntryVal::Multi(vec![(o, slot), (owner, Some(()))]);
+                }
+                Some(EntryVal::Multi(vs)) => {
+                    if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                        slot.1 = Some(());
+                    } else {
+                        vs.push((owner, Some(())));
+                    }
+                }
+                None => {
+                    z.bits.insert(key);
+                    let entry = match flat_state {
+                        FlatOwnerState::Absent => EntryVal::Single(owner, Some(())),
+                        FlatOwnerState::Single(fo, _) if fo == owner => EntryVal::Single(owner, Some(())),
+                        FlatOwnerState::Single(..) | FlatOwnerState::Multi => EntryVal::Multi(vec![(owner, Some(()))]),
+                    };
+                    z.entries.insert(key, entry);
+                }
             }
             self.zygote_ver = self.zygote_ver.wrapping_add(1);
             self.len += 1;
             return true;
         }
-        if self.contains(&key) {
+        if self.has_owner(key, owner) {
             return false;
         }
         self.len += 1;
-        if self.base_contains(key) {
-            self.changes.remove(&key);
-        } else {
-            self.bloom |= name_bloom(key);
-            self.changes.insert(key, true);
+        let base_other = self.base_has_other_owner(key, owner);
+        match self.changes.get(&key).cloned() {
+            Some(EntryVal::Single(o, _)) if o == owner => {
+                if self.base_has_owner(key, owner) {
+                    self.changes.remove(&key);
+                } else {
+                    self.bloom |= name_bloom(key);
+                    self.changes.insert(key, EntryVal::Single(owner, Some(())));
+                }
+            }
+            Some(EntryVal::Single(o, slot)) => {
+                self.bloom |= name_bloom(key);
+                self.changes.insert(key, EntryVal::Multi(vec![(o, slot), (owner, Some(()))]));
+            }
+            Some(EntryVal::Multi(mut vs)) => {
+                if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                    slot.1 = Some(());
+                } else {
+                    vs.push((owner, Some(())));
+                }
+                self.bloom |= name_bloom(key);
+                self.changes.insert(key, EntryVal::Multi(vs));
+            }
+            None => {
+                self.bloom |= name_bloom(key);
+                let entry = if base_other {
+                    EntryVal::Multi(vec![(owner, Some(()))])
+                } else {
+                    EntryVal::Single(owner, Some(()))
+                };
+                self.changes.insert(key, entry);
+            }
         }
         true
     }
 
     pub fn remove(&mut self, key: &Name) -> bool {
+        let owner = scope_current(self.scope.as_ref());
+        self.remove_in(key, owner)
+    }
+
+    pub(crate) fn remove_in(&mut self, key: &Name, owner: u32) -> bool {
         if self.can_mut_zygote() {
-            if !self.base_contains(*key) {
+            if !self.base_has_owner(*key, owner) {
                 return false;
             }
-            let in_mapped = self.mapped_contains(*key);
+            let flat_state = self.mapped_owner_state(*key);
+            let in_mapped_for_owner = match flat_state {
+                FlatOwnerState::Absent => false,
+                FlatOwnerState::Single(fo, _) => fo == owner,
+                FlatOwnerState::Multi => {
+                    let (flat, idx) = self.mapped.as_ref().unwrap();
+                    flat.set_owners_of(*idx, *key).contains(&owner)
+                }
+            };
             let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteNameSet::default()))).unwrap();
-            if in_mapped {
-                z.bits.insert(*key);
-                z.entries.insert(*key, false);
-            } else {
-                z.entries.remove(key);
+            match z.entries.get_mut(key) {
+                Some(EntryVal::Single(o, slot)) if *o == owner => {
+                    if in_mapped_for_owner {
+                        *slot = None;
+                    } else {
+                        z.entries.remove(key);
+                    }
+                }
+                Some(ev @ EntryVal::Single(..)) => {
+                    let EntryVal::Single(o, slot) = ev.clone() else { unreachable!() };
+                    *ev = EntryVal::Multi(vec![(o, slot), (owner, None)]);
+                }
+                Some(EntryVal::Multi(vs)) => {
+                    if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                        slot.1 = None;
+                    } else {
+                        vs.push((owner, None));
+                    }
+                }
+                None => {
+                    z.bits.insert(*key);
+                    let entry = match flat_state {
+                        FlatOwnerState::Single(fo, _) if fo == owner => EntryVal::Single(owner, None),
+                        _ => EntryVal::Multi(vec![(owner, None)]),
+                    };
+                    z.entries.insert(*key, entry);
+                }
             }
             self.zygote_ver = self.zygote_ver.wrapping_add(1);
             self.len -= 1;
             return true;
         }
-        if !self.contains(key) {
+        if !self.has_owner(*key, owner) {
             return false;
         }
         self.len -= 1;
-        if self.base_contains(*key) {
-            self.bloom |= name_bloom(*key);
-            self.changes.insert(*key, false);
-        } else {
-            self.changes.remove(key);
+        let in_base = self.base_has_owner(*key, owner);
+        let base_other = self.base_has_other_owner(*key, owner);
+        match self.changes.get(key).cloned() {
+            Some(EntryVal::Single(o, _)) if o == owner => {
+                if in_base {
+                    self.bloom |= name_bloom(*key);
+                    self.changes.insert(*key, EntryVal::Single(owner, None));
+                } else {
+                    self.changes.remove(key);
+                }
+            }
+            Some(EntryVal::Single(o, slot)) => {
+                self.bloom |= name_bloom(*key);
+                self.changes.insert(*key, EntryVal::Multi(vec![(o, slot), (owner, None)]));
+            }
+            Some(EntryVal::Multi(mut vs)) => {
+                if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                    slot.1 = None;
+                } else {
+                    vs.push((owner, None));
+                }
+                self.bloom |= name_bloom(*key);
+                self.changes.insert(*key, EntryVal::Multi(vs));
+            }
+            None => {
+                self.bloom |= name_bloom(*key);
+                let entry = if base_other {
+                    EntryVal::Multi(vec![(owner, None)])
+                } else {
+                    EntryVal::Single(owner, None)
+                };
+                self.changes.insert(*key, entry);
+            }
         }
         true
     }
@@ -1547,32 +2248,67 @@ impl InfoNameSet {
         self.len == 0
     }
 
-    pub fn to_vec(&self) -> Vec<Name> {
-        let mut out = match &self.mapped {
-            Some((flat, idx)) => {
-                let mut v = flat.set_iter(*idx);
-                if self.zygote.is_some() || !self.changes.is_empty() {
-                    v.retain(|k| {
-                        self.changes.get(k) != Some(&false)
-                            && !self.zygote.as_ref().is_some_and(|z| z.entries.get(k) == Some(&false))
-                    });
+    fn shadowed_owner(&self, key: Name, owner: u32) -> bool {
+        self.changes.get(&key).is_some_and(|ev| ev.contains_owner(owner))
+            || self.zygote.as_ref().is_some_and(|z| z.entries.get(&key).is_some_and(|ev| ev.contains_owner(owner)))
+    }
+
+    fn collect_owner_entries(&self) -> Vec<(Name, u32)> {
+        let mut out = Vec::with_capacity(self.len);
+        if let Some((flat, idx)) = &self.mapped {
+            let has_overlay = self.zygote.is_some() || !self.changes.is_empty();
+            for r in flat.set_owner_recs(*idx) {
+                let k = Name(r.key);
+                let o = decode_flat_owner(r.owner);
+                if !has_overlay || !self.shadowed_owner(k, o) {
+                    out.push((k, o));
                 }
-                v
             }
-            None => Vec::with_capacity(self.len),
-        };
+        }
         if let Some(z) = &self.zygote {
-            for (&k, &present) in &z.entries {
-                if present && !self.mapped_contains(k) && self.changes.get(&k) != Some(&false) {
-                    out.push(k);
+            let mut push_z = |k: Name, o: u32, opt: Option<()>| {
+                if opt.is_some() && !self.changes.get(&k).is_some_and(|ev| ev.contains_owner(o)) {
+                    out.push((k, o));
+                }
+            };
+            for (&k, ev) in &z.entries {
+                match ev {
+                    EntryVal::Single(o, opt) => push_z(k, *o, *opt),
+                    EntryVal::Multi(vs) => {
+                        for &(o, opt) in vs {
+                            push_z(k, o, opt);
+                        }
+                    }
                 }
             }
         }
-        for (&k, &present) in &self.changes {
-            if present && !self.base_contains(k) {
-                out.push(k);
+        for (&k, ev) in &self.changes {
+            match ev {
+                EntryVal::Single(o, opt) => {
+                    if opt.is_some() {
+                        out.push((k, *o));
+                    }
+                }
+                EntryVal::Multi(vs) => {
+                    for &(o, opt) in vs {
+                        if opt.is_some() {
+                            out.push((k, o));
+                        }
+                    }
+                }
             }
         }
+        out
+    }
+
+    pub fn to_vec(&self) -> Vec<Name> {
+        let mut out: Vec<Name> = self
+            .collect_owner_entries()
+            .into_iter()
+            .filter_map(|(k, o)| scope_sees(self.scope.as_ref(), o).then_some(k))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
         out
     }
 
@@ -1610,7 +2346,7 @@ impl HasName for (Name, bool) {
 #[derive(Clone)]
 struct ZygoteMap<K, V> {
     bits: ZygoteBits,
-    entries: FxHashMap<K, Option<V>>,
+    entries: FxHashMap<K, EntryVal<V>>,
 }
 
 impl<K, V> Default for ZygoteMap<K, V> {
@@ -1621,11 +2357,13 @@ impl<K, V> Default for ZygoteMap<K, V> {
 
 /// Shared copy-on-write map backing for `Info`'s metadata tables: immutable mapped snapshot,
 /// lazy mutable zygote delta layer (frozen when a lane forks), and persistent per-lane overlay.
+/// Entries are tagged with their owning module and filtered by the active [`InfoScope`].
 #[derive(Clone)]
 struct OverlayMap<K, V> {
     mapped: Option<FlatInfo>,
     zygote: Option<Arc<ZygoteMap<K, V>>>,
-    changes: im::HashMap<K, Option<Arc<V>>, FxBuildHasher>,
+    changes: im::HashMap<K, EntryVal<Arc<V>>, FxBuildHasher>,
+    scope: Option<Arc<InfoScope>>,
     bloom: u64,
     len: usize,
     frozen: bool,
@@ -1637,6 +2375,7 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> Default for OverlayMap<K, V> {
             mapped: None,
             zygote: None,
             changes: Default::default(),
+            scope: None,
             bloom: 0,
             len: 0,
             frozen: false,
@@ -1646,7 +2385,11 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> Default for OverlayMap<K, V> {
 
 impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
     fn from_mapped(flat: FlatInfo, len: usize) -> Self {
-        Self { mapped: Some(flat), zygote: None, changes: Default::default(), bloom: 0, len, frozen: false }
+        Self { mapped: Some(flat), zygote: None, changes: Default::default(), scope: None, bloom: 0, len, frozen: false }
+    }
+
+    fn set_scope(&mut self, scope: Option<Arc<InfoScope>>) {
+        self.scope = scope;
     }
 
     fn freeze_for_lane(&mut self) {
@@ -1654,22 +2397,93 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
     }
 
     #[inline(always)]
-    fn lookup_overlay(&self, key: &K, bloom_of: impl FnOnce(&K) -> u64) -> Option<Option<&V>> {
+    fn lookup_overlay(&self, key: &K, bloom_of: impl FnOnce(&K) -> u64) -> OverlayLookup<'_, V> {
         if self.bloom != 0 {
             let mask = bloom_of(key);
             if (self.bloom & mask) == mask
-                && let Some(opt) = self.changes.get(key)
+                && let Some(ev) = self.changes.get(key)
             {
-                return Some(opt.as_deref());
+                return match ev {
+                    EntryVal::Single(o, opt) => {
+                        OverlayLookup::Resolved(scope_sees(self.scope.as_ref(), *o).then_some(opt.as_deref()).flatten())
+                    }
+                    EntryVal::Multi(_) => OverlayLookup::Multi,
+                };
             }
         }
         if let Some(z) = &self.zygote
             && z.bits.contains(key.name_key())
-            && let Some(opt) = z.entries.get(key)
+            && let Some(ev) = z.entries.get(key)
         {
-            return Some(opt.as_ref());
+            return match ev {
+                EntryVal::Single(o, opt) => {
+                    OverlayLookup::Resolved(scope_sees(self.scope.as_ref(), *o).then_some(opt.as_ref()).flatten())
+                }
+                EntryVal::Multi(_) => OverlayLookup::Multi,
+            };
         }
-        None
+        OverlayLookup::Miss
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lookup_multi<'a, F>(&'a self, key: &K, flat_owners: F) -> Option<MultiHit<'a, V>>
+    where
+        F: FnOnce(&FlatInfo, &K) -> smallvec::SmallVec<[(u32, usize); 2]>,
+    {
+        fn apply_layer<'a, V>(
+            merged: &mut smallvec::SmallVec<[(u32, Option<MultiHit<'a, V>>); 4]>,
+            owner: u32,
+            val: Option<MultiHit<'a, V>>,
+        ) {
+            if let Some(slot) = merged.iter_mut().find(|(o, _)| *o == owner) {
+                slot.1 = val;
+            } else {
+                merged.push((owner, val));
+            }
+        }
+        let mut merged: smallvec::SmallVec<[(u32, Option<MultiHit<'a, V>>); 4]> = smallvec::SmallVec::new();
+        if let Some(f) = &self.mapped {
+            for (owner, idx) in flat_owners(f, key) {
+                merged.push((owner, Some(MultiHit::FlatIdx(idx))));
+            }
+        }
+        if let Some(z) = &self.zygote
+            && z.bits.contains(key.name_key())
+            && let Some(ev) = z.entries.get(key)
+        {
+            match ev {
+                EntryVal::Single(o, v) => apply_layer(&mut merged, *o, v.as_ref().map(MultiHit::Owned)),
+                EntryVal::Multi(vs) => {
+                    for (o, v) in vs {
+                        apply_layer(&mut merged, *o, v.as_ref().map(MultiHit::Owned));
+                    }
+                }
+            }
+        }
+        if let Some(ev) = self.changes.get(key) {
+            match ev {
+                EntryVal::Single(o, v) => apply_layer(&mut merged, *o, v.as_deref().map(MultiHit::Owned)),
+                EntryVal::Multi(vs) => {
+                    for (o, v) in vs {
+                        apply_layer(&mut merged, *o, v.as_deref().map(MultiHit::Owned));
+                    }
+                }
+            }
+        }
+        let scope = self.scope.as_deref();
+        let mut best: Option<(u32, u32, MultiHit<'a, V>)> = None;
+        for (owner, hit) in merged {
+            let Some(hit) = hit else { continue };
+            if !scope_sees_ref(scope, owner) {
+                continue;
+            }
+            let rank = scope_rank_ref(scope, owner);
+            if best.is_none_or(|(br, bo, _)| (rank, owner) > (br, bo)) {
+                best = Some((rank, owner, hit));
+            }
+        }
+        best.map(|(_, _, hit)| hit)
     }
 
     fn can_mut_zygote(&mut self) -> bool {
@@ -1682,76 +2496,183 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
     }
 
     #[inline]
-    fn shadowed(&self, key: &K) -> bool {
-        self.changes.contains_key(key) || self.zygote.as_ref().is_some_and(|z| z.entries.contains_key(key))
+    fn shadowed_owner(&self, key: &K, owner: u32) -> bool {
+        self.changes.get(key).is_some_and(|ev| ev.contains_owner(owner))
+            || self.zygote.as_ref().is_some_and(|z| z.entries.get(key).is_some_and(|ev| ev.contains_owner(owner)))
     }
 
-    fn append_overlay_entries(&self, out: &mut Vec<(K, V)>) {
+    fn append_overlay_entries(&self, out: &mut Vec<(K, u32, V)>) {
         if let Some(z) = &self.zygote {
-            for (k, v) in &z.entries {
-                if !self.changes.contains_key(k) && let Some(v) = v {
-                    out.push((k.clone(), v.clone()));
-                }
-            }
-        }
-        for (k, v) in &self.changes {
-            if let Some(v) = v {
-                out.push((k.clone(), (**v).clone()));
-            }
-        }
-    }
-
-    fn append_overlay_keys(&self, out: &mut Vec<K>) {
-        if let Some(z) = &self.zygote {
-            for (k, v) in &z.entries {
-                if !self.changes.contains_key(k) && v.is_some() {
-                    out.push(k.clone());
-                }
-            }
-        }
-        for (k, v) in &self.changes {
-            if v.is_some() {
-                out.push(k.clone());
-            }
-        }
-    }
-
-    fn insert_with(&mut self, key: K, value: V, mask: u64, base_get: impl FnOnce(&FlatInfo, &K) -> Option<V>) -> Option<V> {
-        if self.can_mut_zygote() {
-            let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteMap::default()))).unwrap();
-            let old = match z.entries.get_mut(&key) {
-                Some(slot) => slot.replace(value),
-                None => {
-                    let old = self.mapped.as_ref().and_then(|f| base_get(f, &key));
-                    z.bits.insert(key.name_key());
-                    z.entries.insert(key, Some(value));
-                    old
+            let mut push_z = |k: &K, o: u32, v: &Option<V>| {
+                if let Some(v) = v
+                    && !self.changes.get(k).is_some_and(|ev| ev.contains_owner(o))
+                {
+                    out.push((k.clone(), o, v.clone()));
                 }
             };
+            for (k, ev) in &z.entries {
+                match ev {
+                    EntryVal::Single(o, v) => push_z(k, *o, v),
+                    EntryVal::Multi(vs) => {
+                        for (o, v) in vs {
+                            push_z(k, *o, v);
+                        }
+                    }
+                }
+            }
+        }
+        for (k, ev) in &self.changes {
+            match ev {
+                EntryVal::Single(o, v) => {
+                    if let Some(v) = v {
+                        out.push((k.clone(), *o, (**v).clone()));
+                    }
+                }
+                EntryVal::Multi(vs) => {
+                    for (o, v) in vs {
+                        if let Some(v) = v {
+                            out.push((k.clone(), *o, (**v).clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn flat_get_for_owner(
+        &self,
+        key: &K,
+        owner: u32,
+        flat_state: FlatOwnerState,
+        flat_owners: impl FnOnce(&FlatInfo, &K) -> smallvec::SmallVec<[(u32, usize); 2]>,
+        flat_decode: impl FnOnce(&FlatInfo, usize) -> V,
+    ) -> Option<V> {
+        let f = self.mapped.as_ref()?;
+        match flat_state {
+            FlatOwnerState::Absent => None,
+            FlatOwnerState::Single(fo, idx) => (fo == owner).then(|| flat_decode(f, idx)),
+            FlatOwnerState::Multi => {
+                let idx = flat_owners(f, key).into_iter().find(|&(o, _)| o == owner).map(|(_, i)| i)?;
+                Some(flat_decode(f, idx))
+            }
+        }
+    }
+
+    fn insert_with(
+        &mut self,
+        key: K,
+        owner: u32,
+        value: V,
+        mask: u64,
+        flat_state_fn: impl FnOnce(&FlatInfo, &K) -> FlatOwnerState,
+        flat_owners_fn: impl FnOnce(&FlatInfo, &K) -> smallvec::SmallVec<[(u32, usize); 2]>,
+        flat_decode_fn: impl FnOnce(&FlatInfo, usize) -> V,
+    ) -> Option<V> {
+        let flat_state = self
+            .mapped
+            .as_ref()
+            .map_or(FlatOwnerState::Absent, |f| flat_state_fn(f, &key));
+        if self.can_mut_zygote() {
+            let old_in_flat = |this: &Self| this.flat_get_for_owner(&key, owner, flat_state, flat_owners_fn, flat_decode_fn);
+            let old = match self.zygote.as_ref().and_then(|z| z.entries.get(&key)).and_then(|ev| ev.get_owner(owner)) {
+                Some(opt) => opt.cloned(),
+                None => old_in_flat(self),
+            };
+            let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteMap::default()))).unwrap();
+            match z.entries.get_mut(&key) {
+                Some(EntryVal::Single(o, slot)) if *o == owner => {
+                    *slot = Some(value);
+                }
+                Some(ev @ EntryVal::Single(..)) => {
+                    let EntryVal::Single(o, slot) = ev.clone() else { unreachable!() };
+                    *ev = EntryVal::Multi(vec![(o, slot), (owner, Some(value))]);
+                }
+                Some(EntryVal::Multi(vs)) => {
+                    if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                        slot.1 = Some(value);
+                    } else {
+                        vs.push((owner, Some(value)));
+                    }
+                }
+                None => {
+                    z.bits.insert(key.name_key());
+                    let entry = match flat_state {
+                        FlatOwnerState::Absent => EntryVal::Single(owner, Some(value)),
+                        FlatOwnerState::Single(fo, _) if fo == owner => EntryVal::Single(owner, Some(value)),
+                        FlatOwnerState::Single(..) | FlatOwnerState::Multi => EntryVal::Multi(vec![(owner, Some(value))]),
+                    };
+                    z.entries.insert(key, entry);
+                }
+            }
             self.len += usize::from(old.is_none());
             return old;
         }
-        let old = match self.changes.get(&key) {
-            Some(opt) => opt.as_deref().cloned(),
-            None => match self.zygote.as_ref().and_then(|z| z.entries.get(&key)) {
-                Some(opt) => opt.clone(),
-                None => self.mapped.as_ref().and_then(|f| base_get(f, &key)),
+        let base_other = match self.zygote.as_ref().and_then(|z| z.entries.get(&key)) {
+            Some(EntryVal::Single(o, _)) => *o != owner,
+            Some(EntryVal::Multi(_)) => true,
+            None => match flat_state {
+                FlatOwnerState::Absent => false,
+                FlatOwnerState::Single(fo, _) => fo != owner,
+                FlatOwnerState::Multi => true,
+            },
+        };
+        let old = match self.changes.get(&key).and_then(|ev| ev.get_owner(owner)) {
+            Some(opt) => opt.map(|v| (**v).clone()),
+            None => match self.zygote.as_ref().and_then(|z| z.entries.get(&key)).and_then(|ev| ev.get_owner(owner)) {
+                Some(opt) => opt.cloned(),
+                None => self.flat_get_for_owner(&key, owner, flat_state, flat_owners_fn, flat_decode_fn),
             },
         };
         self.len += usize::from(old.is_none());
         self.bloom |= mask;
-        self.changes.insert(key, Some(Arc::new(value)));
+        let val = Arc::new(value);
+        match self.changes.get(&key).cloned() {
+            Some(EntryVal::Single(o, _)) if o == owner => {
+                self.changes.insert(key, EntryVal::Single(owner, Some(val)));
+            }
+            Some(EntryVal::Single(o, slot)) => {
+                self.changes.insert(key, EntryVal::Multi(vec![(o, slot), (owner, Some(val))]));
+            }
+            Some(EntryVal::Multi(mut vs)) => {
+                if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                    slot.1 = Some(val);
+                } else {
+                    vs.push((owner, Some(val)));
+                }
+                self.changes.insert(key, EntryVal::Multi(vs));
+            }
+            None => {
+                let entry = if base_other {
+                    EntryVal::Multi(vec![(owner, Some(val))])
+                } else {
+                    EntryVal::Single(owner, Some(val))
+                };
+                self.changes.insert(key, entry);
+            }
+        }
         old
     }
 
-    fn remove_with(&mut self, key: &K, mask: u64, base_get: impl FnOnce(&FlatInfo, &K) -> Option<V>) -> Option<V> {
+    fn remove_with(
+        &mut self,
+        key: &K,
+        owner: u32,
+        mask: u64,
+        flat_state_fn: impl FnOnce(&FlatInfo, &K) -> FlatOwnerState,
+        flat_owners_fn: impl FnOnce(&FlatInfo, &K) -> smallvec::SmallVec<[(u32, usize); 2]>,
+        flat_decode_fn: impl FnOnce(&FlatInfo, usize) -> V,
+    ) -> Option<V> {
+        let flat_state = self
+            .mapped
+            .as_ref()
+            .map_or(FlatOwnerState::Absent, |f| flat_state_fn(f, key));
         if self.can_mut_zygote() {
-            let in_mapped = self.mapped.as_ref().and_then(|f| base_get(f, key));
+            let in_mapped = self.flat_get_for_owner(key, owner, flat_state, flat_owners_fn, flat_decode_fn);
             if let Some(rc) = &mut self.zygote {
                 let z = Arc::get_mut(rc).unwrap();
                 match z.entries.get_mut(key) {
-                    Some(None) => return None,
-                    Some(slot) => {
+                    Some(EntryVal::Single(o, None)) if *o == owner => return None,
+                    Some(EntryVal::Single(o, slot)) if *o == owner => {
                         let old = slot.take();
                         if in_mapped.is_none() {
                             z.entries.remove(key);
@@ -1759,29 +2680,86 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
                         self.len -= 1;
                         return old;
                     }
+                    Some(ev @ EntryVal::Single(..)) => {
+                        let old = in_mapped?;
+                        let EntryVal::Single(o, slot) = ev.clone() else { unreachable!() };
+                        *ev = EntryVal::Multi(vec![(o, slot), (owner, None)]);
+                        self.len -= 1;
+                        return Some(old);
+                    }
+                    Some(EntryVal::Multi(vs)) => {
+                        if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                            let old = slot.1.take()?;
+                            self.len -= 1;
+                            return Some(old);
+                        }
+                        let old = in_mapped?;
+                        vs.push((owner, None));
+                        self.len -= 1;
+                        return Some(old);
+                    }
                     None => {}
                 }
             }
             let old = in_mapped?;
             let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteMap::default()))).unwrap();
             z.bits.insert(key.name_key());
-            z.entries.insert(key.clone(), None);
+            let entry = match flat_state {
+                FlatOwnerState::Single(fo, _) if fo == owner => EntryVal::Single(owner, None),
+                _ => EntryVal::Multi(vec![(owner, None)]),
+            };
+            z.entries.insert(key.clone(), entry);
             self.len -= 1;
             return Some(old);
         }
-        let in_base = match self.zygote.as_ref().and_then(|z| z.entries.get(key)) {
-            Some(opt) => opt.clone(),
-            None => self.mapped.as_ref().and_then(|f| base_get(f, key)),
+        let base_other = match self.zygote.as_ref().and_then(|z| z.entries.get(key)) {
+            Some(EntryVal::Single(o, _)) => *o != owner,
+            Some(EntryVal::Multi(_)) => true,
+            None => match flat_state {
+                FlatOwnerState::Absent => false,
+                FlatOwnerState::Single(fo, _) => fo != owner,
+                FlatOwnerState::Multi => true,
+            },
         };
-        let old = match self.changes.get(key) {
-            Some(opt) => opt.as_deref().cloned()?,
+        let in_base = match self.zygote.as_ref().and_then(|z| z.entries.get(key)).and_then(|ev| ev.get_owner(owner)) {
+            Some(opt) => opt.cloned(),
+            None => self.flat_get_for_owner(key, owner, flat_state, flat_owners_fn, flat_decode_fn),
+        };
+        let old = match self.changes.get(key).and_then(|ev| ev.get_owner(owner)) {
+            Some(opt) => opt.map(|v| (**v).clone())?,
             None => in_base.clone()?,
         };
-        if in_base.is_some() {
-            self.bloom |= mask;
-            self.changes.insert(key.clone(), None);
-        } else {
-            self.changes.remove(key);
+        match self.changes.get(key).cloned() {
+            Some(EntryVal::Single(o, _)) if o == owner => {
+                if in_base.is_some() {
+                    self.bloom |= mask;
+                    self.changes.insert(key.clone(), EntryVal::Single(owner, None));
+                } else {
+                    self.changes.remove(key);
+                }
+            }
+            Some(EntryVal::Single(o, slot)) => {
+                self.bloom |= mask;
+                self.changes.insert(key.clone(), EntryVal::Multi(vec![(o, slot), (owner, None)]));
+            }
+            Some(EntryVal::Multi(mut vs)) => {
+                if let Some(slot) = vs.iter_mut().find(|(o, _)| *o == owner) {
+                    slot.1 = None;
+                } else {
+                    vs.push((owner, None));
+                }
+                self.bloom |= mask;
+                self.changes.insert(key.clone(), EntryVal::Multi(vs));
+            }
+            None => {
+                self.bloom |= mask;
+                let entry = if base_other {
+                    EntryVal::Multi(vec![(owner, None)])
+                } else {
+                    EntryVal::Single(owner, None)
+                };
+                self.changes.insert(key.clone(), entry);
+            }
         }
         self.len -= 1;
         Some(old)
@@ -1789,7 +2767,7 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
 }
 
 macro_rules! impl_common_name_map {
-    ($ty:ident, $val:ty, $map_idx:expr, $flat_contains:ident) => {
+    ($ty:ident, $val:ty, $map_idx:expr, $sec:expr, $rec:ty, $flat_contains:ident) => {
         #[derive(Clone, Default)]
         pub struct $ty(OverlayMap<Name, $val>);
 
@@ -1798,42 +2776,74 @@ macro_rules! impl_common_name_map {
                 let len = flat.map_len($map_idx);
                 Self(OverlayMap::from_mapped(flat, len))
             }
+            pub(crate) fn set_scope(&mut self, scope: Option<Arc<InfoScope>>) {
+                self.0.set_scope(scope);
+            }
+            pub(crate) fn scope(&self) -> Option<Arc<InfoScope>> {
+                self.0.scope.clone()
+            }
             pub fn freeze_for_lane(&mut self) { self.0.freeze_for_lane(); }
             pub fn len(&self) -> usize { self.0.len }
             pub fn is_empty(&self) -> bool { self.0.len == 0 }
             #[inline(always)]
             pub fn contains_key(&self, key: &Name) -> bool {
-                if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-                    return opt.is_some();
+                match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+                    OverlayLookup::Resolved(opt) => opt.is_some(),
+                    OverlayLookup::Multi => self.0.lookup_multi(key, |f, k| {
+                        f.map_owner_indices::<$rec>($map_idx, $sec, *k, |r| r.key, |r| r.owner)
+                    }).is_some(),
+                    OverlayLookup::Miss => self.0.mapped.as_ref().is_some_and(|f| f.$flat_contains(*key, self.0.scope.as_deref())),
                 }
-                self.0.mapped.as_ref().is_some_and(|f| f.$flat_contains(*key))
             }
         }
     };
 }
 
-impl_common_name_map!(ClassMap, ClassInfo, MAP_CLASSES, class_contains);
+impl_common_name_map!(ClassMap, ClassInfo, MAP_CLASSES, SEC_CLASSES, ClassRec, class_contains);
 impl ClassMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<ClassRef<'_>> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.map(|c| ClassRef { out_params: &c.out_params, out_level_params: &c.out_level_params });
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.map(|c| ClassRef { out_params: &c.out_params, out_level_params: &c.out_level_params }),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<ClassRec>(MAP_CLASSES, SEC_CLASSES, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(c) => Some(ClassRef { out_params: &c.out_params, out_level_params: &c.out_level_params }),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().class_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.class_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.class_get(*key))
     }
     pub fn insert(&mut self, key: Name, value: ClassInfo) -> Option<ClassInfo> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.class_get(*k).map(ClassRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+    pub(crate) fn insert_in(&mut self, key: Name, value: ClassInfo, owner: u32) -> Option<ClassInfo> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<ClassRec>(MAP_CLASSES, SEC_CLASSES, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<ClassRec>(MAP_CLASSES, SEC_CLASSES, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.class_at(idx).to_owned(),
+        )
     }
     pub fn remove(&mut self, key: &Name) -> Option<ClassInfo> {
-        self.0.remove_with(key, name_bloom(*key), |f, k| f.class_get(*k).map(ClassRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.remove_in(key, owner)
     }
-    fn collect_entries(&self) -> Vec<(Name, ClassInfo)> {
+    pub(crate) fn remove_in(&mut self, key: &Name, owner: u32) -> Option<ClassInfo> {
+        self.0.remove_with(
+            key, owner, name_bloom(*key),
+            |f, k| f.map_owner_state::<ClassRec>(MAP_CLASSES, SEC_CLASSES, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<ClassRec>(MAP_CLASSES, SEC_CLASSES, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.class_at(idx).to_owned(),
+        )
+    }
+    fn collect_entries(&self) -> Vec<(Name, u32, ClassInfo)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
             for r in f.slice::<ClassRec>(SEC_CLASSES) {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) {
-                    out.push((k, ClassInfo {
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, ClassInfo {
                         out_params: f.u32_pool([r.out_start, r.out_len]).to_vec(),
                         out_level_params: f.u32_pool([r.level_start, r.level_len]).to_vec(),
                     }));
@@ -1845,28 +2855,48 @@ impl ClassMap {
     }
 }
 
-impl_common_name_map!(ProjMap, ProjInfo, MAP_PROJECTIONS, proj_contains);
+impl_common_name_map!(ProjMap, ProjInfo, MAP_PROJECTIONS, SEC_PROJECTIONS, ProjRec, proj_contains);
 impl ProjMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<ProjInfo> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.copied();
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.copied(),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(p) => Some(*p),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().proj_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.proj_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.proj_get(*key))
     }
     pub fn insert(&mut self, key: Name, value: ProjInfo) -> Option<ProjInfo> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.proj_get(*k))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+    pub(crate) fn insert_in(&mut self, key: Name, value: ProjInfo, owner: u32) -> Option<ProjInfo> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.proj_at(idx),
+        )
     }
     pub fn remove(&mut self, key: &Name) -> Option<ProjInfo> {
-        self.0.remove_with(key, name_bloom(*key), |f, k| f.proj_get(*k))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.0.remove_with(
+            key, owner, name_bloom(*key),
+            |f, k| f.map_owner_state::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<ProjRec>(MAP_PROJECTIONS, SEC_PROJECTIONS, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.proj_at(idx),
+        )
     }
-    fn collect_entries(&self) -> Vec<(Name, ProjInfo)> {
+    fn collect_entries(&self) -> Vec<(Name, u32, ProjInfo)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
             for r in f.slice::<ProjRec>(SEC_PROJECTIONS) {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) {
-                    out.push((k, ProjInfo { ctor: Name(r.ctor), nparams: r.nparams, i: r.i, from_class: r.from_class != 0 }));
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, ProjInfo { ctor: Name(r.ctor), nparams: r.nparams, i: r.i, from_class: r.from_class != 0 }));
                 }
             }
         }
@@ -1875,39 +2905,58 @@ impl ProjMap {
     }
 }
 
-impl_common_name_map!(MatcherMap, MatcherInfo, MAP_MATCHERS, matcher_contains);
+impl_common_name_map!(MatcherMap, MatcherInfo, MAP_MATCHERS, SEC_MATCHERS, MatcherRec, matcher_contains);
 impl MatcherMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<MatcherRef<'_>> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.map(MatcherRef::from_owned);
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.map(MatcherRef::from_owned),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(m) => Some(MatcherRef::from_owned(m)),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().matcher_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.matcher_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.matcher_get(*key))
     }
     pub fn insert(&mut self, key: Name, value: MatcherInfo) -> Option<MatcherInfo> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.matcher_get(*k).map(MatcherRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+    pub(crate) fn insert_in(&mut self, key: Name, value: MatcherInfo, owner: u32) -> Option<MatcherInfo> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.matcher_at(idx).to_owned(),
+        )
     }
     pub fn remove(&mut self, key: &Name) -> Option<MatcherInfo> {
-        self.0.remove_with(key, name_bloom(*key), |f, k| f.matcher_get(*k).map(MatcherRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.0.remove_with(
+            key, owner, name_bloom(*key),
+            |f, k| f.map_owner_state::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.matcher_at(idx).to_owned(),
+        )
     }
     pub fn keys(&self) -> Vec<Name> {
-        let mut out = Vec::with_capacity(self.len());
-        if let Some(f) = &self.0.mapped {
-            for r in f.slice::<MatcherRec>(SEC_MATCHERS) {
-                let k = Name(r.key);
-                if !self.0.shadowed(&k) { out.push(k); }
-            }
-        }
-        self.0.append_overlay_keys(&mut out);
+        let mut out: Vec<Name> = self
+            .collect_entries()
+            .into_iter()
+            .filter_map(|(k, o, _)| scope_sees(self.0.scope.as_ref(), o).then_some(k))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
         out
     }
-    fn collect_entries(&self) -> Vec<(Name, MatcherInfo)> {
+    fn collect_entries(&self) -> Vec<(Name, u32, MatcherInfo)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
-            for r in f.slice::<MatcherRec>(SEC_MATCHERS) {
+            for (idx, r) in f.slice::<MatcherRec>(SEC_MATCHERS).iter().enumerate() {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) {
-                    out.push((k, f.matcher_get(k).expect("flat matcher").to_owned()));
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, f.matcher_at(idx).to_owned()));
                 }
             }
         }
@@ -1916,32 +2965,52 @@ impl MatcherMap {
     }
 }
 
-impl_common_name_map!(StructMap, StructInfo, MAP_STRUCTURES, struct_contains);
+impl_common_name_map!(StructMap, StructInfo, MAP_STRUCTURES, SEC_STRUCTURES, StructRec, struct_contains);
 impl StructMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<StructRef<'_>> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.map(StructRef::from_owned);
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.map(StructRef::from_owned),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(s) => Some(StructRef::from_owned(s)),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().struct_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.struct_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.struct_get(*key))
     }
     #[inline]
     pub fn at(&self, key: &Name) -> StructRef<'_> {
         self.get(key).expect("structure metadata")
     }
     pub fn insert(&mut self, key: Name, value: StructInfo) -> Option<StructInfo> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.struct_get(*k).map(StructRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+    pub(crate) fn insert_in(&mut self, key: Name, value: StructInfo, owner: u32) -> Option<StructInfo> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.struct_at(idx).to_owned(),
+        )
     }
     pub fn remove(&mut self, key: &Name) -> Option<StructInfo> {
-        self.0.remove_with(key, name_bloom(*key), |f, k| f.struct_get(*k).map(StructRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.0.remove_with(
+            key, owner, name_bloom(*key),
+            |f, k| f.map_owner_state::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<StructRec>(MAP_STRUCTURES, SEC_STRUCTURES, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.struct_at(idx).to_owned(),
+        )
     }
-    fn collect_entries(&self) -> Vec<(Name, StructInfo)> {
+    fn collect_entries(&self) -> Vec<(Name, u32, StructInfo)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
-            for r in f.slice::<StructRec>(SEC_STRUCTURES) {
+            for (idx, r) in f.slice::<StructRec>(SEC_STRUCTURES).iter().enumerate() {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) {
-                    out.push((k, f.struct_get(k).expect("flat structure").to_owned()));
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, f.struct_at(idx).to_owned()));
                 }
             }
         }
@@ -1950,32 +3019,52 @@ impl StructMap {
     }
 }
 
-impl_common_name_map!(SparseCasesMap, SparseCasesOnInfo, MAP_SPARSE_CASES, sparse_cases_contains);
+impl_common_name_map!(SparseCasesMap, SparseCasesOnInfo, MAP_SPARSE_CASES, SEC_SPARSE_CASES, SparseCasesRec, sparse_cases_contains);
 impl SparseCasesMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<SparseCasesOnRef<'_>> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.map(|s| SparseCasesOnRef { ind: s.ind, major_pos: s.major_pos, arity: s.arity, ctors: &s.ctors });
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.map(|s| SparseCasesOnRef { ind: s.ind, major_pos: s.major_pos, arity: s.arity, ctors: &s.ctors }),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(s) => Some(SparseCasesOnRef { ind: s.ind, major_pos: s.major_pos, arity: s.arity, ctors: &s.ctors }),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().sparse_cases_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.sparse_cases_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.sparse_cases_get(*key))
     }
     #[inline]
     pub fn at(&self, key: &Name) -> SparseCasesOnRef<'_> {
         self.get(key).expect("sparse casesOn metadata")
     }
     pub fn insert(&mut self, key: Name, value: SparseCasesOnInfo) -> Option<SparseCasesOnInfo> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.sparse_cases_get(*k).map(SparseCasesOnRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+    pub(crate) fn insert_in(&mut self, key: Name, value: SparseCasesOnInfo, owner: u32) -> Option<SparseCasesOnInfo> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.sparse_cases_at(idx).to_owned(),
+        )
     }
     pub fn remove(&mut self, key: &Name) -> Option<SparseCasesOnInfo> {
-        self.0.remove_with(key, name_bloom(*key), |f, k| f.sparse_cases_get(*k).map(SparseCasesOnRef::to_owned))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.0.remove_with(
+            key, owner, name_bloom(*key),
+            |f, k| f.map_owner_state::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<SparseCasesRec>(MAP_SPARSE_CASES, SEC_SPARSE_CASES, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.sparse_cases_at(idx).to_owned(),
+        )
     }
-    fn collect_entries(&self) -> Vec<(Name, SparseCasesOnInfo)> {
+    fn collect_entries(&self) -> Vec<(Name, u32, SparseCasesOnInfo)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
-            for r in f.slice::<SparseCasesRec>(SEC_SPARSE_CASES) {
+            for (idx, r) in f.slice::<SparseCasesRec>(SEC_SPARSE_CASES).iter().enumerate() {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) {
-                    out.push((k, f.sparse_cases_get(k).expect("flat sparse_cases_on").to_owned()));
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, f.sparse_cases_at(idx).to_owned()));
                 }
             }
         }
@@ -1984,25 +3073,39 @@ impl SparseCasesMap {
     }
 }
 
-impl_common_name_map!(CongrKindsMap, Box<[CongrArgKind]>, MAP_CONGR_KINDS, congr_kinds_contains);
+impl_common_name_map!(CongrKindsMap, Box<[CongrArgKind]>, MAP_CONGR_KINDS, SEC_CONGR_KINDS, CongrKindsRec, congr_kinds_contains);
 impl CongrKindsMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<Box<[CongrArgKind]>> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.cloned();
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.cloned(),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<CongrKindsRec>(MAP_CONGR_KINDS, SEC_CONGR_KINDS, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(ks) => Some(ks.clone()),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().congr_kinds_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.congr_kinds_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.congr_kinds_get(*key))
     }
     pub fn insert(&mut self, key: Name, value: Box<[CongrArgKind]>) -> Option<Box<[CongrArgKind]>> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.congr_kinds_get(*k))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
     }
-    fn collect_entries(&self) -> Vec<(Name, Box<[CongrArgKind]>)> {
+    pub(crate) fn insert_in(&mut self, key: Name, value: Box<[CongrArgKind]>, owner: u32) -> Option<Box<[CongrArgKind]>> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<CongrKindsRec>(MAP_CONGR_KINDS, SEC_CONGR_KINDS, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<CongrKindsRec>(MAP_CONGR_KINDS, SEC_CONGR_KINDS, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.congr_kinds_at(idx),
+        )
+    }
+    fn collect_entries(&self) -> Vec<(Name, u32, Box<[CongrArgKind]>)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
-            for r in f.slice::<CongrKindsRec>(SEC_CONGR_KINDS) {
+            for (idx, r) in f.slice::<CongrKindsRec>(SEC_CONGR_KINDS).iter().enumerate() {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) {
-                    out.push((k, f.congr_kinds_get(k).expect("flat congr_kinds")));
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, f.congr_kinds_at(idx)));
                 }
             }
         }
@@ -2011,35 +3114,50 @@ impl CongrKindsMap {
     }
 }
 
-impl_common_name_map!(StructuralRecMap, u32, MAP_STRUCTURAL_REC, structural_rec_contains);
+impl_common_name_map!(StructuralRecMap, u32, MAP_STRUCTURAL_REC, SEC_STRUCTURAL_REC, U32MapRec, structural_rec_contains);
 impl StructuralRecMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<u32> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.copied();
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.copied(),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<U32MapRec>(MAP_STRUCTURAL_REC, SEC_STRUCTURAL_REC, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(v) => Some(*v),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().structural_rec_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.structural_rec_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.structural_rec_get(*key))
     }
     pub fn insert(&mut self, key: Name, value: u32) -> Option<u32> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.structural_rec_get(*k))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+    pub(crate) fn insert_in(&mut self, key: Name, value: u32, owner: u32) -> Option<u32> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<U32MapRec>(MAP_STRUCTURAL_REC, SEC_STRUCTURAL_REC, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<U32MapRec>(MAP_STRUCTURAL_REC, SEC_STRUCTURAL_REC, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.structural_rec_at(idx),
+        )
     }
     pub fn keys(&self) -> Vec<Name> {
-        let mut out = Vec::with_capacity(self.len());
-        if let Some(f) = &self.0.mapped {
-            for r in f.slice::<U32MapRec>(SEC_STRUCTURAL_REC) {
-                let k = Name(r.key);
-                if !self.0.shadowed(&k) { out.push(k); }
-            }
-        }
-        self.0.append_overlay_keys(&mut out);
+        let mut out: Vec<Name> = self
+            .collect_entries()
+            .into_iter()
+            .filter_map(|(k, o, _)| scope_sees(self.0.scope.as_ref(), o).then_some(k))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
         out
     }
-    fn collect_entries(&self) -> Vec<(Name, u32)> {
+    fn collect_entries(&self) -> Vec<(Name, u32, u32)> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
             for r in f.slice::<U32MapRec>(SEC_STRUCTURAL_REC) {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) { out.push((k, r.val)); }
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, r.val));
+                }
             }
         }
         self.0.append_overlay_entries(&mut out);
@@ -2047,24 +3165,40 @@ impl StructuralRecMap {
     }
 }
 
-impl_common_name_map!(AuxParentProjMap, (u32, bool), MAP_AUX_PARENT_PROJ, aux_parent_proj_contains);
+impl_common_name_map!(AuxParentProjMap, (u32, bool), MAP_AUX_PARENT_PROJ, SEC_AUX_PARENT_PROJ, AuxParentRec, aux_parent_proj_contains);
 impl AuxParentProjMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<(u32, bool)> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| name_bloom(*k)) {
-            return opt.copied();
+        match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.copied(),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<AuxParentRec>(MAP_AUX_PARENT_PROJ, SEC_AUX_PARENT_PROJ, *k, |r| r.key, |r| r.owner))? {
+                MultiHit::Owned(v) => Some(*v),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().aux_parent_proj_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.aux_parent_proj_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.aux_parent_proj_get(*key))
     }
     pub fn insert(&mut self, key: Name, value: (u32, bool)) -> Option<(u32, bool)> {
-        self.0.insert_with(key, value, name_bloom(key), |f, k| f.aux_parent_proj_get(*k))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
     }
-    fn collect_entries(&self) -> Vec<(Name, (u32, bool))> {
+    pub(crate) fn insert_in(&mut self, key: Name, value: (u32, bool), owner: u32) -> Option<(u32, bool)> {
+        self.0.insert_with(
+            key, owner, value, name_bloom(key),
+            |f, k| f.map_owner_state::<AuxParentRec>(MAP_AUX_PARENT_PROJ, SEC_AUX_PARENT_PROJ, *k, |r| r.key, |r| r.owner),
+            |f, k| f.map_owner_indices::<AuxParentRec>(MAP_AUX_PARENT_PROJ, SEC_AUX_PARENT_PROJ, *k, |r| r.key, |r| r.owner),
+            |f, idx| f.aux_parent_proj_at(idx),
+        )
+    }
+    fn collect_entries(&self) -> Vec<(Name, u32, (u32, bool))> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(f) = &self.0.mapped {
             for r in f.slice::<AuxParentRec>(SEC_AUX_PARENT_PROJ) {
                 let k = Name(r.key);
-                if !self.0.shadowed(&k) { out.push((k, (r.nparams, r.from_class != 0))); }
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, (r.nparams, r.from_class != 0)));
+                }
             }
         }
         self.0.append_overlay_entries(&mut out);
@@ -2080,29 +3214,116 @@ impl NoIndexMap {
         let len = flat.map_len(MAP_NO_INDEX);
         Self(OverlayMap::from_mapped(flat, len))
     }
+    pub(crate) fn set_scope(&mut self, scope: Option<Arc<InfoScope>>) {
+        self.0.set_scope(scope);
+    }
     pub fn freeze_for_lane(&mut self) { self.0.freeze_for_lane(); }
     #[inline(always)]
     pub fn get(&self, key: &(Name, bool)) -> Option<Vec<Vec<Key>>> {
-        if let Some(opt) = self.0.lookup_overlay(key, |k| no_index_bloom(*k)) {
-            return opt.cloned();
+        match self.0.lookup_overlay(key, |k| no_index_bloom(*k)) {
+            OverlayLookup::Resolved(opt) => opt.cloned(),
+            OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.no_index_owner_indices(*k))? {
+                MultiHit::Owned(v) => Some(v.clone()),
+                MultiHit::FlatIdx(idx) => Some(self.0.mapped.as_ref().unwrap().no_index_at(idx)),
+            },
+            OverlayLookup::Miss => self.0.mapped.as_ref().and_then(|f| f.no_index_get(*key, self.0.scope.as_deref())),
         }
-        self.0.mapped.as_ref().and_then(|f| f.no_index_get(*key))
     }
     pub fn insert(&mut self, key: (Name, bool), value: Vec<Vec<Key>>) -> Option<Vec<Vec<Key>>> {
-        self.0.insert_with(key, value, no_index_bloom(key), |f, k| f.no_index_get(*k))
+        let owner = scope_current(self.0.scope.as_ref());
+        self.insert_in(key, value, owner)
     }
-    fn collect_entries(&self) -> Vec<((Name, bool), Vec<Vec<Key>>)> {
+    pub(crate) fn insert_in(&mut self, key: (Name, bool), value: Vec<Vec<Key>>, owner: u32) -> Option<Vec<Vec<Key>>> {
+        self.0.insert_with(
+            key, owner, value, no_index_bloom(key),
+            |f, k| f.no_index_owner_state(*k),
+            |f, k| f.no_index_owner_indices(*k),
+            |f, idx| f.no_index_at(idx),
+        )
+    }
+    fn collect_entries(&self) -> Vec<((Name, bool), u32, Vec<Vec<Key>>)> {
         let mut out = Vec::with_capacity(self.0.len);
         if let Some(f) = &self.0.mapped {
-            for r in f.slice::<NoIndexRec>(SEC_NO_INDEX) {
+            for (idx, r) in f.slice::<NoIndexRec>(SEC_NO_INDEX).iter().enumerate() {
                 let k = (Name(r.name), r.inv != 0);
-                if !self.0.shadowed(&k) {
-                    out.push((k, f.no_index_get(k).expect("flat no_index_keys")));
+                let o = decode_flat_owner(r.owner);
+                if !self.0.shadowed_owner(&k, o) {
+                    out.push((k, o, f.no_index_at(idx)));
                 }
             }
         }
         self.0.append_overlay_entries(&mut out);
         out
+    }
+}
+
+/// Module-scoped map for `@[method_specs]` metadata (stored in `InfoTail`).
+#[derive(Clone, Default)]
+pub struct MethodSpecsMap {
+    single: SharedMap<Name, (u32, super::MethodSpecsAttr)>,
+    multi: SharedMap<Name, Vec<(u32, super::MethodSpecsAttr)>>,
+    scope: Option<Arc<InfoScope>>,
+}
+
+impl MethodSpecsMap {
+    fn from_tail(tail: MethodSpecsTail) -> Self {
+        Self { single: tail.single, multi: tail.multi, scope: None }
+    }
+
+    fn to_tail(&self) -> MethodSpecsTail {
+        MethodSpecsTail { single: self.single.clone(), multi: self.multi.clone() }
+    }
+
+    pub(crate) fn set_scope(&mut self, scope: Option<Arc<InfoScope>>) {
+        self.scope = scope;
+    }
+
+    #[inline(always)]
+    pub fn get(&self, key: &Name) -> Option<&super::MethodSpecsAttr> {
+        if let Some((owner, val)) = self.single.get(key) {
+            return scope_sees(self.scope.as_ref(), *owner).then_some(val);
+        }
+        if !self.multi.is_empty() && let Some(entries) = self.multi.get(key) {
+            let scope = self.scope.as_deref();
+            let mut best: Option<(u32, u32, &super::MethodSpecsAttr)> = None;
+            for (owner, val) in entries {
+                if !scope_sees_ref(scope, *owner) {
+                    continue;
+                }
+                let rank = scope_rank_ref(scope, *owner);
+                if best.is_none_or(|(br, bo, _)| (rank, *owner) > (br, bo)) {
+                    best = Some((rank, *owner, val));
+                }
+            }
+            return best.map(|(_, _, val)| val);
+        }
+        None
+    }
+
+    pub fn insert(&mut self, key: Name, value: super::MethodSpecsAttr) -> Option<super::MethodSpecsAttr> {
+        let owner = scope_current(self.scope.as_ref());
+        self.insert_in(key, value, owner)
+    }
+
+    pub(crate) fn insert_in(&mut self, key: Name, value: super::MethodSpecsAttr, owner: u32) -> Option<super::MethodSpecsAttr> {
+        if !self.multi.is_empty() && let Some(entries) = self.multi.get_mut(&key) {
+            if let Some(slot) = entries.iter_mut().find(|(o, _)| *o == owner) {
+                return Some(std::mem::replace(&mut slot.1, value));
+            }
+            entries.push((owner, value));
+            return None;
+        }
+        if let Some(&(o, old)) = self.single.get(&key) {
+            if o == owner {
+                self.single.insert(key, (owner, value));
+                return Some(old);
+            }
+            self.single.remove(&key);
+            self.multi.insert(key, vec![(o, old), (owner, value)]);
+            return None;
+        }
+        self.single.insert(key, (owner, value));
+        None
     }
 }
 
@@ -2271,14 +3492,63 @@ fn build_name_table(len: usize, key_of: impl Fn(usize) -> u32) -> Vec<u32> {
     table
 }
 
-fn build_no_index_table(recs: &[NoIndexRec]) -> Vec<u32> {
+/// Build an open-addressed hash table over a slice sorted by `key_of`, indexing only the first
+/// record of each distinct key (contiguous runs of equal keys are traversed via `FLAT_MULTI_FLAG`).
+fn build_name_table_dedup(len: usize, key_of: impl Fn(usize) -> u32) -> Vec<u32> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut unique = 0usize;
+    let mut prev: Option<u32> = None;
+    for idx in 0..len {
+        let k = key_of(idx);
+        if prev != Some(k) {
+            unique += 1;
+            prev = Some(k);
+        }
+    }
+    let cap = (unique * 2).next_power_of_two().max(16);
+    let mask = cap - 1;
+    let mut table = vec![0u32; cap];
+    let mut prev: Option<u32> = None;
+    for idx in 0..len {
+        let k = key_of(idx);
+        if prev == Some(k) {
+            continue;
+        }
+        prev = Some(k);
+        let mut slot = name_hash(k) & mask;
+        while table[slot] != 0 {
+            slot = (slot + 1) & mask;
+        }
+        table[slot] = (idx as u32) + 1;
+    }
+    table
+}
+
+fn build_no_index_table_dedup(recs: &[NoIndexRec]) -> Vec<u32> {
     if recs.is_empty() {
         return Vec::new();
     }
-    let cap = (recs.len() * 2).next_power_of_two().max(16);
+    let mut unique = 0usize;
+    let mut prev: Option<(u32, u32)> = None;
+    for r in recs {
+        let k = (r.name, r.inv);
+        if prev != Some(k) {
+            unique += 1;
+            prev = Some(k);
+        }
+    }
+    let cap = (unique * 2).next_power_of_two().max(16);
     let mask = cap - 1;
     let mut table = vec![0u32; cap];
+    let mut prev: Option<(u32, u32)> = None;
     for (idx, r) in recs.iter().enumerate() {
+        let k = (r.name, r.inv);
+        if prev == Some(k) {
+            continue;
+        }
+        prev = Some(k);
         let mut slot = no_index_hash(r.name, r.inv) & mask;
         while table[slot] != 0 {
             slot = (slot + 1) & mask;
@@ -2374,22 +3644,48 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     let mut set_descs = [SetDesc { kind: SET_EMPTY, len: 0, start: 0, count: 0 }; NUM_SETS];
     let mut set_bits: Vec<u64> = Vec::new();
     let mut set_sorted: Vec<Name> = Vec::new();
+    let mut set_owner_descs = [SetOwnerDesc { table_start: 0, table_len: 0, recs_start: 0, recs_len: 0 }; NUM_TAG_SETS];
+    let mut set_owner_tables: Vec<u32> = Vec::new();
+    let mut set_owners: Vec<SetOwnerRec> = Vec::new();
 
-    let name_sets: [(usize, Vec<Name>); 11] = [
-        (SET_AUX_RECURSORS, info.aux_recursors.to_vec()),
-        (SET_NO_CONFUSION, info.no_confusion.to_vec()),
-        (SET_ELAB_AS_ELIM, info.elab_as_elim.to_vec()),
-        (SET_ELAB_WITHOUT_EXPECTED_TYPE, info.elab_without_expected_type.to_vec()),
-        (SET_COE_DECLS, info.coe_decls.to_vec()),
-        (SET_PROTECTED, info.protected.to_vec()),
-        (SET_DEFEQ, info.defeq.to_vec()),
-        (SET_BACKWARD_DEFEQ, info.backward_defeq.to_vec()),
-        (SET_WF_REC, info.wf_rec.to_vec()),
-        (SET_PARTIAL_FIXPOINT, info.partial_fixpoint.to_vec()),
-        (SET_RECURSIVE, info.recursive.to_vec()),
+    let name_sets: [(usize, Vec<(Name, u32)>); NUM_TAG_SETS] = [
+        (SET_AUX_RECURSORS, info.aux_recursors.collect_owner_entries()),
+        (SET_NO_CONFUSION, info.no_confusion.collect_owner_entries()),
+        (SET_ELAB_AS_ELIM, info.elab_as_elim.collect_owner_entries()),
+        (SET_ELAB_WITHOUT_EXPECTED_TYPE, info.elab_without_expected_type.collect_owner_entries()),
+        (SET_COE_DECLS, info.coe_decls.collect_owner_entries()),
+        (SET_PROTECTED, info.protected.collect_owner_entries()),
+        (SET_DEFEQ, info.defeq.collect_owner_entries()),
+        (SET_BACKWARD_DEFEQ, info.backward_defeq.collect_owner_entries()),
+        (SET_WF_REC, info.wf_rec.collect_owner_entries()),
+        (SET_PARTIAL_FIXPOINT, info.partial_fixpoint.collect_owner_entries()),
+        (SET_RECURSIVE, info.recursive.collect_owner_entries()),
     ];
-    for (idx, names) in name_sets {
-        set_descs[idx] = encode_set(names, &mut set_bits, &mut set_sorted);
+    for (idx, mut pairs) in name_sets {
+        pairs.sort_unstable();
+        pairs.dedup();
+        let recs_start = u32::try_from(set_owners.len()).expect("set_owners fits in u32");
+        let mut recs: Vec<SetOwnerRec> = Vec::with_capacity(pairs.len());
+        let mut unique_names: Vec<Name> = Vec::with_capacity(pairs.len());
+        for i in 0..pairs.len() {
+            let (k, o) = pairs[i];
+            let more = i + 1 < pairs.len() && pairs[i + 1].0 == k;
+            if i == 0 || pairs[i - 1].0 != k {
+                unique_names.push(k);
+            }
+            recs.push(SetOwnerRec { key: k.0, owner: encode_flat_owner(o, more) });
+        }
+        let tbl = build_name_table_dedup(recs.len(), |i| recs[i].key);
+        let table_start = u32::try_from(set_owner_tables.len()).expect("set_owner_tables fits in u32");
+        set_owner_tables.extend_from_slice(&tbl);
+        set_owners.extend_from_slice(&recs);
+        set_owner_descs[idx] = SetOwnerDesc {
+            table_start,
+            table_len: tbl.len() as u32,
+            recs_start,
+            recs_len: recs.len() as u32,
+        };
+        set_descs[idx] = encode_set(unique_names, &mut set_bits, &mut set_sorted);
     }
     set_descs[SET_NAMESPACES] = encode_set(info.namespaces.to_vec(), &mut set_bits, &mut set_sorted);
 
@@ -2404,14 +3700,16 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     // Map 0: classes
     let class_recs: Vec<ClassRec> = {
         let mut entries = info.classes.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|(k, c)| {
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, (k, o, c))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == *k;
             let out_start = u32_pool.len() as u32;
             u32_pool.extend_from_slice(&c.out_params);
             let level_start = u32_pool.len() as u32;
             u32_pool.extend_from_slice(&c.out_level_params);
             ClassRec {
                 key: k.0,
+                owner: encode_flat_owner(*o, more),
                 out_start,
                 out_len: c.out_params.len() as u32,
                 level_start,
@@ -2420,7 +3718,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
         }).collect()
     };
     {
-        let t = build_name_table(class_recs.len(), |i| class_recs[i].key);
+        let t = build_name_table_dedup(class_recs.len(), |i| class_recs[i].key);
         let b = build_bitset_bounded(class_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_CLASSES] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), class_recs.len());
     }
@@ -2428,13 +3726,21 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     // Map 1: projections
     let proj_recs: Vec<ProjRec> = {
         let mut entries = info.projections.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|&(k, p)| ProjRec {
-            key: k.0, ctor: p.ctor.0, nparams: p.nparams, i: p.i, from_class: p.from_class as u32,
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, &(k, o, p))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == k;
+            ProjRec {
+                key: k.0,
+                owner: encode_flat_owner(o, more),
+                ctor: p.ctor.0,
+                nparams: p.nparams,
+                i: p.i,
+                from_class: p.from_class as u32,
+            }
         }).collect()
     };
     {
-        let t = build_name_table(proj_recs.len(), |i| proj_recs[i].key);
+        let t = build_name_table_dedup(proj_recs.len(), |i| proj_recs[i].key);
         let b = build_bitset_bounded(proj_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_PROJECTIONS] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), proj_recs.len());
     }
@@ -2444,8 +3750,9 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     let mut overlaps: Vec<OverlapRec> = Vec::new();
     let matcher_recs: Vec<MatcherRec> = {
         let mut entries = info.matchers.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|(k, m)| {
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, (k, o, m))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == *k;
             let anp_s = u32_pool.len() as u32;
             u32_pool.extend_from_slice(&m.alt_num_params);
             let ai_s = alt_infos.len() as u32;
@@ -2464,6 +3771,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
             }
             MatcherRec {
                 key: k.0,
+                owner: encode_flat_owner(*o, more),
                 num_params: m.num_params,
                 num_discrs: m.num_discrs,
                 uelim_pos: m.uelim_pos.unwrap_or(u32::MAX),
@@ -2475,7 +3783,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
         }).collect()
     };
     {
-        let t = build_name_table(matcher_recs.len(), |i| matcher_recs[i].key);
+        let t = build_name_table_dedup(matcher_recs.len(), |i| matcher_recs[i].key);
         let b = build_bitset_bounded(matcher_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_MATCHERS] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), matcher_recs.len());
     }
@@ -2485,8 +3793,9 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     let mut parents_pool: Vec<ParentRec> = Vec::new();
     let struct_recs: Vec<StructRec> = {
         let mut entries = info.structures.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|(k, s)| {
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, (k, o, s))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == *k;
             let fn_s = name_pool.len() as u32;
             name_pool.extend_from_slice(&s.field_names);
             let f_s = fields_pool.len() as u32;
@@ -2506,6 +3815,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
             name_pool.extend_from_slice(&s.resolution_order);
             StructRec {
                 key: k.0,
+                owner: encode_flat_owner(*o, more),
                 field_names: [fn_s, s.field_names.len() as u32],
                 fields: [f_s, s.fields.len() as u32],
                 parents: [p_s, s.parents.len() as u32],
@@ -2514,7 +3824,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
         }).collect()
     };
     {
-        let t = build_name_table(struct_recs.len(), |i| struct_recs[i].key);
+        let t = build_name_table_dedup(struct_recs.len(), |i| struct_recs[i].key);
         let b = build_bitset_bounded(struct_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_STRUCTURES] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), struct_recs.len());
     }
@@ -2522,12 +3832,14 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     // Map 4: sparse_cases_on
     let sc_recs: Vec<SparseCasesRec> = {
         let mut entries = info.sparse_cases_on.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|(k, s)| {
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, (k, o, s))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == *k;
             let cs = name_pool.len() as u32;
             name_pool.extend_from_slice(&s.ctors);
             SparseCasesRec {
                 key: k.0,
+                owner: encode_flat_owner(*o, more),
                 ind: s.ind.0,
                 major_pos: s.major_pos,
                 arity: s.arity,
@@ -2537,7 +3849,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
         }).collect()
     };
     {
-        let t = build_name_table(sc_recs.len(), |i| sc_recs[i].key);
+        let t = build_name_table_dedup(sc_recs.len(), |i| sc_recs[i].key);
         let b = build_bitset_bounded(sc_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_SPARSE_CASES] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), sc_recs.len());
     }
@@ -2546,15 +3858,16 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     let mut ck_bytes: Vec<u8> = Vec::new();
     let ck_recs: Vec<CongrKindsRec> = {
         let mut entries = info.congr_kinds.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|(k, ks)| {
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, (k, o, ks))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == *k;
             let s = ck_bytes.len() as u32;
             ck_bytes.extend(ks.iter().map(|&kind| congr_arg_to_u8(kind)));
-            CongrKindsRec { key: k.0, start: s, len: ks.len() as u32 }
+            CongrKindsRec { key: k.0, owner: encode_flat_owner(*o, more), start: s, len: ks.len() as u32 }
         }).collect()
     };
     {
-        let t = build_name_table(ck_recs.len(), |i| ck_recs[i].key);
+        let t = build_name_table_dedup(ck_recs.len(), |i| ck_recs[i].key);
         let b = build_bitset_bounded(ck_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_CONGR_KINDS] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), ck_recs.len());
     }
@@ -2562,11 +3875,14 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     // Map 6: structural_rec
     let sr_recs: Vec<U32MapRec> = {
         let mut entries = info.structural_rec.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|&(k, v)| U32MapRec { key: k.0, val: v }).collect()
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, &(k, o, v))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == k;
+            U32MapRec { key: k.0, owner: encode_flat_owner(o, more), val: v }
+        }).collect()
     };
     {
-        let t = build_name_table(sr_recs.len(), |i| sr_recs[i].key);
+        let t = build_name_table_dedup(sr_recs.len(), |i| sr_recs[i].key);
         let b = build_bitset_bounded(sr_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_STRUCTURAL_REC] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), sr_recs.len());
     }
@@ -2574,13 +3890,16 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     // Map 7: aux_parent_projections
     let ap_recs: Vec<AuxParentRec> = {
         let mut entries = info.aux_parent_projections.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|&(k, (nparams, from_class))| AuxParentRec {
-            key: k.0, nparams, from_class: from_class as u32,
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, &(k, o, (nparams, from_class)))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == k;
+            AuxParentRec {
+                key: k.0, owner: encode_flat_owner(o, more), nparams, from_class: from_class as u32,
+            }
         }).collect()
     };
     {
-        let t = build_name_table(ap_recs.len(), |i| ap_recs[i].key);
+        let t = build_name_table_dedup(ap_recs.len(), |i| ap_recs[i].key);
         let b = build_bitset_bounded(ap_recs.iter().map(|r| Name(r.key)));
         map_descs[MAP_AUX_PARENT_PROJ] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), ap_recs.len());
     }
@@ -2590,19 +3909,26 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
     let mut ni_keys: Vec<KeyRec> = Vec::new();
     let ni_recs: Vec<NoIndexRec> = {
         let mut entries = info.no_index_keys.collect_entries();
-        entries.sort_unstable_by_key(|(k, _)| *k);
-        entries.iter().map(|((name, inv), lists)| {
+        entries.sort_unstable_by_key(|(k, o, _)| (*k, *o));
+        entries.iter().enumerate().map(|(i, ((name, inv), o, lists))| {
+            let more = i + 1 < entries.len() && entries[i + 1].0 == (*name, *inv);
             let ls = ni_lists.len() as u32;
             for ks in lists {
                 let ks_s = ni_keys.len() as u32;
                 ni_keys.extend(ks.iter().map(|k| k.rec()));
                 ni_lists.push(RangeRec { start: ks_s, len: ks.len() as u32 });
             }
-            NoIndexRec { name: name.0, inv: *inv as u32, lists_start: ls, lists_len: lists.len() as u32 }
+            NoIndexRec {
+                name: name.0,
+                inv: *inv as u32,
+                owner: encode_flat_owner(*o, more),
+                lists_start: ls,
+                lists_len: lists.len() as u32,
+            }
         }).collect()
     };
     {
-        let t = build_no_index_table(&ni_recs);
+        let t = build_no_index_table_dedup(&ni_recs);
         let b = build_bitset_bounded(ni_recs.iter().map(|r| Name(r.name)));
         map_descs[MAP_NO_INDEX] = push_map(&mut map_tables, &mut map_bits, &t, b.as_deref(), ni_recs.len());
     }
@@ -2835,12 +4161,15 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
             monotone_lemmas: info.monotone_lemmas.clone(),
             unification_hints: info.unification_hints.clone(),
             congr_thms: info.congr_thms.clone(),
-            method_specs: info.method_specs.clone(),
+            method_specs: info.method_specs.to_tail(),
         };
         let tail_bytes = bincode::serialize(&tail).map_err(std::io::Error::other)?;
         drop(tail);
         write_aux(AUX_TAIL, &tail_bytes);
     }
+    write_aux(AUX_SET_OWNER_DESCS, bytemuck::cast_slice(&set_owner_descs));
+    write_aux(AUX_SET_OWNER_TABLES, bytemuck::cast_slice(&set_owner_tables));
+    write_aux(AUX_SET_OWNERS, bytemuck::cast_slice(&set_owners));
 
     let sections: [&[u8]; NUM_SECTIONS] = [
         bytemuck::cast_slice(&set_descs),
@@ -3047,70 +4376,128 @@ fn validate_elab_contents(flat: &FlatInfo, path: &Path) -> Result<(), String> {
         }
     }
 
-    // Validate hash-table lookup completeness and membership bitsets for all 9 flat maps
-    // plus AUX_RED_TABLE / red_bits and AUX_NS_TABLE so collect_entries / lookups cannot panic.
-    let check_name_map = |map_idx: usize, count: usize, key_of: &dyn Fn(usize) -> u32, label: &str| -> Result<(), String> {
+    // Validate hash-table lookup completeness, multi-owner continuation flags, and membership bitsets
+    // for all 9 flat maps, all 11 tag-set owner tables, AUX_RED_TABLE / red_bits, and AUX_NS_TABLE.
+    let check_name_map = |map_idx: usize,
+                          count: usize,
+                          key_of: &dyn Fn(usize) -> u32,
+                          owner_of: &dyn Fn(usize) -> u32,
+                          label: &str|
+     -> Result<(), String> {
         let m = flat.0.maps[map_idx];
         if count == 0 {
             return Ok(());
         }
         let table: &[u32] = bytemuck::cast_slice(&flat.0.backing[m.table_off..m.table_off + m.table_byte_len]);
         let occupied = table.iter().filter(|&&e| e != 0).count();
-        if occupied != count {
-            return Err(format!("{}: {label} table occupancy {occupied} != {count}", path.display()));
-        }
+        let mut unique = 0usize;
         for idx in 0..count {
-            let key = Name(key_of(idx));
-            if !flat.map_may_contain(map_idx, key) {
-                return Err(format!("{}: {label} bitset missing entry {idx}", path.display()));
+            let raw = owner_of(idx);
+            if flat_is_multi(raw) {
+                if idx + 1 >= count || key_of(idx + 1) != key_of(idx) {
+                    return Err(format!("{}: {label} invalid multi-owner continuation at {idx}", path.display()));
+                }
             }
-            if flat.probe_table_only(m, key, key_of) != Some(idx) {
-                return Err(format!("{}: {label} table missing entry {idx}", path.display()));
+            let is_group_start = idx == 0 || !flat_is_multi(owner_of(idx - 1));
+            if is_group_start {
+                unique += 1;
+                let key = Name(key_of(idx));
+                if !flat.map_may_contain(map_idx, key) {
+                    return Err(format!("{}: {label} bitset missing entry {idx}", path.display()));
+                }
+                if flat.probe_table_only(m, key, key_of) != Some(idx) {
+                    return Err(format!("{}: {label} table missing entry {idx}", path.display()));
+                }
             }
+        }
+        if occupied != unique {
+            return Err(format!("{}: {label} table occupancy {occupied} != {unique}", path.display()));
         }
         Ok(())
     };
     let classes = flat.slice::<ClassRec>(SEC_CLASSES);
-    check_name_map(MAP_CLASSES, classes.len(), &|i| classes[i].key, "classes")?;
+    check_name_map(MAP_CLASSES, classes.len(), &|i| classes[i].key, &|i| classes[i].owner, "classes")?;
     let projections = flat.slice::<ProjRec>(SEC_PROJECTIONS);
-    check_name_map(MAP_PROJECTIONS, projections.len(), &|i| projections[i].key, "projections")?;
+    check_name_map(MAP_PROJECTIONS, projections.len(), &|i| projections[i].key, &|i| projections[i].owner, "projections")?;
     let matchers = flat.slice::<MatcherRec>(SEC_MATCHERS);
-    check_name_map(MAP_MATCHERS, matchers.len(), &|i| matchers[i].key, "matchers")?;
+    check_name_map(MAP_MATCHERS, matchers.len(), &|i| matchers[i].key, &|i| matchers[i].owner, "matchers")?;
     let structures = flat.slice::<StructRec>(SEC_STRUCTURES);
-    check_name_map(MAP_STRUCTURES, structures.len(), &|i| structures[i].key, "structures")?;
+    check_name_map(MAP_STRUCTURES, structures.len(), &|i| structures[i].key, &|i| structures[i].owner, "structures")?;
     let sparse_cases = flat.slice::<SparseCasesRec>(SEC_SPARSE_CASES);
-    check_name_map(MAP_SPARSE_CASES, sparse_cases.len(), &|i| sparse_cases[i].key, "sparse_cases")?;
+    check_name_map(MAP_SPARSE_CASES, sparse_cases.len(), &|i| sparse_cases[i].key, &|i| sparse_cases[i].owner, "sparse_cases")?;
     let congr_kinds = flat.slice::<CongrKindsRec>(SEC_CONGR_KINDS);
-    check_name_map(MAP_CONGR_KINDS, congr_kinds.len(), &|i| congr_kinds[i].key, "congr_kinds")?;
+    check_name_map(MAP_CONGR_KINDS, congr_kinds.len(), &|i| congr_kinds[i].key, &|i| congr_kinds[i].owner, "congr_kinds")?;
     let structural_rec = flat.slice::<U32MapRec>(SEC_STRUCTURAL_REC);
-    check_name_map(MAP_STRUCTURAL_REC, structural_rec.len(), &|i| structural_rec[i].key, "structural_rec")?;
+    check_name_map(MAP_STRUCTURAL_REC, structural_rec.len(), &|i| structural_rec[i].key, &|i| structural_rec[i].owner, "structural_rec")?;
     let aux_parent = flat.slice::<AuxParentRec>(SEC_AUX_PARENT_PROJ);
-    check_name_map(MAP_AUX_PARENT_PROJ, aux_parent.len(), &|i| aux_parent[i].key, "aux_parent_proj")?;
+    check_name_map(MAP_AUX_PARENT_PROJ, aux_parent.len(), &|i| aux_parent[i].key, &|i| aux_parent[i].owner, "aux_parent_proj")?;
 
     let no_index = flat.slice::<NoIndexRec>(SEC_NO_INDEX);
     if !no_index.is_empty() {
         let m = flat.0.maps[MAP_NO_INDEX];
         let table: &[u32] = bytemuck::cast_slice(&flat.0.backing[m.table_off..m.table_off + m.table_byte_len]);
         let occupied = table.iter().filter(|&&e| e != 0).count();
-        if occupied != no_index.len() {
-            return Err(format!("{}: no_index table occupancy {occupied} != {}", path.display(), no_index.len()));
-        }
         let mask = table.len() - 1;
+        let mut unique = 0usize;
         for (idx, r) in no_index.iter().enumerate() {
             if r.inv > 1 || !flat.map_may_contain(MAP_NO_INDEX, Name(r.name)) {
                 return Err(format!("{}: no_index entry {idx} invalid or missing in bitset", path.display()));
             }
-            let mut slot = no_index_hash(r.name, r.inv) & mask;
-            loop {
-                let entry = table[slot];
-                if entry == 0 {
-                    return Err(format!("{}: no_index table missing entry {idx}", path.display()));
-                }
-                if (entry - 1) as usize == idx {
-                    break;
-                }
-                slot = (slot + 1) & mask;
+            if flat_is_multi(r.owner)
+                && (idx + 1 >= no_index.len() || no_index[idx + 1].name != r.name || no_index[idx + 1].inv != r.inv)
+            {
+                return Err(format!("{}: no_index invalid multi-owner continuation at {idx}", path.display()));
             }
+            let is_group_start = idx == 0 || !flat_is_multi(no_index[idx - 1].owner);
+            if is_group_start {
+                unique += 1;
+                let mut slot = no_index_hash(r.name, r.inv) & mask;
+                loop {
+                    let entry = table[slot];
+                    if entry == 0 {
+                        return Err(format!("{}: no_index table missing entry {idx}", path.display()));
+                    }
+                    if (entry - 1) as usize == idx {
+                        break;
+                    }
+                    slot = (slot + 1) & mask;
+                }
+            }
+        }
+        if occupied != unique {
+            return Err(format!("{}: no_index table occupancy {occupied} != {unique}", path.display()));
+        }
+    }
+
+    for set_idx in 0..NUM_TAG_SETS {
+        let recs = flat.set_owner_recs(set_idx);
+        if recs.is_empty() {
+            if flat.set_len(set_idx) != 0 {
+                return Err(format!("{}: set {set_idx} non-empty without owner records", path.display()));
+            }
+            continue;
+        }
+        let so = flat.0.set_owners[set_idx];
+        let table: &[u32] = bytemuck::cast_slice(&flat.0.backing[so.table_off..so.table_off + so.table_byte_len]);
+        let occupied = table.iter().filter(|&&e| e != 0).count();
+        let mut unique = 0usize;
+        for (idx, r) in recs.iter().enumerate() {
+            if flat_is_multi(r.owner) && (idx + 1 >= recs.len() || recs[idx + 1].key != r.key) {
+                return Err(format!("{}: set {set_idx} invalid multi-owner continuation at {idx}", path.display()));
+            }
+            let is_group_start = idx == 0 || !flat_is_multi(recs[idx - 1].owner);
+            if is_group_start {
+                unique += 1;
+                if !flat.set_contains(set_idx, Name(r.key)) {
+                    return Err(format!("{}: set {set_idx} bitset/sorted missing owner key at {idx}", path.display()));
+                }
+                if flat.set_owner_probe(set_idx, Name(r.key)) != Some(idx) {
+                    return Err(format!("{}: set {set_idx} owner table missing entry {idx}", path.display()));
+                }
+            }
+        }
+        if occupied != unique || unique != flat.set_len(set_idx) {
+            return Err(format!("{}: set {set_idx} owner table count mismatch ({occupied}/{unique}/{})", path.display(), flat.set_len(set_idx)));
         }
     }
 
@@ -3156,7 +4543,7 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
     let path = dir.join("elab.bin");
     let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-    mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
+    mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
     let mmap = Arc::new(mmap);
     let data: &[u8] = &mmap;
     if data.len() < 24 + 8 * NUM_SECTIONS {
@@ -3368,8 +4755,39 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
     let _ = bytemuck::try_cast_slice::<u8, u64>(aux_slice(AUX_RED_BITS))
         .map_err(|e| format!("{}: red_bits: {e}", path.display()))?;
     let red_bits = aux_ranges[AUX_RED_BITS];
+    let set_owner_descs = bytemuck::try_cast_slice::<u8, SetOwnerDesc>(aux_slice(AUX_SET_OWNER_DESCS))
+        .map_err(|e| format!("{}: set_owner_descs: {e}", path.display()))?;
+    if set_owner_descs.len() != NUM_TAG_SETS {
+        return Err(format!("{}: set_owner_descs len mismatch", path.display()));
+    }
+    let set_owner_tables = bytemuck::try_cast_slice::<u8, u32>(aux_slice(AUX_SET_OWNER_TABLES))
+        .map_err(|e| format!("{}: set_owner_tables: {e}", path.display()))?;
+    let set_owner_recs_all = bytemuck::try_cast_slice::<u8, SetOwnerRec>(aux_slice(AUX_SET_OWNERS))
+        .map_err(|e| format!("{}: set_owners: {e}", path.display()))?;
+    let mut set_owners = [FlatSetOwner { table_off: 0, table_byte_len: 0, recs_off: 0, recs_len: 0 }; NUM_TAG_SETS];
+    for (i, &d) in set_owner_descs.iter().enumerate() {
+        let r_start = d.recs_start as usize;
+        let r_len = d.recs_len as usize;
+        if r_start.checked_add(r_len).is_none_or(|e| e > set_owner_recs_all.len()) {
+            return Err(format!("{}: set {i} owner records out of bounds", path.display()));
+        }
+        let t_start = d.table_start as usize;
+        let t_len = d.table_len as usize;
+        if t_start.checked_add(t_len).is_none_or(|e| e > set_owner_tables.len()) {
+            return Err(format!("{}: set {i} owner table out of bounds", path.display()));
+        }
+        if r_len > 0 {
+            check_aux_ht(&set_owner_tables[t_start..t_start + t_len], r_len, "set_owner")?;
+        }
+        set_owners[i] = FlatSetOwner {
+            table_off: aux_ranges[AUX_SET_OWNER_TABLES].0 + t_start * 4,
+            table_byte_len: t_len * 4,
+            recs_off: aux_ranges[AUX_SET_OWNERS].0 + r_start * std::mem::size_of::<SetOwnerRec>(),
+            recs_len: r_len,
+        };
+    }
 
-    let flat = FlatInfo(Arc::new(FlatInfoInner { backing: mmap, ranges, aux_ranges, sets, maps, red_bits }));
+    let flat = FlatInfo(Arc::new(FlatInfoInner { backing: mmap, ranges, aux_ranges, sets, set_owners, maps, red_bits }));
 
     if validate_contents {
         validate_elab_contents(&flat, &path)?;
@@ -3408,6 +4826,8 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
         instances: InstVec::from_mapped(flat.clone()),
         instance_records: tail.instance_records,
         default_instance_records: tail.default_instance_records,
+        instance_version: 0,
+        class_version: 0,
         inst_keys: tail.inst_keys,
         added: AddedLog::from_mapped(flat.clone()),
         namespace_flat: Some(flat.clone()),
@@ -3454,7 +4874,7 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
         backward_defeq: InfoNameSet::from_mapped(flat.clone(), SET_BACKWARD_DEFEQ),
         wf_rec: InfoNameSet::from_mapped(flat.clone(), SET_WF_REC),
         partial_fixpoint: InfoNameSet::from_mapped(flat.clone(), SET_PARTIAL_FIXPOINT),
-        method_specs: tail.method_specs,
+        method_specs: MethodSpecsMap::from_tail(tail.method_specs),
         views: super::Views::from_flat(flat, inst_indexed).into(),
         in_lane: false,
     })
@@ -4209,5 +5629,360 @@ mod tests {
         assert!(Info::try_read(&bad_simp_shared_kids, 42).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flat_info_multi_owner_round_trip_visibility_and_rank() {
+        let mut names = Names::new();
+        let m0_name = names.of("DepA");
+        let m1_name = names.of("DepB");
+        let m2_name = names.of("DepC");
+        let m3_name = names.of("WsD");
+        let shared_cls = names.of("SharedClass");
+        let shared_str = names.of("SharedStruct");
+        let shared_rec = names.of("SharedRec");
+        let shared_tag = names.of("SharedTag");
+        let shared_ms = names.of("SharedMs");
+        let only_a = names.of("OnlyA");
+
+        let mut info = Info::default();
+        // DepA (0) and DepB (1) declare colliding class, structure, structural_rec, tag, and method_specs.
+        info.classes.insert_in(shared_cls, ClassInfo { out_params: vec![0], out_level_params: vec![] }, 0);
+        info.classes.insert_in(shared_cls, ClassInfo { out_params: vec![1, 2], out_level_params: vec![0] }, 1);
+        info.classes.insert_in(only_a, ClassInfo { out_params: vec![7], out_level_params: vec![] }, 0);
+
+        info.structures.insert_in(shared_str, StructInfo {
+            field_names: vec![Name(10)], fields: vec![], parents: vec![], resolution_order: vec![shared_str],
+        }, 0);
+        info.structures.insert_in(shared_str, StructInfo {
+            field_names: vec![Name(20), Name(21)], fields: vec![], parents: vec![], resolution_order: vec![shared_str],
+        }, 1);
+
+        info.structural_rec.insert_in(shared_rec, 1, 0);
+        info.structural_rec.insert_in(shared_rec, 3, 1);
+
+        info.wf_rec.insert_in(shared_tag, 0);
+        info.wf_rec.insert_in(shared_tag, 1);
+        info.wf_rec.insert_in(only_a, 0);
+
+        info.method_specs.insert_in(shared_ms, crate::info::MethodSpecsAttr { class: Name(1), private_specs: false }, 0);
+        info.method_specs.insert_in(shared_ms, crate::info::MethodSpecsAttr { class: Name(2), private_specs: true }, 1);
+
+        // Save to elab.bin and reload via deep validation.
+        let dir = tmp_dir("multi-owner");
+        info.save(&dir, 88).unwrap();
+        assert!(Info::try_read(&dir, 88).is_some(), "multi-owner elab.bin must pass deep validation");
+        let mut loaded = Info::read(&dir, 88);
+
+        // Build module graph: DepA (0), DepB (1), DepC (2) importing DepA then DepB, WsD (3) importing nothing.
+        let mut modules = crate::modules::Modules::empty();
+        let m0 = modules.add_module(m0_name, &[], false);
+        let m1 = modules.add_module(m1_name, &[], false);
+        let m2 = modules.add_module(m2_name, &[(m0, false, false, true), (m1, false, false, true)], false);
+        let m3 = modules.add_module(m3_name, &[], false);
+        assert_eq!((m0, m1, m2, m3), (0, 1, 2, 3));
+
+        // 1. Seeing only DepA: sees DepA's entries and not DepB's.
+        modules.current = Some(m0);
+        loaded.module_view(&names, &modules, &modules.visible(m0));
+        assert_eq!(loaded.classes.get(&shared_cls).unwrap().out_params, &[0]);
+        assert!(loaded.classes.contains_key(&only_a));
+        assert_eq!(loaded.structures.get(&shared_str).unwrap().field_names, &[Name(10)]);
+        assert_eq!(loaded.structural_rec.get(&shared_rec), Some(1));
+        assert!(loaded.wf_rec.contains(&shared_tag));
+        assert!(loaded.wf_rec.contains(&only_a));
+        assert_eq!(loaded.method_specs.get(&shared_ms).unwrap().class, Name(1));
+
+        // 2. Seeing only DepB: sees DepB's entries and NOT OnlyA!
+        modules.current = Some(m1);
+        loaded.module_view(&names, &modules, &modules.visible(m1));
+        assert_eq!(loaded.classes.get(&shared_cls).unwrap().out_params, &[1, 2]);
+        assert!(!loaded.classes.contains_key(&only_a));
+        assert!(loaded.classes.get(&only_a).is_none());
+        assert_eq!(loaded.structures.get(&shared_str).unwrap().field_names, &[Name(20), Name(21)]);
+        assert_eq!(loaded.structural_rec.get(&shared_rec), Some(3));
+        assert!(loaded.wf_rec.contains(&shared_tag));
+        assert!(!loaded.wf_rec.contains(&only_a));
+        assert_eq!(loaded.method_specs.get(&shared_ms).unwrap().class, Name(2));
+
+        // 3. Seeing DepA then DepB (DepC): later import DepB wins over DepA.
+        modules.current = Some(m2);
+        loaded.module_view(&names, &modules, &modules.visible(m2));
+        assert_eq!(loaded.classes.get(&shared_cls).unwrap().out_params, &[1, 2]);
+        assert!(loaded.classes.contains_key(&only_a));
+        assert_eq!(loaded.structural_rec.get(&shared_rec), Some(3));
+        assert_eq!(loaded.method_specs.get(&shared_ms).unwrap().class, Name(2));
+
+        // 4. Unrelated workspace module WsD (3) sees NEITHER DepA nor DepB, then inserts its own colliding entries.
+        let mut lane = loaded.clone();
+        lane.layer_for_lane();
+        modules.current = Some(m3);
+        lane.module_view(&names, &modules, &modules.visible(m3));
+        assert!(!lane.classes.contains_key(&shared_cls));
+        assert!(lane.classes.get(&shared_cls).is_none());
+        assert!(lane.structures.get(&shared_str).is_none());
+        assert_eq!(lane.structural_rec.get(&shared_rec), None);
+        assert!(!lane.wf_rec.contains(&shared_tag));
+        assert!(lane.method_specs.get(&shared_ms).is_none());
+
+        // WsD adds its own colliding entries (lane overlay over multi-owner flat + single-owner flat).
+        lane.classes.insert(shared_cls, ClassInfo { out_params: vec![9], out_level_params: vec![] });
+        lane.classes.insert(only_a, ClassInfo { out_params: vec![42], out_level_params: vec![] });
+        lane.wf_rec.insert(only_a);
+        assert_eq!(lane.classes.get(&shared_cls).unwrap().out_params, &[9]);
+        assert_eq!(lane.classes.get(&only_a).unwrap().out_params, &[42]);
+        assert!(lane.wf_rec.contains(&only_a));
+
+        // Re-save lane and verify all three owners survive round-trip.
+        let dir2 = tmp_dir("multi-owner-resave");
+        lane.save(&dir2, 88).unwrap();
+        assert!(Info::try_read(&dir2, 88).is_some());
+        let mut reloaded = Info::read(&dir2, 88);
+        modules.current = Some(m0);
+        reloaded.module_view(&names, &modules, &modules.visible(m0));
+        assert_eq!(reloaded.classes.get(&shared_cls).unwrap().out_params, &[0]);
+        assert_eq!(reloaded.classes.get(&only_a).unwrap().out_params, &[7]);
+        modules.current = Some(m3);
+        reloaded.module_view(&names, &modules, &modules.visible(m3));
+        assert_eq!(reloaded.classes.get(&shared_cls).unwrap().out_params, &[9]);
+        assert_eq!(reloaded.classes.get(&only_a).unwrap().out_params, &[42]);
+        assert!(reloaded.wf_rec.contains(&only_a));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn layered_tables_match_reference_model_across_flat_zygote_and_lane() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                let mut x = self.0;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                self.0 = x;
+                x
+            }
+            fn range(&mut self, n: usize) -> usize {
+                (self.next() as usize) % n
+            }
+        }
+
+        let mut rng = Rng(0x5eed_cafe_1234_5678);
+        let keys: Vec<Name> = (1..=12).map(Name).collect();
+        let owners: Vec<u32> = (0..6).collect();
+
+        let mut set_model: BTreeSet<(Name, u32)> = BTreeSet::new();
+        let mut map_model: BTreeMap<(Name, u32), u32> = BTreeMap::new();
+        let mut ms_model: BTreeMap<(Name, u32), (u32, bool)> = BTreeMap::new();
+
+        let check_all = |info: &mut Info,
+                         set_model: &BTreeSet<(Name, u32)>,
+                         map_model: &BTreeMap<(Name, u32), u32>,
+                         ms_model: &BTreeMap<(Name, u32), (u32, bool)>,
+                         rng: &mut Rng,
+                         phase: &str| {
+            // Check unscoped counts and full entry collection against reference models.
+            assert_eq!(info.wf_rec.len(), set_model.len(), "{phase}: wf_rec.len");
+            assert_eq!(info.classes.len(), map_model.len(), "{phase}: classes.len");
+
+            let mut got_set: Vec<(Name, u32)> = info.wf_rec.collect_owner_entries();
+            got_set.sort_unstable();
+            let exp_set: Vec<(Name, u32)> = set_model.iter().copied().collect();
+            assert_eq!(got_set, exp_set, "{phase}: wf_rec collect_owner_entries");
+
+            let mut got_map: Vec<(Name, u32, u32)> = info
+                .classes
+                .collect_entries()
+                .into_iter()
+                .map(|(k, o, c)| (k, o, c.out_params[0]))
+                .collect();
+            got_map.sort_unstable();
+            let exp_map: Vec<(Name, u32, u32)> = map_model.iter().map(|(&(k, o), &v)| (k, o, v)).collect();
+            assert_eq!(got_map, exp_map, "{phase}: classes collect_entries");
+
+            // Check random scopes: unscoped, empty rank slice (equal ranks -> highest owner wins),
+            // single-module, and multi-module with random rank permutations.
+            for case in 0..20 {
+                let (scope, visible_owners, rank_vec): (Option<Arc<InfoScope>>, Vec<u32>, Vec<u32>) = if case == 0 {
+                    (None, owners.clone(), Vec::new())
+                } else {
+                    let mut mods = crate::modules::Modules::empty();
+                    for &o in &owners {
+                        mods.add_module(Name(100 + o), &[], false);
+                    }
+                    let mut chosen = Vec::new();
+                    let mut imps = Vec::new();
+                    for &o in &owners {
+                        if (rng.next() & 1) == 0 {
+                            chosen.push(o);
+                            imps.push((o, false, false, true));
+                        }
+                    }
+                    let obs = mods.add_module(Name(200), &imps, false);
+                    let vis = mods.visible(obs);
+                    let current = owners[rng.range(owners.len())];
+                    // Include empty rank vector (cases 1..4) to exercise equal-rank tie-breaking by owner index.
+                    let ranks: Vec<u32> = if case < 4 {
+                        Vec::new()
+                    } else {
+                        let mut perm: Vec<u32> = (0..owners.len() as u32).collect();
+                        for i in (1..perm.len()).rev() {
+                            let j = rng.range(i + 1);
+                            perm.swap(i, j);
+                        }
+                        perm
+                    };
+                    let scope = Arc::new(InfoScope {
+                        visible: Some(vis),
+                        current,
+                        rank: crate::info::EntryRank::new(Some(current), ranks.clone().into()),
+                    });
+                    (Some(scope), chosen, ranks)
+                };
+
+                info.wf_rec.set_scope(scope.clone());
+                info.classes.set_scope(scope.clone());
+                info.method_specs.set_scope(scope.clone());
+
+                let sees = |o: u32| scope.is_none() || visible_owners.contains(&o);
+                let rank_of = |o: u32| -> u32 {
+                    if let Some(s) = &scope {
+                        if o == s.current {
+                            u32::MAX
+                        } else {
+                            rank_vec.get(o as usize).copied().unwrap_or(0)
+                        }
+                    } else {
+                        0
+                    }
+                };
+
+                let mut exp_to_vec: Vec<Name> = set_model
+                    .iter()
+                    .filter_map(|&(k, o)| sees(o).then_some(k))
+                    .collect();
+                exp_to_vec.sort_unstable();
+                exp_to_vec.dedup();
+                assert_eq!(info.wf_rec.to_vec(), exp_to_vec, "{phase}/case {case}: wf_rec.to_vec");
+
+                for &k in &keys {
+                    let exp_has = owners.iter().any(|&o| sees(o) && set_model.contains(&(k, o)));
+                    assert_eq!(info.wf_rec.contains(&k), exp_has, "{phase}/case {case}: wf_rec.contains({k:?})");
+
+                    let exp_val = owners
+                        .iter()
+                        .filter(|&&o| sees(o))
+                        .filter_map(|&o| map_model.get(&(k, o)).map(|&v| ((rank_of(o), o), v)))
+                        .max_by_key(|&(rk, _)| rk)
+                        .map(|(_, v)| v);
+                    assert_eq!(
+                        info.classes.contains_key(&k),
+                        exp_val.is_some(),
+                        "{phase}/case {case}: classes.contains_key({k:?})"
+                    );
+                    assert_eq!(
+                        info.classes.get(&k).map(|c| c.out_params[0]),
+                        exp_val,
+                        "{phase}/case {case}: classes.get({k:?})"
+                    );
+
+                    let exp_ms = owners
+                        .iter()
+                        .filter(|&&o| sees(o))
+                        .filter_map(|&o| ms_model.get(&(k, o)).map(|&v| ((rank_of(o), o), v)))
+                        .max_by_key(|&(rk, _)| rk)
+                        .map(|(_, v)| v);
+                    assert_eq!(
+                        info.method_specs.get(&k).map(|m| (m.class.0, m.private_specs)),
+                        exp_ms,
+                        "{phase}/case {case}: method_specs.get({k:?})"
+                    );
+                }
+            }
+            info.wf_rec.set_scope(None);
+            info.classes.set_scope(None);
+            info.method_specs.set_scope(None);
+        };
+
+        let mut apply_random_ops = |info: &mut Info,
+                                    set_model: &mut BTreeSet<(Name, u32)>,
+                                    map_model: &mut BTreeMap<(Name, u32), u32>,
+                                    ms_model: &mut BTreeMap<(Name, u32), (u32, bool)>,
+                                    rng: &mut Rng,
+                                    steps: usize| {
+            for step in 0..steps {
+                let k = keys[rng.range(keys.len())];
+                let o = owners[rng.range(owners.len())];
+                let op = rng.range(5);
+                match op {
+                    0 | 1 => {
+                        let exp_new = set_model.insert((k, o));
+                        let got_new = info.wf_rec.insert_in(k, o);
+                        assert_eq!(got_new, exp_new, "step {step}: wf_rec.insert_in({k:?}, {o})");
+
+                        let val = (rng.next() as u32) % 1000;
+                        let exp_old = map_model.insert((k, o), val);
+                        let got_old = info
+                            .classes
+                            .insert_in(k, ClassInfo { out_params: vec![val], out_level_params: vec![] }, o)
+                            .map(|c| c.out_params[0]);
+                        assert_eq!(got_old, exp_old, "step {step}: classes.insert_in({k:?}, {o})");
+                    }
+                    2 | 3 => {
+                        let exp_was = set_model.remove(&(k, o));
+                        let got_was = info.wf_rec.remove_in(&k, o);
+                        assert_eq!(got_was, exp_was, "step {step}: wf_rec.remove_in({k:?}, {o})");
+
+                        let exp_old = map_model.remove(&(k, o));
+                        let got_old = info.classes.remove_in(&k, o).map(|c| c.out_params[0]);
+                        assert_eq!(got_old, exp_old, "step {step}: classes.remove_in({k:?}, {o})");
+                    }
+                    _ => {
+                        let cls = (rng.next() as u32) % 500 + 1;
+                        let priv_s = (rng.next() & 1) != 0;
+                        let exp_old = ms_model.insert((k, o), (cls, priv_s));
+                        let got_old = info
+                            .method_specs
+                            .insert_in(k, crate::info::MethodSpecsAttr { class: Name(cls), private_specs: priv_s }, o)
+                            .map(|m| (m.class.0, m.private_specs));
+                        assert_eq!(got_old, exp_old, "step {step}: method_specs.insert_in({k:?}, {o})");
+                    }
+                }
+            }
+        };
+
+        let mut info = Info::default();
+        // Phase 1: populate base and serialize to flat `elab.bin`.
+        apply_random_ops(&mut info, &mut set_model, &mut map_model, &mut ms_model, &mut rng, 150);
+        check_all(&mut info, &set_model, &map_model, &ms_model, &mut rng, "pre-flat");
+
+        let dir1 = tmp_dir("model-flat");
+        info.save(&dir1, 77).unwrap();
+        assert!(Info::try_read(&dir1, 77).is_some(), "phase 1 elab.bin must pass deep validation");
+        let mut loaded = Info::read(&dir1, 77);
+        check_all(&mut loaded, &set_model, &map_model, &ms_model, &mut rng, "flat");
+
+        // Phase 2: mutate zygote overlay (including tombstones over single- and multi-owner flat keys).
+        apply_random_ops(&mut loaded, &mut set_model, &mut map_model, &mut ms_model, &mut rng, 150);
+        check_all(&mut loaded, &set_model, &map_model, &ms_model, &mut rng, "zygote");
+
+        // Phase 3: freeze into lane layer and mutate lane overlay (tombstones over zygote + flat).
+        loaded.layer_for_lane();
+        apply_random_ops(&mut loaded, &mut set_model, &mut map_model, &mut ms_model, &mut rng, 150);
+        check_all(&mut loaded, &set_model, &map_model, &ms_model, &mut rng, "lane");
+
+        // Phase 4: save merged 3-layer state and reload to verify round-trip equivalence.
+        let dir2 = tmp_dir("model-reloaded");
+        loaded.save(&dir2, 77).unwrap();
+        assert!(Info::try_read(&dir2, 77).is_some(), "phase 4 elab.bin must pass deep validation");
+        let mut reloaded = Info::read(&dir2, 77);
+        check_all(&mut reloaded, &set_model, &map_model, &ms_model, &mut rng, "reloaded");
+
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

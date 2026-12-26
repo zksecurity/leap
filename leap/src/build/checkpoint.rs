@@ -1,5 +1,7 @@
 //! Immutable module results shared by the workers of a dependency build: each published module's status row, which
-//! names a built module's artifact in the store `artifacts/`.
+//! names a built module's artifact in the store `artifacts/`, or in the user's cache when the module came from there.
+//! A module the build made has a checkpoint of its own, `K/status.json`; those from the user's cache share one file
+//! ([`CACHED_ROWS`]).
 use super::output::{self, Required};
 use super::cache::KernelImageKeys;
 use super::module_data::ModuleData;
@@ -21,6 +23,68 @@ pub(super) struct Stripe {
     count: usize,
     /// Restored modules and the instructions their ingest, kernel check and metadata took.
     restores: std::cell::Cell<[u64; 4]>,
+    /// The rows of [`CACHED_ROWS`] as last read.
+    cached: std::cell::RefCell<CachedRows>,
+}
+
+/// The checkpoints' file of the modules taken from the user's cache: a line `K ROW` for each, in an order that puts a
+/// module after its imports. The file only grows: a later line of a module replaces its row, and one with the row
+/// `null` withdraws it.
+const CACHED_ROWS: &str = "cached.rows";
+
+/// The rows of [`CACHED_ROWS`], and the bytes of the file they were read from: its whole lines, since a build that was
+/// interrupted can leave a part of one at the end.
+#[derive(Default)]
+struct CachedRows {
+    read: u64,
+    rows: FxHashMap<usize, String>,
+}
+
+impl CachedRows {
+    /// Take the lines the file of the checkpoints `dir` got since the last read.
+    fn refresh(&mut self, dir: &Path) {
+        use std::os::unix::fs::FileExt;
+        let path = dir.join(CACHED_ROWS);
+        let len = match fs::metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            meta => meta.required("read", || path.clone()).len(),
+        };
+        if len == self.read { return; }
+        let mut text = vec![0; len.checked_sub(self.read).expect("cached modules' rows were cut short") as usize];
+        fs::File::open(&path).and_then(|f| f.read_exact_at(&mut text, self.read)).required("read", || path.clone());
+        text.truncate(text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
+        self.read += text.len() as u64;
+        for line in std::str::from_utf8(&text).expect("cached modules' rows").lines() {
+            let (k, row) = line.split_once(' ').expect("a cached module's row");
+            let k = k.parse().expect("a cached module's index");
+            if row == "null" { self.rows.remove(&k); } else { self.rows.insert(k, row.to_owned()); }
+        }
+    }
+
+    /// Append `lines` to the file of the checkpoints `dir`, after its whole lines.
+    fn append(&mut self, dir: &Path, lines: &str) {
+        use std::os::unix::fs::FileExt;
+        self.refresh(dir);
+        let path = dir.join(CACHED_ROWS);
+        let file = fs::File::options().create(true).truncate(false).write(true).open(&path).required("open", || path.clone());
+        file.set_len(self.read).and_then(|()| file.write_all_at(lines.as_bytes(), self.read)).required("write", || path.clone());
+        self.refresh(dir);
+    }
+}
+
+/// The status row of each module published in the checkpoints `dir`, by build index, in build order.
+pub(super) fn published_rows(dir: &Path) -> Vec<(usize, String)> {
+    let made: Vec<(usize, PathBuf)> = fs::read_dir(dir).expect("lane checkpoints").filter_map(|e| {
+        let e = e.ok()?;
+        let k: usize = e.file_name().to_str()?.parse().ok()?;
+        Some((k, e.path().join("status.json")))
+    }).collect();
+    let read = |(k, path): &(usize, PathBuf)| Some((*k, fs::read_to_string(path).ok()?.trim_end().to_owned()));
+    let mut cached = CachedRows::default();
+    cached.refresh(dir);
+    let mut rows: std::collections::BTreeMap<usize, String> = cached.rows.into_iter().collect();
+    rows.extend(if made.len() >= 16 { super::par::map(&made, read) } else { made.iter().map(read).collect() }.into_iter().flatten());
+    rows.into_iter().collect()
 }
 
 /// Whether to cryptographically verify an artifact on restore, and optionally with which reusable scratch buffer.
@@ -53,7 +117,7 @@ impl Stripe {
 
     /// Lane `index` of `count` sharing the checkpoints in `dir`.
     pub(super) fn lane(dir: PathBuf, index: usize, count: usize) -> Self {
-        Self { dir, index, count, restores: Default::default() }
+        Self { dir, index, count, restores: Default::default(), cached: Default::default() }
     }
 
     /// The lane's plan: every selected module in build order (the imports it plans views and the meta layer for), and
@@ -63,7 +127,22 @@ impl Stripe {
         (order, Lane::new(self, layout, selected, held))
     }
 
-    pub(super) fn published(&self, k: usize) -> bool { published(&self.dir, k) }
+    pub(super) fn published(&self, k: usize) -> bool { published(&self.dir, k) || self.cached(k, |_| ()).is_some() }
+
+    /// `of` the row of module `k` if the build took it from the user's cache.
+    fn cached<R>(&self, k: usize, of: impl FnOnce(&str) -> R) -> Option<R> {
+        let mut cached = self.cached.borrow_mut();
+        cached.refresh(&self.dir);
+        cached.rows.get(&k).map(|row| of(row))
+    }
+
+    /// Publish modules taken from the user's cache, `(k, row)` each after its imports.
+    fn publish_cached(&self, rows: &[(usize, Value)]) {
+        use std::fmt::Write;
+        let mut lines = String::new();
+        for (k, row) in rows { writeln!(lines, "{k} {row}").expect("write to a string"); }
+        self.cached.borrow_mut().append(&self.dir, &lines);
+    }
 
     /// The plan of a process the build's zygote forked to build module `k`, whose imports it installed: `k` alone, none
     /// restored, and no other lane's state read from the checkpoint directory.
@@ -161,10 +240,11 @@ impl Stripe {
         loop {
             match fs::read(self.dir.join(k.to_string()).join("status.json")) {
                 Ok(bytes) => return Some(serde_json::from_slice(&bytes).expect("checkpoint status")),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound && wait => {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let cached = self.cached(k, |row| serde_json::from_str(row).expect("a cached module's row"));
+                    if cached.is_some() || !wait { return cached; }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
                 Err(err) => panic!("read module checkpoint: {err}"),
             }
         }
@@ -179,7 +259,7 @@ impl Stripe {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn restore_with_repack(&self, cx: &mut Cx, k: usize, module: &str, row: &Value, verify: Verify<'_>, cache_store: Option<&Path>, defer_kernel: bool, warm_zygote: bool, allow_repack: bool) -> Option<Option<crate::artifact::Hash>> {
         let hash = crate::artifact::of_hex(row["artifact"].as_str().expect("a built module's artifact")).expect("an artifact hash");
-        let store = cache_store.map(Path::to_path_buf).unwrap_or_else(|| cx.artifacts.dir.clone());
+        let store = cache_store.unwrap_or_else(|| cx.artifacts.store_of(&hash)).to_path_buf();
         let ([ingest, kernel, rest], repacked) = restore_artifact_with_trust(cx, &store, k, module, &hash, verify, true, cache_store.is_some(), defer_kernel, warm_zygote, allow_repack)?;
         let [n, i, kn, r] = self.restores.get();
         self.restores.set([n + 1, i + ingest, kn + kernel, r + rest]);
@@ -342,21 +422,24 @@ impl PrefetchedForRepack {
     }
 }
 
+/// The artifact `hash` of `module` in `store`, and whether `verify` had its bytes checked. One that cannot be read, or has
+/// other bytes, ends the process ([`super::partial::refused`]).
+fn open_verified(store: &Path, module: &str, hash: &crate::artifact::Hash, verify: Verify<'_>) -> (Artifact, bool) {
+    let opened = Artifact::open(store, hash).and_then(|artifact| {
+        let verified = match verify {
+            Verify::Skip => return Ok((artifact, false)),
+            Verify::Alloc => super::partial::verify(&artifact),
+            Verify::WithBuf(buf) => super::partial::verify_with_buf(&artifact, buf),
+        };
+        verified.map(|()| (artifact, true))
+    });
+    opened.unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e))
+}
+
 fn prefetch_repack_artifact(store: &Path, module: &str, hash: &crate::artifact::Hash, verify: Verify<'_>) -> PrefetchedRepack {
-    let artifact = Artifact::open(store, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-    let verified = match verify {
-        Verify::Skip => false,
-        Verify::Alloc => {
-            super::partial::verify(&artifact).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-        Verify::WithBuf(buf) => {
-            super::partial::verify_with_buf(&artifact, buf).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-    };
+    let (artifact, verified) = open_verified(store, module, hash, verify);
     let output: RepackModuleData = crate::json::from_slice_deep(
-        artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
+        artifact.section(Section::Module).unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e)),
     ).expect("repack module data");
     PrefetchedRepack { artifact, verified, in_kernel: false, output }
 }
@@ -370,22 +453,11 @@ pub(super) struct RestoreTimings {
 }
 
 pub(super) fn prefetch_artifact(store: &Path, module: &str, hash: &crate::artifact::Hash, verify: Verify<'_>) -> PrefetchedArtifact {
-    let artifact = Artifact::open(store, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-    let verified = match verify {
-        Verify::Skip => false,
-        Verify::Alloc => {
-            super::partial::verify(&artifact).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-        Verify::WithBuf(buf) => {
-            super::partial::verify_with_buf(&artifact, buf).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-    };
+    let (artifact, verified) = open_verified(store, module, hash, verify);
     let output: ModuleData = crate::json::from_slice_deep(
-        artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
+        artifact.section(Section::Module).unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e)),
     ).expect("module data");
-    let records = artifact.section(Section::Records).unwrap_or_else(|e| panic!("{module}: {e}")).to_vec();
+    let records = artifact.section(Section::Records).unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e)).to_vec();
     PrefetchedArtifact { artifact, verified, in_kernel: false, output, records }
 }
 
@@ -862,6 +934,9 @@ fn install_prefetched_artifact_timed(
             crate::elab::lean_meta::warm_restored_module_caches(&mut cx.e, module);
         }
     }
+    if is_zygote {
+        cx.e.module = crate::name::Name::ANON;
+    }
     Some(([delta(t1, t0), delta(t2, t1), delta(crate::instr::count_with_workers(), t2)], repacked_hash))
 }
 
@@ -1028,6 +1103,7 @@ fn install_repack_only_artifact(
     let self_d = output.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(*hash));
     cx.artifacts.set_digests(k, is_module, self_d);
     cx.e.reset();
+    cx.e.module = crate::name::Name::ANON;
     let t2 = crate::instr::count_with_workers();
     Some(([delta(t1, t0), delta(t2, t1), 0], mapped_mod))
 }
@@ -1045,7 +1121,10 @@ fn finish_elaborator_restore(
     debug_assert!(!super::recovery::in_lane(), "upgrade restore is zygote-only");
     let PrefetchedArtifact { artifact, verified: _, in_kernel: _, mut output, records } = prefetched;
     let t0 = crate::instr::count_with_workers();
-    super::driver::enter_module_restore(cx, module, false);
+    super::driver::enter_module_restore(cx, module, warm_zygote);
+    if warm_zygote {
+        super::driver::enter_module_lean_meta(cx);
+    }
     crate::elab::lean_meta::install_module_entries(
         &mut cx.e, module, &artifact, output.entries_immutable,
         output.cold_entries_immutable, output.cold_entries_exts.take(),
@@ -1112,6 +1191,7 @@ fn finish_elaborator_restore(
     } else if crate::elab::lean_meta::is_precompiled_module(module) {
         crate::elab::lean_meta::warm_restored_module_caches(&mut cx.e, module);
     }
+    cx.e.module = crate::name::Name::ANON;
     [delta(t1, t0), 0, delta(crate::instr::count_with_workers(), t1)]
 }
 
@@ -1177,7 +1257,11 @@ impl Stripe {
     /// publishes it again: the lane that claimed it takes back its claims only when forked again, and other lanes would
     /// wait for it meanwhile.
     fn unpublish(&self, k: usize) {
-        fs::remove_dir_all(self.dir.join(k.to_string())).expect("withdraw a stale checkpoint");
+        if self.cached(k, |_| ()).is_some() {
+            self.publish_cached(&[(k, Value::Null)]);
+        } else {
+            fs::remove_dir_all(self.dir.join(k.to_string())).expect("withdraw a stale checkpoint");
+        }
         match fs::remove_file(self.dir.join(format!("claim-{k}"))) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("release module {k}'s claim: {e}"),
             _ => {}
@@ -1198,7 +1282,7 @@ impl Stripe {
     pub(super) fn replace_published(&self, k: usize, row: &Value) {
         let dir = self.dir.join(k.to_string());
         if !dir.is_dir() {
-            publish(&self.dir, k, row);
+            self.publish_cached(&[(k, row.clone())]);
             return;
         }
         let tmp = dir.join(format!(".status.{}.tmp", std::process::id()));
@@ -1561,10 +1645,7 @@ impl WsKernelCapture {
 /// Dependency kernel image backing a preselected workspace kernel image (either already leased on disk, or built
 /// on demand only if the workspace kernel image fails to load or fails mid-install verification).
 pub(super) enum WsFallbackDep {
-    Ready {
-        path: std::path::PathBuf,
-        sections: Vec<(u32, crate::artifact::Hash)>,
-    },
+    Ready(super::driver::DependencyImage),
     BuildOnDemand {
         source: std::path::PathBuf,
         key: String,
@@ -1578,7 +1659,7 @@ pub(super) enum WsFallbackDep {
 impl WsFallbackDep {
     fn expected_sections(&self) -> &[(u32, crate::artifact::Hash)] {
         match self {
-            Self::Ready { sections, .. } => sections,
+            Self::Ready(image) => &image.sections,
             Self::BuildOnDemand { expected_sections, .. } => expected_sections,
         }
     }
@@ -1714,13 +1795,12 @@ impl<'a> Zygote<'a> {
         let needs_verify: Vec<bool> = (0..n).map(|k| lane.is_published(k)).collect();
         // Register kernel section digests of checkpoints already present on disk before any lane forks.
         let mut preexisting = Vec::new();
-        let art_store = stripe.artifacts();
         for k in layout.deps..n {
             if !lane.is_published(k) { continue; }
             if let Some(row) = stripe.load(k, false)
                 && let Some(hex) = row["artifact"].as_str()
                 && let Ok(hash) = crate::artifact::of_hex(hex)
-                && let Ok(art) = Artifact::open(&art_store, &hash)
+                && let Ok(art) = Artifact::open(cx.artifacts.store_of(&hash), &hash)
                 && let Ok((_, _, k_hash)) = art.place(Section::Kernel)
             {
                 preexisting.push((k as u32, k_hash));
@@ -2012,9 +2092,9 @@ impl<'a> Zygote<'a> {
         ));
     }
 
-    fn materialize_fallback_dep(&mut self, dep: WsFallbackDep) -> (std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>) {
-        match dep {
-            WsFallbackDep::Ready { path, sections } => (path, sections),
+    fn install_fallback_dep(&mut self, dep: WsFallbackDep) {
+        let image = match dep {
+            WsFallbackDep::Ready(image) => image,
             WsFallbackDep::BuildOnDemand {
                 source,
                 key,
@@ -2024,7 +2104,7 @@ impl<'a> Zygote<'a> {
                 ..
             } => {
                 let modules = self.cx.e.m.modules.as_ref().expect("the build's modules");
-                let dep_img = super::driver::build_dep_kernel_image_from_placed(
+                super::driver::build_dep_kernel_image_from_placed(
                     &self.cx.artifacts,
                     modules,
                     &source,
@@ -2032,13 +2112,10 @@ impl<'a> Zygote<'a> {
                     &placed,
                     manifest_meta,
                     Some(dep_partial_axioms_len),
-                );
-                let path = dep_img.lease.path.join("kernel.image");
-                let sections = dep_img.sections.clone();
-                self.fallback_dep_lease = Some(dep_img);
-                (path, sections)
+                )
             }
-        }
+        };
+        self.fallback_dep_lease = super::driver::install_dependencies(self.cx, image);
     }
 
     /// Initialize the zygote's kernel worker from a cached workspace-prefix kernel image when available
@@ -2237,8 +2314,7 @@ impl<'a> Zygote<'a> {
                 ));
             }
         }
-        let (dep_path, dep_secs) = self.materialize_fallback_dep(fallback_dep);
-        super::driver::install_dependencies_from_path(self.cx, &dep_path, dep_secs);
+        self.install_fallback_dep(fallback_dep);
         if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
             let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                 .filter(|&k| self.lane.selected[k])
@@ -2277,17 +2353,13 @@ impl<'a> Zygote<'a> {
         if self.cx.e.m.kernel.is_none() {
             return;
         }
-        let (dep_image_path, dep_sections) = self.materialize_fallback_dep(fb.dep);
-        let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
-        let hidden = self.cx.e.m.root_kernels.sources.image_hidden(self.cx.artifacts.unexposed_defs(), &dep_sections);
-        kernel.load_bootstrap_image(&dep_image_path, dep_sections.clone(), hidden)
-            .unwrap_or_else(|e| panic!("falling back to dependency kernel image: {e}"));
+        self.install_fallback_dep(fb.dep);
+        let kernel = self.cx.e.m.kernel.as_mut().expect("the build's kernel");
         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
             .filter(|&k| self.lane.selected[k])
             .map(|k| (k as u32, self.layout.names[k].clone()))
             .collect();
         kernel.register_modules(&mods).expect("register the build's modules on fallback");
-        self.cx.e.m.root_kernels.sources.image = Some((dep_image_path, dep_sections));
         self.cx.e.m.root_kernels.sources.registered = mods;
         self.cx.e.m.root_kernels.sources.imported.clear();
         let kernel_settled: Vec<bool> = (0..self.settled.len()).map(|j| self.is_kernel_settled(j)).collect();
@@ -2295,15 +2367,14 @@ impl<'a> Zygote<'a> {
         for j in unsettled_prefix {
             self.cx.artifacts.clear_kernel(j);
         }
-        let stripe_store = self.stripe.artifacts();
         for (j, art_hash, from_user_cache) in settled_prefix {
             let m = &self.layout.names[j];
             let store = if from_user_cache {
                 self.cache.as_ref().expect("user cache").cache.store().to_path_buf()
             } else {
-                stripe_store.clone()
+                self.cx.artifacts.store_of(&art_hash).to_path_buf()
             };
-            let artifact = Artifact::open(&store, &art_hash).unwrap_or_else(|e| panic!("{m}: {e}"));
+            let artifact = Artifact::open(&store, &art_hash).unwrap_or_else(|e| super::partial::refused(&art_hash, Some(m), &e));
             let (offset, len, k_hash) = artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
             let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash: k_hash };
             let modules = self.cx.e.m.modules.as_ref().expect("the build's modules");
@@ -2390,6 +2461,7 @@ impl<'a> Zygote<'a> {
                 self.cx.ps.import_aliases(aliases);
             }
             crate::elab::lean_meta::on_zygote_restore(&self.cx.e, "", true);
+            self.cx.e.module = crate::name::Name::ANON;
             self.cx.e.m.root_kernels.close();
         }
         if self.pending_inst_restage.is_none() {
@@ -2469,11 +2541,14 @@ impl<'a> Zygote<'a> {
         {
             return;
         }
+        let prev_module = self.cx.e.module;
+        self.cx.e.module = crate::meta::discr::parse_name(&mut self.cx.e.m.st.names, m);
         self.cx.e.m.ensure_restore_visibility();
         super::driver::enter_module_lean_meta(self.cx);
         let boot = self.cx.parser_boot.as_deref().map(|(ex, env)| (ex, env));
         let mut src = crate::parse::parsers::Src::new(&mut self.cx.e, boot);
         self.cx.ps.compile_module(&mut src, &self.cx.export, m);
+        self.cx.e.module = prev_module;
     }
 
     /// The identity of modules `0..n`, the base a kernel image is over ([`base_identity`]).
@@ -2523,7 +2598,7 @@ impl<'a> Zygote<'a> {
                     row.get("selfDigests").and_then(|v| serde_json::from_value(v.clone()).ok())
                 })
                 .or_else(|| {
-                    let art = Artifact::open(&self.stripe.artifacts(), &hash).ok()?;
+                    let art = Artifact::open(self.cx.artifacts.store_of(&hash), &hash).ok()?;
                     let data: ModuleData = crate::json::from_slice_deep(art.section(Section::Module).ok()?).ok()?;
                     data.self_digests
                 })
@@ -2667,10 +2742,7 @@ impl<'a> Zygote<'a> {
         let c = self.cache.as_ref().expect("the user's cache");
         let layout = self.layout;
         let out = &self.cx.out;
-        let stripe_artifacts = self.stripe.artifacts();
-        let stripe_dir = &self.stripe.dir;
-        let make_row = |&(k, ref hit, is_stand_in, upstream): &(usize, PrecomputedHit, bool, bool)| -> (Value, std::path::PathBuf) {
-            c.cache.fetch(&hit.entry.artifact, &stripe_artifacts);
+        let make_row = |&(k, ref hit, is_stand_in, upstream): &(usize, PrecomputedHit, bool, bool)| -> (usize, Value) {
             let m = &layout.names[k];
             if !hit.entry.messages.is_empty() {
                 let file = out.join(format!("{m}.messages"));
@@ -2686,18 +2758,17 @@ impl<'a> Zygote<'a> {
             });
             if hit.from_iface { row["ifaceHit"] = serde_json::json!(true); }
             if is_stand_in { row["olean"] = serde_json::json!(true); }
-            let staging = stage_publish(stripe_dir, k, &row);
-            (row, staging)
+            (k, row)
         };
-        let staged: Vec<(Value, std::path::PathBuf)> = if items.len() >= 4 {
+        let rows: Vec<(usize, Value)> = if items.len() >= 4 {
             super::par::map(&items, make_row)
         } else {
             items.iter().map(make_row).collect()
         };
-        // Rename staged checkpoints into place in strict topological `batch` order so an interruption
-        // can never leave a dependent module published before its imports in a resumable store.
-        for ((k, hit, _, _), (row, staging)) in items.into_iter().zip(staged) {
-            commit_staged_publish(&self.stripe.dir, k, &staging);
+        // In the batch's topological order: an interruption can never leave a module published before its imports in a
+        // resumable store.
+        self.stripe.publish_cached(&rows);
+        for ((k, hit, _, _), (_, row)) in items.into_iter().zip(rows) {
             // A plan's build stands nothing in but the conversions of stock's `.olean` files the cache kept.
             self.needs_verify[k] = true;
             self.cached_from_user[k] = true;
@@ -3019,7 +3090,15 @@ impl<'a> Zygote<'a> {
     /// Withdraw a published module whose restore/repack returned `Install::Stale`, marking `k` uncached so
     /// `publish_cached` does not re-publish the same stale entry, and cascade-withdrawing any unsettled published
     /// importers so they re-evaluate against `k`'s rebuilt artifact and digests.
+    ///
+    /// The baselines were chosen for the modules that were to be built then ([`resolve_kernel_baseline`]). A withdrawn
+    /// module may be built now as well, and see the private part of a module whose baseline is installed: a build with
+    /// baselines ends here and runs again without them. No cached module is built after all elsewhere: a lane's modules
+    /// are those that were to be built.
     fn withdraw_stale_install(&mut self, k: usize) {
+        if self.baseline_overrides.iter().any(Option::is_some) {
+            super::partial::restart_without_baselines(&self.layout.names[k]);
+        }
         self.ws_kernel_capture = None;
         if !self.uncached[k] {
             self.uncached[k] = true;
@@ -3038,7 +3117,6 @@ impl<'a> Zygote<'a> {
                     queue.push_back(d);
                 }
             }
-            self.baseline_overrides[m] = None;
             self.baseline_consistent[m] = false;
             self.iface_hit[m] = false;
             self.iface_keys[m] = None;
@@ -3047,6 +3125,8 @@ impl<'a> Zygote<'a> {
             self.needs_verify[m] = false;
             self.published[m] = None;
             self.published_rows[m] = None;
+            let messages = self.cx.out.join(format!("{}.messages", self.layout.names[m]));
+            super::recovery::remove_if_present(&messages).required("remove", || messages.clone());
             self.published_on_stand_ins[m] = None;
             if self.stripe.published(m) {
                 self.stripe.unpublish(m);
@@ -3766,7 +3846,7 @@ impl<'a> Zygote<'a> {
         let mut installed_kernel = false;
         let mut paused = false;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let max_repacks = if available_memory() < ADMISSION_MARGIN {
+        let max_repacks = if leap_sys::memory::available_memory() < ADMISSION_MARGIN {
             2
         } else {
             cores.saturating_sub(self.active_lanes / 2).clamp(2, cores.max(2))
@@ -3847,7 +3927,7 @@ impl<'a> Zygote<'a> {
                 let store = if from_user_cache {
                     self.cache.as_ref().expect("user cache").cache.store().to_path_buf()
                 } else {
-                    self.cx.artifacts.dir.clone()
+                    hash.map_or(&*self.cx.artifacts.dir, |hash| self.cx.artifacts.store_of(&hash)).to_path_buf()
                 };
                 (hash, store, from_user_cache, self.needs_verify[k] || self.baseline_overrides[k].is_some())
             };
@@ -4443,7 +4523,6 @@ impl<'a> Zygote<'a> {
             #[serde(default)]
             visibility: serde_json::Value,
         }
-        let store = self.stripe.artifacts();
         let missing: Vec<(usize, crate::artifact::Hash, PathBuf, bool, bool)> = (self.layout.deps..dep_end)
             .filter(|&k| !installed.contains(&(k as u32)))
             .map(|k| {
@@ -4452,7 +4531,7 @@ impl<'a> Zygote<'a> {
                 let art_store = if from_cache {
                     self.cache.as_ref().unwrap().cache.store().to_path_buf()
                 } else {
-                    store.clone()
+                    self.cx.artifacts.store_of(&hash).to_path_buf()
                 };
                 let need_verify = self.needs_verify[k] && !self.is_kernel_settled(k);
                 (k, hash, art_store, from_cache, need_verify)
@@ -5548,7 +5627,7 @@ fn withdraw_stale_with(stripe: &Stripe, artifacts: &super::artifacts::Artifacts,
         } else if dep_absent {
             Err("imports a module not published")
         } else {
-            match (&manifest, Artifact::open(&artifacts.dir, &hash)) {
+            match (&manifest, Artifact::open(artifacts.store_of(&hash), &hash)) {
                 (Err(j), _) if withdrawn[*j] => Err("imports a module withdrawn"),
                 (Err(j), _) if !published_failed[*j] => Err("imports a module not published"),
                 (_, Err(_)) => Err("no artifact in the store"),
@@ -5587,8 +5666,9 @@ pub(super) const LANE_MEMORY: u64 = 1536 << 20;
 
 fn published(dir: &Path, k: usize) -> bool { dir.join(k.to_string()).join("status.json").is_file() }
 
-/// Stage module `k`'s status row into a unique hidden directory under `dir` without making it visible yet.
-fn stage_publish(dir: &Path, k: usize, row: &Value) -> PathBuf {
+/// Publish module `k`'s status row in the checkpoints `dir`: staged under a name of this publisher's own, then renamed
+/// into place. A module another publisher made first keeps that checkpoint, and this one's is dropped.
+fn publish(dir: &Path, k: usize, row: &Value) {
     static STAGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let staging = dir.join(format!(".{k}.{}.{n}", std::process::id()));
@@ -5598,32 +5678,22 @@ fn stage_publish(dir: &Path, k: usize, row: &Value) -> PathBuf {
         let _ = fs::remove_dir_all(&staging);
         output::fatal(format_args!("write checkpoint status {}", staging.display()), e);
     }
-    staging
-}
-
-/// Atomically rename a staged checkpoint directory into `dir/k`, dropping it if another publisher won.
-fn commit_staged_publish(dir: &Path, k: usize, staging: &Path) {
-    match fs::rename(staging, dir.join(k.to_string())) {
+    match fs::rename(&staging, dir.join(k.to_string())) {
         Ok(()) => {}
         Err(e) if matches!(e.kind(), std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::AlreadyExists) => {
-            fs::remove_dir_all(staging).required("drop", || staging.to_path_buf());
+            fs::remove_dir_all(&staging).required("drop", || staging.clone());
         }
         Err(e) => output::fatal(format_args!("publish module checkpoint {}", dir.join(k.to_string()).display()), e),
     }
 }
 
-/// Publish module `k`'s status row in the checkpoints `dir`: staged under a name of this publisher's own, then renamed
-/// into place. A module another publisher made first keeps that checkpoint, and this one's is dropped.
-fn publish(dir: &Path, k: usize, row: &Value) {
-    let staging = stage_publish(dir, k, row);
-    commit_staged_publish(dir, k, &staging);
-}
-
 /// Once every lane of a build ended: publish `row(name)` for each selected module (by build index) that no lane
 /// published, so that the build has a status row for every module.
 pub(super) fn publish_unbuilt(dir: &Path, names: &[String], selected: &[bool], row: impl Fn(&str) -> Value) {
+    let mut cached = CachedRows::default();
+    cached.refresh(dir);
     for (k, name) in names.iter().enumerate() {
-        if selected[k] && !published(dir, k) { publish(dir, k, &row(name)); }
+        if selected[k] && !cached.rows.contains_key(&k) && !published(dir, k) { publish(dir, k, &row(name)); }
     }
 }
 
@@ -5639,73 +5709,6 @@ const RETIRE_AFTER: Duration = Duration::from_secs(30);
 
 /// What a lane does about the next module it could start, by the build's memory.
 enum Admission { Start, Wait, Retire }
-
-/// Parse the cgroup v2 relative path (`0::/...`) from `/proc/self/cgroup`.
-fn cgroup_v2_rel(proc_cgroup: &str) -> Option<&str> {
-    proc_cgroup.lines().find_map(|l| l.strip_prefix("0::"))
-}
-
-/// The calling process's cgroup v2 directory under `/sys/fs/cgroup`, if available.
-pub(super) fn self_cgroup_v2_dir() -> Option<PathBuf> {
-    let cgroup = fs::read_to_string("/proc/self/cgroup").ok()?;
-    let rel = cgroup_v2_rel(&cgroup)?;
-    Some(Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
-}
-
-/// Tighten `available` by every bounded cgroup v2 directory from `dir` up to and including `root` (which may itself
-/// carry `memory.max`/`memory.high` inside a cgroup namespace `0::/`), respecting both `memory.max` and `memory.high`
-/// and crediting reclaimable `inactive_file` pages bounded by `memory.current`.
-fn cgroup_available_in(mut dir: PathBuf, root: &Path, mut available: u64) -> u64 {
-    loop {
-        let read = |f: &str| fs::read_to_string(dir.join(f)).ok();
-        let parse_limit = |f: &str| read(f).and_then(|s| s.trim().parse::<u64>().ok());
-        let limit = match (parse_limit("memory.max"), parse_limit("memory.high")) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        if let (Some(limit), Some(current)) = (limit, parse_limit("memory.current")) {
-            let inactive_file = read("memory.stat")
-                .and_then(|stat| stat.lines().find_map(|l| l.strip_prefix("inactive_file ")?.parse::<u64>().ok()))
-                .unwrap_or(0)
-                .min(current);
-            available = available.min(limit.saturating_add(inactive_file).saturating_sub(current));
-        }
-        if dir == root || !dir.starts_with(root) || !dir.pop() { return available; }
-    }
-}
-
-/// Tighten `limit` by every bounded cgroup v2 directory's `memory.max`/`memory.high` from `dir` up to `root`.
-fn cgroup_limit_in(mut dir: PathBuf, root: &Path, mut limit: u64) -> u64 {
-    loop {
-        let parse_limit = |f: &str| fs::read_to_string(dir.join(f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
-        if let Some(m) = parse_limit("memory.max") { limit = limit.min(m); }
-        if let Some(h) = parse_limit("memory.high") { limit = limit.min(h); }
-        if dir == root || !dir.starts_with(root) || !dir.pop() { return limit; }
-    }
-}
-
-/// The total memory budget of this machine or cgroup: `MemTotal`, bounded by any enclosing cgroup v2 limit.
-pub(super) fn total_memory() -> u64 {
-    let meminfo = fs::read_to_string("/proc/meminfo").expect("read /proc/meminfo");
-    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
-        .expect("MemTotal") * 1024;
-    match self_cgroup_v2_dir() {
-        Some(dir) => cgroup_limit_in(dir, Path::new("/sys/fs/cgroup"), total),
-        None => total,
-    }
-}
-
-/// The memory the build can still take: the system's available memory, within the limit of each cgroup it runs in (its
-/// headroom there counts the inactive file pages, which the kernel reclaims first).
-pub(super) fn available_memory() -> u64 {
-    let meminfo = fs::read_to_string("/proc/meminfo").expect("read /proc/meminfo");
-    let available = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok())
-        .expect("MemAvailable") * 1024;
-    match self_cgroup_v2_dir() {
-        Some(dir) => cgroup_available_in(dir, Path::new("/sys/fs/cgroup"), available),
-        None => available,
-    }
-}
 
 /// Whether lane `index` starts a module, with `available` memory, the lanes `gone` and the other lanes `building` one:
 /// with [`ADMISSION_MARGIN`] available; with less, only the first lane not gone and only while no other lane builds,
@@ -5904,7 +5907,7 @@ impl Lane {
     /// Whether the lane starts a module ([`admits`]), waits, or retires after [`RETIRE_AFTER`] held back with at most
     /// one other lane building, unless it is the first lane not gone, which never retires.
     fn admission(&mut self, stripe: &Stripe) -> Admission {
-        let available = available_memory();
+        let available = leap_sys::memory::available_memory();
         let mut building: std::collections::BTreeSet<usize> = (self.deps..self.selected.len())
             .filter(|&j| self.selected[j] && !self.is_published(j) && self.is_claimed(j))
             .filter_map(|j| stripe.claimed_by(j)).collect();
@@ -5965,6 +5968,9 @@ impl Lane {
         for e in fs::read_dir(&stripe.dir).expect("the checkpoint directory").flatten() {
             self.note(stripe, e.file_name().as_bytes());
         }
+        let mut cached = stripe.cached.borrow_mut();
+        cached.refresh(&stripe.dir);
+        for &k in cached.rows.keys() { self.set_published(k); }
     }
 
     /// Learn from the checkpoint directory's entry `name`: a module's checkpoint (`K`), its claim (`claim-K`) or a lane
@@ -6603,18 +6609,53 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 }
 
 /// When a private edit changed a `module` file `k` (`V_0 -> V_1`) without changing `pub_hash` or `kernel_pub_hash`,
-/// downstream `iface_hit` modules still carry consistent manifests over `V_0`. If every unpublished module that
-/// transitively imports `k` is a `module` file without `import all` reaching `k` (and `k` is not required to hold
-/// an exact manifest via `LEAP_EXACT_SET=1` or `LEAP_EXACT_TARGETS`), substitute `V_0` as `k`'s kernel/restore
-/// baseline so all downstream `iface_hit` modules and any cached `ws_kernel_image` match without kernel-only repacking.
+/// downstream `iface_hit` modules still carry consistent manifests over `V_0`. Substitute `V_0` as `k`'s kernel/restore
+/// baseline, so that all of them and any cached `ws_kernel_image` match without kernel-only repacking, unless
+/// - an unpublished module or an exact hit, which was built over `V_1`, sees the private part of `k`
+///   ([`sees_present_bodies`]),
+/// - `k` is required to hold an exact manifest via `LEAP_EXACT_SET=1` or `LEAP_EXACT_TARGETS`,
+/// - an exact hit that imports `k` stays on its artifact, which is over `V_1`, or
+/// - an `iface_hit` module that does not fit the baselines chosen so far, and would be checked or built again over them,
+///   sees the private part of `k`.
+///
+/// Only a build that a command runs again when one of its cached modules cannot be restored takes baselines
+/// ([`super::partial::may_take_baselines`]).
 fn resolve_kernel_baseline(
     layout: &Layout,
     selected: &[bool],
     c: &CacheInputs<'_>,
     hits: &[Option<Option<PrecomputedHit>>],
 ) -> (Vec<Option<crate::artifact::Hash>>, Vec<bool>) {
+    if !super::partial::may_take_baselines() {
+        return (vec![None; layout.names.len()], vec![false; layout.names.len()]);
+    }
     let (exact_all, exact_required) = exact_required_mask(layout, selected);
     resolve_kernel_baseline_with(layout, selected, c, hits, exact_all, exact_required)
+}
+
+/// The modules whose private parts a module of `modules` sees when it is checked: those the kernel exposes to it
+/// (`Modules::body_visibility`), which for a file outside the module system are all below it.
+fn sees_present_bodies(layout: &Layout, modules: &[usize]) -> Vec<bool> {
+    let mut seen = vec![false; layout.names.len()];
+    let mut below: Vec<usize> = Vec::new();
+    for &u in modules {
+        if layout.module[u] {
+            let all = |m: u32| layout.imports[m as usize].iter().filter(|(_, flags)| flags.contains('a')).map(|&(j, _)| j as u32);
+            for owner in crate::modules::bodies_seen(u as u32, all) { seen[owner as usize] = true; }
+        } else {
+            below.push(u);
+        }
+    }
+    let mut visited = vec![false; layout.names.len()];
+    while let Some(d) = below.pop() {
+        for &(j, _) in &layout.imports[d] {
+            if !std::mem::replace(&mut visited[j], true) {
+                seen[j] = true;
+                below.push(j);
+            }
+        }
+    }
+    seen
 }
 
 fn resolve_kernel_baseline_with(
@@ -6631,34 +6672,19 @@ fn resolve_kernel_baseline_with(
         return empty();
     }
     let mut needed = vec![false; n];
-    let mut non_mod_reach = exact_required;
-    let mut any_unpublished = false;
-    for u in layout.deps..n {
-        if !selected[u] || hits[u].as_ref().and_then(|o| o.as_ref()).is_some() {
-            continue;
-        }
-        any_unpublished = true;
-        let u_non_mod = !layout.module[u];
-        for (j, flags) in &layout.imports[u] {
-            needed[*j] = true;
-            if u_non_mod || flags.contains('a') {
-                non_mod_reach[*j] = true;
-            }
-        }
-    }
-    if !any_unpublished {
+    let unpublished: Vec<usize> = (layout.deps..n)
+        .filter(|&u| selected[u] && hits[u].as_ref().and_then(|o| o.as_ref()).is_none()).collect();
+    if unpublished.is_empty() {
         return empty();
+    }
+    for &u in &unpublished {
+        for &(j, _) in &layout.imports[u] { needed[j] = true; }
     }
     for d in (layout.deps..n).rev() {
         if !needed[d] {
             continue;
         }
-        for (j, flags) in &layout.imports[d] {
-            needed[*j] = true;
-            if non_mod_reach[d] || flags.contains('a') {
-                non_mod_reach[*j] = true;
-            }
-        }
+        for &(j, _) in &layout.imports[d] { needed[j] = true; }
     }
     let iface_needed: Vec<usize> = (layout.dep_end..n)
         .filter(|&k| needed[k] && hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| h.from_iface))
@@ -6666,6 +6692,11 @@ fn resolve_kernel_baseline_with(
     if iface_needed.is_empty() {
         return empty();
     }
+    // The modules whose present artifact the build needs as it is.
+    let exact = |k: usize| hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
+    let over_present: Vec<usize> = unpublished.into_iter().chain((layout.dep_end..n).filter(|&k| needed[k] && exact(k))).collect();
+    let mut present = sees_present_bodies(layout, &over_present);
+    for (p, exact) in present.iter_mut().zip(exact_required) { *p |= exact; }
     let store = c.cache.store();
     let manifests_vec: Vec<Option<Vec<crate::artifact::Import>>> = super::par::map(&iface_needed, |&k| {
         let art_hash = hits[k].as_ref()?.as_ref()?.entry.artifact;
@@ -6680,89 +6711,107 @@ fn resolve_kernel_baseline_with(
         }
     }
 
-    // Collect candidate baseline hash `V_0` referenced by `iface_needed` direct importers for each exact-hit boundary.
-    let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
-    for (&d, manifest) in &iface_manifests {
-        for &(j, _) in &layout.imports[d] {
-            if j < layout.dep_end || !needed[j] || non_mod_reach[j] {
-                continue;
-            }
-            let Some(Some(hj)) = hits[j].as_ref() else { continue };
-            if hj.from_iface {
-                continue;
-            }
-            let Some(v0) = manifest.iter().find(|imp| imp.module == layout.names[j]).map(|imp| imp.hash) else {
-                continue;
-            };
-            if v0 == hj.entry.artifact {
-                continue;
-            }
-            match candidate_v0[j] {
-                None => candidate_v0[j] = Some(Some(v0)),
-                Some(Some(prev)) if prev == v0 => {}
-                _ => candidate_v0[j] = Some(None),
+    // Whether an artifact can stand for a module's present one, as far as the module alone decides it, and its manifest.
+    let mut candidates: rustc_hash::FxHashMap<(usize, crate::artifact::Hash), Option<Vec<crate::artifact::Import>>> = Default::default();
+    let stand_in_for = |k: usize, v0: &crate::artifact::Hash, present: &super::interface::SelfDigests| {
+        let v0_art = Artifact::open(store, v0).ok()?;
+        let data = crate::json::from_slice_deep::<ModuleData>(v0_art.section(Section::Module).ok()?).ok()?;
+        let v0_self = data.self_digests?;
+        (v0_self.pub_hash == present.pub_hash
+            && v0_self.meta_hash == present.meta_hash
+            && v0_self.kernel_pub_hash == present.kernel_pub_hash
+            && v0_art.header.module == layout.names[k]
+            && v0_art.header.direct.len() == layout.imports[k].len()
+            && v0_art.header.direct.iter().zip(&layout.imports[k]).all(|(d, (j, flags))| {
+                d.module == layout.names[*j]
+                    && d.public == flags.contains('p')
+                    && d.all == flags.contains('a')
+                    && d.meta == flags.contains('m')
+            })).then(|| v0_art.manifest().ok()).flatten()
+    };
+
+    loop {
+        // Collect candidate baseline hash `V_0` referenced by `iface_needed` direct importers for each exact-hit boundary.
+        let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
+        for (&d, manifest) in &iface_manifests {
+            for &(j, _) in &layout.imports[d] {
+                if j < layout.dep_end || !needed[j] || present[j] {
+                    continue;
+                }
+                let Some(Some(hj)) = hits[j].as_ref() else { continue };
+                if hj.from_iface {
+                    continue;
+                }
+                let Some(v0) = manifest.iter().find(|imp| imp.module == layout.names[j]).map(|imp| imp.hash) else {
+                    continue;
+                };
+                if v0 == hj.entry.artifact {
+                    continue;
+                }
+                match candidate_v0[j] {
+                    None => candidate_v0[j] = Some(Some(v0)),
+                    Some(Some(prev)) if prev == v0 => {}
+                    _ => candidate_v0[j] = Some(None),
+                }
             }
         }
-    }
 
-    let mut effective_art: Vec<Option<crate::artifact::Hash>> = vec![None; n];
-    let mut name_to_effective: rustc_hash::FxHashMap<&str, crate::artifact::Hash> =
-        rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
-    for (j, &h) in c.set_hashes.iter().take(layout.deps).enumerate() {
-        effective_art[j] = Some(h);
-        name_to_effective.insert(layout.names[j].as_str(), h);
-    }
-    let mut baseline_overrides = vec![None; n];
-    let mut baseline_consistent = vec![false; n];
-    let mut any_consistent = false;
-
-    for k in layout.deps..n {
-        if !needed[k] {
-            continue;
+        let mut effective_art: Vec<Option<crate::artifact::Hash>> = vec![None; n];
+        let mut name_to_effective: rustc_hash::FxHashMap<&str, crate::artifact::Hash> =
+            rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
+        for (j, &h) in c.set_hashes.iter().take(layout.deps).enumerate() {
+            effective_art[j] = Some(h);
+            name_to_effective.insert(layout.names[j].as_str(), h);
         }
-        let Some(Some(hk)) = hits[k].as_ref() else { continue };
-        if !hk.from_iface {
-            let mut chosen = hk.entry.artifact;
-            if let Some(Some(v0)) = candidate_v0[k]
-                && let Ok(v0_art) = Artifact::open(store, &v0)
-                && let Ok(mod_bytes) = v0_art.section(Section::Module)
-                && let Ok(data) = crate::json::from_slice_deep::<ModuleData>(mod_bytes)
-                && let Some(v0_self) = data.self_digests
-                && v0_self.pub_hash == hk.digests.self_d.pub_hash
-                && v0_self.meta_hash == hk.digests.self_d.meta_hash
-                && v0_self.kernel_pub_hash == hk.digests.self_d.kernel_pub_hash
-                && v0_art.header.module == layout.names[k]
-                && v0_art.header.direct.len() == layout.imports[k].len()
-                && v0_art.header.direct.iter().zip(&layout.imports[k]).all(|(d, (j, flags))| {
-                    d.module == layout.names[*j]
-                        && d.public == flags.contains('p')
-                        && d.all == flags.contains('a')
-                        && d.meta == flags.contains('m')
-                })
-                && v0_art.manifest().is_ok_and(|m| {
-                    m.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
-                })
+        let mut baseline_overrides = vec![None; n];
+        let mut baseline_consistent = vec![false; n];
+        let mut any_consistent = false;
+
+        for k in layout.deps..n {
+            if !needed[k] {
+                continue;
+            }
+            let Some(Some(hk)) = hits[k].as_ref() else { continue };
+            if !hk.from_iface {
+                let mut chosen = hk.entry.artifact;
+                if let Some(Some(v0)) = candidate_v0[k]
+                    && let Some(manifest) = candidates.entry((k, v0)).or_insert_with(|| stand_in_for(k, &v0, &hk.digests.self_d))
+                    && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
+                {
+                    baseline_overrides[k] = Some(v0);
+                    chosen = v0;
+                }
+                effective_art[k] = Some(chosen);
+                name_to_effective.insert(layout.names[k].as_str(), chosen);
+            } else if let Some(manifest) = iface_manifests.get(&k)
+                && layout.imports[k].iter().all(|&(j, _)| effective_art[j].is_some())
+                && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
             {
-                baseline_overrides[k] = Some(v0);
-                chosen = v0;
+                baseline_consistent[k] = true;
+                any_consistent = true;
+                effective_art[k] = Some(hk.entry.artifact);
+                name_to_effective.insert(layout.names[k].as_str(), hk.entry.artifact);
             }
-            effective_art[k] = Some(chosen);
-            name_to_effective.insert(layout.names[k].as_str(), chosen);
-        } else if let Some(manifest) = iface_manifests.get(&k)
-            && layout.imports[k].iter().all(|&(j, _)| effective_art[j].is_some())
-            && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
-        {
-            baseline_consistent[k] = true;
-            any_consistent = true;
-            effective_art[k] = Some(hk.entry.artifact);
-            name_to_effective.insert(layout.names[k].as_str(), hk.entry.artifact);
+        }
+
+        // An exact hit names the present artifacts of its imports: one that stays while an import goes back to `V_0` would
+        // be stale over it. That import stays then, and what it rests on in turn.
+        let mut settled = true;
+        for d in (layout.dep_end..n).rev() {
+            if !needed[d] || !exact(d) || baseline_overrides[d].is_some() && !present[d] { continue; }
+            for &(j, _) in &layout.imports[d] {
+                if baseline_overrides[j].is_some() && !std::mem::replace(&mut present[j], true) { settled = false; }
+            }
+        }
+        // An interface hit left inconsistent is checked or built again, over the private parts it sees.
+        let again: Vec<usize> = iface_needed.iter().copied().filter(|&k| !baseline_consistent[k]).collect();
+        for (j, seen) in sees_present_bodies(layout, &again).into_iter().enumerate() {
+            if seen && baseline_overrides[j].is_some() && !std::mem::replace(&mut present[j], true) { settled = false; }
+        }
+        if settled {
+            return if any_consistent { (baseline_overrides, baseline_consistent) } else { empty() };
         }
     }
-
-    if !any_consistent {
-        return empty();
-    }
-    (baseline_overrides, baseline_consistent)
 }
 
 /// Scan `ws_kernel_root(cache_source)` for a cached workspace kernel image compatible with `dep_sections` and the
@@ -7442,6 +7491,58 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The modules taken from the user's cache share one file: every process finds their rows there, a replaced or
+    /// withdrawn one as well, a line that an interrupted build left unfinished is none, and the build's rows are both
+    /// kinds in build order.
+    #[test]
+    fn cached_modules_rows_share_a_file() {
+        let dir = std::env::temp_dir().join(format!("leap-cached-rows-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let n = 4;
+        let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![vec![], vec![(0, "")], vec![(1, "")], vec![(2, "")]],
+            stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
+            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+        let row = |m: &str| serde_json::json!({"module": m});
+        let writer = Stripe::lane(dir.clone(), 0, 1);
+        let reader = Stripe::lane(dir.clone(), 0, 1);
+        assert!(!reader.published(0));
+        writer.publish_cached(&[(0, row("M0")), (1, row("M1"))]);
+        writer.publish(3, &row("M3"));
+        for stripe in [&writer, &reader] {
+            assert!(stripe.published(0) && stripe.published(1) && !stripe.published(2) && stripe.published(3));
+            assert_eq!(stripe.load(1, false), Some(row("M1")));
+        }
+        let lane = Lane::new(&reader, &layout, &[true; 4], &[false; 4]);
+        assert_eq!([0, 1, 2, 3].map(|k| lane.is_published(k)), [true, true, false, true]);
+        assert_eq!(lane.unpublished_imports, [0, 0, 0, 1]);
+
+        // Replaced and withdrawn: the file's last line of a module counts.
+        writer.replace_published(0, &row("M0 repacked"));
+        writer.unpublish(1);
+        assert_eq!(reader.load(0, false), Some(row("M0 repacked")));
+        assert!(!reader.published(1) && reader.load(1, false).is_none());
+
+        // A line cut short is dropped, and what the next build writes starts a line of its own.
+        let path = dir.join(CACHED_ROWS);
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("2 {\"module\":");
+        fs::write(&path, text).unwrap();
+        assert!(!reader.published(2));
+        let next = Stripe::lane(dir.clone(), 0, 1);
+        next.publish_cached(&[(1, row("M1"))]);
+        assert!(!next.published(2) && next.published(1) && reader.published(1));
+        let rows = published_rows(&dir);
+        assert_eq!(rows, [(0, row("M0 repacked").to_string()), (1, row("M1").to_string()), (3, row("M3").to_string())]);
+
+        // A module without a row gets one, and only that one.
+        publish_unbuilt(&dir, &layout.names, &[true; 4], |m| serde_json::json!({"module": m, "status": "failed"}));
+        assert_eq!(published_rows(&dir).len(), 4);
+        assert_eq!(next.load(1, false), Some(row("M1")));
+        assert_eq!(next.load(2, false).unwrap()["status"], "failed");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// An import's new artifact asks for no new check of its importers when its kernel section, its own imports' flags and
     /// the forms it exports its declarations in are the old one's, whatever else differs.
     #[test]
@@ -7757,6 +7858,124 @@ mod tests {
         assert_eq!(parsed.visibility["module"], true);
         assert_eq!(parsed.partial_axioms.len(), 1);
         assert!(parsed.self_digests.is_none());
+    }
+
+    /// The baseline keeps the present artifact of exactly the modules whose bodies the kernel exposes to a module to be
+    /// built, whatever `import all` edges lie between the cached ones.
+    #[test]
+    fn a_baseline_spares_the_modules_no_unpublished_module_sees_privately() {
+        let layout = |module: &[bool], imports: &[&[(usize, &'static str)]]| {
+            let n = module.len();
+            Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
+                files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(),
+                sourceless: vec![false; n], oleans: vec![None; n] }
+        };
+        let check = |module: &[bool], imports: &[&[(usize, &'static str)]], unpublished: &[usize], expected: &[usize]| {
+            let layout = layout(module, imports);
+            let seen = sees_present_bodies(&layout, unpublished);
+            assert_eq!((0..seen.len()).filter(|&k| seen[k]).collect::<Vec<_>>(), expected, "{imports:?}");
+            let edges: Vec<Vec<(u32, bool, bool, bool)>> = imports.iter().map(|is| is.iter()
+                .map(|&(j, f)| (j as u32, f.contains('p'), f.contains('a'), f.contains('m'))).collect()).collect();
+            let modules = crate::modules::Modules::from_import_graph(&edges, module);
+            for k in 0..seen.len() {
+                let exposed = unpublished.iter().any(|&u| {
+                    let (all, owners) = modules.body_visibility(u as u32);
+                    if all { modules.loaded(u as u32).contains(k as u32) && k != u } else { owners.contains(&(k as u32)) }
+                });
+                assert_eq!(seen[k], exposed, "module {k} of {imports:?}");
+            }
+        };
+        // `import all` twice in a row: seen. `import all`, then a plain import: not.
+        check(&[true; 3], &[&[], &[(0, "a")], &[(1, "a")]], &[2], &[0, 1]);
+        check(&[true; 3], &[&[], &[(0, "p")], &[(1, "a")]], &[2], &[1]);
+        check(&[true; 3], &[&[], &[(0, "a")], &[(1, "p")]], &[2], &[]);
+        // Two paths, one of them of `import all` edges only.
+        check(&[true; 4], &[&[], &[(0, "p")], &[(0, "a")], &[(1, "a"), (2, "a")]], &[3], &[0, 1, 2]);
+        // A file outside the module system sees all below it.
+        check(&[true, true, true, false], &[&[], &[(0, "p")], &[], &[(1, "p")]], &[3], &[0, 1]);
+        // An `import all` edge between two cached modules above the edited one (0), as in Strata.
+        check(&[true; 5], &[&[], &[(0, "p")], &[(1, "p")], &[(2, "a")], &[(3, "p")]], &[4], &[]);
+        // The cached importer that sees it privately is to be built again: its key names the whole content of 0.
+        check(&[true; 5], &[&[], &[(0, "a")], &[(1, "p")], &[(2, "a")], &[(3, "p")]], &[1, 4], &[0]);
+    }
+
+    /// A second build after a private edit of F (`F_0` to `F_1`): M was built again over `F_1` and is an exact hit now, B an
+    /// interface hit over `F_0`, and U, which imports both, is to be built. F goes back to `F_0` only when M does as well,
+    /// which M does not when it sees F privately.
+    #[test]
+    fn a_baseline_leaves_no_exact_hit_over_another_artifact_than_the_chosen_one() {
+        use crate::artifact::{DirectImport, Hash, Header, Import, Origin, Section, store};
+        use super::super::interface::{ModuleDigests, SelfDigests, TransDigests};
+        let dir = std::env::temp_dir().join(format!("leap-baseline-exact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = super::super::user_cache::UserCache::open_in(dir.join("cache"), None);
+        let digests = |public: u8, all: u8| SelfDigests { pub_hash: [public; 32], meta_hash: [public; 32], all_hash: [all; 32], kernel_pub_hash: [public; 32] };
+        let write = |module: &str, direct: &[(&str, bool)], manifest: &[(&str, Hash)], d: SelfDigests| {
+            let header = Header { module: module.into(), origin: Origin::Built, base: [0; 32],
+                direct: direct.iter().map(|&(m, all)| DirectImport { module: m.into(), public: !all, all, meta: false }).collect() };
+            let manifest: Vec<Import> = manifest.iter().map(|&(m, hash)| Import { module: m.into(), hash, stand_in: false }).collect();
+            let data = serde_json::json!({"imports": [], "parser": [], "recursion": null, "renames": [], "visibility": {"module": true},
+                "partial_axioms": [], "self_digests": d}).to_string();
+            store(cache.store(), &header, &manifest, &[(Section::Module, data.as_bytes())]).unwrap()
+        };
+        let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
+            entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
+                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
+            from_iface, iface_key: None,
+            digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
+        }));
+        let (settings, native_keys, preferred_stand_ins) = Default::default();
+        let ci = CacheInputs { cache: &cache, base: [0; 32], set_hashes: &[], set_digests: &[], settings: &settings, native_keys: &native_keys,
+            leap_only: false, preferred_stand_ins: &preferred_stand_ins };
+        let (f0, f1) = (digests(1, 1), digests(1, 2));
+        let (f_0, f_1) = (write("F", &[], &[], f0), write("F", &[], &[], f1));
+        let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
+        let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
+            let n = names.len();
+            let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
+                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+            resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
+        };
+        for private in [false, true] {
+            let flags = if private { "a" } else { "p" };
+            let (m0, m1) = (digests(4, 4), digests(4, 5));
+            let m_0 = write("M", &[("F", private)], &[("F", f_0)], m0);
+            let m_1 = write("M", &[("F", private)], &[("F", f_1)], m1);
+            // U imports B and M: nothing cached names `M_0`, so M stays, and F with it.
+            let (overrides, consistent) = resolve(&["F", "B", "M", "U"], vec![vec![], vec![(0, "p")], vec![(0, flags)], vec![(1, "p"), (2, "p")]],
+                vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), Some(None)]);
+            assert_eq!((overrides, consistent), (vec![None; 4], vec![false; 4]), "private: {private}");
+            // Without M, B's `F_0` serves.
+            let (overrides, consistent) = resolve(&["F", "B", "U"], vec![vec![], vec![(0, "p")], vec![(1, "p")]],
+                vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), Some(None)]);
+            assert_eq!((overrides, consistent), (vec![Some(f_0), None, None], vec![false, true, false]));
+            // H, an interface hit, names `M_0`: M and F both go back, unless M sees F privately.
+            let h = write("H", &[("B", false), ("M", false)], &[("F", f_0), ("B", b), ("M", m_0)], digests(6, 6));
+            let (overrides, consistent) = resolve(&["F", "B", "M", "H", "U"],
+                vec![vec![], vec![(0, "p")], vec![(0, flags)], vec![(1, "p"), (2, "p")], vec![(3, "p")]],
+                vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), hit(h, true, digests(6, 6)), Some(None)]);
+            let both = (vec![Some(f_0), None, Some(m_0), None, None], vec![false, true, false, true, false]);
+            assert_eq!((overrides, consistent), if private { (vec![None; 5], vec![false; 5]) } else { both }, "private: {private}");
+        }
+
+        // Seer, an interface hit, sees F privately and was built over `F_1` and `G_0`; since then G got another proof.
+        // Other names `F_0`. Over it Seer would be checked again against F's old private part, so F stays, and G goes back.
+        let (g0, g1) = (digests(7, 7), digests(7, 8));
+        let (g_0, g_1) = (write("G", &[], &[], g0), write("G", &[], &[], g1));
+        let shape = || (["F", "G", "Other", "Seer", "U"], vec![vec![], vec![], vec![(0, "p")], vec![(0, "a"), (1, "p")], vec![(2, "p"), (3, "p")]]);
+        let other = write("Other", &[("F", false)], &[("F", f_0)], digests(8, 8));
+        let seer = write("Seer", &[("F", true), ("G", false)], &[("F", f_1), ("G", g_0)], digests(9, 9));
+        let (names, imports) = shape();
+        let (overrides, consistent) = resolve(&names, imports,
+            vec![hit(f_1, false, f1), hit(g_1, false, g1), hit(other, true, digests(8, 8)), hit(seer, true, digests(9, 9)), Some(None)]);
+        assert_eq!((overrides, consistent), (vec![None, Some(g_0), None, None, None], vec![false, false, false, true, false]));
+        // One that sees F privately and fits the baseline is no reason to keep F.
+        let seer = write("Seer", &[("F", true), ("G", false)], &[("F", f_0), ("G", g_0)], digests(9, 9));
+        let (names, imports) = shape();
+        let (overrides, consistent) = resolve(&names, imports,
+            vec![hit(f_1, false, f1), hit(g_1, false, g1), hit(other, true, digests(8, 8)), hit(seer, true, digests(9, 9)), Some(None)]);
+        assert_eq!((overrides, consistent), (vec![Some(f_0), Some(g_0), None, None, None], vec![false, false, true, true, false]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -8136,84 +8355,6 @@ mod tests {
     }
 
     #[test]
-    fn cgroup_v2_rel_parses_single_and_mixed_cgroup_files() {
-        assert_eq!(cgroup_v2_rel("0::/user.slice/user-1000.slice/session-1.scope\n"), Some("/user.slice/user-1000.slice/session-1.scope"));
-        assert_eq!(cgroup_v2_rel("1:name=systemd:/foo\n0::/app.slice/run.scope\n"), Some("/app.slice/run.scope"));
-        assert_eq!(cgroup_v2_rel("1:memory:/legacy\n"), None);
-    }
-
-    #[test]
-    fn cgroup_available_respects_tightest_ancestor_max_high_and_clamps_reclaimable() {
-        let root = std::env::temp_dir().join(format!("leap-cgroup-avail-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let user_slice = root.join("user.slice/user-1000.slice");
-        let leaf = user_slice.join("session-1.scope");
-        fs::create_dir_all(&leaf).unwrap();
-
-        let gib = 1u64 << 30;
-        // Unbounded cgroup returns host MemAvailable unchanged.
-        fs::write(user_slice.join("memory.max"), "max\n").unwrap();
-        fs::write(user_slice.join("memory.high"), "max\n").unwrap();
-        fs::write(user_slice.join("memory.current"), format!("{}\n", 2 * gib)).unwrap();
-        assert_eq!(cgroup_available_in(leaf.clone(), &root, 30 * gib), 30 * gib);
-
-        // Ancestor memory.max tighter than host MemAvailable, crediting inactive_file.
-        fs::write(user_slice.join("memory.max"), format!("{}\n", 12 * gib)).unwrap();
-        fs::write(user_slice.join("memory.current"), format!("{}\n", 5 * gib)).unwrap();
-        fs::write(user_slice.join("memory.stat"), format!("anon {}\ninactive_file {}\n", 4 * gib, gib)).unwrap();
-        assert_eq!(cgroup_available_in(leaf.clone(), &root, 30 * gib), 8 * gib);
-
-        // memory.high tighter than memory.max also bounds available memory.
-        fs::write(user_slice.join("memory.high"), format!("{}\n", 10 * gib)).unwrap();
-        assert_eq!(cgroup_available_in(leaf.clone(), &root, 30 * gib), 6 * gib);
-
-        // Racy inactive_file > current is clamped so headroom never exceeds the cgroup limit.
-        fs::write(user_slice.join("memory.high"), "max\n").unwrap();
-        fs::write(user_slice.join("memory.current"), format!("{}\n", gib)).unwrap();
-        fs::write(user_slice.join("memory.stat"), format!("inactive_file {}\n", 4 * gib)).unwrap();
-        assert_eq!(cgroup_available_in(leaf.clone(), &root, 30 * gib), 12 * gib);
-
-        // Tighter leaf limit wins over ancestor.
-        fs::write(leaf.join("memory.max"), format!("{}\n", 4 * gib)).unwrap();
-        fs::write(leaf.join("memory.current"), format!("{}\n", gib)).unwrap();
-        fs::write(leaf.join("memory.stat"), "inactive_file 0\n").unwrap();
-        assert_eq!(cgroup_available_in(leaf.clone(), &root, 30 * gib), 3 * gib);
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn cgroup_available_inspects_bounded_root_for_nested_and_root_only_paths() {
-        let root = std::env::temp_dir().join(format!("leap-cgroup-root-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let nested = root.join("user.slice/session-1.scope");
-        fs::create_dir_all(&nested).unwrap();
-
-        let gib = 1u64 << 30;
-        // Root-only cgroup namespace path (`0::/` resolves to `root` itself).
-        assert_eq!(cgroup_v2_rel("0::/\n").map(|rel| root.join(rel.trim_start_matches('/'))), Some(root.clone()));
-        fs::write(root.join("memory.max"), format!("{}\n", 8 * gib)).unwrap();
-        fs::write(root.join("memory.high"), "max\n").unwrap();
-        fs::write(root.join("memory.current"), format!("{}\n", 3 * gib)).unwrap();
-        fs::write(root.join("memory.stat"), format!("inactive_file {}\n", gib)).unwrap();
-        assert_eq!(cgroup_available_in(root.clone(), &root, 30 * gib), 6 * gib);
-
-        // Tighter root memory.high bounds both root-only and nested paths when children are unbounded/looser.
-        fs::write(nested.join("memory.max"), "max\n").unwrap();
-        fs::write(nested.join("memory.current"), format!("{}\n", 2 * gib)).unwrap();
-        fs::write(root.join("memory.high"), format!("{}\n", 6 * gib)).unwrap();
-        assert_eq!(cgroup_available_in(root.clone(), &root, 30 * gib), 4 * gib);
-        assert_eq!(cgroup_available_in(nested.clone(), &root, 30 * gib), 4 * gib);
-
-        // Tighter nested limit still overrides a looser bounded root.
-        fs::write(nested.join("memory.max"), format!("{}\n", 3 * gib)).unwrap();
-        fs::write(nested.join("memory.stat"), "inactive_file 0\n").unwrap();
-        assert_eq!(cgroup_available_in(nested.clone(), &root, 30 * gib), gib);
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn stripe_unclaim_releases_claim_for_reclaim_by_another_lane() {
         let dir = std::env::temp_dir().join(format!("leap-unclaim-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -8273,26 +8414,6 @@ mod tests {
         assert!(!lane.is_claimed(0));
 
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cgroup_limit_in_bounds_nested_limits() {
-        let root = std::env::temp_dir().join(format!("leap-cgroup-limit-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let parent = root.join("slice");
-        let child = parent.join("unit");
-        fs::create_dir_all(&child).unwrap();
-        let gib = 1u64 << 30;
-        // Unbounded ("max") leaves host MemTotal intact.
-        fs::write(parent.join("memory.max"), "max\n").unwrap();
-        fs::write(child.join("memory.max"), "max\n").unwrap();
-        assert_eq!(cgroup_limit_in(child.clone(), &root, 64 * gib), 64 * gib);
-        // Enclosing memory.max and child memory.high both tighten the limit.
-        fs::write(parent.join("memory.max"), format!("{}\n", 32 * gib)).unwrap();
-        assert_eq!(cgroup_limit_in(child.clone(), &root, 64 * gib), 32 * gib);
-        fs::write(child.join("memory.high"), format!("{}\n", 24 * gib)).unwrap();
-        assert_eq!(cgroup_limit_in(child.clone(), &root, 64 * gib), 24 * gib);
-        let _ = fs::remove_dir_all(&root);
     }
 }
 

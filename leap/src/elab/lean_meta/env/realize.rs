@@ -33,8 +33,11 @@ pub(super) struct Scopes {
     /// Only `RealizationContext.realizeMapRef` cells can be read as a
     /// memo table. Keep their identities valid until their contexts retire.
     memo_cells: FxHashMap<usize, (State, std::sync::Arc<()>)>,
-    /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]): kept for the process.
-    import_roots: FxHashMap<ImportKey, Rc<Context>>,
+    /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]), paired with whether the root
+    /// imports any workspace module (`uses_workspace`): roots without workspace imports are kept for the process, while
+    /// workspace-dependent roots are evicted at module boundaries (`end_module`) so a lane cannot reuse them across
+    /// modules with different imports.
+    import_roots: FxHashMap<ImportKey, (Rc<Context>, bool)>,
     /// Lean's persistent `localRealizationCtxMap`, shared by every consumer of this environment.
     declared: Option<State>,
     pub(super) active: usize,
@@ -473,11 +476,12 @@ impl Scopes {
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
-        self.import_roots.values().any(|c| c.module == module)
+        self.import_roots.values().any(|(c, _)| c.module == module)
     }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
+        self.import_roots.retain(|_, (_, uses_workspace)| !*uses_workspace);
         self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
         self.declared = None;
     }
@@ -530,6 +534,15 @@ impl Scopes {
     }
     pub(super) fn root(&self, id: usize) -> Root {
         Root { id, context: Some(self.context(id)), const2modidx: std::cell::OnceCell::new(), retired: Some(self.retired.clone()), retired_objects: None }
+    }
+    pub(super) fn binding_identity(
+        &self, scope: usize, bindings: &Bindings, epochs: &epochs::EpochTree, epoch: usize, n: Name,
+    ) -> Option<std::sync::Arc<()>> {
+        let ctx = self.context(scope);
+        let body = ctx.body.borrow();
+        let body = body.as_ref()?;
+        let binding = bindings.get(&n.0).or_else(|| body.view.added_at.get(&n.0))?;
+        binding.seen_by(epochs, epoch).map(|b| b.identity.clone())
     }
     fn context(&self, id: usize) -> Rc<Context> {
         self.contexts[id - 1].upgrade().expect("a referenced realization context")
@@ -710,7 +723,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
     }
     let mut records = super::super::RECORDS.with(|r| r.borrow().clone());
     if imported {
-        let current = rt.elab().m.st_ref().names.display(module);
+        let current = rt.elab().m.st_ref().names.module_text(module);
         let is_image = rt.host.exts.module_indices.get(&current).copied();
         let mut changed_visible = false;
         if let Some(image) = is_image {
@@ -798,7 +811,7 @@ fn register_context<C: Core>(rt: &mut Rt<H<C>>, context: impl FnOnce(ContextSlot
 /// the `IO.Error` an initializer threw, owned; the root is then not kept for another import of the same key, which
 /// runs the initializers not reached.
 pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, native: crate::meta::realize::Environment,
-    view: &[(String, bool)], order: &[(String, bool)], key: ImportKey, opts: Ref<'_>) -> R<Result<Obj, O>> {
+    view: &[(String, bool)], order: &[(String, bool)], key: ImportKey, uses_workspace: bool, opts: Ref<'_>) -> R<Result<Obj, O>> {
     let (trust_level, load_exts) = (key.2, key.3);
     let mut header = header(rt, root)?.ref_handle().copy_ctor();
     header.set(0, Obj::scalar(0));
@@ -841,7 +854,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let context = register_context(rt, |_slot| Context { module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
-    rt.host.exts.realizations.import_roots.insert(key.clone(), context.clone());
+    rt.host.exts.realizations.import_roots.insert(key.clone(), (context.clone(), uses_workspace));
     if load_exts && let Err(e) = with_scope(rt, context._slot.id, |rt| run_initializers(rt, root))? {
         rt.host.exts.realizations.import_roots.remove(&key);
         return Ok(Err(e));
@@ -857,7 +870,8 @@ pub(super) type ImportKey = (Vec<(Name, bool, bool, bool)>, super::OLeanLevel, u
 /// options `opts` (borrowed): the import of the same modules again, at the same level and trust, with or without the
 /// extensions as before, is the same context.
 pub(super) fn reused_import_root<C: Core>(rt: &mut Rt<H<C>>, key: &ImportKey, opts: Ref<'_>) -> R<Option<Obj>> {
-    let Some(context) = rt.host.exts.realizations.import_roots.get(key).cloned() else { return Ok(None) };
+    let Some((context, _)) = rt.host.exts.realizations.import_roots.get(key) else { return Ok(None) };
+    let context = context.clone();
     root_environment(rt, &context, opts).map(Some)
 }
 
@@ -977,9 +991,27 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     Some(ctx)
 }
 
+fn capture_enclosing_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<super::EnclosingScope> {
+    let module = rt.elab().module;
+    if module == Name::ANON {
+        return None;
+    }
+    if !rt.host.exts.headers.contains_key(&module.0) {
+        let _ = super::imported(rt, module);
+    }
+    Some(super::EnclosingScope {
+        module,
+        self_mod: super::restored_current_module_id(rt),
+        visible: rt.host.exts.visible.clone(),
+        project: rt.host.exts.project.clone(),
+        base: rt.host.exts.base.clone(),
+    })
+}
+
 #[cold]
 #[inline(never)]
 fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
     let (core, enabled, barriers, initial_view, initial_records) = {
@@ -1007,6 +1039,12 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             view.layers_ready = true;
         }
         view.swap(&mut rt.host.exts);
+        let pushed_enclosing = if let Some(scope) = enclosing {
+            rt.host.exts.push_enclosing_scope(scope);
+            true
+        } else {
+            false
+        };
         let revision = super::super::record_revision();
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
@@ -1026,10 +1064,15 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
         let adds_native = rt.host.adds_native.take();
+        let depth = rt.host.realize_scope.as_ref().map_or(1, |s| s.borrow().depth + 1);
+        let prev_realize_scope = rt.host.realize_scope.replace(Rc::new(std::cell::RefCell::new(
+            super::super::RealizeRunScope { depth, runs: 0, lmvar_counts: Vec::new() },
+        )));
         let result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
             f(rt)
         });
+        rt.host.realize_scope = prev_realize_scope;
         super::super::messages::freeze(rt);
         rt.host.adds_native = adds_native;
         rt.host.realizing = realizing;
@@ -1052,6 +1095,9 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             rt.host.exts.base.clear();
             // The context's view shares these states: dropping them releases the scope's own copy, if it made one.
             rt.host.exts.applied = Default::default();
+        }
+        if pushed_enclosing {
+            rt.host.exts.pop_enclosing_scope();
         }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && ctx.cached_layers.get().is_none() {
@@ -1085,6 +1131,7 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     teardown: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
 ) -> R<T> {
     let id = super::Env::of(frozen_env)?.scope();
+    let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
     let (core, barriers) = {
@@ -1100,7 +1147,7 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     // The setup installs the command state captured with this environment, including
     // declaration-time realization visibility.
     setup(&mut elab, rt.elab());
-    let result = rt.with_replaced_elab(&mut elab, |rt| activate_command(rt, id, &ctx, f));
+    let result = rt.with_replaced_elab(&mut elab, |rt| activate_command(rt, id, &ctx, enclosing, f));
     teardown(&mut elab, rt.elab());
     rt.elab().m.restore_realization(elab.m);
     if let Some(ctx) = suspended { *ctx.body.borrow_mut() = None; }
@@ -1119,11 +1166,15 @@ pub(in crate::elab::lean_meta) fn with_reader_context<T>(
     let ctx = rt.host.exts.realizations.context(id);
     rt.elab().realization_barriers = ctx.body().realization_barriers.clone();
     rt.elab().begin_command_records();
-    activate_command(rt, id, &ctx, f)
+    activate_command(rt, id, &ctx, None, f)
 }
 
 fn activate_command<C: Core, T>(
-    rt: &mut Rt<H<C>>, id: usize, ctx: &Context, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+    rt: &mut Rt<H<C>>,
+    id: usize,
+    ctx: &Context,
+    enclosing: Option<super::EnclosingScope>,
+    f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
 ) -> R<T> {
     let (initial_view, initial_records) = {
         let body = ctx.body();
@@ -1138,6 +1189,12 @@ fn activate_command<C: Core, T>(
         view.layers_ready = true;
     }
     view.swap(&mut rt.host.exts);
+    let pushed_enclosing = if let Some(scope) = enclosing {
+        rt.host.exts.push_enclosing_scope(scope);
+        true
+    } else {
+        false
+    };
     let records = super::super::RECORDS.with(|r| r.replace(initial_records));
     let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
     let scopes = &mut rt.host.exts.realizations;
@@ -1176,6 +1233,9 @@ fn activate_command<C: Core, T>(
     rt.host.exts.forget_terms();
     rt.host.exts.base.clear();
     rt.host.exts.applied = Default::default();
+    if pushed_enclosing {
+        rt.host.exts.pop_enclosing_scope();
+    }
     view.swap(&mut rt.host.exts);
     result
 }
@@ -1210,7 +1270,7 @@ fn retag_environment<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, from_id: usize, t
     let ep = epoch(constants_data(kenv0.field(0)));
     let constants = constants_ref(kenv0.field(0));
     let mut kcopy = kenv0.copy_ctor();
-    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone()));
+    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone(), constants.max_env_len));
     kcopy.set(2, rt.host.exts.realizations.modules(to_id, &rt.host.exts.retired_objects));
     kcopy.set(3, new_k_exts);
     kcopy.set(4, Obj::external_word(K_IR_EXTS, to_id));
@@ -1273,6 +1333,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     if src_id == 0 || rt.host.exts.realizations.active == src_id {
         return super::super::state::isolated(rt, |rt| f(rt, command_state));
     }
+    let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let src_ctx = rt.host.exts.realizations.context(src_id);
     let run_ctx = register_context(rt, |_slot| Context {
@@ -1312,6 +1373,12 @@ pub(super) fn run_in_command_scope<C: Core>(
             view.layers_ready = true;
         }
         view.swap(&mut rt.host.exts);
+        let pushed_enclosing = if let Some(scope) = enclosing {
+            rt.host.exts.push_enclosing_scope(scope);
+            true
+        } else {
+            false
+        };
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, run_id);
         let scopes = &mut rt.host.exts.realizations;
@@ -1370,6 +1437,9 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.exts.forget_terms();
         rt.host.exts.base.clear();
         rt.host.exts.applied = Default::default();
+        if pushed_enclosing {
+            rt.host.exts.pop_enclosing_scope();
+        }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && src_ctx.cached_layers.get().is_none() {
             src_ctx.cached_layers.set(Some([
@@ -1434,7 +1504,14 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
         let r = add(rt)?;
         if r.borrow().obj_tag() != 1 { return Ok(r); }
         let out = r.borrow().field(0);
-        let branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        let mut branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        if env.full() {
+            // `add_decl_here` leaves `asyncConstsMap` as `env`'s pre-addition map because
+            // Lean's `Environment.addDeclCore` inserts the new constants into both visibility
+            // levels right after; keep it instead of the view `frozen_environment` built over
+            // the post-addition constants.
+            branch.set(3, env.get().field(3).to_owned());
+        }
         let mut copy = r.unshared();
         copy.set(0, branch);
         Ok(copy)
@@ -1830,7 +1907,7 @@ mod tests {
                 let key = (vec![(dep, true, false, false)], OLeanLevel::Exported, 0, false);
                 let native = rt.elab().m.import_root(root, &key.0, true, false).ok().unwrap();
                 let opts = super::super::super::options::caller(rt).unwrap().erase();
-                let initial = import_root_environment(rt, root, native.environment, &[], &[], key.clone(), opts.borrow()).unwrap().ok().unwrap();
+                let initial = import_root_environment(rt, root, native.environment, &[], &[], key.clone(), native.uses_workspace, opts.borrow()).unwrap().ok().unwrap();
                 let old = super::Env::lean(initial.borrow()).kernel().field(7).field(7).to_owned();
                 drop(initial);
                 rt.host.exts.forget_module_headers();

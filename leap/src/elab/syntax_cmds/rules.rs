@@ -197,6 +197,7 @@ fn rule_patterns<H: Host>(q: &mut Q<'_, H>, alt: &Stx, expected: Name, cmd: &str
     if !q.is_quot(first) {
         return Err("unsupported syntax".into());
     }
+    q.quot_kind_pub(first)?;
     let mut quoted = q.quot_content_pub(first);
     let actual = quoted_kind(q.h, &quoted);
     if !check_rule_kind(q.h, actual, expected) {
@@ -248,8 +249,7 @@ pub fn macro_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
             aux_def(h, name, |h| {
                 let mut q = Q::new(&mut *h);
                 let quoted = q.is_quot(&rhs).then(|| q.quot_content_pub(&rhs));
-                let value = q.conv(&rhs)?;
-                let value = q.fun_pub(*binder, value);
+                let value = q.fun_pub(*binder, rhs.to_syntax());
                 publish_macro(h, kind, k, name, &value, &attrs, out)?;
                 if let Some(quoted) = quoted {
                     native(h, kind, k, name, &[(Pat::Var(*binder), quoted)], out);
@@ -291,7 +291,7 @@ pub fn macro_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
                         }
                         _ => None,
                     };
-                    let rhs = q.conv(&rhs_stx)?;
+                    let rhs = rhs_stx.to_syntax();
                     compiled.push(Alternative { patterns: pats, rhs, reference: Some(arg(alt, 0).to_syntax()) });
                 }
                 rules(h, kind, k, name, compiled, &attrs, out)?;
@@ -322,7 +322,7 @@ pub fn rules<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, mut alts: Vec<
     let x = q.fresh_pub("x");
     let throw = q.throw_unsupported("Lean.Macro.Exception.unsupportedSyntax");
     alts.push(Alternative::generated(vec![Pat::Hole], throw));
-    let body = q.compile_alternatives(vec![Syntax::ident(x)], alts)?;
+    let body = q.h.with_fresh_macro_scope(|h| Q::new(h).compile_alternatives(vec![Syntax::ident(x)], alts))?;
     let value = q.fun_pub(x, body);
     publish_macro(h, kind, k, name, &value, attrs, out)
 }
@@ -389,7 +389,7 @@ pub fn elab_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
                 let mut compiled = Vec::new();
                 for alt in &alts {
                     let pats = rule_patterns(q, alt, k, "elab_rules")?;
-                    let rhs = q.conv(&arg(alt, 3))?;
+                    let rhs = arg(alt, 3).to_syntax();
                     compiled.push(Alternative { patterns: pats, rhs, reference: Some(arg(alt, 0).to_syntax()) });
                 }
                 Ok(compiled)
@@ -436,7 +436,7 @@ fn elab_aux_def<H: Host>(h: &mut H, name: Name, ty: &str, cat: &str, expty: Opti
     let stx = q.fresh_pub("stx");
     let throw = q.capp("Lean.Elab.throwUnsupportedSyntax", vec![]);
     alts.push(Alternative::generated(vec![Pat::Hole], throw));
-    let body = q.compile_alternatives(vec![Syntax::ident(stx)], alts)?;
+    let body = q.h.with_fresh_macro_scope(|h| Q::new(h).compile_alternatives(vec![Syntax::ident(stx)], alts))?;
     let value = if cat == "term" {
         // `fun stx expectedType? => Lean.Elab.Term.withExpectedType expectedType? fun e => match stx with …`, or
         // `fun stx _ => match stx with …`, the hole binding a fresh `x` (`expandFunBinders`).

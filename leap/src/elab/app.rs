@@ -57,10 +57,9 @@ enum LRes {
 pub(crate) struct CommandElabSnapshot {
     command: super::CommandState,
     env: EnvSaved,
-    parser_scopes: usize,
+    environment_scopes: super::environment_scopes::EnvironmentScopes,
     command_aux_name_idx: usize,
     module_records_len: usize,
-    new_namespaces: Vec<Name>,
     refused_consts: Vec<Name>,
 }
 
@@ -79,6 +78,7 @@ pub struct ElabSaved<C: Core> {
     next_param_idx: u32,
     let_recs: usize,
     info_assignment: super::info_tree::InfoAssignment,
+    info_trees: usize,
 }
 
 /// Lean's environment in the elaboration state: the constants, Lean code's environment, the auxiliary declarations,
@@ -101,11 +101,14 @@ pub(super) struct EnvSaved {
     implemented_by: usize,
     marked_meta: usize,
     effects: (usize, usize, usize, usize),
+    syntax: super::local_entries::SyntaxMark,
     realized: usize,
     replayed: usize,
     eqn_thm_owner: super::PersistentMap<Name, Name>,
     main_projections: super::PersistentSet<Name>,
     mod_uses: super::command_state::ModUses,
+    file_namespaces: super::command_state::LayeredNameSet,
+    extern_decls: super::command_state::LayeredNameSet,
 }
 
 /// An overloaded alternative's state (Lean's `observing`): its metavariable assignments, pending problems, level
@@ -182,8 +185,9 @@ pub(super) struct EnvForward {
     compile_queue: Vec<super::CompileGroup>,
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
-    marked_meta: Vec<Name>,
+    marked_meta: super::local_entries::LocalEntries<Name>,
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
+    syntax: (Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
     replayed: Vec<Name>,
@@ -228,12 +232,21 @@ impl<C: Core> Elab<C> {
             next_param_idx: self.next_param_idx,
             let_recs: self.let_recs_to_lift.len(),
             info_assignment: self.info.assignment.clone(),
+            info_trees: self.info.trees.len(),
         }
     }
     pub fn restore_elab(&mut self, s: &ElabSaved<C>) {
         self.m.restore(s.meta.clone());
         self.restore_term_state(s);
         self.restore_env(&s.env);
+    }
+
+    /// `SavedState.restore (restoreInfo := true)`: restore the elaboration state together with the
+    /// info trees and hole assignments recorded since `s`.
+    pub fn restore_elab_info(&mut self, s: &ElabSaved<C>) {
+        self.restore_elab(s);
+        self.info.assignment = s.info_assignment.clone();
+        self.info.trees.truncate(s.info_trees);
     }
 
     fn restore_term_state(&mut self, s: &ElabSaved<C>) {
@@ -288,11 +301,14 @@ impl<C: Core> Elab<C> {
             implemented_by: self.implemented_by.len(),
             marked_meta: self.command.marked_meta.len(),
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
+            syntax: self.syntax_mark(),
             realized: self.realized_undo.len(),
             replayed: self.replayed.len(),
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
             main_projections: self.command.main_projections.clone(),
             mod_uses: self.command.mod_uses.clone(),
+            file_namespaces: self.command.file_namespaces.clone(),
+            extern_decls: self.command.extern_decls.clone(),
         }
     }
     /// What was added to the environment since `base`, to replay with [`Self::replay_env`].
@@ -336,6 +352,7 @@ impl<C: Core> Elab<C> {
                 self.effects.parser[base.effects.2.min(self.effects.parser.len())..].to_vec(),
                 self.effects.commands[base.effects.3..].to_vec(),
             ),
+            syntax: self.syntax_since(base.syntax),
             realized,
             realized_now,
             replayed: self.replayed[base.replayed.min(self.replayed.len())..].to_vec(),
@@ -378,6 +395,8 @@ impl<C: Core> Elab<C> {
         self.command.eqn_thm_owner = f.after.eqn_thm_owner.clone();
         self.command.main_projections = f.after.main_projections.clone();
         self.command.mod_uses = f.after.mod_uses.clone();
+        self.command.file_namespaces = f.after.file_namespaces.clone();
+        self.command.extern_decls = f.after.extern_decls.clone();
         self.restore_hint_scopes(&f.after);
         self.new_entries.restore_visibility(&f.after.layers.0);
         self.effects.entries.restore_visibility(&f.after.layers.1);
@@ -391,6 +410,8 @@ impl<C: Core> Elab<C> {
         self.restore_aux_registrations(f.registrations.clone());
         super::lean_meta::restore_environment::<C>(&f.after.lean_environment, true);
         debug_assert_eq!(aux, self.m.aux_len(), "the replayed auxiliary declarations are the state's");
+        // The parsers are made of the constants restored.
+        self.resume_syntax(&f.syntax);
     }
 
     fn restore_hint_scopes(&mut self, saved: &EnvSaved) {
@@ -433,6 +454,8 @@ impl<C: Core> Elab<C> {
         self.command.eqn_thm_owner = s.eqn_thm_owner.clone();
         self.command.main_projections = s.main_projections.clone();
         self.command.mod_uses = s.mod_uses.clone();
+        self.command.file_namespaces = s.file_namespaces.clone();
+        self.command.extern_decls = s.extern_decls.clone();
         self.command.marked_meta.truncate(s.marked_meta);
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
@@ -462,6 +485,9 @@ impl<C: Core> Elab<C> {
         for &name in &dropped_aux {
             self.branch_decls.remove(&name);
         }
+        let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
+        let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
+        self.note_code_left(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -479,6 +505,7 @@ impl<C: Core> Elab<C> {
         self.effects.consts.truncate(s.effects.0);
         self.effects.entries.truncate(s.effects.1);
         self.effects.parser.truncate(s.effects.2);
+        self.restore_syntax(s.syntax);
         self.effects.commands.truncate(s.effects.3);
         self.replayed.truncate(s.replayed);
         let aux = self.m.aux_len();
@@ -497,19 +524,18 @@ impl<C: Core> Elab<C> {
         CommandElabSnapshot {
             command: self.command.clone(),
             env: self.save_env(),
-            parser_scopes: self.parser_scopes,
+            environment_scopes: self.environment_scopes.clone(),
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
-            new_namespaces: self.new_namespaces.clone(),
             refused_consts: self.refused_consts.clone(),
         }
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
-        self.parser_scopes = s.parser_scopes;
+        self.environment_scopes.clone_from(&s.environment_scopes);
+        self.note_command_left();
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
-        self.new_namespaces = s.new_namespaces.clone();
         self.clear_command_tasks();
         self.refused_consts = s.refused_consts.clone();
 
@@ -528,14 +554,15 @@ impl<C: Core> Elab<C> {
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.extra_mod_uses_of.clear();
         self.simp_const_thms.clear();
         self.simp_const_thms_decl.clear();
         self.simp_param_deps.clear();
         self.simp_unify_failed.clear();
         self.simp_local_blocks.clear();
+        self.grind_norm_cache = None;
+        self.grind_prio_cache = None;
         self.omega_heads.clear();
         self.messages = Default::default();
         // The task logs and proof trees a rolled-back command left for its end are gone with it.
@@ -672,6 +699,7 @@ impl<C: Core> Elab<C> {
                 }
                 let snap = results[i].1.as_ref().unwrap().clone();
                 self.goto_elab(&base, &snap);
+                self.info.assignment = snap.info_assignment;
                 let record = self.info.enabled;
                 if record { self.push_info_frame(); }
                 let fine = self.synthesize(Postpone::Yes).is_ok() && {
@@ -683,7 +711,7 @@ impl<C: Core> Elab<C> {
                     good.push(i);
                 }
             }
-            self.restore_elab(&base);
+            self.restore_elab_info(&base);
             if good.len() == 1 {
                 let (r, snap, choices) = results.swap_remove(good[0]);
                 commit(self, snap.unwrap(), choices, true);
@@ -694,6 +722,7 @@ impl<C: Core> Elab<C> {
                 for &i in &ok {
                     let snap = results[i].1.as_ref().unwrap().clone();
                     self.goto_elab(&base, &snap);
+                    self.info.assignment = snap.info_assignment;
                     let record = self.info.enabled;
                     if record { self.push_info_frame(); }
                     let solved = self.synthesize(Postpone::No).is_ok();
@@ -703,7 +732,7 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
-            self.restore_elab(&base);
+            self.restore_elab_info(&base);
             if fully.len() == 1 {
                 let (r, snap, choices) = results.swap_remove(fully[0]);
                 commit(self, snap.unwrap(), choices, true);
@@ -734,7 +763,7 @@ impl<C: Core> Elab<C> {
                         choice_children.push(super::info_tree::Tree::Context(super::info_tree::Context::Command, Box::new(partial)));
                     }
                 }
-                self.restore_elab(&base);
+                self.restore_elab_info(&base);
                 messages.push(message?);
             }
             if self.info.enabled {
@@ -746,7 +775,7 @@ impl<C: Core> Elab<C> {
             }
             return self.with_ref(f, |me| Err(Ex::error(me.app_ambiguity(&messages))));
         }
-        self.restore_elab(&base);
+        self.restore_elab_info(&base);
         if self.info.enabled {
             let mut choice_children = Vec::new();
             for (_, branch, _) in &results {
@@ -881,8 +910,7 @@ impl<C: Core> Elab<C> {
             results.push((r, None, Vec::new()));
             return Ok(());
         }
-        self.restore_elab(base);
-        self.info.assignment = base.info_assignment.clone();
+        self.restore_elab_info(base);
         let record_info = self.info.enabled;
         if record_info {
             self.push_info_frame();
@@ -893,8 +921,7 @@ impl<C: Core> Elab<C> {
         let info_trees = if record_info { self.pop_info_frame() } else { Vec::new() };
         let r = match raw {
             Err(ex) if ex.is_postpone() => {
-                self.restore_elab(base);
-                self.info.assignment = base.info_assignment.clone();
+                self.restore_elab_info(base);
                 return Err(ex);
             }
             Err(ex) if !ex.is_error() => return Err(ex),
@@ -903,8 +930,7 @@ impl<C: Core> Elab<C> {
         let mut snap = self.elab_branch(base);
         snap.info_trees = info_trees;
         results.push((r, Some(snap), Vec::new()));
-        self.restore_elab(base);
-        self.info.assignment = base.info_assignment.clone();
+        self.restore_elab_info(base);
         Ok(())
     }
 

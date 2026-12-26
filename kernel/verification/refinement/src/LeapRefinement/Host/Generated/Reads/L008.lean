@@ -39,7 +39,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.reorder_jobs
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.check_quotient_member
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.check_quotient_members
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.share_replayed_type_among_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.subsumes
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.push_node_slow
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.Signature.into_decl
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_type_loop
@@ -56,7 +57,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.params_within_fast_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.arena.Encoder.term_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.Directory.read_block
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select_all_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.share_replayed_type_among
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_binary_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_bound_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.node
@@ -72,7 +74,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.params_within_fast
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.arena.Encoder.term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.read_directory_loop
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select_all
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.share_replayed_type
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.construct
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.construct_artifact
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_binary
@@ -84,14 +87,13 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.congruent_chain_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.matches_schema
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.arena.read_terms_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.read_directory
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.write_decl_loop
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.rollback
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select_all_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.node
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.check.Checker.local
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_block_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.copy_levels
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.copy_levels.go
@@ -107,7 +109,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.node
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.arena.read_terms
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.write_decl
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.transaction.Input.rollback
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select_all
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.close
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.single
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.abstract_range
@@ -129,13 +131,14 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nati
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.native.Verifier.c1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.impl.string_expansion_supported
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.canonical_string_package
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.Input.rollback_module_artifact
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.write_block_loop
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.enter_module_view
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.rollback
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.many
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.apps_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.scope_adapter.close
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.scope_adapter.single
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
 derive_reads_mutual_sites Generated Kernel.declaration.identical.Input.identical_redeclaration
 derive_reads_mutual_member Generated Kernel.declaration.identical.Input.identical_redeclaration 0
 derive_reads_mutual_member Generated Kernel.declaration.identical.Input.identical_redeclaration 1
@@ -154,7 +157,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nati
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.string_type
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.string_literal_support
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.write_block
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.enter_root_view
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.transaction.Input.rollback
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.abstract_free
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.apps
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.subst_at
@@ -340,6 +343,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.check_dependencies_monotonic_loop_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.check_string_literals_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.check_uninterpreted_expr_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.Input.rollback_module_artifact
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.enter_module_view
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.subst
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.subst_many
 derive_reads_within Generated LeapRefinement.Host.Generated.Bodies.L008

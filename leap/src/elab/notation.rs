@@ -515,13 +515,12 @@ impl<C: Core> Elab<C> {
         if k == kk.term_debug_assert {
             return self.elab_debug_assert(stx, expected);
         }
-        // `elabQuot`: a quotation the command's expansion did not reach (syntax Lean code elaborates), expanded
-        // (`stxQuot.expand`) and the expansion elaborated.
+        // `elabQuot`: expand syntax quotations during term elaboration (`adaptExpander stxQuot.expand`).
         {
             let names = &self.m.st_ref().names;
             if names.last_str(k) == Some("quot") || matches!(names.display(k).as_str(), "Lean.Parser.Term.dynamicQuot" | "Lean.Parser.Tactic.quotSeq") {
                 let x = self.term_quotation(&stx.to_stx())?;
-                return self.elab_term(&x, expected, true, true);
+                return self.with_macro_expansion_info(stx, &x, |me| me.elab_term(&x, expected, true, true));
             }
         }
         // Lean's builtin term elaborators of the kind (`termElabAttribute`'s builtin table), before its macros.
@@ -1592,16 +1591,16 @@ impl<C: Core> Elab<C> {
                 {
                     return Ok(Tree::Term(reference, trees, e));
                 }
-                if self.m.is_def_eq(max, ty).unwrap_or(false) {
-                    return Ok(Tree::Term(reference, trees, e));
+                match self.m.is_def_eq(max, ty) {
+                    Ok(true) => return Ok(Tree::Term(reference, trees, e)),
+                    Ok(false) => {}
+                    Err(ex) if ex.is_runtime() => return Err(ex),
+                    Err(_) => {}
                 }
-                let value = self.with_ref(&reference, |me| me.mk_coe_pub(max, e))?;
+                let value = self.with_ref(&reference, |me| me.mk_coe(max, e, None, ""))?;
                 Ok(Tree::Term(reference, trees, value))
             }
         }
-    }
-    pub fn mk_coe_pub(&mut self, expected: Expr, e: Expr) -> R<Expr> {
-        self.ensure_has_type(Some(expected), e)
     }
 
     fn op_to_expr(&mut self, t: Tree, expected: Option<Expr>) -> R<Expr> {

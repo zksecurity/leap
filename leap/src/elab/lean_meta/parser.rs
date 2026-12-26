@@ -244,12 +244,22 @@ pub(super) enum LeanParserSlot {
     Lazy(Name),
 }
 
+/// Leading flag and `First` tokens of an imported `Lean.Parser.parserExtension` parser entry, if loaded.
+pub fn imported_parser_info<C: Core>(
+    e: &mut Elab<C>,
+    module: Option<&str>,
+    decl: Name,
+) -> Option<(bool, First)> {
+    let mut m = meta(e).ok()?;
+    super::env::imported_parser_info(&mut m.rt, module, decl).ok().flatten()
+}
+
 /// Keep the Lean parser produced by a declaration or alias applied to the supplied parsers.
 pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -> Result<(u32, PInfo), String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
     if args.is_empty()
-        && let LeanParser::Declaration(decl) = parser
+        && let LeanParser::Declaration(decl, _) = parser
         && let Some(first) = super::env::imported_parser_first_tokens(rt, decl).map_err(msg)?
     {
         let info = PInfo { first, tokens: Vec::new(), kinds: Vec::new() };
@@ -257,7 +267,7 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
         return Ok(((rt.host.lean_parsers.len() - 1) as u32, info));
     }
     let obj = match parser {
-        LeanParser::Declaration(decl) => {
+        LeanParser::Declaration(decl, _) => {
             let n = lean_name_ref(&mut rt.host, decl);
             let f = rt.fun_id_of(n);
             if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
@@ -691,7 +701,7 @@ mod tests {
                     Default::default(),
                 ));
                 let verso_name = el.m.n("Lean.Parser.Command.versoCommentBody");
-                let (lean_h, _) = eval_parser(&mut el, LeanParser::Declaration(verso_name), &[])
+                let (lean_h, _) = eval_parser(&mut el, LeanParser::Declaration(verso_name, u32::MAX), &[])
                     .expect("eval Lean.Parser.Command.versoCommentBody");
                 let k = Kinds::new(&mut el.m.st().names);
                 let vk = VersoKinds::new(&mut el.m.st().names);
@@ -821,7 +831,7 @@ mod tests {
                     Default::default(),
                 ));
                 let verso_name = el.m.n("Lean.Parser.Command.versoCommentBody");
-                let (lean_h, _) = eval_parser(&mut el, LeanParser::Declaration(verso_name), &[])
+                let (lean_h, _) = eval_parser(&mut el, LeanParser::Declaration(verso_name, u32::MAX), &[])
                     .expect("eval Lean.Parser.Command.versoCommentBody");
                 let k = Kinds::new(&mut el.m.st().names);
                 let vk = VersoKinds::new(&mut el.m.st().names);

@@ -3,9 +3,10 @@
 mod flat;
 mod load;
 pub use flat::{
-    AuxParentProjMap, ClassMap, CongrKindsMap, InfoNameSet, InfoNameSetIdentity, InstVec, MatcherMap, NoIndexMap,
-    ProjMap, SparseCasesMap, StructMap, StructuralRecMap,
+    AuxParentProjMap, ClassMap, CongrKindsMap, InfoNameSet, InfoNameSetIdentity, InstVec, MatcherMap, MethodSpecsMap,
+    NoIndexMap, ProjMap, SparseCasesMap, StructMap, StructuralRecMap,
 };
+pub(crate) use flat::InfoScope;
 use flat::{AddedLog, FlatInfo};
 use crate::expr::BI;
 use crate::meta::discr::{FlatNode, FlatStream, FlatTrie, FlattenScratch, Key, KeyRec, TrieRead, flatten_merged_stream};
@@ -204,6 +205,10 @@ impl Reducibility {
     }
 
     /// Install the local state of `reducibilityExtraExt` in the current lexical scope.
+    pub(crate) fn scope(&self) -> &RedScope {
+        &self.scope
+    }
+
     pub(crate) fn set_scope(&mut self, scope: &RedScope) -> bool {
         if std::sync::Arc::ptr_eq(&self.scope, scope) {
             return false;
@@ -376,9 +381,20 @@ impl InstanceView {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum InstanceScopeAction {
     Open(Name),
-    Local(Name, crate::record::InstancePriority),
+    Local(std::sync::Arc<LocalInstance>),
     Erase(Name),
     View(std::sync::Arc<InstanceViewChange>),
+}
+
+/// A local instance as its attribute registered it: the keys and the order of the arguments depend on the reducibility
+/// statuses then.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LocalInstance {
+    pub name: Name,
+    pub priority: crate::record::InstancePriority,
+    pub class: Option<Name>,
+    pub synth_order: Vec<u32>,
+    pub keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -703,8 +719,10 @@ pub const CONSTS_FORMAT: u32 = 0xC057_0002;
 
 /// A fingerprint of the sources of the types `Info` is written as, which `elab.bin` records: data written by an
 /// elaborator whose types differ is refused rather than misread.
+#[allow(long_running_const_eval)]
 const SCHEMA: u64 = fnv(include_bytes!("info.rs")) ^ fnv(include_bytes!("meta/discr.rs")).rotate_left(1) ^ fnv(include_bytes!("name/set.rs")).rotate_left(2) ^ fnv(include_bytes!("info/flat.rs")).rotate_left(3);
 
+#[allow(long_running_const_eval)]
 const fn fnv(b: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut i = 0;
@@ -1685,7 +1703,7 @@ impl SimpSets {
     fn try_map(path: &std::path::Path, stamp: u64, validate_contents: bool) -> Result<SimpSets, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-        mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
+        mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
         let data: &[u8] = &mmap;
         if data.len() < 16 + 15 * 8 {
@@ -1921,6 +1939,9 @@ pub struct EntryRank {
 }
 
 impl EntryRank {
+    pub(crate) fn new(current: Option<u32>, rank: std::sync::Arc<[u32]>) -> Self {
+        Self { current, rank }
+    }
     /// The position of module `m`'s entries.
     pub fn of(&self, m: u32) -> u32 {
         // A module the current one does not load (one a stand-in replaced) comes before every loaded one.
@@ -1964,6 +1985,10 @@ pub struct Info {
     /// Total instance records loaded or added (matches `instances.len()` outside local-only appends).
     instance_records: usize,
     default_instance_records: usize,
+    /// The versions of the instance records, and of the default instance and class records: tables of one version have
+    /// the same records, whatever branches of the environment they are from.
+    instance_version: u64,
+    class_version: u64,
     /// Discrimination tree keys for scoped instances and live-module registrations (unscoped imported
     /// instances are already in `inst_trie` and never re-activated via `inst_keys`).
     inst_keys: crate::shared::LayeredMap<u32, Box<[crate::meta::discr::Key]>>,
@@ -2057,7 +2082,7 @@ pub struct Info {
     pub wf_rec: InfoNameSet,
     pub partial_fixpoint: InfoNameSet,
     /// Instances with `@[method_specs]` (`Lean.Meta.MethodSpecs.methodSpecsAttr`).
-    pub method_specs: SharedMap<Name, MethodSpecsAttr>,
+    pub method_specs: MethodSpecsMap,
     views: crate::shared::Shared<Views>,
     /// True in a single-module forked lane: inherited view caches stay read-only and are never retired.
     in_lane: bool,
@@ -2101,6 +2126,11 @@ pub fn name(names: &mut Names, v: &Value) -> Name {
 }
 
 impl Info {
+    /// The natural number represented by an interned discrimination tree literal.
+    pub(crate) fn big_lit_value(&self, id: u32) -> Option<&num_bigint::BigUint> {
+        self.big_lits.iter().find_map(|(n, &i)| (i == id).then_some(n))
+    }
+
     /// Lean's `getDefaultInstances`: `class`'s default instances with their priorities, in the order the import added them.
     pub fn default_instances_of(&self, class: Name) -> Vec<(Name, u32)> {
         let Some(defs) = self.default_instances.get(&class) else { return Vec::new() };
@@ -2170,6 +2200,52 @@ impl Info {
     }
     pub fn is_class(&self, n: Name) -> bool {
         self.classes.contains_key(&n)
+    }
+
+    pub(crate) fn set_module_scope(
+        &mut self,
+        visible: Option<&crate::modules::ModuleSet>,
+        current: u32,
+        rank: EntryRank,
+    ) {
+        let scope = Some(std::sync::Arc::new(InfoScope::new(visible.cloned(), current, rank)));
+        self.apply_module_scope(scope);
+    }
+
+    pub(crate) fn clear_module_scope(&mut self) {
+        self.apply_module_scope(None);
+    }
+
+    pub(crate) fn module_scope(&self) -> Option<std::sync::Arc<InfoScope>> {
+        self.classes.scope()
+    }
+
+    pub(crate) fn restore_module_scope(&mut self, scope: Option<std::sync::Arc<InfoScope>>) {
+        self.apply_module_scope(scope);
+    }
+
+    fn apply_module_scope(&mut self, scope: Option<std::sync::Arc<InfoScope>>) {
+        self.classes.set_scope(scope.clone());
+        self.structures.set_scope(scope.clone());
+        self.aux_parent_projections.set_scope(scope.clone());
+        self.projections.set_scope(scope.clone());
+        self.matchers.set_scope(scope.clone());
+        self.sparse_cases_on.set_scope(scope.clone());
+        self.congr_kinds.set_scope(scope.clone());
+        self.structural_rec.set_scope(scope.clone());
+        self.no_index_keys.set_scope(scope.clone());
+        self.aux_recursors.set_scope(scope.clone());
+        self.no_confusion.set_scope(scope.clone());
+        self.elab_as_elim.set_scope(scope.clone());
+        self.elab_without_expected_type.set_scope(scope.clone());
+        self.coe_decls.set_scope(scope.clone());
+        self.protected.set_scope(scope.clone());
+        self.recursive.set_scope(scope.clone());
+        self.defeq.set_scope(scope.clone());
+        self.backward_defeq.set_scope(scope.clone());
+        self.wf_rec.set_scope(scope.clone());
+        self.partial_fixpoint.set_scope(scope.clone());
+        self.method_specs.set_scope(scope);
     }
 }
 
@@ -2791,13 +2867,20 @@ impl Info {
         build_instance_view: bool,
     ) {
         self.view = Some(visible.identity());
-        if build_instance_view {
+        let scope_rank = if build_instance_view {
             let rank = match shared_rank {
                 Some(r) => r.clone(),
                 None => modules.current.map_or_else(Vec::new, |m| modules.import_rank(m)).into(),
             };
             self.entry_rank = EntryRank { current: modules.current, rank };
-        }
+            self.entry_rank.clone()
+        } else {
+            EntryRank {
+                current: modules.current,
+                rank: shared_rank.cloned().unwrap_or_default(),
+            }
+        };
+        self.set_module_scope(Some(visible), modules.current.unwrap_or(ALWAYS), scope_rank);
         if self.in_lane && self.views.added == self.added.len() && self.views.instances == self.instance_records {
             self.module_view_in_lane(names, modules, visible, build_instance_view);
             return;

@@ -232,6 +232,8 @@ pub(crate) struct UserCache {
     file_stamps: RwLock<Option<FileStampStore>>,
     /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
     staged: Option<PathBuf>,
+    /// The file `lean` checks ([`UserCache::for_lean_file`]).
+    lean_file: Option<PathBuf>,
 }
 
 impl Drop for UserCache {
@@ -667,6 +669,8 @@ struct RawIndexEntry {
     workspace: RawOptString,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     stand_in: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    untracked: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
     self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -681,6 +685,7 @@ pub(crate) struct CandidateEntry {
     norm_src: PathBuf,
     path_dependent: bool,
     pub(crate) from_stand_in: bool,
+    untracked: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -747,7 +752,15 @@ impl UserCache {
             stamps_dir,
             file_stamps: RwLock::new(None),
             staged: None,
+            lean_file: None,
         }
+    }
+
+    /// The cache for a command by which `lean` checks the source `file`: that file's result is one of the cache only when its
+    /// elaboration touched nothing the cache does not check ([`crate::elab::lean_meta::FileReads`]), nor stock's.
+    pub(crate) fn for_lean_file(mut self, file: Option<&Path>) -> UserCache {
+        self.lean_file = file.map(normalize_source);
+        self
     }
 
     /// The user's cache with `staged`, the index entries of a downloaded archive not yet admitted, read where its own
@@ -1105,6 +1118,9 @@ impl UserCache {
     }
 
     fn validate_candidate_ref_in(&self, cand: &CandidateEntry, canon_ws: Option<&Path>) -> Option<Entry> {
+        if (cand.untracked || cand.from_stand_in) && self.lean_file.as_ref() == Some(&cand.norm_src) {
+            return None;
+        }
         let mut stock_files = Vec::with_capacity(cand.stock_files.len());
         for (file, hash) in &cand.stock_files {
             // Verify the recorded current path directly (without canonicalizing away symlinks) so retargeting a
@@ -1156,7 +1172,7 @@ impl UserCache {
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
-        if !stored.is_file() || crate::build::partial::evicted(&artifact, &stored) {
+        if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
         let reads = entry.reads.expect("an index entry's reads");
@@ -1178,6 +1194,7 @@ impl UserCache {
             norm_src: source.to_path_buf(),
             path_dependent,
             from_stand_in,
+            untracked: entry.untracked == Some(true),
             stand_in,
             self_digests,
         })
@@ -1329,9 +1346,22 @@ impl UserCache {
 
     /// The store's artifact `artifact` in the build's store `build` as well.
     pub(crate) fn fetch(&self, artifact: &Hash, build: &Path) {
-        let target = crate::artifact::path(build, artifact);
-        link(&crate::artifact::path(&self.read_store, artifact), &target)
-            .unwrap_or_else(|e| output::fatal(format_args!("fetch artifact into {}", target.display()), e));
+        let (source, target) = (crate::artifact::path(&self.read_store, artifact), crate::artifact::path(build, artifact));
+        let Err(e) = link(&source, &target) else { return };
+        // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
+        if let Err(unreadable) = std::fs::File::open(&source) {
+            super::partial::refused(artifact, None, &format!("{}: {unreadable}", source.display()));
+        }
+        output::fatal(format_args!("fetch artifact into {}", target.display()), e)
+    }
+
+    /// [`UserCache::record_module`] of an elaboration that touched only what the cache checks.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
+        artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path, scope: Scope) -> bool
+    {
+        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, source, workspace, module_name, build, scope)
     }
 
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
@@ -1339,6 +1369,7 @@ impl UserCache {
     /// writing an index entry) if any observed read cannot be hashed or classified safely (never drops a read). When
     /// `path_dependent` is true (or an arbitrary absolute read requires source scoping), the entry is stored under a
     /// key scoped to both the lexical source path and its canonical target, with a redirect marker at `key`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &self,
@@ -1362,8 +1393,9 @@ impl UserCache {
     /// module that learnt its checkout's path from `fileName` alone and whose build at another path decides whether it is
     /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
     /// entries of two checkouts are the same only when both read the same file of the package.
+    /// With `untracked`, its elaboration touched what the cache does not check ([`UserCache::for_lean_file`]).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_with_interface(
+    pub(super) fn record_module(
         &self,
         module: &Hash,
         key: &Hash,
@@ -1372,6 +1404,7 @@ impl UserCache {
         artifact: &Hash,
         messages: &str,
         reads: &[ObservedRead],
+        untracked: bool,
         source: &Path,
         workspace: &Path,
         module_name: Option<&str>,
@@ -1459,7 +1492,7 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, self_digests);
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, &site, scope, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
     }
@@ -1472,11 +1505,13 @@ impl UserCache {
         artifact: &Hash,
         messages: &str,
         recorded_reads: &[serde_json::Value],
+        untracked: bool,
         site: &Site<'_>,
         scope: Scope,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
+        if untracked { entry["untracked"] = serde_json::Value::Bool(true); }
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
             entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
         }
@@ -1867,7 +1902,7 @@ fn no_symlink_ancestors(dir: &Path, up: usize) -> bool {
 /// Compute the package source root of `source` for dotted Lean `module_name` by peeling matching trailing
 /// components (e.g. `.../mathlib/Mathlib/Data/Nat/Basic.lean` for `Mathlib.Data.Nat.Basic` yields `.../mathlib`).
 pub(crate) fn module_source_root(source: &Path, module_name: &str) -> Option<PathBuf> {
-    let parts: Vec<&str> = module_name.split('.').collect();
+    let parts: Vec<&str> = crate::name::module_parts(module_name).collect();
     if parts.is_empty() {
         return None;
     }
@@ -2052,6 +2087,12 @@ fn relative(dir: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// The file at `path`, when there is one and `path` is no symbolic link: an artifact's place in a store holds the artifact.
+/// A link may name a file outside the user's cache, whose kernel section the kernel does not take.
+fn regular_file(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())
+}
+
 /// `to` as a hard link to `from`, or a copy across filesystems or where the link is refused (`fs.protected_hardlinks`,
 /// when another user owns `from`), unless it exists; a copy is written beside its place and renamed into it.
 fn link(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -2061,7 +2102,7 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     };
     if link_err.kind() == std::io::ErrorKind::NotFound {
         // The build may already hold the artifact when a concurrent prune removes the cache's copy.
-        if std::fs::metadata(to).is_ok() {
+        if regular_file(to).is_some() {
             return Ok(());
         }
         std::fs::create_dir_all(to.parent().expect("a store's directory"))?;
@@ -2073,14 +2114,14 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     match link_err.kind() {
         std::io::ErrorKind::AlreadyExists => {
             // A whole artifact replaces a partial prefix atomically, preserving existing mappings of the prefix.
-            if let Ok(had) = std::fs::metadata(to)
+            if let Some(had) = regular_file(to)
                 && !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len())
             {
                 return Ok(());
             }
         }
         std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied => {
-            if let Ok(had) = std::fs::metadata(to) {
+            if let Some(had) = regular_file(to) {
                 if !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len()) {
                     return Ok(());
                 }
@@ -2878,6 +2919,7 @@ mod tests {
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
+                lean_file: None,
             };
             uc.preload_stamps(&ws);
             assert!(uc.file_stamps.read().unwrap().is_some());
@@ -2941,6 +2983,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            lean_file: None,
         };
         let build = root.join("build");
         let ws = root.join("ws");
@@ -3013,6 +3056,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            lean_file: None,
         };
         for d in [&ws.join("Pkg"), &build, &cache.store, &cache.index, &cache.modules] {
             std::fs::create_dir_all(d).unwrap();
@@ -3583,6 +3627,25 @@ mod tests {
             let p = Path::new(case);
             assert_eq!(super::normalize_source(p), reference(p), "case {case:?}");
         }
+    }
+
+    /// A symbolic link at an artifact's place in a store gives way to the artifact.
+    #[test]
+    fn an_artifact_replaces_a_link_at_its_place() {
+        let root = std::env::temp_dir().join(format!("leap-link-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (made, elsewhere) = (root.join("made"), root.join("elsewhere"));
+        std::fs::write(&made, b"artifact").unwrap();
+        std::fs::write(&elsewhere, b"artifact").unwrap();
+        for (name, target) in [("link", &elsewhere), ("dangling", &root.join("none"))] {
+            let place = root.join(name);
+            std::os::unix::fs::symlink(target, &place).unwrap();
+            super::link(&made, &place).unwrap();
+            assert!(super::regular_file(&place).is_some() && std::fs::read(&place).unwrap() == b"artifact", "{name}");
+        }
+        assert!(super::regular_file(&elsewhere).is_some(), "what the link named stays");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

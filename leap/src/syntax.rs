@@ -34,8 +34,8 @@ impl Syntax {
             Node::Atom(v) => Stx::Atom(self.1, v.clone()),
             Node::Ident(n, pre) => {
                 let raw = match self.1 {
-                    Info::Orig { pos, end, .. } | Info::Synth { pos, end, .. } => (pos, end),
-                    Info::None => (0, 0),
+                    Info::Orig { pos, end, .. } => (pos, end),
+                    Info::Synth { .. } | Info::None => (0, 0),
                 };
                 Stx::Ident(self.1, raw, *n, pre.clone())
             }
@@ -114,6 +114,15 @@ impl Syntax {
         }
     }
 
+    /// Lean's `getTailPos? (canonicalOnly := true)`: the end of the rightmost token or positioned node when its
+    /// information is original or canonical.
+    pub fn tail_end_canonical(&self) -> Option<u32> {
+        match self.tail_info()? {
+            Info::Orig { end, .. } | Info::Synth { end, canonical: true, .. } => Some(end),
+            _ => None,
+        }
+    }
+
     /// The end of the tree's tail, its root's or else its last child's that has one.
     pub fn tail_end(&self) -> Option<u32> {
         let own = match self.1 {
@@ -150,6 +159,15 @@ impl Syntax {
         match (self.head_pos(), self.tail_end()) {
             (Some(pos), Some(end)) => Info::Synth { pos, end, canonical: false },
             _ => Info::None,
+        }
+    }
+
+    /// Lean's `SourceInfo.fromRef (canonical := true)`: canonical synthetic range when `self`'s head and tail
+    /// positions are original or canonical synthetic, otherwise non-canonical synthetic when positioned, or none.
+    pub fn synth_info_canonical(&self) -> Info {
+        match (self.head_pos_canonical(), self.tail_end_canonical()) {
+            (Some(pos), Some(end)) => Info::Synth { pos, end, canonical: true },
+            _ => self.synth_info(),
         }
     }
 
@@ -409,5 +427,23 @@ mod trailing_tests {
         let unchanged = generated.unset_trailing();
         assert!(Arc::ptr_eq(&generated.0, &unchanged.0));
         assert_eq!(generated.tail_end(), Some(1));
+    }
+
+    #[test]
+    fn synth_info_canonical_matches_source_info_from_ref() {
+        let orig = Syntax::with_info(Node::Atom("_".into()), Info::Orig { lead: 1, pos: 2, end: 5, trail: 6 });
+        assert_eq!(orig.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: true });
+
+        let canon = Syntax::with_info(Node::Atom("_".into()), Info::Synth { pos: 2, end: 5, canonical: true });
+        assert_eq!(canon.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: true });
+
+        let noncanon = Syntax::with_info(Node::Atom("_".into()), Info::Synth { pos: 2, end: 5, canonical: false });
+        assert_eq!(noncanon.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: false });
+
+        let mixed = Syntax::node(Name::ANON, vec![orig.clone(), noncanon.clone()]);
+        assert_eq!(mixed.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: false });
+
+        let unpos = Syntax::atom("_");
+        assert_eq!(unpos.synth_info_canonical(), Info::None);
     }
 }

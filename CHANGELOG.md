@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+- `leap env lean FILE` reports an import that is not built as an error, as stock Lean does, instead of building it. `leap build` builds the workspace, and `leap lean FILE` builds the file's imports and then checks it (#775).
+- `leap env lean --run FILE` prints the file's messages before it runs `main`, and `leap lean FILE` prints the file's messages as `lean` does, without a build's progress lines. Both report a missing `main`, a missing import and a missing manifest in stock Lean's words (#775).
+- `leap env lean FILE`, with or without `--run`, runs no job of the project, as `lake env lean` runs none: no target, nothing that a library `needs`, no build of C code. C code that a file calls while it is checked runs as the last `leap build` or `leap lean` linked it, and stock's `.olean` files are read as they are (#850).
+- A module whose own long kernel check panics, as when the kernel reaches a size limit of its own, fails at once with the declaration's name and the reason. It is no longer checked a second time from the start. When a kernel process ends in any other way, its modules still build again once, and the terminal now says so and names the check that was running (#931).
+- `leap build` names a declaration that the kernel has been checking for over a minute, with the time and the kernel's memory. An interrupted build keeps its log in `.lake/leap/build.log`, with the checks that were running (#931).
+
+## 4.37-0.15
+
+**Soundness fix.** leap could accept a definition whose body doesn't match its type. This happened when a metaprogram declared a normal definition as part of a group of `partial` definitions: the kernel then didn't check its body, but `#print axioms` and the environment still listed it as safe. So a `def S : False` could be accepted. We found no way to use such a definition in a theorem or another safe definition, because the kernel refuses that. All versions from 0.6 to 0.14 are affected. leap 0.15 rebuilds everything that older versions stored.
+
+- Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Their builds are added to this release a few hours after the x86-64 ones. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
+- Sibling modules, which do not import each other, can declare parsers, syntax categories, functions, `@[export]` symbols and precompiled code of the same name: each module gets the ones it imports, whatever the build order and the number of lanes (#542, #568, #634).
+- A cached artifact that cannot be used (cut short, changed, or refused by the kernel, as when the cache's files are links to elsewhere) no longer ends the build with a panic: leap removes it from the cache and builds that module from source (#608).
+- A cache folder that leap cannot write is reported as one plain error that names the folder and what to do (#531).
+- `leap cache get` for Mathlib brings every module of it, so that its prepared snapshot is used: with 4.37-0.14 two modules were missing, and a first build made the snapshot itself, which takes minutes (#563, #580).
+- On Clean and Strata, a rebuild after an edit is about 10 to 20% faster than with 4.37-0.14 and a cold build 10 to 13%, at the same memory. Builds after an edit do less work:
+  - Modules taken from the user's cache are recorded in one file, and their artifacts are read where they are (#624).
+  - A changed proof has fewer cached modules checked again, also below an `import all` (#592), and the editor's dependency builds keep the kernel sections of modules whose imports did not change for the kernel (#574).
+  - The kernel image of a workspace is written also after short builds, and is used when a few leaf modules are missing from it (#533, #536, #541, #544). The kernel gets the unexposed definitions of consecutive modules in one request (#562).
+  - Startup loads the dependency set's data and tables on first use (#430, #433, #452, #456, #461, #471).
+- `solve_by_elim`, `apply_assumption`, `apply_rules`, `fun_induction`, `fun_cases`, the transparency wrappers such as `with_unfolding_all`, and the common forms of `@[grind]` and `@[grind inj]` run natively (#467, #470, #490, #502).
+- Compatibility fixes, each to stock Lean's behaviour:
+  - What a metaprogram changes in the environment (instances, simp lemmas and erasures, reducibility, unification hints) holds for the `Meta` and `simp` functions it calls in the same command (#523).
+  - The instance answers that a proof found end with it, so that a later declaration gets its own binder names, and kept answers are dropped with every change they depend on (#575, #617).
+  - A linter sees the assigned goal of a tactic that was focused on a part of it, instead of an unresolved metavariable (#639).
+  - `open _root_ renaming` works in an imported module's records (#553).
+  - Realized declarations get macro scopes of their own, and their compiled code and attributes come back with them when a later command asks for them again (#504, #505).
+  - A module of a parallel build keeps the messages of its constants (`dbg_trace`, `panic!`) (#527), and a declaration's heartbeats no longer depend on the lane that built it (#519).
+  - Matcher equations are simplified as stock Lean does where its `if` step leaves the goal unchanged (#488).
+- `status.jsonl` reports modules built over a dependency's stock `.olean` files (`onStandIns`) also for cached and incremental builds (#551).
+- The kernel compares deep applications faster when their arguments differ only where the definition does not use them, and compares functions by eta without inferring their types first, as Lean's kernel does (#191, #484, #550).
+
+## 4.36-0.15
+
+**Soundness fix.** leap could accept a definition whose body doesn't match its type. This happened when a metaprogram declared a normal definition as part of a group of `partial` definitions: the kernel then didn't check its body, but `#print axioms` and the environment still listed it as safe. So a `def S : False` could be accepted. We found no way to use such a definition in a theorem or another safe definition, because the kernel refuses that. All versions from 0.6 to 0.14 are affected. leap 0.15 rebuilds everything that older versions stored.
+
+- Source builds scale up to sixteen module lanes when memory headroom allows (#419): all of Mathlib from source takes about 440 s on 16 cores instead of 844 s, and its peak memory rises from 1.9 to 2.9 GiB. Elaboration, type inference and incremental builds also do less work (#371, #375, #380, #400, #431), as in 4.37-0.14.
+- Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Their builds are added to this release a few hours after the x86-64 ones. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
+- Sibling modules, which do not import each other, can declare parsers, syntax categories, functions, `@[export]` symbols and precompiled code of the same name: each module gets the ones it imports, whatever the build order and the number of lanes (#542, #568, #634).
+- A cached artifact that cannot be used (cut short, changed, or refused by the kernel, as when the cache's files are links to elsewhere) no longer ends the build with a panic: leap removes it from the cache and builds that module from source (#608).
+- A cache folder that leap cannot write is reported as one plain error that names the folder and what to do (#531).
+- On Clean and Strata, a rebuild after an edit is about 10 to 20% faster than with 4.36-0.14, at about the same memory. Builds after an edit do less work:
+  - Modules taken from the user's cache are recorded in one file, and their artifacts are read where they are (#624).
+  - A changed proof has fewer cached modules checked again, also below an `import all` (#592), and the editor's dependency builds keep the kernel sections of modules whose imports did not change for the kernel (#574).
+  - The kernel image of a workspace is written also after short builds, and is used when a few leaf modules are missing from it (#533, #536, #541, #544). The kernel gets the unexposed definitions of consecutive modules in one request (#562).
+  - Startup loads the dependency set's data and tables on first use (#430, #433, #452, #456, #461, #471).
+- `solve_by_elim`, `apply_assumption`, `apply_rules`, `fun_induction`, `fun_cases`, the transparency wrappers such as `with_unfolding_all`, and the common forms of `@[grind]` and `@[grind inj]` run natively (#467, #470, #490, #502).
+- Compatibility fixes, each to stock Lean's behaviour:
+  - `AlphaShareCommon` hashes and matches the type of a `let` (#434), and `instantiateMVars` shares subterms across scopes as Lean does (#388, #411).
+  - What a metaprogram changes in the environment (instances, simp lemmas and erasures, reducibility, unification hints) holds for the `Meta` and `simp` functions it calls in the same command (#523).
+  - The instance answers that a proof found end with it, so that a later declaration gets its own binder names, and kept answers are dropped with every change they depend on (#575, #617).
+  - A linter sees the assigned goal of a tactic that was focused on a part of it, instead of an unresolved metavariable (#639).
+  - `open _root_ renaming` works in an imported module's records (#553).
+  - Realized declarations get macro scopes of their own, and their compiled code and attributes come back with them when a later command asks for them again (#504, #505).
+  - A module of a parallel build keeps the messages of its constants (`dbg_trace`, `panic!`) (#527), and a declaration's heartbeats no longer depend on the lane that built it (#519).
+  - Matcher equations are simplified as stock Lean does where its `if` step leaves the goal unchanged (#488).
+- `status.jsonl` reports modules built over a dependency's stock `.olean` files (`onStandIns`) also for cached and incremental builds (#551).
+- The kernel compares deep applications faster when their arguments differ only where the definition does not use them, and compares functions by eta without inferring their types first, as Lean's kernel does (#191, #484, #550).
+
 ## 4.37-0.14
 
 - Support for Lean 4.37.0: elaborator, meta layer, runtime, verified kernel (including Lean 4.37 partial-application structure eta), Mathlib, and binary caches.

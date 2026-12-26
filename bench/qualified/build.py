@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """build.py inputs | prepare OUT ARM | unit OUT ARM UNIT: the pieces of a qualified speed session, stock Lean beside
-leap, on a machine that is this command's alone (vm-only.sh), on BENCH_WIDTH cores of it (8, CPUs 0-7, or 16, CPUs
-0-15). A session's runner calls them: how
+leap, on a machine that is this command's alone (vm-only.sh), on the 8 or 16 cores of it that BENCH_CPUS names (0-7 by
+default). A session's runner calls them: how
 often it repeats a build, in what order, and how it scores them are its own.
 
 inputs prints, as JSON, what decides stock's times: the machine's setup, the shared data's Mathlib pin, the projects'
@@ -16,8 +16,9 @@ same modules for stock), once from a dropped page cache (cold) and again from th
 Mathlib from source, cold, as the workspace (mathlib-workspace) or a fresh project's dependency (mathlib-dependency),
 the latter then again after a small edit, the middle of three such builds, of the project's one module (edit) and of a
 module in the middle of a real project (project-edit); or
-of a fresh project over each tool's published Mathlib cache, its download included (new-project), where ARM is an
-extracted leap release (memory-milestone/run.sh's shapes root, user and cached). Leap picks its own lanes. Each record
+of a fresh project over each tool's published Mathlib cache, its download included (new-project), and the same with the
+download of its packages' sources (new-project-bare), where ARM is an extracted leap release (memory-milestone/run.sh's
+shapes root, user, cached and bare). Leap picks its own lanes. Each record
 says whether the build is a measurement (ok, or why not), with its window (bench/window.py: raw wall seconds,
 instructions, CPU time, disk reads). Every arm is measured by this checkout's scripts, whatever its own are."""
 import hashlib
@@ -35,7 +36,7 @@ SHARED = Path.home() / 'code/leap-scratch'
 PROJECTS = {'aeneas': SHARED / 'aeneas-lib/backends/lean', 'comppoly': SHARED / 'projects/CompPoly',
             'compstark': SHARED / 'projects/CompStark', 'strata': SHARED / 'projects/Strata', 'veil': SHARED / 'projects/veil'}
 # Mathlib's units, by run.sh's shapes.
-MATHLIB = {'mathlib-workspace': 'root', 'mathlib-dependency': 'user', 'new-project': 'cached'}
+MATHLIB = {'mathlib-workspace': 'root', 'mathlib-dependency': 'user', 'new-project': 'cached', 'new-project-bare': 'bare'}
 UNITS = [*PROJECTS, *MATHLIB]
 # What measures stock's builds.
 SCRIPTS = ['bench/qualified/build.py', 'bench/stock-wall.py', 'bench/stock-deps.sh', 'bench/window.py',
@@ -184,9 +185,9 @@ def mathlib(arm, name, out):
     why = None
     if x['exit'] != 0:
         why = f'the build exited {x["exit"]}'
-    elif x['cacheDownloads'] and name != 'new-project':
+    elif x['cacheDownloads'] and MATHLIB[name] not in ('cached', 'bare'):
         why = f'the build took {x["cacheDownloads"]} things from the leap cache: not cold'
-    elif name == 'new-project':
+    elif MATHLIB[name] in ('cached', 'bare'):
         why = uncached((out / 'mathlib/build.out').read_text(errors='replace'))
     records = [{'cache': 'cold', 'ok': why is None, 'why': why, 'window': x['window'], 'lanes': x['effectiveLanes'],
                 'startupList': x['startupList'], 'peakCgroup': x['peakCgroup'], 'downloadSeconds': x['downloadSeconds']}]

@@ -60,7 +60,12 @@ fn leapmeta_key(build_id: &mut blake3::Hasher) {
 }
 
 fn main() {
-    // Cargo runs build scripts in the package root and can reuse the executable across checkouts.
+    // Cargo keys `rerun-if-env-changed` on variables in its own environment (not `CARGO_MANIFEST_DIR`,
+    // which Cargo injects only for the build script). Key on `PWD` so switching checkouts via shell `cd`
+    // with a shared `CARGO_TARGET_DIR` and older mtimes still recomputes `LEAP_BUILD_ID` and `LEAP_COMMIT`,
+    // without forcing rebuilds when staying in the same checkout. (Does not cover a parent that sets a
+    // working directory via `cwd=` / `current_dir` without updating `PWD`.)
+    println!("cargo:rerun-if-env-changed=PWD");
     lean_version(Path::new("lean-meta/lean-toolchain"));
     // A build's native libraries link C code compiled against Lean's `lean.h`: it calls the runtime's C ABI
     // (`lean_rt::capi`) and mimalloc, which resolve against the executable's exports when the library is loaded, as do
@@ -152,7 +157,19 @@ fn toolchain(hash: &mut blake3::Hasher) {
     {
         println!("cargo:rerun-if-env-changed={name}");
         bytes(hash, name.as_bytes());
-        bytes(hash, std::env::var(name).unwrap_or_default().as_bytes());
+        let mut value = std::env::var(name).unwrap_or_default();
+        // Cargo runs rustc in each crate's directory. The profile's bytes identify the
+        // build across checkouts, independent of the absolute path rustc needs.
+        if matches!(name, "CARGO_ENCODED_RUSTFLAGS" | "RUSTFLAGS") {
+            let sep = if name == "RUSTFLAGS" { " " } else { "\x1f" };
+            value = value.split(sep).map(|arg| {
+                let Some(path) = arg.strip_prefix("-Cprofile-use=") else { return arg.to_owned() };
+                println!("cargo:rerun-if-changed={path}");
+                let digest = Sha256::digest(fs::read(path).expect("compiler profile"));
+                format!("-Cprofile-use={digest:x}")
+            }).collect::<Vec<_>>().join(sep);
+        }
+        bytes(hash, value.as_bytes());
     }
     let mut config: Vec<_> = std::env::vars().filter(|(key, _)| key.starts_with("CARGO_CFG_")
         || key.starts_with("CARGO_FEATURE_") || key.starts_with("CARGO_PROFILE_")).collect();

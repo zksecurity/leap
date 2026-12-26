@@ -2,7 +2,7 @@
 //! patterns elaborated as the term `match`'s, compiled to a matcher over the motive `fun discrs => m γ`.
 use super::super::Elab;
 use super::super::match_elab::{AltView, Discr};
-use super::super::matcher::{AltLhs, DiscrInfo, MkMatcherInput};
+use super::super::matcher::{AltLhs, MkMatcherInput};
 use super::{DoCont, DoCtx};
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
@@ -151,8 +151,6 @@ impl<C: Core> Elab<C> {
                 }
                 let alts = Syntax::node(stx.arg(6).kind(), vec![me.null(new_alts)]);
                 let term = Syntax::node(me.k.match_, vec![Syntax::atom("match"), stx.arg(2), stx.arg(3), stx.arg(4), Syntax::atom("with"), alts]);
-                // A syntax match compiles its quotation patterns; a dependent match is a plain term match.
-                let term = if dependent { term } else { me.expand_syntax_match(&term)? };
                 let mg = me.monad_app(ctx, ctx.block_ty)?;
                 me.elab(&term, Some(mg))
             })
@@ -272,8 +270,6 @@ impl<C: Core> Elab<C> {
             self.try_postpone_if_mvar(t)?;
         }
         let saved = self.save_elab();
-        let trees = self.info.trees.len();
-        let holes = self.info.assignment.clone();
         let r = (|| {
             let discrs = self.with_synthesize(|me| me.do_match_discrs(discr_stxs))?;
             let mut alts = alts.to_vec();
@@ -292,9 +288,7 @@ impl<C: Core> Elab<C> {
             Ok((discrs, mt, lhss, rhss))
         })();
         if r.as_ref().is_err_and(Ex::is_postpone) {
-            self.restore_elab(&saved);
-            self.info.trees.truncate(trees);
-            self.info.assignment = holes;
+            self.restore_elab_info(&saved);
         }
         let (discrs, mt, lhss, rhss) = r?;
         let mt = self.m.instantiate_mvars(mt);
@@ -302,7 +296,7 @@ impl<C: Core> Elab<C> {
         let mut res = self.mk_matcher(MkMatcherInput {
             name,
             match_type: mt,
-            discr_infos: discrs.iter().map(|d| DiscrInfo { h_name: d.h }).collect(),
+            discr_infos: discrs.iter().map(Discr::info).collect(),
             lhss: lhss.clone(),
             is_splitter: None,
         })?;
@@ -345,8 +339,8 @@ impl<C: Core> Elab<C> {
             let h = if d.arg(0).nargs() > 0 {
                 let h = d.arg(0).arg(0);
                 Some(match h.ident_name() {
-                    Some(n) => n,
-                    None => self.fresh_user_name("h"),
+                    Some(_) => h,
+                    None => self.fresh_discr_ident(&h),
                 })
             } else {
                 None

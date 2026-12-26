@@ -22,6 +22,8 @@ fn pack_direct_flags(flags: &str) -> u8 {
 pub(super) struct Artifacts {
     /// The store the build's artifacts are named by hash in.
     pub(super) dir: PathBuf,
+    /// The user's cache's store, which holds the artifacts of the modules the build takes from there.
+    pub(super) cached: Option<PathBuf>,
     /// The identity of the toolchain's set the build lies over (`DependencySet::toolchain_key`).
     base: Hash,
     names: Vec<String>,
@@ -103,12 +105,20 @@ impl Artifacts {
                 }
             }
         }
-        Artifacts { dir, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
+        Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
             baseline_override: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)) }
+    }
+
+    /// The store that holds the artifact `hash` of a published module: the build's, or the user's cache's.
+    pub(super) fn store_of(&self, hash: &Hash) -> &std::path::Path {
+        match &self.cached {
+            Some(cached) if !crate::artifact::path(&self.dir, hash).is_file() => cached,
+            _ => &self.dir,
+        }
     }
 
     /// Drop the per-module graph tables (`names`, `direct`, `order`, `dep_artifacts`) in a template before forking:
@@ -507,6 +517,40 @@ impl Artifacts {
         (self.native(*index as usize, modules), at.clone(), *cached)
     }
 
+    pub(super) fn toolchain_prefix(&self) -> Option<(usize, Hash)> {
+        (0 < self.toolchain && self.toolchain < self.deps).then_some((self.toolchain, self.base))
+    }
+
+    /// Identity and projection metadata for a compact replay in logical order.
+    pub(super) fn recovery_key(&self) -> (Hash, Option<super::driver::DepManifestMeta>) {
+        let key = super::deps::DependencySet::key_of(self.dep_artifacts.iter().map(|(hash, _)| hash));
+        let manifest = self.toolchain_prefix().map(|(len, base)| {
+            let entries = (len..self.deps).map(|k| {
+                (k as u32, self.names[k].clone(), self.dep_artifacts[k].0, self.kernel[k].expect("replayed dependency"))
+            }).collect();
+            (len, base, entries)
+        });
+        (key, manifest)
+    }
+
+    /// Reopen only the build's dependency artifacts, in its logical order. The
+    /// leased set may include other modules and a projection can omit whole
+    /// subgraphs, so neither the current manifest nor the image gives this order.
+    pub(super) fn recovery_sections(&self, store: &std::path::Path) -> Vec<SectionAt> {
+        self.dep_artifacts.iter().enumerate().map(|(k, &(artifact, _))| {
+            let path = crate::artifact::path(store, &artifact);
+            let name = &self.names[k];
+            let (header, directory) = crate::artifact::Artifact::header(&path, &artifact)
+                .unwrap_or_else(|e| super::partial::refused(&artifact, Some(name), &e));
+            let (offset, len, hash) = directory.place(crate::artifact::Section::Kernel)
+                .unwrap_or_else(|e| super::partial::refused(&artifact, Some(name), &e));
+            if header.module != *name || self.kernel_hash(k) != Some(hash) {
+                super::partial::refused(&artifact, Some(name), "dependency changed during image recovery");
+            }
+            SectionAt { path, offset: offset as u64, len: len as u64, hash }
+        }).collect()
+    }
+
     /// The dependency set's modules, whose kernel sections are `placed`, as the kernel's bootstrap replay takes them.
     pub(super) fn bootstrap_sections(&self, placed: &[SectionAt], modules: &crate::modules::Modules) -> BootstrapSections {
         bootstrap_sections_from(&self.names, &self.direct, &self.partial_axioms, &self.unexposed_defs, placed, modules, 0)
@@ -816,6 +860,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let artifacts = Artifacts {
             dir: dir.clone(),
+            cached: None,
             base: [0; 32],
             names: names.clone(),
             deps: 3,
@@ -866,6 +911,7 @@ mod tests {
         let ax1 = vec![crate::kernel::worker::Component::Str("ax1".into())];
         let artifacts = Artifacts {
             dir: PathBuf::new(),
+            cached: None,
             base: [0; 32],
             names: mod_names,
             deps: 0,
@@ -1017,6 +1063,7 @@ mod tests {
         let n = mod_names.len();
         let mut artifacts = Artifacts {
             dir: PathBuf::new(),
+            cached: None,
             base: [0; 32],
             names: mod_names,
             deps: 0,

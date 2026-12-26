@@ -77,8 +77,7 @@ fn link<H: Host>(
 ) -> Result<Linked, region::Error> {
     let start_mod = prefix.map_or(0, |p| p.modules);
     let start_fn = prefix.map_or(0, |p| p.fns);
-    // Individual `.oleap` regions are mapped with `MADV_RANDOM`, which disables kernel readahead
-    // and turns a cold uncached IR scan into serial single-page faults. Prefetch concurrently first.
+    // A cold uncached IR scan waits for each region's pages in turn. Prefetch concurrently first.
     if im.modules().len().saturating_sub(start_mod) >= 32 {
         let ranges: Vec<region::RegionRange> = im.modules()[start_mod..]
             .iter()
@@ -152,6 +151,7 @@ fn link<H: Host>(
         }
     }
     let mut new_exports: FxHashMap<String, u32> = FxHashMap::default();
+    let mut colliding_exports: rustc_hash::FxHashSet<String> = Default::default();
     for (mod_i, decl, sym) in parametric_range(im, "Lean.exportAttr", start_mod..im.modules().len())? {
         if let Some(id) = rt.find_name(decl) {
             let sym = name_to_string(sym.downcast::<lean::Name>().map_err(region::Error::Format)?);
@@ -163,8 +163,28 @@ fn link<H: Host>(
             {
                 let pair = (first_mod.min(mod_i as u32), first_mod.max(mod_i as u32));
                 dup_collisions.insert(pair);
+                colliding_exports.insert(sym.clone());
             }
             new_exports.insert(sym, id);
+        }
+    }
+    for sym in &colliding_exports {
+        exports.remove(sym);
+        new_exports.remove(sym);
+    }
+    if start_fn > 0 && !colliding_exports.is_empty() {
+        for f in 0..start_fn {
+            if !rt.fns.quick_slot_meta(f).1 {
+                continue;
+            }
+            let hits = rt.fns[f]
+                .head
+                .as_ref()
+                .and_then(|h| h.extern_symbols())
+                .is_some_and(|syms| syms.iter().any(|s| colliding_exports.contains(s)));
+            if hits {
+                rt.unlink_export(f as u32);
+            }
         }
     }
     // Link externs in newly scanned functions against all exports (only externs' signatures are read).

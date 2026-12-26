@@ -8,6 +8,7 @@
 //! - Template (`template.rs`): per-dependency-set process that loads the set once and forks each file's worker.
 #![forbid(unsafe_code)]
 pub mod file_map;
+pub mod import_completion;
 pub mod jsonrpc;
 pub mod protocol;
 pub mod refs;

@@ -124,6 +124,43 @@ impl ModUses {
     }
 }
 
+/// A module-local set of names whose writes during the current command belong to their
+/// `RecordLayer`, so Lean environment restores (`setEnv` / `withoutModifyingEnv`) drop
+/// registrations made on discarded branches, can re-select them if another saved environment
+/// still sees that layer, and `take_effects` settles the surviving entries.
+#[derive(Clone, Default)]
+pub struct LayeredNameSet {
+    committed: PersistentSet<Name>,
+    pending: Option<LocalEntries<Name>>,
+}
+
+impl LayeredNameSet {
+    pub fn contains(&self, n: &Name) -> bool {
+        self.committed.contains(n) || self.pending.as_ref().is_some_and(|p| p.iter().any(|x| x == n))
+    }
+
+    pub fn insert(&mut self, n: Name, layer: crate::record::RecordLayer) -> bool {
+        if self.contains(&n) {
+            return false;
+        }
+        self.pending.get_or_insert_with(Default::default).push(n, layer);
+        true
+    }
+
+    pub fn select_layers(&mut self, visibility: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) {
+        if let Some(pending) = &mut self.pending {
+            pending.select_layers(visibility);
+        }
+    }
+
+    pub fn settle(&mut self) {
+        let Some(pending) = self.pending.take() else { return };
+        for &n in pending.iter() {
+            self.committed.insert(n);
+        }
+    }
+}
+
 /// The roots a reader can use without entering the command's runtime.
 #[derive(Clone, Default)]
 pub struct CommandRoots {
@@ -131,8 +168,8 @@ pub struct CommandRoots {
     pub scope: Shared<Scope>,
     /// The enclosing scopes, outermost first.
     pub scopes: Shared<Vec<command::OuterScope>>,
-    /// The namespaces this file's `namespace` and `section` commands registered.
-    pub file_namespaces: PersistentSet<Name>,
+    /// The namespaces this file registered, layered so discarded Lean environments drop theirs.
+    pub file_namespaces: LayeredNameSet,
     /// The number of top-level commands of the file entered so far (the end of input counts as one).
     pub top_level_commands: usize,
     /// Where each declaration the module added was added (`addDecl`'s reference), for the kernel's later refusal.
@@ -143,8 +180,8 @@ pub struct CommandRoots {
     /// The options each of the module's declarations was made under, native and Lean's: its realizations run under
     /// them, as Lean's realization context keeps the options `enableRealizationsForConst` saw.
     pub(super) declaration_options: PersistentMap<Name, (crate::meta::Opts, super::lean_meta::ScopeOptions)>,
-    /// The declarations the command gave `@[extern]` (Lean's `isExtern`).
-    pub extern_decls: PersistentSet<Name>,
+    /// The declarations the command gave `@[extern]` (Lean's `isExtern`), layered with the environment.
+    pub extern_decls: LayeredNameSet,
     /// The module's declarations marked `meta` (Lean's `markMeta`).
     pub marked_meta: MarkedMeta,
     /// The equation theorems registered for their definitions by `getEqnsFor?` in the module's environment, each
@@ -205,19 +242,20 @@ pub struct CommandRoots {
 #[derive(Clone, Default)]
 pub(super) struct DefinitionMetadata {
     /// Lean's `defHeightOverrideExt`: the heights `getMaxHeight` takes for the structural `_f` helpers, abbreviations.
-    pub(super) height_overrides: PersistentMap<Name, u32>,
+    /// Keyed by `(decl, owner_module)` so sibling modules declaring the same name stay isolated.
+    pub(super) height_overrides: PersistentMap<(Name, Name), u32>,
     /// Structural and well-founded recursion metadata (`Structural.eqnInfoExt`
-    /// and `WF.eqnInfoExt`) of the environment, indexed by each function of a
-    /// clique. Local definitions, stand-in installs, and workspace checkpoints
+    /// and `WF.eqnInfoExt`) of the environment, indexed by `(function, owner_module)`.
+    /// Local definitions, stand-in installs, and workspace checkpoints
     /// live here; immutable dependency-snapshot cliques live lazily in `rec_eqn_base`.
-    pub(super) rec_eqn_infos: PersistentMap<Name, std::sync::Arc<predef::fun_ind::RecEqnInfo>>,
+    pub(super) rec_eqn_infos: PersistentMap<(Name, Name), std::sync::Arc<predef::fun_ind::RecEqnInfo>>,
     /// Lazily queried binary index of the dependency snapshot's recursion cliques (`set-data.bin`).
     pub(super) rec_eqn_base: Option<std::sync::Arc<predef::fun_ind::BaseRecEqnIndex>>,
     /// The fixpoint information of the functions defined by `partial_fixpoint` and its lattice variants
-    /// (`PartialFixpoint.eqnInfoExt`).
-    pub(super) pf_eqn_infos: PersistentMap<Name, std::sync::Arc<predef::partial_fixpoint::EqnInfo>>,
-    /// The argument correspondences of native functional principles.
-    pub(super) fun_ind_infos: PersistentMap<Name, predef::fun_ind::FunIndInfo>,
+    /// (`PartialFixpoint.eqnInfoExt`), keyed by `(function, owner_module)`.
+    pub(super) pf_eqn_infos: PersistentMap<(Name, Name), std::sync::Arc<predef::partial_fixpoint::EqnInfo>>,
+    /// The argument correspondences of native functional principles, keyed by `(induct_name, owner_module)`.
+    pub(super) fun_ind_infos: PersistentMap<(Name, Name), predef::fun_ind::FunIndInfo>,
 }
 
 /// Lean replays a realization's snapshot task with its constants. The entries are
@@ -456,7 +494,7 @@ mod tests {
         live.scope.ns = inner;
         live.decl_refs.insert(decl, site(12));
         live.marked_meta.insert(decl);
-        live.definitions.height_overrides.insert(decl, 3);
+        live.definitions.height_overrides.insert((decl, Name::ANON), 3);
         live.realizations_enabled.insert(decl, 0);
         live.realization_offsets.insert(decl, (1, 2));
         live.top_level_commands = 2;
@@ -473,7 +511,7 @@ mod tests {
         live.suppressed_decls.insert(decl);
         live.marked_meta.truncate(0);
         live.proof_branches.insert(decl, vec![decl].into());
-        live.definitions.height_overrides.insert(decl, 4);
+        live.definitions.height_overrides.insert((decl, Name::ANON), 4);
         live.realizations_enabled.clear();
         live.top_level_commands += 1;
         live.realization_owners_generation = 11;
@@ -498,7 +536,7 @@ mod tests {
         assert_eq!(resumed.scopes[0].saved.ns, outer);
         assert!(resumed.decl_refs.ptr_eq(&lint.decl_refs));
         assert!(resumed.marked_meta.contains(&decl));
-        assert_eq!(resumed.definitions.height_overrides[&decl], 3);
+        assert_eq!(resumed.definitions.height_overrides[&(decl, Name::ANON)], 3);
         assert!(resumed.realizations_enabled.ptr_eq(&lint.realizations_enabled));
         assert_eq!(resumed.realization_offsets[&decl], (1, 2));
         assert!(!resumed.realization_offsets.contains_key(&inner));
@@ -516,7 +554,45 @@ mod tests {
         assert!(elab.command.decl_refs.is_empty());
         assert!(elab.command.realizations_enabled.is_empty());
         assert!(elab.command.definitions.height_overrides.ptr_eq(&lint.definitions.height_overrides));
-        assert_eq!(elab.command.definitions.height_overrides[&decl], 3);
-        assert_eq!(lint.definitions.height_overrides[&decl], 3);
+        assert_eq!(elab.command.definitions.height_overrides[&(decl, Name::ANON)], 3);
+        assert_eq!(lint.definitions.height_overrides[&(decl, Name::ANON)], 3);
+    }
+
+    #[test]
+    fn layered_name_set_and_marked_meta_follow_record_layers() {
+        let mut ns = LayeredNameSet::default();
+        let kept = Name(1);
+        let rolled = Name(2);
+        let later = Name(3);
+        assert!(ns.insert(kept, crate::record::MODULE_LAYER));
+        assert!(ns.insert(rolled, 7));
+        assert!(!ns.insert(rolled, 7));
+        assert!(ns.contains(&kept));
+        assert!(ns.contains(&rolled));
+        // Dropping layer 7 hides `rolled` so a later registration at the module layer succeeds.
+        ns.select_layers(&|l| (l == 7).then_some(false));
+        assert!(ns.contains(&kept));
+        assert!(!ns.contains(&rolled));
+        assert!(ns.insert(later, crate::record::MODULE_LAYER));
+        // Re-selecting layer 7 brings `rolled` back; hiding it again and settling drops `rolled`.
+        ns.select_layers(&|l| (l == 7).then_some(true));
+        assert!(ns.contains(&rolled));
+        ns.select_layers(&|l| (l == 7).then_some(false));
+        ns.settle();
+        assert!(ns.contains(&kept));
+        assert!(!ns.contains(&rolled));
+        assert!(ns.contains(&later));
+        assert!(ns.insert(rolled, crate::record::MODULE_LAYER));
+
+        let mut meta = MarkedMeta::default();
+        assert!(meta.insert_at(kept, crate::record::MODULE_LAYER));
+        assert!(meta.insert_at(rolled, 9));
+        meta.select_layers(&|l| (l == 9).then_some(false));
+        assert!(meta.contains(&kept));
+        assert!(!meta.contains(&rolled));
+        meta.settle();
+        assert!(meta.contains(&kept));
+        assert!(!meta.contains(&rolled));
+        assert!(meta.insert_at(rolled, crate::record::MODULE_LAYER));
     }
 }

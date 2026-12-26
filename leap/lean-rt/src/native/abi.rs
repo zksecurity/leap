@@ -508,8 +508,8 @@ impl Index {
             if p.is_null() {
                 return Err(format!("{} has no {INDEX_SYMBOL}", lib.display()));
             }
-            // Builds run scattered parts of the library. Avoid reading ahead across unused functions.
-            advise_library(p as usize, Advice::ReadOnTouch);
+            // Builds run scattered parts of the library.
+            if !leap_sys::mmap::reads_ahead() { advise_library(p as usize, Advice::ReadOnTouch); }
             let index = &*p;
             if index.version != VERSION {
                 return Err(format!("{} is of native version {}, not {VERSION}", lib.display(), index.version));

@@ -4,7 +4,7 @@ Notes for coding agents, and people, working on leap. [CONTRIBUTING.md](CONTRIBU
 
 ## Build
 
-leap runs on Linux x86-64 with AVX2. It also builds from source and runs on Linux aarch64; releases and the binary cache are x86-64 only. The Rust toolchain is pinned in `leap/rust-toolchain.toml` (rustup picks it up), and the Lean toolchain in `leap/lean-meta/lean-toolchain` (elan picks it up).
+leap runs on Linux, on x86-64 with AVX2 and on aarch64, each with its own release build and binary cache ([release/README.md](release/README.md)). The Rust toolchain is pinned in `leap/rust-toolchain.toml` (rustup picks it up), and the Lean toolchain in `leap/lean-meta/lean-toolchain` (elan picks it up).
 
 ```sh
 cd leap
@@ -17,7 +17,7 @@ Build on a machine with enough cores and memory: a release build of `leap-elab` 
 
 ## Test
 
-- Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
+- Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --lib` in `leap/leap-sys/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
 - A feature's fixture against stock Lean: the `leap/*-regress.sh` scripts.
 - Lean's own test suite: `bench/lean-tests/run.py`.
 - A failed CI item again, as the CI ran it: the `bench/gate/rerun.sh` command the failing check names.

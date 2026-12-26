@@ -90,6 +90,12 @@ fn simp_decl_origin_stored_proof() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_decl_origin_stored_proof.lean"))]);
 }
 
+/// A stored local simp theorem keeps the index built by its caller.
+#[test]
+fn simp_term_index() {
+    check_project(&[("Aeneas", include_str!("../fixtures/simp_term_index.lean"))]);
+}
+
 /// Records Lean code drops with an environment leave the module's log before later ones: those stay in the states.
 #[test]
 fn grind_attribute_after_dropped_records() {
@@ -822,9 +828,23 @@ fn fun_induction_cases_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_cases.lean"))]);
 }
 
+/// Native `@[grind]` E-matching pattern extraction and `@[grind inj]` match stock Lean across all
+/// modifiers, definitions, inductive predicates, symbol priorities, offset/ground/generalized patterns,
+/// scoped/local/lia sets, `by grind` round-trip execution, and `#guard_msgs` error parity.
+#[test]
+fn grind_attr_ematch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/grind_attr_ematch.lean"))]);
+}
+
 /// Realizing functional induction and cases principles for imported `.olean` recursive definitions
 /// via `Lean.Meta.getFunInduct?` matches stock Lean.
 #[test]
 fn fun_induction_imported_realize_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_imported_realize.lean"))]);
+}
+
+/// Equal-priority simp rules on projections of local variables follow Lean's key order.
+#[test]
+fn simp_fvar_order() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_fvar_order.lean"))]);
 }

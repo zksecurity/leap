@@ -275,7 +275,9 @@ impl<C: Core> Elab<C> {
         })?;
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         let save_rec_app_syntax = std::mem::replace(&mut self.save_rec_app_syntax, false);
-        let result = self.elab_inductive_headers_and_constructors(views, vars, var_fvars, unsafe_);
+        let result = self.with_save_parent_decl_info_context(views[0].name, |me| {
+            me.elab_inductive_headers_and_constructors(views, vars, var_fvars, unsafe_)
+        });
         self.save_rec_app_syntax = save_rec_app_syntax;
         result
     }
@@ -416,7 +418,7 @@ impl<C: Core> Elab<C> {
                     let ((xs, t), cautos) = result?;
                     let mut t = t;
                     let ctor_mvars = self.auto_bound_mvars(&cautos);
-                    let xs = self.add_auto_bound(cautos, xs, std::slice::from_mut(&mut t))?;
+                    let xs = self.add_auto_bound(cautos, xs, std::slice::from_mut(&mut t), c.arg(3).tail_end_canonical())?;
                     // `extraCtorParams`: the type's unassigned metavariables become the first fields.
                     let t0 = t;
                     let xs = self.bind_unassigned_before(t0, xs, ctor_mvars, std::slice::from_mut(&mut t));
@@ -756,7 +758,7 @@ impl<C: Core> Elab<C> {
                 }));
                 me.auto_bound_forbidden.pop();
                 let ((t, ys), autos) = elaborated?;
-                let bound = me.collect_auto_bound(autos, ys)?;
+                let bound = me.collect_auto_bound(autos, ys, id.tail_end_canonical())?;
                 let nbinders = bound.len();
                 let t = me.mk_forall_bound(&bound, t, false)?;
                 me.m.set_lctx(flctx);

@@ -268,9 +268,18 @@ pub fn decode_ptr(region: &Region, rel: usize) -> Option<O> {
 
 /// Map the region of `size` bytes at `offset` of `file` (at `path`), whose bytes hash to `content`
 /// and point into nothing outside it. `offset` is a multiple of 8, as the objects' words are read in place; another is
-/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it.
+/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it. A file that ends before
+/// the region does is refused too.
 pub fn map_section(path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32]) -> Result<Region, Error> {
     map_section_cached(path, file, offset, size, content, None)
+}
+
+/// The identity of a self-contained artifact section, independent of where it is mapped.
+pub fn section_fingerprint(content: &[u8; 32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(content);
+    hash.update(&0u64.to_le_bytes());
+    *hash.finalize().as_bytes()
 }
 
 /// Like [`map_section`], skipping the header `pread` when `cached` supplies validated header metadata
@@ -282,10 +291,12 @@ pub fn map_section_cached(
     if !offset.is_multiple_of(8) {
         return Err(Error::Format(format!("{}: a region at offset {offset}, not a multiple of 8", path.display())));
     }
-    let mut hash = blake3::Hasher::new();
-    hash.update(content);
-    hash.update(&0u64.to_le_bytes());
-    let fingerprint = *hash.finalize().as_bytes();
+    // A page mapped past the file's end faults when it is read.
+    let readable = file.metadata()?.len();
+    if offset.checked_add(size).is_none_or(|end| end as u64 > readable) {
+        return Err(Error::Format(format!("{}: {readable} bytes, without all of the {size} at offset {offset}", path.display())));
+    }
+    let fingerprint = section_fingerprint(content);
     if let Some(hdr) = cached
         && size >= FIRST_OBJ
         && hdr.base != 0
@@ -321,7 +332,7 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     let map_off = offset - prefix;
     let map_len = prefix.checked_add(size).ok_or_else(|| Error::Format(format!("a region of {size} bytes at offset {offset}")))?;
     let fixed = if prefix == 0 && base != 0 && base.is_multiple_of(page) { base } else { 0 };
-    // SAFETY: `fd` is an open file descriptor; `mmap` + `MADV_RANDOM` establishes a process-lifetime mapping.
+    // SAFETY: `fd` is an open file descriptor; `mmap` establishes a process-lifetime mapping.
     unsafe {
         let mut map_begin = if fixed == 0 {
             libc::MAP_FAILED
@@ -340,9 +351,8 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        // Importers read a region's objects scattered over it: readahead around each fault would read the rest of the
-        // file into the page cache with them.
-        if libc::madvise(map_begin, map_len, libc::MADV_RANDOM) != 0 {
+        // Importers read a region's objects scattered over it.
+        if !leap_sys::mmap::reads_ahead() && libc::madvise(map_begin, map_len, libc::MADV_RANDOM) != 0 {
             let e = std::io::Error::last_os_error();
             libc::munmap(map_begin, map_len);
             return Err(e.into());
@@ -383,10 +393,7 @@ pub fn map_pack_readonly(f: &File, base: usize, size: usize) -> Result<RegionRan
 
 /// Construct a [`Region`] view over an already-mapped packed section at `begin` (pre-relocated to `begin`).
 pub fn packed_region(begin: usize, size: usize, root_rel: usize, content: &[u8; 32]) -> Option<Region> {
-    let mut hash = blake3::Hasher::new();
-    hash.update(content);
-    hash.update(&0u64.to_le_bytes());
-    let fingerprint = *hash.finalize().as_bytes();
+    let fingerprint = section_fingerprint(content);
     let probe = Region { base: begin, begin, size, map_begin: begin, map_len: size, root: std::ptr::null_mut(), fingerprint };
     let root = decode_ptr(&probe, root_rel)?;
     Some(Region { root, ..probe })
@@ -503,7 +510,7 @@ impl RegionArena {
 
     fn write_all_at_chunked(&self, buf: &[u8], mut offset: u64) -> Result<(), Error> {
         // Cap individual write(2) calls at 64 KiB so filesystems with large folios (e.g. ext4 on Linux 7.0)
-        // do not allocate 1-2 MiB folios that inflate subsequent `MADV_RANDOM` mmap PSS.
+        // do not allocate 1-2 MiB folios that inflate the PSS of later mappings.
         const CHUNK: usize = 64 << 10;
         for part in buf.chunks(CHUNK) {
             self.file.write_all_at(part, offset)?;
@@ -1235,10 +1242,10 @@ impl Compactor {
                             } else if t == TASK {
                                 r_o.task_result().map_or(std::ptr::null_mut(), |v| std::ptr::with_exposed_provenance_mut(v.addr()))
                             } else {
-                                std::ptr::with_exposed_provenance_mut(r_o.local_ref_borrow().addr())
+                                r_o.try_local_ref_borrow().map_or(std::ptr::null_mut(), |v| std::ptr::with_exposed_provenance_mut(v.addr()))
                             };
                             if v.is_null() {
-                                return Err(fail("an unforced thunk".into()));
+                                return Err(fail(if t == REF { "an empty reference" } else { "an unforced thunk" }.into()));
                             }
                             let vals_start = vals.len();
                             vals.push(0);
@@ -1976,6 +1983,15 @@ mod tests {
                 assert_eq!(r.begin == r.base, offset % page == 0);
                 assert_eq!(r.root().field(0).array_get(0).str(), "entry");
                 unmap(r);
+            }
+        }
+        // A file cut short of the region's end is refused before any of it is read.
+        let whole = page + entries.bytes.len();
+        for len in [whole - 1, page + 64, page, 0] {
+            File::options().write(true).open(&path).unwrap().set_len(len as u64).unwrap();
+            for cached in [None, Some(cached)] {
+                let r = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, cached);
+                assert!(matches!(&r, Err(Error::Format(e)) if e.contains("without all of")), "{len} of {whole} bytes");
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

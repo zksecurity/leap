@@ -91,6 +91,7 @@ impl CommandRuntime {
         super::DEPENDENCY_IMAGES.set(self.dependencies);
         IMPORTS.with(|value| value.replace(self.imports));
         super::STARTUP_ROOTS.with(|value| *value.borrow_mut() = self.startup_roots);
+        super::PROGRAM_ROOTS.with(|value| *value.borrow_mut() = None);
         super::DIRECT_IMPORTS.with(|value| *value.borrow_mut() = None);
         let mut meta = Meta::<NativeMeta>::from_replayed_images(
             &self.path, self.images, self.imports_directory, self.replay_imports, self.active_image_scope,
@@ -350,7 +351,7 @@ impl Lane {
         let started = starts.into_iter().map(|runtime| -> Result<_, Decline> {
             let file = Arc::clone(&file);
             let source = Some(Source::capture(rt).map_err(Decline::Capture)?);
-            let setup = rt.host.file_setup.as_ref().map(|(s, _)| s.clone());
+            let setup = rt.host.file_setup.as_ref().map(|(s, _, _)| s.clone());
             let (release, released) = channel();
             let start = CommandWorker::launch_native(runtime, move || Reader {
                 file, source, setup, engine: Default::default(), released, verify,
@@ -471,6 +472,12 @@ impl Reader {
             let mut handles = std::mem::take(&mut rt.host.hs);
             handles.retire_reader_private(rt.host.elab_ref().m.st_ref());
             rt.host.hs = handles;
+            rt.host.proof_run_epoch = None;
+            rt.host.proof_run_counts.clear();
+            rt.host.proof_overflow_runs = 0;
+            rt.host.proof_run_lmvar_counts.clear();
+            rt.host.realize_scope = None;
+            rt.host.realize_overflow_runs = 0;
         }
         if self.verify {
             let layer = Meta::<NativeMeta>::enter(&mut e).expect("reader runtime");
