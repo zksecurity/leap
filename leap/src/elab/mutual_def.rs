@@ -254,7 +254,9 @@ impl<C: Core> Elab<C> {
             })?;
             binder_ids.push(ids);
             let ty = self.m.instantiate_mvars(ty);
-            let bound = self.collect_auto_bound(autos, bfvars)?;
+            let inlay_pos = v.decl_id.tail_end_canonical()
+                .or_else(|| (v.kind == DeclKind::Instance).then(|| v.decl.arg(1).tail_end_canonical()).flatten());
+            let bound = self.collect_auto_bound(autos, bfvars, inlay_pos)?;
             let header = self.mk_forall_bound(&bound, ty, true)?;
             let header = self.m.instantiate_mvars(header);
             if ty_stx.is_some() {
