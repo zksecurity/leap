@@ -1816,6 +1816,10 @@ theorem check_telescope_sound (W : World)
                  cases Result.ok_injective hs
                  exact ⟨G3, hp3, fun l hl => hout3 l hl, fun e he => herr3 e he⟩
                | Err _ =>
+                 obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+                 split at hs
+                 · cases Result.ok_injective hs
+                   exact ⟨G3, hp3, (fun _ no => by cases no), fun _ _ => herr3 _ rfl⟩
                  cases Result.ok_injective hs
                  refine ⟨G3, hp3.trans (EnginePost.of_failure hp3.inv), (fun l hl => by cases hl),
                    fun _ _ fo hfo => ?_⟩

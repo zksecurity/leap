@@ -678,7 +678,10 @@ derive_tok_ok Kernel.nbe.Engine.subst_level
 derive_tok_ok Kernel.nbe.Engine.subst_list_loop
 derive_tok_ok Kernel.nbe.Engine.subst_list
 derive_tok_ok Kernel.nbe.Engine.eval_const_head
+derive_tok_ok Kernel.limits.Budget.frames_exhausted
+derive_tok_ok Kernel.limits.Budget.exhaust_frames
 derive_tok_ok Kernel.nbe.Engine.fail_str
+derive_tok_ok Kernel.nbe.Engine.frame_start
 derive_tok_ok Kernel.nbe.Engine.collect_values_slice_loop0_loop0
 derive_tok_ok Kernel.nbe.Engine.collect_values_slice_loop0_loop1
 derive_tok_ok Kernel.nbe.Engine.collect_values_slice_loop0
@@ -949,9 +952,9 @@ derive_tok_ok Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_tok_ok Kernel.nbe.region.Engine.exit_conv_region
 derive_tok_ok Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_tok_ok Kernel.nbe.region.Engine.set_domain
+derive_tok_ok Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_tok_ok Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_tok_ok Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_tok_ok Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_tok_ok Kernel.nbe.region.Engine.reinstall_plan
 derive_tok_ok Kernel.nbe.region.Engine.evacuate_loop0_loop0_loop0_loop0
 derive_tok_ok Kernel.nbe.region.Engine.evacuate_loop0_loop0_loop0_loop1

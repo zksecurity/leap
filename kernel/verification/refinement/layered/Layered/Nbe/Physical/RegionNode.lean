@@ -160,7 +160,7 @@ theorem cons_alloc (valid : Inv W G Δ old) (current : Inv W H Δ en)
   · exact .cons valid.envsRead src slot kind zero kind' size (subst.mono ext) origin val par.env
 
 theorem appended_capture {buf cells : alloc.vec.Vec nbe.V} {ys : List nbe.V} {start : U32}
-    (loc : nbe.frame_id (alloc.vec.Vec.len buf) = ok start)
+    (loc : nbe.frame_id (alloc.vec.Vec.len buf) = ok (some start))
     (append : cells.val = buf.val ++ ys) (i : Nat) (hi : i < ys.length) :
     cells.val[start.val + i]? = some (ys[i]'hi) := by
   have pos : start.val = buf.val.length := by simpa [alloc.vec.Vec.len] using (frame_id_spec loc).1
@@ -176,7 +176,7 @@ theorem dense_alloc {start : U32} {cells : alloc.vec.Vec nbe.V} {xs ys : List nb
     (length : xs.length = a.len.val)
     (values : ∀ i (hi : i < xs.length), denseFrameValue old.s a.frame_start i = some (xs[i]'hi))
     (copies : List.Forall₂ (CopiedVal (EngineRd old) (EngineRd en) G H) xs ys)
-    (loc : nbe.frame_id (alloc.vec.Vec.len en.s.frame_values) = ok start)
+    (loc : nbe.frame_id (alloc.vec.Vec.len en.s.frame_values) = ok (some start))
     (append : cells.val = en.s.frame_values.val ++ ys)
     (link : node.link = start ||| DENSE_FRAME_MASK)
     (fresh : nbe.env_id (alloc.vec.Vec.len en.s.envs) = ok f)
