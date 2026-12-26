@@ -692,6 +692,7 @@ impl<C: Core> Elab<C> {
             return None;
         }
         let clean = Syntax::node(self.m.n("tacticClean_wf"), vec![Syntax::atom("clean_wf")]);
+        let clean = Syntax::node(self.k.tactic_seq, vec![self.quoted_tactics(vec![clean])]);
         Some(Syntax::node(self.k.tactic_all_goals, vec![Syntax::atom("all_goals"), clean]))
     }
 

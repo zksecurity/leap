@@ -366,10 +366,10 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `x._@._hyg.N`: an inaccessible name based on a binder name (Lean's `mkFreshUserName`).
+    /// Lean's `mkFreshUserName`: `n`, with the macro scopes it has, and a fresh one.
     pub(super) fn inaccessible(&mut self, n: Name) -> Name {
-        let base = if n.is_anon() { "a".to_string() } else { self.m.st_ref().names.display(self.m.st_ref().names.erase_macro_scopes(n)) };
-        self.macro_scoped(&base)
+        let k = self.fresh_macro_scope();
+        self.add_scope(n, k)
     }
 
     /// Lean's `MVarId.clear`: the new goal's type is `g`'s as it is, its metavariables uninstantiated (an `induction`

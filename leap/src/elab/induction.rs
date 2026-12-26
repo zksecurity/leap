@@ -639,7 +639,11 @@ impl<C: Core> Elab<C> {
         self.goal_type(g);
         let local = stx.arg(1).ident_name().and_then(|n| self.resolve_local(n)).filter(|(_, fs)| fs.is_empty());
         let h = match local {
-            Some((x, _)) => self.m.fvar_id(x),
+            Some((x, _)) => {
+                // `elabAsFVar`'s `elabTerm`.
+                self.take_macro_scopes(1);
+                self.m.fvar_id(x)
+            }
             None => {
                 let e = self.with_synthesize(|el| el.elab_term(&stx.arg(1), None, true, true))?;
                 let t = self.m.infer(e)?;

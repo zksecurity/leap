@@ -50,6 +50,8 @@ impl<C: Core> Elab<C> {
                 let w = if matches!(me.m.st_ref().get(t), E::Pi(..)) { t } else { me.m.whnf(t)? };
                 let E::Pi(_, _, d, b) = me.m.st_ref().get(w) else { return err("termination_by: too many variables") };
                 let name = v.ident_name().unwrap_or_else(|| me.macro_scoped("x"));
+                // Its type, `_`, is elaborated.
+                me.take_macro_scopes(1);
                 let d = me.cleanup_annotations(d);
                 let x = me.m.push_local(name, d, None, BI::Default, false);
                 t = me.m.st().instantiate1(b, x);

@@ -16,6 +16,15 @@ use crate::meta::msg_data::MsgData;
 /// The goals of a tactic block, the main goal first.
 pub type Goals = Vec<u32>;
 
+/// The macro scopes that Lean's `evalTactic` takes for the nodes around the tactics `ts` of a sequence, one for each node: a
+/// native tactic takes them where Lean runs a macro's expansion (`take_macro_scopes`).
+pub(super) const SEQUENCE_SCOPES: usize = 2;
+/// Those of `(ts)`.
+pub(super) const PAREN_SCOPES: usize = 1 + SEQUENCE_SCOPES;
+/// Those of `t <;> u`, which is `focus (t; with_annotate_state <;> skip; all_goals u)`, up to `t`, and from there to the
+/// goals. For each of them `all_goals` runs `u` as a sequence.
+pub(super) const THEN_ALL_SCOPES: (usize, usize) = (2 + SEQUENCE_SCOPES, 3);
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ApplyNewGoals {
     #[default]
@@ -273,6 +282,19 @@ impl<C: Core> Elab<C> {
         let (ty, lctx) = (d.ty, d.lctx);
         self.m.set_lctx(lctx);
         self.m.instantiate_mvars(ty)
+    }
+
+    /// `try t` in a macro's expansion (`first | t | skip`), with `t` run by `f`.
+    pub(super) fn quoted_try(&mut self, goals: &mut Goals, f: impl FnOnce(&mut Self, &mut Goals) -> R<()>) -> R<()> {
+        self.take_macro_scopes(2 + SEQUENCE_SCOPES);
+        if self.backtracking(goals, f)?.is_err() { self.take_macro_scopes(SEQUENCE_SCOPES + 1); }
+        Ok(())
+    }
+
+    /// `with_reducible rfl` in a macro's expansion.
+    pub(super) fn with_reducible_rfl(&mut self, goals: &mut Goals) -> R<()> {
+        self.take_macro_scopes(1 + SEQUENCE_SCOPES);
+        self.with_transparency(T::Reducible, |me| me.tac_rfl(goals))
     }
 
     /// Lean's `evalTactic` on a tactic or a tactic sequence.
@@ -551,14 +573,22 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.tactic_rw || k == kk.tactic_rewrite || k == kk.tactic_erw {
             let erw = k == kk.tactic_erw;
+            if k == kk.tactic_rewrite {
+                let cfg = self.rw_config(&stx.arg(1), goals)?;
+                return self.tac_rewrite(stx, &stx.arg(2), &stx.arg(3), &cfg, goals);
+            }
+            // `rw` is `(rewrite …; with_annotate_state ] (try (with_reducible rfl)))`, and `erw` is `rw` with a
+            // configuration.
+            if erw { self.take_macro_scopes(1); }
+            self.take_macro_scopes(PAREN_SCOPES + 1);
             let mut cfg = self.rw_config(&stx.arg(1), goals)?;
             if erw { cfg.transparency = T::Default; }
             self.tac_rewrite(stx, &stx.arg(2), &stx.arg(3), &cfg, goals)?;
-            if k != self.k.tactic_rewrite {
-                // `rw` is `rewrite` followed by `try (with_reducible rfl)`.
-                let _ = self.backtracking(goals, |me, gs| me.with_transparency(T::Reducible, |me| me.tac_rfl(gs)))?;
-            }
-            return Ok(());
+            self.take_macro_scopes(1 + PAREN_SCOPES);
+            return self.quoted_try(goals, |me, gs| {
+                me.take_macro_scopes(PAREN_SCOPES);
+                me.with_reducible_rfl(gs)
+            });
         }
         if k == kk.tactic_norm_cast {
             return self.tac_norm_cast(stx, goals);
@@ -600,6 +630,8 @@ impl<C: Core> Elab<C> {
                 rhs.arg(1)
             };
             let t = node(self.k.have_, vec![atom("have"), self.empty_let_config().quoted_at(info), decl, node(self.k.null, vec![]), body]);
+            // `expandSuffices`, a macro of a term of its own.
+            self.take_macro_scopes(2);
             return self.refine_lift(t, goals);
         }
         if k == kk.tactic_injection {
@@ -629,14 +661,14 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         if k == kk.tactic_exists {
-            // `exists xs,*` is `refine ⟨xs,*, ?_⟩; try trivial`.
+            // `exists xs,*` is `(refine ⟨xs,*, ?_⟩; try trivial)`.
+            self.take_macro_scopes(PAREN_SCOPES + 1);
             let mut items = stx.arg(1).args().to_vec();
             items.push(Syntax::atom(","));
             items.push(Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]));
             let t = Syntax::node(self.k.anonymous_ctor, vec![Syntax::atom("⟨"), Syntax::node(self.k.null, items), Syntax::atom("⟩")]);
             self.tac_refine(&t, goals)?;
-            let _ = self.backtracking(goals, |me, gs| me.tac_trivial(gs))?;
-            return Ok(());
+            return self.quoted_try(goals, |me, gs| me.tac_trivial(gs));
         }
         if k == kk.tactic_generalize {
             return self.tac_generalize(stx, goals);
@@ -650,7 +682,7 @@ impl<C: Core> Elab<C> {
             if self.macro_nodes_observed() && let Some(r) = self.lean_meta_tactic(stx, goals) {
                 return r;
             }
-            return self.tac_trivial(goals);
+            return self.tac_trivial_native(goals);
         }
         if k == kk.tactic_conv {
             return self.tac_conv(stx, goals);
@@ -855,8 +887,11 @@ impl<C: Core> Elab<C> {
             }
             let g = self.main_goal(goals)?;
             let mut inner = vec![g];
+            self.take_macro_scopes(THEN_ALL_SCOPES.0 - 1);
             self.eval_tactic(&stx.arg(0), &mut inner)?;
-            self.all_goals(&stx.arg(2), &mut inner)?;
+            self.take_macro_scopes(THEN_ALL_SCOPES.1);
+            let all = self.ds_tactic_seq(vec![stx.arg(2)]);
+            self.all_goals(&all, &mut inner)?;
             goals.splice(0..1, inner);
             return Ok(());
         }
@@ -872,7 +907,8 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.tactic_try {
             // `first | tac | skip`.
-            self.eval_tactic_alternative(&stx.arg(1), goals)?;
+            self.take_macro_scopes(1);
+            if !self.eval_tactic_alternative(&stx.arg(1), goals)? { self.take_macro_scopes(SEQUENCE_SCOPES + 1); }
             return Ok(());
         }
         if k == kk.tactic_all_goals {
@@ -929,6 +965,7 @@ impl<C: Core> Elab<C> {
                 return Ok(());
             }
             // `next xs => tac` is `case _ xs => tac`: the last inaccessible hypotheses named `xs`.
+            self.take_macro_scopes(1);
             if stx.arg(1).nargs() > 0 {
                 self.tac_rename_i(stx, goals)?;
             }
@@ -961,8 +998,7 @@ impl<C: Core> Elab<C> {
                 // would leave the exporting context for a proof).
                 // The macro's `body` is hygienic: each expansion's hole is its own.
                 let body_id = self.m.n("body");
-                let k = self.m.num_mvars() as u64;
-                let body_id = self.m.st().names.num(body_id, k);
+                let body_id = self.add_scope(body_id, self.command_scope);
                 // Quoted under `withRef haveTk`.
                 let info = stx.arg(0).synth_info();
                 let node = |k, args| Syntax::node(k, args).quoted_at(info);
@@ -978,11 +1014,15 @@ impl<C: Core> Elab<C> {
                 let t = node(self.k.have_, vec![atom("have"), stx.arg(1), let_decl, node(self.k.null, vec![]), rest]);
                 let t = node(self.k.no_implicit_lambda, vec![atom("no_implicit_lambda%"), t]);
                 let mut main = vec![self.main_goal(goals)?];
+                // The `have` term is in parentheses, a macro.
+                self.take_macro_scopes(1 + SEQUENCE_SCOPES + 1 + 2);
                 self.tac_refine(&t, &mut main)?;
+                self.take_macro_scopes(1 + SEQUENCE_SCOPES + 2);
                 // `case body =>%byTk with_annotate_state byTk (tacs)`, the `case` syntax at `by` (`withRef byTk`): the
                 // goal tagged `body`, untagged, closed by the tactics or admitted with their unsolved goals reported
                 // from `by` to the end of the tactics (`withCaseRef arr tac <| closeUsingOrAdmit`).
-                let i = self.find_tag(&main, body_id).ok_or_else(|| crate::meta::Ex::error("Case tag `body` not found."))?;
+                let body = self.m.n("body");
+                let i = self.find_tag(&main, body).ok_or_else(|| crate::meta::Ex::error("Case tag `body` not found."))?;
                 let g = main.remove(i);
                 self.m.set_mvar_user_name(g, Name::ANON);
                 let (by_tk, tacs) = (decl.arg(4).arg(0), decl.arg(4).arg(1));
@@ -1244,10 +1284,13 @@ impl<C: Core> Elab<C> {
     /// `refine_lift e`: `focus (refine no_implicit_lambda% e; rotate_right)`, the last new goal (the body's `?_`)
     /// first. The macro's quotation has the position of `e`, the quoted syntax of the tactic that expands to it.
     fn refine_lift(&mut self, e: Syntax, goals: &mut Goals) -> R<()> {
+        // `refine_lift e` is `focus (refine no_implicit_lambda% e; rotate_right)`.
+        self.take_macro_scopes(2 + SEQUENCE_SCOPES + PAREN_SCOPES + 1);
         let info = e.1;
         let t = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%").quoted_at(info), e]).quoted_at(info);
         let mut main = vec![self.main_goal(goals)?];
         self.tac_refine(&t, &mut main)?;
+        self.take_macro_scopes(1);
         if !main.is_empty() { main.rotate_right(1); }
         goals.splice(0..1, main);
         Ok(())
@@ -1912,9 +1955,20 @@ impl<C: Core> Elab<C> {
         let m = self.mk_match_one(discr, t.clone(), hole);
         let m = Syntax::node(self.k.tactic_match, m.args().to_vec());
         let clear = Syntax::node(self.k.tactic_clear, vec![Syntax::atom("clear"), Syntax::node(self.k.null, vec![h])]);
+        let clear = self.ds_tactic_seq(vec![clear]);
         let clear = Syntax::node(self.k.tactic_try, vec![Syntax::atom("try"), clear]);
-        let tactic = self.ds_tactic_seq(vec![intro, m, clear]);
+        let tactic = self.quoted_tactics(vec![intro, m, clear]);
         self.eval_tactic(&tactic, goals)
+    }
+
+    /// The sequence that the quotation `(tactic| t₁; …; tₙ) makes, one node where a parsed sequence has two.
+    pub(super) fn quoted_tactics(&mut self, tactics: Vec<Syntax>) -> Syntax {
+        let mut items = Vec::with_capacity(2 * tactics.len());
+        for t in tactics {
+            if !items.is_empty() { items.push(Syntax::atom(";")); }
+            items.push(t);
+        }
+        Syntax::node(self.k.tactic_seq1_sep, vec![Syntax::node(self.k.null, items)])
     }
 
     /// `expandMatchAltsIntoMatchTactic` introduces each discriminant before matching all of them.
@@ -1931,9 +1985,11 @@ impl<C: Core> Elab<C> {
             discrs.push(Syntax::node(self.k.match_discr, vec![Syntax::node(self.k.null, vec![]), d]));
         }
         let empty = Syntax::node(self.k.null, vec![]);
-        intros.push(Syntax::node(self.k.tactic_match, vec![Syntax::atom("match"), empty.clone(), empty,
-            Syntax::node(self.k.null, discrs), Syntax::atom("with"), alts]));
-        let expanded = self.ds_tactic_seq(intros);
+        let mut expanded = Syntax::node(self.k.tactic_match, vec![Syntax::atom("match"), empty.clone(), empty,
+            Syntax::node(self.k.null, discrs), Syntax::atom("with"), alts]);
+        for intro in intros.into_iter().rev() {
+            expanded = self.quoted_tactics(vec![intro, expanded]);
+        }
         self.with_macro_expansion_info(stx, &expanded, |me| me.eval_tactic(&expanded, goals))
     }
 
@@ -1970,15 +2026,6 @@ impl<C: Core> Elab<C> {
             return vec![self.review(this, scopes)];
         }
         id.ident_name().into_iter().collect()
-    }
-
-    /// The given name, or an inaccessible one for none or `_` (Lean's `mkAuxNameImp`).
-    pub(super) fn intro_name(&mut self, given: Option<Name>, binder: Name) -> Name {
-        let underscore = self.m.n("_");
-        match given {
-            Some(n) if n != underscore => n,
-            _ => self.inaccessible(binder),
-        }
     }
 
     /// Run the `rfl` syntax with the macro alternatives registered in the current environment.
@@ -2222,6 +2269,7 @@ impl<C: Core> Elab<C> {
             None
         };
         let rfl = Syntax::node(self.k.tactic_rfl, vec![Syntax::atom("rfl")]);
+        let rfl = self.ds_tactic_seq(vec![rfl]);
         let rfl = Syntax::node(self.k.tactic_with_reducible, vec![Syntax::atom("with_reducible"), rfl]);
         let assumption = Syntax::node(self.k.tactic_assumption, vec![Syntax::atom("assumption")]);
         let try_tactic = |me: &mut Self, stx: &Syntax, gs: &mut Goals| {
@@ -2265,12 +2313,16 @@ impl<C: Core> Elab<C> {
             let rw = Syntax::node(self.k.tactic_rw, vec![Syntax::atom("rw"), cfg, rules, loc]);
             self.log_unnecessary_tactic(&initial, g, stx, rw, option, "rwa", "rw")?;
         }
+        // `all_goals (first | with_reducible rfl | assumption | skip)`.
+        self.take_macro_scopes(1);
         let mut remaining = Vec::new();
         for g in std::mem::take(goals) {
             if self.m.is_assigned(g) { continue; }
             let mut one = vec![g];
+            self.take_macro_scopes(SEQUENCE_SCOPES + PAREN_SCOPES + 1 + SEQUENCE_SCOPES);
             if try_tactic(self, &rfl, &mut one)?.is_err() {
-                let _ = try_tactic(self, &assumption, &mut one)?;
+                self.take_macro_scopes(SEQUENCE_SCOPES);
+                if try_tactic(self, &assumption, &mut one)?.is_err() { self.take_macro_scopes(SEQUENCE_SCOPES + 1); }
             }
             remaining.extend(one);
         }
@@ -2299,6 +2351,7 @@ impl<C: Core> Elab<C> {
             let stx = Syntax::node(kind, vec![Syntax::atom(atom)]);
             return self.eval_tactic(&stx, goals);
         }
+        self.take_macro_scopes(1);
         native(self, goals)
     }
 

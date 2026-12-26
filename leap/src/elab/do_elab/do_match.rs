@@ -13,20 +13,7 @@ use std::rc::Rc;
 impl<C: Core> Elab<C> {
     /// `elabDoMatch`.
     pub(super) fn elab_do_match(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
-        let alternatives = stx.arg(6).arg(0);
-        if alternatives.args().iter().any(|alt| alt.arg(1).nargs() > 1) {
-            let mut expanded = Vec::new();
-            for alt in alternatives.args() {
-                let groups = alt.arg(1);
-                if groups.nargs() <= 1 {
-                    expanded.push(alt.clone());
-                } else {
-                    for patterns in groups.args().iter().step_by(2) {
-                        expanded.push(alt.set_arg(1, self.null(vec![patterns.clone()])));
-                    }
-                }
-            }
-            let expanded = stx.set_arg(6, stx.arg(6).set_arg(0, self.null(expanded)));
+        if let Some(expanded) = self.expand_grouped_alts(stx, 6) {
             return self.with_macro_expansion_info(stx, &expanded, |me| me.elab_do_elem(ctx, &expanded, dec, true));
         }
         let discrs: Vec<Syntax> = stx.arg(4).args().iter().step_by(2).cloned().collect();

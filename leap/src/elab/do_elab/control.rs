@@ -429,7 +429,8 @@ impl<C: Core> Elab<C> {
         for c in &catches {
             let c = if c.kind() == self.k.do_catch_match {
                 // `catch x => match x with alts`.
-                let x = Syntax::ident(self.macro_scoped("x"));
+                let x = self.m.n("x");
+                let x = Syntax::ident(self.add_scope(x, self.command_scope));
                 let discr = Syntax::node(self.k.match_discr, vec![self.null(vec![]), x.clone()]);
                 let m = Syntax::node(self.k.do_match, vec![Syntax::atom("match"), self.null(vec![]), self.null(vec![]), self.null(vec![]), self.null(vec![discr]), Syntax::atom("with"), c.arg(1)]);
                 let seq = self.do_seq(vec![m]);
