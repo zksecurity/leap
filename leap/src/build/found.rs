@@ -40,6 +40,13 @@ struct Package {
     lib: PathBuf,
 }
 
+impl Package {
+    /// The package of the workspace `dir` with the packages `workspace` whose directory this is.
+    fn find<'a>(&self, dir: &Path, workspace: &'a WorkspaceLayout) -> Option<&'a WorkspacePkg> {
+        workspace.packages.iter().find(|p| relative(dir, &p.lean_lib_dir) == self.lib && package_id(&dir.join(&p.dir)).as_ref() == Some(&self.id))
+    }
+}
+
 /// Where a module was built.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 struct Row {
@@ -135,74 +142,85 @@ fn files_of_all(modules: &[(&str, &Path)], before: Option<SystemTime>) -> Vec<Op
     super::par::map(modules, |(module, lib)| if there[lib] { files_of(lib, module, before) } else { Some(Files::default()) })
 }
 
-/// Where a build makes the modules of its plan, looked at while it runs.
-pub(crate) struct Making {
-    packages: Vec<Package>,
-    rows: FxHashMap<String, Row>,
-}
-
-impl Making {
-    /// [`Making::new`] beside what the command does.
-    pub fn start(dir: &Path, workspace: &WorkspaceLayout, modules: &[Module], begun: SystemTime) -> std::thread::JoinHandle<Making> {
-        let (dir, workspace) = (dir.to_path_buf(), workspace.clone());
-        let modules: Vec<(String, PathBuf)> = modules.iter().map(|m| (m.name.clone(), m.file.clone())).collect();
-        std::thread::spawn(move || Making::new(&dir, &workspace, &modules, begun))
-    }
-
-    /// The places of the plan's modules `modules`, each with its source, in the workspace `dir` with the packages `workspace`. A module of
-    /// which stock's files have changed since `begun`, when the command began to read the sources, gets none: stock may have built it of
-    /// other ones. So it does not matter when they are looked at.
-    fn new(dir: &Path, workspace: &WorkspaceLayout, modules: &[(String, PathBuf)], begun: SystemTime) -> Making {
-        // Of each package of the workspace, its index in `packages`.
-        let (mut packages, mut libs, mut index) = (Vec::new(), Vec::new(), Vec::new());
-        for p in &workspace.packages {
-            let id = make_package_id(&dir.join(&p.dir));
-            index.push(id.is_some().then_some(packages.len() as u32));
-            let Some(id) = id else { continue };
-            packages.push(Package { id, lib: relative(dir, &p.lean_lib_dir).to_path_buf() });
-            libs.push(dir.join(&p.lean_lib_dir));
-        }
-        let owners = workspace.owners(modules.iter().map(|(m, file)| (m.as_str(), Some(file.as_path()))));
-        let owned: Vec<(&(String, PathBuf), u32)> = modules.iter().zip(owners).filter_map(|(m, k)| Some((m, index[k?]?))).collect();
-        let files = files_of_all(&owned.iter().map(|((m, _), k)| (m.as_str(), libs[*k as usize].as_path())).collect::<Vec<_>>(), Some(begun));
-        let rows = owned.into_iter().zip(files).filter_map(|(((m, _), package), files)| Some((m.clone(), Row { package, files: files? }))).collect();
-        Making { packages, rows }
-    }
-}
-
-/// The record of a set before an update: its modules' artifacts and places.
+/// The record of a set before an update, with its manifest.
 pub(crate) struct Earlier {
-    packages: Vec<Package>,
-    rows: FxHashMap<String, (String, Row)>,
+    manifest: String,
+    places: Places,
 }
 
 impl Earlier {
     pub fn read(set: &Path) -> Earlier {
         let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap_or_default();
-        let Places { packages, rows, .. } = Places::load(set, &manifest).unwrap_or_default();
-        let rows = modules_of(&manifest).zip(rows).filter_map(|((m, hash), row)| Some((m.to_owned(), (hash.to_owned(), row?)))).collect();
-        Earlier { packages, rows }
+        let places = Places::load(set, &manifest).unwrap_or_default();
+        Earlier { manifest, places }
     }
 }
 
-/// Record where the modules of the set `set` were built, which a build has updated: those that `is_made` says it made or found up to
-/// date, where `making` has them; the others as `earlier` has them, if their artifacts are the same.
-pub(crate) fn record(set: &Path, making: &Making, is_made: impl Fn(&str) -> bool, earlier: &Earlier) -> Result<(), String> {
+/// What a build has made, or found up to date.
+pub(crate) struct Made<'a> {
+    /// The workspace, with its packages.
+    pub dir: &'a Path,
+    pub workspace: &'a WorkspaceLayout,
+    /// The modules of its plan.
+    pub modules: &'a [Module],
+    /// Those of the set that it made, beside the set's base.
+    pub names: &'a rustc_hash::FxHashSet<String>,
+    /// When the command began to read the sources.
+    pub begun: SystemTime,
+}
+
+/// Record where the modules of the set `set` were built, which the build `made` has updated.
+///
+/// Those that it made are looked at now, and one of which stock's files have changed since the command began gets no place: stock may
+/// have built it of other sources. The others have their place as before (`earlier`) while they have the same artifact, and so do the
+/// modules of the set's base, the dependencies, which a build that finds them up to date does not look at again.
+pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(), String> {
     let manifest = std::fs::read_to_string(set.join("modules.txt")).map_err(|e| format!("{}: {e}", set.join("modules.txt").display()))?;
-    let mut packages: Vec<Package> = Vec::new();
-    let mut place = |row: Row, of: &[Package]| {
-        let package = &of[row.package as usize];
-        let k = packages.iter().position(|p| p == package).unwrap_or_else(|| { packages.push(package.clone()); packages.len() - 1 });
-        Row { package: k as u32, ..row }
-    };
-    let rows = modules_of(&manifest).map(|(m, hash)| {
-        if is_made(m) { return making.rows.get(m).map(|row| place(*row, &making.packages)); }
-        earlier.rows.get(m).filter(|(had, _)| had == hash).map(|(_, row)| place(*row, &earlier.packages))
-    }).collect();
-    let places = Places { manifest: *blake3::hash(manifest.as_bytes()).as_bytes(), packages, rows };
-    let (file, bytes) = (set.join(PLACES), bincode::serialize(&places).expect("a set's places"));
-    if std::fs::read(&file).is_ok_and(|had| had == bytes) { return Ok(()); }
-    crate::cli::write_atomic(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))
+    let (toolchain, base) = super::deps::Layers::read(set).map_or((0, 0), |layers| (layers.toolchain, layers.base));
+    let mut packages = earlier.places.packages.clone();
+    let is_there: Vec<bool> = packages.iter().map(|package| package.find(made.dir, made.workspace).is_some()).collect();
+    let before = |k: usize| earlier.places.rows.get(k).copied().flatten();
+    // Most lines are where they were.
+    let mut lines = earlier.manifest.lines();
+    let elsewhere = std::cell::OnceCell::<FxHashMap<&str, usize>>::new();
+    let mut rows: Vec<Option<Row>> = Vec::with_capacity(earlier.places.rows.len());
+    let mut new: FxHashMap<&str, usize> = FxHashMap::default();
+    for (k, line) in manifest.lines().enumerate() {
+        let is_same = lines.next() == Some(line);
+        if k < toolchain { rows.push(None); continue; }
+        let row = if is_same { before(k) } else {
+            elsewhere.get_or_init(|| earlier.manifest.lines().enumerate().map(|(k, line)| (line, k)).collect()).get(line).and_then(|k| before(*k))
+        };
+        let module = line.rsplit_once(' ').map_or(line, |(module, _)| module);
+        let is_new = if k < base { !row.is_some_and(|row| is_there[row.package as usize]) } else { made.names.contains(module) };
+        if is_new { new.insert(module, k); }
+        rows.push(row.filter(|_| !is_new));
+    }
+    if !new.is_empty() {
+        let modules: Vec<(&Module, usize)> = made.modules.iter().filter_map(|m| Some((m, *new.get(m.name.as_str())?))).collect();
+        let owners = made.workspace.owners(modules.iter().map(|(m, _)| (m.name.as_str(), Some(m.file.as_path()))));
+        // Of each package of the workspace, its index in `packages`.
+        let index: Vec<Option<u32>> = made.workspace.packages.iter().enumerate().map(|(k, p)| {
+            if !owners.contains(&Some(k)) { return None; }
+            let package = Package { id: make_package_id(&made.dir.join(&p.dir))?, lib: relative(made.dir, &p.lean_lib_dir).to_path_buf() };
+            Some(packages.iter().position(|had| *had == package).unwrap_or_else(|| { packages.push(package); packages.len() - 1 }) as u32)
+        }).collect();
+        let libs: Vec<PathBuf> = made.workspace.packages.iter().map(|p| made.dir.join(&p.lean_lib_dir)).collect();
+        let owned: Vec<(&str, usize, usize)> = modules.iter().zip(owners).filter_map(|((m, row), k)| Some((m.name.as_str(), *row, k?))).collect();
+        let files = files_of_all(&owned.iter().map(|(m, _, k)| (*m, libs[*k].as_path())).collect::<Vec<_>>(), Some(made.begun));
+        for ((_, row, k), files) in owned.into_iter().zip(files) {
+            rows[row] = index[k].zip(files).map(|(package, files)| Row { package, files });
+        }
+    }
+    let used: Vec<Package> = packages.iter().enumerate().filter(|(k, _)| rows.iter().flatten().any(|row| row.package as usize == *k)).map(|(_, p)| p.clone()).collect();
+    if used.len() < packages.len() {
+        let index: Vec<Option<usize>> = packages.iter().map(|p| used.iter().position(|u| u == p)).collect();
+        for row in rows.iter_mut().flatten() { row.package = index[row.package as usize].expect("a used package") as u32; }
+    }
+    let places = Places { manifest: *blake3::hash(manifest.as_bytes()).as_bytes(), packages: used, rows };
+    if places == earlier.places { return Ok(()); }
+    let file = set.join(PLACES);
+    crate::cli::write_atomic(&file, &bincode::serialize(&places).expect("a set's places")).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The builds of a workspace's set as `lean` finds them, on the search path of a plan.
@@ -219,9 +237,7 @@ impl FoundBuilds {
     /// `search_path`.
     pub fn read(set: &Path, manifest: &str, dir: &Path, workspace: &WorkspaceLayout, search_path: Vec<String>) -> FoundBuilds {
         let places = Places::load(set, manifest).unwrap_or_default();
-        let now: Vec<Option<&WorkspacePkg>> = places.packages.iter().map(|package| {
-            workspace.packages.iter().find(|p| relative(dir, &p.lean_lib_dir) == package.lib && package_id(&dir.join(&p.dir)).as_ref() == Some(&package.id))
-        }).collect();
+        let now: Vec<Option<&WorkspacePkg>> = places.packages.iter().map(|package| package.find(dir, workspace)).collect();
         let libs: Vec<PathBuf> = now.iter().map(|p| p.map_or_else(PathBuf::new, |p| dir.join(&p.lean_lib_dir))).collect();
         let rows: Vec<(&str, Row)> = modules_of(manifest).zip(&places.rows).filter_map(|((m, _), row)| Some((m, (*row)?)))
             .filter(|(_, row)| now[row.package as usize].is_some()).collect();
@@ -296,12 +312,17 @@ mod tests {
 
         /// leap's build of `modules` with the packages `layout`: their artifacts are `version`.
         fn build(&self, layout: &WorkspaceLayout, modules: &[&str], version: u8) {
+            let plan: Vec<Module> = modules.iter().map(|m| module(m, &format!("{m}.lean"))).collect();
+            self.build_plan(layout, &plan, version, SystemTime::now() + Duration::from_secs(1));
+        }
+
+        fn build_plan(&self, workspace: &WorkspaceLayout, plan: &[Module], version: u8, begun: SystemTime) {
             let set = self.dir.join("ws/set");
             let earlier = Earlier::read(&set);
-            let plan: Vec<_> = modules.iter().map(|m| module(m)).collect();
-            let making = Making::new(&self.dir.join("ws"), layout, &plan, SystemTime::now() + Duration::from_secs(1));
-            self.manifest(modules, version);
-            record(&set, &making, |m| modules.contains(&m), &earlier).unwrap();
+            let names: Vec<&str> = plan.iter().map(|m| m.name.as_str()).collect();
+            self.manifest(&names, version);
+            let names = names.into_iter().map(String::from).collect();
+            record(&set, &earlier, &Made { dir: &self.dir.join("ws"), workspace, modules: plan, names: &names, begun }).unwrap();
         }
 
         /// The set has artifacts `version` of `modules` in the place of those it had.
@@ -330,8 +351,8 @@ mod tests {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
     }
 
-    fn module(name: &str) -> (String, PathBuf) {
-        (name.to_owned(), format!("{name}.lean").into())
+    fn module(name: &str, file: &str) -> Module {
+        serde_json::from_value(serde_json::json!({"name": name, "file": file, "package": null, "module": false, "imports": [], "settings": [], "precompile": false})).unwrap()
     }
 
     #[test]
@@ -368,10 +389,8 @@ mod tests {
         let f = Fixture::new("source");
         let both = f.layout(&[("a", &["Dep"]), ("b", &["Dep"])]);
         for (package, there) in [("a", [true, false]), ("b", [false, true])] {
-            let plan = [("Dep".to_owned(), f.dir.join(package).join("Dep.lean"))];
-            f.manifest(&["Dep"], 1);
-            let making = Making::new(&f.dir.join("ws"), &both, &plan, SystemTime::now() + Duration::from_secs(1));
-            record(&f.dir.join("ws/set"), &making, |_| true, &Earlier::read(&f.dir.join("ws/set"))).unwrap();
+            let plan = [module("Dep", f.dir.join(package).join("Dep.lean").to_str().unwrap())];
+            f.build_plan(&both, &plan, 1, SystemTime::now() + Duration::from_secs(1));
             assert_eq!([("a", "Dep"), ("b", "Dep")].map(|(p, m)| f.has(&f.layout(&[(p, &[m])]), "Dep")), there, "of {package}");
         }
     }
@@ -397,9 +416,29 @@ mod tests {
         std::fs::remove_file(&private).unwrap();
         assert!(!f.has(&ws, "Lib"));
         // Stock's build of it while leap builds: what leap read may be older.
-        let making = Making::new(&f.dir.join("ws"), &ws, &[module("Lib")], SystemTime::now() - Duration::from_secs(60));
-        record(&f.dir.join("ws/set"), &making, |_| true, &Earlier::read(&f.dir.join("ws/set"))).unwrap();
+        f.build_plan(&ws, &[module("Lib", "Lib.lean")], 1, SystemTime::now() - Duration::from_secs(60));
         assert!(!f.has(&ws, "Lib"));
+    }
+
+    #[test]
+    fn dependencies_keep_their_places_while_they_are_what_they_were() {
+        let f = Fixture::new("base");
+        let ws = f.layout(&[("ws", &["Lib"]), ("a", &["Dep"])]);
+        // The set's first module is its base.
+        f.manifest(&["Dep", "Lib"], 0);
+        std::fs::write(f.dir.join("ws/set/layers"), "toolchain 0\nbase 1\n").unwrap();
+        f.build(&ws, &["Dep", "Lib"], 1);
+        assert!(f.has(&ws, "Dep") && f.has(&ws, "Lib"));
+        // Stock builds both. A build of leap's looks again at its own module, and at the dependency when that is another one.
+        for module in ["Lib.olean", "Dep.olean"] { f.stock(if module == "Lib.olean" { "ws" } else { "a" }, module, "stock"); }
+        f.build(&ws, &["Dep", "Lib"], 1);
+        assert!(!f.has(&ws, "Dep") && f.has(&ws, "Lib"));
+        f.build(&ws, &["Dep", "Lib"], 2);
+        assert!(f.has(&ws, "Dep") && f.has(&ws, "Lib"));
+        // Its package is another one with the same artifact.
+        let other = f.layout(&[("ws", &["Lib"]), ("b", &["Dep"])]);
+        f.build(&other, &["Dep", "Lib"], 2);
+        assert!(f.has(&other, "Dep") && !f.has(&ws, "Dep"));
     }
 
     #[test]
