@@ -2309,16 +2309,39 @@ impl BuildKernel {
         let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
         let mut needed: FxHashMap<&str, u32> = FxHashMap::default();
         for (module, _, _) in imported {
-            needed.insert(module.name.as_str(), sources.image_index(module.index));
+            let mapped_idx = sources.image_index(module.index);
+            if let Some(prev) = needed.insert(module.name.as_str(), mapped_idx)
+                && prev != mapped_idx
+            {
+                return Err(format!(
+                    "root replay imported two distinct indices ({prev} and {mapped_idx}) for module `{}`",
+                    module.name
+                ));
+            }
         }
-        if let Some((target_idx, target_name)) = extra_register {
-            needed.insert(target_name, target_idx);
+        if let Some((target_idx, target_name)) = extra_register
+            && let Some(prev) = needed.insert(target_name, target_idx)
+            && prev != target_idx
+        {
+            return Err(format!(
+                "root replay target `{target_name}` ({target_idx}) collides with imported index {prev}"
+            ));
         }
+        // Only modules in `sections` (the base image), `imported`, or `extra_register` participate in this root
+        // pass. `select_root_image` already falls back to the dependencies-only image whenever the workspace image
+        // contains any module whose index or name matches `imported` or `extra_register`, so no module in `sections`
+        // shares a name with a differently indexed entry in `needed`. Any skipped `(k, n)` from `sources.registered`
+        // (including the current module's own live registration when a side module is its own previous build) is
+        // absent from `sections`, `imported`, and `extra_register`, so no declaration in this pass can reference `k`.
         let mut to_register: Vec<(u32, String)> = Vec::with_capacity(sources.registered.len());
         let mut registered_ids: FxHashSet<u32> = FxHashSet::default();
         let mut registered_names: FxHashSet<&str> = FxHashSet::default();
         for (k, n) in &sources.registered {
             if needed.get(n.as_str()).is_some_and(|&want| want != *k) {
+                debug_assert!(
+                    !in_image.contains_key(k),
+                    "skipped registration ({k}, `{n}`) must not be present in the loaded root image"
+                );
                 continue;
             }
             if !registered_names.insert(n.as_str()) {

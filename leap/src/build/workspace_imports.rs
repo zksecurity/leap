@@ -569,6 +569,14 @@ impl WorkspaceImportResolver {
         None
     }
 
+    /// Load candidate prior-built workspace artifacts from `.lake/leap/set/modules.txt` and
+    /// `.lake/leap/last-built.json`.
+    ///
+    /// Both files are treated strictly as untrusted workspace hints naming candidate artifact hashes on disk
+    /// (analogous to `.olean` files left by previous `lake build` runs). Neither file is trusted for soundness:
+    /// `open_prior_artifact` verifies the content hash, `header.module`, and `header.base` against the active
+    /// toolchain, and `install_on_demand_module` always checks every prior-built artifact (`res.from_prior`) in
+    /// an isolated root kernel session without writing to the build-wide trust log.
     fn ensure_prior_artifacts(&mut self) {
         if self.prior_artifacts.is_some() {
             return;
@@ -685,6 +693,7 @@ impl WorkspaceImportResolver {
         hash_hint: Option<Hash>,
         current_name: Option<&str>,
         installed_snapshot: &FxHashMap<u32, Hash>,
+        fresh_plan_seen: &FxHashSet<u32>,
         pending_nodes: &mut Vec<PendingPriorModule>,
         visited: &mut FxHashMap<String, PriorNodeRef>,
         visiting: &mut FxHashSet<String>,
@@ -740,11 +749,12 @@ impl WorkspaceImportResolver {
         }
 
         // Reuse any non-current workspace module already installed in this process (e.g., statically imported
-        // by the current module) so the prior artifact's kernel check sees the live imported version.
+        // by the current module) or resolved fresh in this `importModules` call so the prior artifact's kernel
+        // check sees the live version and one root pass never imports two indices for the same module name.
         if required_by_level
             && current_name != Some(mod_name)
             && let Some(&u) = self.by_name.get(mod_name)
-            && installed_snapshot.contains_key(&u)
+            && (installed_snapshot.contains_key(&u) || fresh_plan_seen.contains(&u))
         {
             visiting.remove(mod_name);
             visited.insert(mod_name.to_owned(), PriorNodeRef::Existing(u));
@@ -800,6 +810,7 @@ impl WorkspaceImportResolver {
                 child_hint,
                 current_name,
                 installed_snapshot,
+                fresh_plan_seen,
                 pending_nodes,
                 visited,
                 visiting,
@@ -918,6 +929,7 @@ impl WorkspaceImportResolver {
                                   public: bool,
                                   all: bool,
                                   is_meta: bool,
+                                  fresh_plan_seen: &FxHashSet<u32>,
                                   prior_nodes: &mut Vec<PendingPriorModule>,
                                   prior_visited: &mut FxHashMap<String, PriorNodeRef>,
                                   prior_visiting: &mut FxHashSet<String>|
@@ -938,6 +950,7 @@ impl WorkspaceImportResolver {
                 None,
                 current_name.as_deref(),
                 &installed_snapshot,
+                fresh_plan_seen,
                 prior_nodes,
                 prior_visited,
                 prior_visiting,
@@ -964,6 +977,7 @@ impl WorkspaceImportResolver {
                         public,
                         all,
                         is_meta,
+                        &fresh_plan_seen,
                         &mut prior_nodes,
                         &mut prior_visited,
                         &mut prior_visiting,
@@ -998,6 +1012,7 @@ impl WorkspaceImportResolver {
                         public,
                         all,
                         is_meta,
+                        &fresh_plan_seen,
                         &mut prior_nodes,
                         &mut prior_visited,
                         &mut prior_visiting,
@@ -1042,6 +1057,7 @@ impl WorkspaceImportResolver {
                         public,
                         all,
                         is_meta,
+                        &fresh_plan_seen,
                         &mut prior_nodes,
                         &mut prior_visited,
                         &mut prior_visiting,
@@ -1065,6 +1081,7 @@ impl WorkspaceImportResolver {
                         public,
                         all,
                         is_meta,
+                        &fresh_plan_seen,
                         &mut prior_nodes,
                         &mut prior_visited,
                         &mut prior_visiting,
@@ -1342,6 +1359,7 @@ impl WorkspaceImportResolver {
                 public,
                 all,
                 is_meta,
+                &fresh_plan_seen,
                 &mut prior_nodes,
                 &mut prior_visited,
                 &mut prior_visiting,
@@ -1565,17 +1583,19 @@ impl WorkspaceImportResolver {
             validate_artifact_for_install(meta, &mod_name, &artifact, &output, true, false)?;
         }
 
-        // Check whether a prior-build artifact outside the trusted user cache, or any module whose
-        // direct import changed for the kernel (or was itself rechecked on demand), must be
-        // rechecked in root kernels instead of imported directly as a committed section.
-        let was_manifest = artifact.manifest().map_err(|e| format!("{mod_name}: {e}"))?;
-        let mut needs_recheck = (res.from_prior && !res.from_user_cache) || {
+        // Check whether a prior-build artifact, or any module whose direct import changed for the kernel
+        // (or was itself rechecked on demand), must be rechecked in root kernels instead of imported directly
+        // as a committed section. Every prior-build artifact (`res.from_prior`) is always checked by the
+        // kernel in an isolated root session — never trusted by its hash hint alone, even if found in the
+        // user cache store — and never written to the build-wide trust log.
+        let mut needs_recheck = res.from_prior || {
             let meta = rt.elab().m.engine();
             mod_imports
                 .iter()
                 .any(|&(j, _)| meta.root_kernels.sources.on_demand_recheck.contains_key(&j))
         };
         if !needs_recheck {
+            let was_manifest = artifact.manifest().map_err(|e| format!("{mod_name}: {e}"))?;
             let meta = rt.elab().m.engine();
             let mut current_by_name: FxHashMap<String, Hash> = FxHashMap::default();
             for &(j, _) in &mod_imports {
@@ -1814,7 +1834,10 @@ impl WorkspaceImportResolver {
             if let Some(recheck) = recheck_payload {
                 meta.root_kernels.sources.on_demand_recheck.insert(u, recheck);
             }
-            meta.root_kernels.sources.imported.push((native, at, res.from_user_cache));
+            meta.root_kernels
+                .sources
+                .imported
+                .push((native, at, res.from_user_cache && !res.from_prior));
             meta.installed_workspace.insert(u, artifact.hash);
             meta.on_demand_unadopted.insert(u, crate::build::checkpoint::artifact_non_kernel_digest(&artifact));
             meta.on_demand_loaded.insert(u);

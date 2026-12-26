@@ -1505,6 +1505,20 @@ fn import_modules_loads_unimported_built_workspace_module() {
         std::fs::write(ws_stock.join(rel), src).unwrap();
     }
     let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    // 0. Before `Extra` is built, stock `lake build Reader` also fails.
+    let stock_cold = run_fixture_command(
+        Command::new(&lake)
+            .current_dir(&ws_stock)
+            .args(["build", "Reader"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH"),
+    );
+    assert!(
+        !stock_cold.status.success(),
+        "import_ws_unimported: stock lake build Reader unexpectedly succeeded before Extra was built"
+    );
     for args in [&["build", "Extra"][..], &["build", "Reader"][..]] {
         let mut cmd = Command::new(&lake);
         cmd.current_dir(&ws_stock)
@@ -2141,6 +2155,27 @@ fn import_modules_cycles_static_and_dynamic() {
         "run_meta do\n",
         "  let _ ← importModules #[{ module := `CycleA }] {}\n",
     );
+    // Stock: cold dynamic cycle also fails.
+    let ws_dyn_stock = root.join("dyn-stock");
+    std::fs::create_dir_all(&ws_dyn_stock).unwrap();
+    for (rel, src) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", dyn_lakefile),
+        ("CycleA.lean", cyc_a),
+        ("CycleB.lean", cyc_b),
+    ] {
+        std::fs::write(ws_dyn_stock.join(rel), src).unwrap();
+    }
+    let stock_dyn = run_fixture_command(
+        Command::new(&lake)
+            .current_dir(&ws_dyn_stock)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH"),
+    );
+    assert!(!stock_dyn.status.success(), "stock cold dynamic cycle should fail cleanly");
     for lanes in ["2", "1"] {
         let ws_dyn = root.join(format!("dyn-leap-j{lanes}"));
         std::fs::create_dir_all(&ws_dyn).unwrap();
@@ -2467,5 +2502,182 @@ fn import_modules_warm_cycles_match_stock() {
         "leap newly-added static cycle build failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+/// Diamond prior load and corruption guards for `last-built.json` (#718):
+/// - `Reader` statically imports `ExtraBase` (rebuilt in this run) and loads a prior `Extra` built against the
+///   old `ExtraBase`: matches stock Lean, sees both the live rebuilt `ExtraBase` and prior `Extra`, marks `Reader`
+///   `on_demand_imports`, and does not write prior `Extra` into the build-wide trust log.
+/// - Tampering `last-built.json` so `Extra` points at `ExtraBase`'s artifact hash is refused cleanly.
+/// - Deleting the prior artifact from both `.lake/leap/set/artifacts` and `~/.cache/leap/artifacts` falls back
+///   to a clean refusal with no panic.
+#[test]
+fn import_modules_prior_diamond_and_corruption_guards() {
+    let fixture = Project::temporary("import_ws_prior_diamond");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    let lakefile = concat!(
+        "name = \"impdia\"\n",
+        "defaultTargets = [\"ExtraBase\", \"Extra\", \"Reader\"]\n\n",
+        "[[lean_lib]]\nname = \"ExtraBase\"\n",
+        "[[lean_lib]]\nname = \"Extra\"\n",
+        "[[lean_lib]]\nname = \"Reader\"\n",
+    );
+    let base_v1 = "def baseVal : Nat := 100\n";
+    let base_v2 = "def baseVal : Nat := 100\ndef newLiveDef : Nat := 77\n";
+    let extra_v1 = "import ExtraBase\ndef secret : Nat := baseVal + 11\n";
+    let extra_v2_unbuilt = "import ExtraBase\ndef secret : Nat := baseVal + 999\n";
+    let reader_src = concat!(
+        "import Lean\n",
+        "import ExtraBase\n",
+        "def checkLive : Nat := newLiveDef\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `Extra }] {}\n",
+        "  unless env.contains `newLiveDef do throwError \"missing rebuilt newLiveDef\"\n",
+        "  match env.find? `secret with\n",
+        "  | some (.defnInfo d) =>\n",
+        "    let val ← (Meta.whnf d.value).run' {} {} |>.run' { fileName := \"\", fileMap := default } { env }\n",
+        "    let some n := val.rawNatLit? | throwError \"expected nat literal, got {val}\"\n",
+        "    unless n == 111 do throwError \"expected 111, got {n}\"\n",
+        "  | _ => throwError \"missing secret\"\n",
+    );
+
+    let ws_stock = root.join("stock");
+    let ws = root.join("leap");
+    for dir in [&ws_stock, &ws] {
+        std::fs::create_dir_all(dir).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("ExtraBase.lean", base_v1),
+            ("Extra.lean", extra_v1),
+            ("Reader.lean", "import ExtraBase\n"),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    }
+    let run_lake = |args: &[&str]| {
+        run_fixture_command(
+            Command::new(&lake)
+                .current_dir(&ws_stock)
+                .args(args)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        )
+    };
+    let run_leap = |args: &[&str]| {
+        run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&ws)
+                .args(args)
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE"),
+        )
+    };
+
+    // 1. Initial build of `Extra` (against `base_v1`).
+    assert!(run_lake(&["build", "Extra"]).status.success());
+    assert!(run_leap(&["build", "Extra"]).status.success());
+
+    // Capture prior artifact hashes for `Extra` and `ExtraBase` from `last-built.json`.
+    let last_built_path = ws.join(".lake/leap/last-built.json");
+    let last_built_orig = std::fs::read_to_string(&last_built_path).expect("last-built.json present");
+    let lb_json: serde_json::Value = serde_json::from_str(&last_built_orig).unwrap();
+    let extra_prior_hex = lb_json["modules"]["Extra"].as_str().expect("Extra in last-built.json").to_owned();
+
+    // 2. Diamond: update `ExtraBase` (rebuilt in this run as Reader's static import), edit `Extra` without
+    //    rebuilding it, and build `Reader` on both stock Lean and Leap.
+    for dir in [&ws_stock, &ws] {
+        std::fs::write(dir.join("ExtraBase.lean"), base_v2).unwrap();
+        std::fs::write(dir.join("Extra.lean"), extra_v2_unbuilt).unwrap();
+        std::fs::write(dir.join("Reader.lean"), reader_src).unwrap();
+    }
+    let out = run_lake(&["build", "Reader"]);
+    assert!(
+        out.status.success(),
+        "diamond: stock lake build Reader failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let out = run_leap(&["build", "Reader"]);
+    assert!(
+        out.status.success(),
+        "diamond: leap build Reader failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    // Verify build-wide trust log has no entry for prior `Extra`.
+    let trust_log = std::fs::read_to_string(ws.join(".lake/leap/build/trust.jsonl")).unwrap_or_default();
+    assert!(
+        !trust_log.contains("\"Extra\""),
+        "prior Extra must not be written to build-wide trust.jsonl:\n{trust_log}"
+    );
+    let lb_after_diamond: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&last_built_path).unwrap()).unwrap();
+    let extra_base_v2_hex = lb_after_diamond["modules"]["ExtraBase"]
+        .as_str()
+        .expect("ExtraBase in last-built.json")
+        .to_owned();
+
+    // 3. Tamper `last-built.json` so `Extra` points at `ExtraBase`'s artifact hash (and remove `Extra`
+    //    from `.lake/leap/set/modules.txt` if present): must refuse cleanly.
+    let mut tampered = lb_after_diamond.clone();
+    tampered["modules"]["Extra"] = serde_json::Value::String(extra_base_v2_hex);
+    std::fs::write(&last_built_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    let set_manifest = ws.join(".lake/leap/set/modules.txt");
+    if let Ok(txt) = std::fs::read_to_string(&set_manifest) {
+        let filtered: String = txt
+            .lines()
+            .filter(|l| !l.starts_with("Extra "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&set_manifest, filtered).unwrap();
+    }
+    std::fs::write(ws.join("Reader.lean"), format!("{reader_src}-- tampered-ptr\n")).unwrap();
+    let out = run_leap(&["build", "Reader"]);
+    assert!(
+        !out.status.success(),
+        "tampered last-built.json pointing Extra at ExtraBase must be refused\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(
+        !combined.contains("panicked"),
+        "tampered last-built.json must refuse cleanly without panicking:\n{combined}"
+    );
+
+    // 4. Restore `Extra`'s hash in `last-built.json`, delete its artifact file from both `.lake/leap/set/artifacts`
+    //    and `~/.cache/leap/artifacts`: must fall back to a clean refusal with no panic.
+    let mut restored = lb_after_diamond;
+    restored["modules"]["Extra"] = serde_json::Value::String(extra_prior_hex.clone());
+    std::fs::write(&last_built_path, serde_json::to_vec(&restored).unwrap()).unwrap();
+    let art_rel = format!("{}/{}.leap", &extra_prior_hex[..2], &extra_prior_hex);
+    let _ = std::fs::remove_file(ws.join(".lake/leap/set/artifacts").join(&art_rel));
+    let _ = std::fs::remove_file(home.join(".cache/leap/artifacts").join(&art_rel));
+    std::fs::write(ws.join("Reader.lean"), format!("{reader_src}-- deleted-art\n")).unwrap();
+    let out = run_leap(&["build", "Reader"]);
+    assert!(
+        !out.status.success(),
+        "deleted prior artifact from both stores must be refused\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(
+        !combined.contains("panicked"),
+        "deleted prior artifact must refuse cleanly without panicking:\n{combined}"
     );
 }
