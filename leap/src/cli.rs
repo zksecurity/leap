@@ -4892,8 +4892,13 @@ impl Workspace {
             // What the set's places come from, when they change: the modules of this build.
             let built_names: Option<rustc_hash::FxHashSet<String>> = (!is_own && !(same_packages && places.as_ref().is_some_and(|p| !p.has_earlier())))
                 .then(|| load_manifest(&base).names().map(String::from).chain(built_raw.iter().map(|(m, _)| m.clone())).collect());
-            // Until the set's places are written, it has none.
-            if !is_own && !same_packages { let _ = std::fs::remove_file(self.places_file()); }
+            // Between the set's update and the writing of its new places, it has none: a command killed there leaves no old ones.
+            if built_names.is_some()
+                && let Err(e) = std::fs::remove_file(self.places_file())
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                fail(&format!("{}: {e}", self.places_file().display()));
+            }
             // The set over stock's build starts from the workspace's.
             if is_own || !same_packages || !crate::build::deps::DependencySet::try_update_incremental(
                 &set_dir,
