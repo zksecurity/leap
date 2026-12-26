@@ -354,12 +354,18 @@ fn import_modules_of_a_dependency_is_in_the_cache_entry() {
             let some (.defnInfo d) := env.find? `foo | throwError \"missing\"\n  \
             unless d.value.isConstOf ``Bool.true do throwError \"foo is false\"\n").unwrap();
     };
-    let build = |dir: &std::path::Path| {
-        let out = run_fixture_command(Command::new(&leap).current_dir(dir).args(["--no-olean", "build"])
+    let run = |dir: &std::path::Path, targets: &[&str]| {
+        let out = run_fixture_command(Command::new(&leap).current_dir(dir).args(["--no-olean", "build"]).args(targets)
             .env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LEAP_BUILD_CACHE", &shared_cache)
             .env("LEAP_NATIVE", "off").env("LEAP_BUILD_LANES", "2").env("LEAP_NO_INSTR", "1")
             .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
         (out.status.success(), format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    // The build that makes the dependency set loads only what a module imports; the next one has the whole set.
+    let build = |dir: &std::path::Path| {
+        let (ok, text) = run(dir, &["Proj.Uses"]);
+        assert!(ok, "the dependency:\n{text}");
+        run(dir, &[])
     };
     let (ws, other) = (root.join("ws"), root.join("other"));
     write(&ws, "true");
