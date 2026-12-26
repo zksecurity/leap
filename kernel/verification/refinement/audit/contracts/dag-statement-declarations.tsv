@@ -663,6 +663,7 @@ Kernel.Funs	abbrev	Kernel.parse.views.Input.enter_module_view.closure.Insts.Core
 Kernel.Funs	abbrev	Kernel.parse.views.Input.quotient_member_among	public
 Kernel.Funs	abbrev	Kernel.parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool	public
 Kernel.Funs	abbrev	Kernel.parse.views.Input.screen_copy_names	public
+Kernel.Funs	abbrev	Kernel.parse.views.Input.share_replayed_type_among	public
 Kernel.Funs	abbrev	Kernel.parse.views.ModuleViews.add_module.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str	public
 Kernel.Funs	abbrev	Kernel.parse.views.ModuleViews.includes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool	public
 Kernel.Funs	abbrev	Kernel.parse.views.ModuleViews.is_opaque_def.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcOpaqueMaskBool	public
@@ -988,6 +989,7 @@ Kernel.Funs	def	Kernel.declaration.identical.absorb_nat_loop	public
 Kernel.Funs	def	Kernel.declaration.identical.absorb_wide	public
 Kernel.Funs	def	Kernel.declaration.identical.fingerprint_of	public
 Kernel.Funs	def	Kernel.declaration.identical.hints_equal	public
+Kernel.Funs	def	Kernel.declaration.identical.same_replay_type	public
 Kernel.Funs	def	Kernel.env.CompactNameIntern.grow	public
 Kernel.Funs	def	Kernel.env.CompactNameIntern.grow_loop0	public
 Kernel.Funs	def	Kernel.env.CompactNameIntern.grow_loop0.mutual	public
@@ -3331,6 +3333,8 @@ Kernel.Funs	def	Kernel.parse.views.Input.resolve_unexposed_loop	public
 Kernel.Funs	def	Kernel.parse.views.Input.restore_partial_definitions	public
 Kernel.Funs	def	Kernel.parse.views.Input.screen_copy_name	public
 Kernel.Funs	def	Kernel.parse.views.Input.screen_copy_names_loop	public
+Kernel.Funs	def	Kernel.parse.views.Input.share_replayed_type	public
+Kernel.Funs	def	Kernel.parse.views.Input.share_replayed_type_among_loop	public
 Kernel.Funs	def	Kernel.parse.views.Input.spelling	public
 Kernel.Funs	def	Kernel.parse.views.Input.view_declaration_name	public
 Kernel.Funs	def	Kernel.parse.views.Input.view_declaration_name_loop	public
@@ -8046,6 +8050,7 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.de
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.declaration.identical.Fingerprints.constant_expr_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.declaration.identical.Fingerprints.expr_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.declaration.identical.Fingerprints.level	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.declaration.identical.same_replay_type	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.env.Environment.append_after	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.env.Environment.name	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.env.Environment.name_loop	public
@@ -8254,7 +8259,6 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.pa
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.arena.read_tables_loop0	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.BlockReader.declaration_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop0	public
-LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.BlockReader.term	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.resolve_member	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.valid_universes	public
@@ -8755,6 +8759,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.pa
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.arena.read_terms	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.arena.read_terms_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.BlockReader.declaration	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.Directory.read_block	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.Directory.read_block_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.artifact.decls.read_directory	public
@@ -8771,6 +8776,9 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.pa
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.Input.check_quotient_members	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.Input.enter_module_view	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.Input.share_replayed_type	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.Input.share_replayed_type_among	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.Input.share_replayed_type_among_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.ModuleViews.rollback	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.ModuleViews.select	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.views.ModuleViews.select_all	public

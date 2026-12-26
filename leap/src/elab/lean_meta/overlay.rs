@@ -30,12 +30,12 @@ pub(super) struct Additions {
     /// Newly erased declaration origins `(set, decl, inv)` in simp sets (`None` for `Synth` / `DefEq`).
     simp_erased: Option<Rc<[(Name, Name, bool)]>>,
     defeq_tags: Rc<[(bool, Name)]>,
-    defeq_records: Vec<crate::record::Record>,
-    synth_records: Vec<crate::record::Record>,
-    other_records: Vec<crate::record::Record>,
+    defeq_records: Rc<[crate::record::Record]>,
+    synth_records: Rc<[crate::record::Record]>,
+    other_records: Rc<[crate::record::Record]>,
     instances: Option<std::sync::Arc<crate::info::InstanceViewChange>>,
-    hints: Option<crate::info::UnificationHintView>,
-    reducibility: Vec<(Name, Red)>,
+    hints: Option<std::sync::Arc<crate::info::UnificationHintView>>,
+    reducibility: Rc<[(Name, Red)]>,
 }
 
 impl Additions {
@@ -159,11 +159,12 @@ fn enter_mode<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, mode: Mode) -> R<Entered
     }
     let empty_simp: Rc<[crate::record::Record]> = Rc::from([]);
     let empty_defeq_tags: Rc<[(bool, Name)]> = Rc::from([]);
+    let empty_erased: Rc<[(Name, Name, bool)]> = Rc::from([]);
     let simp = if need_simp { additions.simp_records.as_ref().unwrap_or(&empty_simp) } else { &empty_simp };
-    let simp_erased: &[(Name, Name, bool)] = if need_simp {
-        additions.simp_erased.as_deref().unwrap_or(&[])
+    let simp_erased = if need_simp {
+        additions.simp_erased.as_ref().unwrap_or(&empty_erased)
     } else {
-        &[]
+        &empty_erased
     };
     let defeq_tags = if mode == Mode::All { &additions.defeq_tags } else { &empty_defeq_tags };
     let other = match mode {
@@ -247,6 +248,7 @@ pub(super) fn leave<C: Core>(rt: &mut Rt<H<C>>, entered: Entered) {
         let made = e.aux_registrations(aux);
         e.m.exit_entries(saved);
         e.restore_aux_registrations(made);
+        e.lower_aux_overlay_depth(e.m.overlay_depth());
     }
 }
 
@@ -713,17 +715,18 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
         None
     };
     let hints = if has_hints {
-        hint_overlay(rt, env0.ref_handle(), env.ref_handle())?
+        hint_overlay(rt, env0.ref_handle(), env.ref_handle())?.map(std::sync::Arc::new)
     } else {
         None
     };
-    let reducibility = if has_reducibility {
-        reducibility_changes(rt, env0.ref_handle(), env.ref_handle())?
+    let reducibility: Rc<[(Name, Red)]> = if has_reducibility {
+        Rc::from(reducibility_changes(rt, env0.ref_handle(), env.ref_handle())?)
     } else {
-        Vec::new()
+        Rc::from([])
     };
-    let defeq_records: Vec<_> = other_records.iter().filter(|r| is_defeq_overlay_record(r)).cloned().collect();
-    let synth_records: Vec<_> = other_records.iter().filter(|r| is_synth_overlay_record(r)).cloned().collect();
+    let defeq_records: Rc<[crate::record::Record]> = other_records.iter().filter(|r| is_defeq_overlay_record(r)).cloned().collect();
+    let synth_records: Rc<[crate::record::Record]> = other_records.iter().filter(|r| is_synth_overlay_record(r)).cloned().collect();
+    let other_records: Rc<[crate::record::Record]> = Rc::from(other_records);
     let a = Rc::new(Additions { computed: mode, simp_records, simp_erased, defeq_tags, defeq_records, synth_records, other_records, instances, hints, reducibility });
     let cache = &mut rt.host.overlays;
     if let Some(key) = state_key {
