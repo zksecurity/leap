@@ -1998,13 +1998,13 @@ run_meta do
 /// `evalConst` of a function of the running command gets the version that takes boxed arguments.
 #[test]
 fn eval_const_passes_boxed_arguments() {
-    check_project(&[("CompPoly", include_str!("../fixtures/eval_const_boxed.lean"))]);
+    check_project(&[("AeneasMeta", include_str!("../fixtures/eval_const_boxed.lean"))]);
 }
 
 /// The same once a name that ran was declared again, when the functions of an evaluation get names of their own.
 #[test]
 fn eval_const_passes_boxed_arguments_after_a_redeclaration() {
-    check_project(&[("CompPoly", include_str!("../fixtures/eval_const_boxed_redeclared.lean"))]);
+    check_project(&[("AeneasMeta", include_str!("../fixtures/eval_const_boxed_redeclared.lean"))]);
 }
 
 /// `lean --githash` / `-g` and `lake env` (inside and outside a workspace, with and without a command,
