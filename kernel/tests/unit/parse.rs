@@ -770,6 +770,35 @@ mod tests {
     }
 
     #[test]
+    fn frame_exhaustion_refuses_one_job_and_allows_a_fresh_check() {
+        for threads in [1, 4] {
+            let mut input = input_with(threads);
+            let prop = input.t.node(Node::Sort(0));
+            let a = input.t.node(Node::Bound(2));
+            let arrow = input.t.node(Node::Pi(a, a));
+            let mut ty = input.t.node(Node::Pi(arrow, prop));
+            for _ in 0..3 {
+                ty = input.t.node(Node::Pi(prop, ty));
+            }
+            // Under A B C : Prop the domain A → B uses two of the three cells.
+            let mark = input.checkpoint().unwrap();
+            axiom_named(&mut input, "before", prop);
+            axiom_named(&mut input, "limited", ty);
+            input.jobs.last_mut().unwrap().limits.frame_limit = 0;
+            axiom_named(&mut input, "after", prop);
+            let error = input.flush().unwrap_err();
+            assert!(matches!(error.exception(), crate::error::KernelException::ExcessiveMemory), "{error:?}");
+            assert_eq!(error.exit_code(), 2);
+            assert!(error.to_string().contains("excessive memory consumption detected"));
+            input.rollback(mark).unwrap();
+            for name in ["before", "limited", "after"] {
+                axiom_named(&mut input, name, ty);
+            }
+            input.flush().unwrap();
+        }
+    }
+
+    #[test]
     fn a_batch_after_a_worker_panic_checks_as_on_new_threads() {
         let batch = [("before", true), ("wrong", false), ("after", true)];
         let fresh = identity_batch(&mut input_with(2), &batch).unwrap_err().to_string();

@@ -5354,7 +5354,7 @@ private theorem worker_fail_unsupported_kept {e0 e1 : nbe.Engine} {d : error.Dia
     (nbe.Engine.fail.key_kept _ _ _ _ _ failRun rfl).2⟩
 
 private theorem worker_checkpoint {t : term.Terms} {ev : env.Environment} {c : synthetic.Context}
-    {en dst : nbe.Engine} {roots : Slice nbe.V} {moved : alloc.vec.Vec nbe.V}
+    {en dst : nbe.Engine} {roots : Slice nbe.V} {moved : core.result.Result (alloc.vec.Vec nbe.V) nbe.Fail}
     (fixed : TEUCFrame.holds t ev c en)
     (copy : nbe.region.Engine.checkpoint_region en roots = .ok (moved, dst)) :
     WorkerKept en dst ∧ TEUCFrame.holds t ev c dst :=
@@ -5490,7 +5490,8 @@ private theorem Worker.Engine.whnf_walk_inner_loop0 (own : Option InputId) (t : 
   obtain ⟨_, hu⟩ := member_prefix (fun i x q w mid h => (ih i x q w mid h).1) _ _ gate
   clear gate
   replace legal := allReplies_suffix (hu ▸ legal)
-  obtain ⟨⟨engine, path, here, slow⟩, prepare, walk⟩ := bind_lift_ok walk
+  obtain ⟨branch, prepare, walk⟩ := bind_lift_ok walk
+  let engine := match branch with | .inl a => a.1 | .inr b => b.2.1
   have prepared : WorkerKept en engine ∧ TEUCFrame.holds t ev c engine := by
     split at prepare
     · obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
@@ -5501,14 +5502,21 @@ private theorem Worker.Engine.whnf_walk_inner_loop0 (own : Option InputId) (t : 
           (fun _ _ => trivial) (fun _ _ _ => trivial)).1
         subst filtered
         obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        obtain ⟨⟨_, after⟩, copy, prepare⟩ := bind_eq_ok prepare
-        iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        cases Result.ok_injective prepare
-        exact worker_checkpoint ready.2.1 copy
+        obtain ⟨⟨moved, after⟩, copy, prepare⟩ := bind_eq_ok prepare
+        cases moved
+        case' Ok => iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
+        all_goals
+          cases Result.ok_injective prepare
+          exact worker_checkpoint ready.2.1 copy
       cases Result.ok_injective prepare
       exact ⟨.refl _, ready.2.1⟩
     cases Result.ok_injective prepare
     exact ⟨.refl _, ready.2.1⟩
+  rcases branch with ⟨engine, path, here, slow⟩ | stopped
+  case inr =>
+    obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok walk
+    cases Result.ok_injective finish
+    exact prepared.1
   obtain ⟨⟨r, next⟩, mid, step, selected⟩ := bind_call_ok walk
   have child := ih _ _ _ _ _ step
   have post := child.2 legal ⟨prepared.2, trivial, trivial⟩
@@ -7868,7 +7876,8 @@ private theorem Worker.Engine.conv_inner_loop0 (own : Option InputId) (t : term.
   have paid : TEUCFrame.holds t ev c live :=
     ⟨ht.trans fixed.1, he.trans fixed.2.1, hc.trans fixed.2.2.1,
       hs ▸ fixed.2.2.2.1, hs ▸ fixed.2.2.2.2⟩
-  obtain ⟨⟨engine, left, right, path⟩, prepare, run⟩ := bind_lift_ok run
+  obtain ⟨branch, prepare, run⟩ := bind_lift_ok run
+  let engine := match branch with | .inl a => a.1 | .inr b => b.2.1
   have prepared : WorkerKept live engine ∧ TEUCFrame.holds t ev c engine := by
     split at prepare
     · obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
@@ -7879,14 +7888,21 @@ private theorem Worker.Engine.conv_inner_loop0 (own : Option InputId) (t : term.
           (fun _ _ => trivial) (fun _ _ _ _ => trivial)).1
         subst filtered
         obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        obtain ⟨⟨_, after⟩, copy, prepare⟩ := bind_eq_ok prepare
-        iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        cases Result.ok_injective prepare
-        exact worker_checkpoint paid copy
+        obtain ⟨⟨moved, after⟩, copy, prepare⟩ := bind_eq_ok prepare
+        cases moved
+        case' Ok => iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
+        all_goals
+          cases Result.ok_injective prepare
+          exact worker_checkpoint paid copy
       cases Result.ok_injective prepare
       exact ⟨.refl _, paid⟩
     cases Result.ok_injective prepare
     exact ⟨.refl _, paid⟩
+  rcases branch with ⟨engine, left, right, path⟩ | stopped
+  case inr =>
+    obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
+    cases Result.ok_injective finish
+    exact front.trans prepared.1
   have front := front.trans prepared.1
   have paid := prepared.2
   iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run

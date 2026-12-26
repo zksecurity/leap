@@ -2541,6 +2541,10 @@ theorem workerTelescope_soundP {W : Layered.Nbe.World} {o : Option InputId}
                   exact ⟨τ, u, readL, ev.mono third.ghost.locals third.ghost.scopes,
                     worker_evidence_mono_origin use wh⟩
                 | Err f =>
+                  obtain ⟨spent, _, finish⟩ := bind_eq_ok finish
+                  split at finish
+                  · cases Result.ok_injective finish
+                    exact ⟨G₃, frame, (fun _ no => by cases no), fun _ _ => failure f rfl⟩
                   cases Result.ok_injective finish
                   refine ⟨G₃, frame.trans (EnginePost.of_failure frame.inv), (fun _ no => by cases no), ?_⟩
                   intro _ _ failure hit

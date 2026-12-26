@@ -3660,7 +3660,7 @@ axiom num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
     num_bigint.biguint.BigUint
 
 /-- [leap_kernel::limits::{leap_kernel::limits::CancelToken}::poll]:
-    Source: 'src/limits.rs', lines 129:4-131:5 -/
+    Source: 'src/limits.rs', lines 131:4-133:5 -/
 axiom limits.CancelToken.poll
   : limits.CancelToken → Result (Bool × limits.CancelToken)
 
@@ -4269,7 +4269,7 @@ axiom alloc.string.String.Insts.CoreConvertFromShared0Str.from
   : Str → Result String
 
 /-- [leap_kernel::limits::{leap_kernel::limits::CancelToken}::never]:
-    Source: 'src/limits.rs', lines 124:4-126:5 -/
+    Source: 'src/limits.rs', lines 126:4-128:5 -/
 axiom limits.CancelToken.never : Result limits.CancelToken
 
 /-- [std::collections::hash::map::{std::collections::hash::map::Entry<'a, K, V, A>}::or_insert]:
@@ -4284,7 +4284,7 @@ axiom std.collections.hash.map.Entry.or_insert
     std.collections.hash.map.Entry K V A))
 
 /-- [leap_kernel::limits::{leap_kernel::limits::Limits}::declaring]:
-    Source: 'src/limits.rs', lines 150:4-152:5 -/
+    Source: 'src/limits.rs', lines 154:4-156:5 -/
 axiom limits.Limits.declaring : Result limits.Limits
 
 /-- [std::collections::hash::map::{std::collections::hash::map::HashMap<K, V, S, A>}::capacity]:
@@ -5917,7 +5917,7 @@ axiom limits.DECLARING
   : Result (std.thread.local.LocalKey (core.cell.Cell limits.Limits))
 
 /-- [leap_kernel::limits::with_limits]:
-    Source: 'src/limits.rs', lines 103:0-116:1
+    Source: 'src/limits.rs', lines 103:0-118:1
     Visibility: public -/
 axiom limits.with_limits
   {T : Type _} {T1 : Type _} (coreopsfunctionFnOnceT1TupleTInst :
@@ -5926,7 +5926,7 @@ axiom limits.with_limits
     (core.sync.atomic.private.Align1 Std.U8) → T1 → Result T
 
 /-- [leap_kernel::limits::{impl core::clone::Clone for leap_kernel::limits::CancelToken}::clone]:
-    Source: 'src/limits.rs', lines 119:9-119:14
+    Source: 'src/limits.rs', lines 121:9-121:14
     Visibility: public -/
 axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken

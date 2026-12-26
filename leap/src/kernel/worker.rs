@@ -6390,12 +6390,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_heartbeat_timeout_exhausts_recovery() {
+    fn timeout_and_excessive_memory_exhaust_recovery() {
         use crate::kernel::report::{Exception, Report};
         for exception in [Exception::Interrupted, Exception::DeepRecursion, Exception::Other("deterministic timeout".into())] {
             assert!(!Report::without_terms(exception).exhausted());
         }
         assert!(Report::without_terms(Exception::DeterministicTimeout).exhausted());
+        assert!(Report::without_terms(Exception::ExcessiveMemory).exhausted());
     }
 
     fn register(index: u32) -> Request {

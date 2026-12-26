@@ -78,7 +78,7 @@ theorem SparseCopy.inline {values : alloc.vec.Vec nbe.V}
 theorem SparseCopy.packed {cells : alloc.vec.Vec nbe.V}
     (copy : SparseCopy W Δ old en G H e a p sb xs ys)
     (pow : core.num.U64.is_power_of_two a.presence = ok false)
-    (loc : nbe.frame_id (alloc.vec.Vec.len en.s.frame_values) = ok start)
+    (loc : nbe.frame_id (alloc.vec.Vec.len en.s.frame_values) = ok (some start))
     (append : cells.val = en.s.frame_values.val ++ ys)
     (call : nbe.Engine.sparse_frame { en with s := { en.s with frame_values := cells } }
       p a.len sb a.presence start 0#u32 = ok (f, out)) :

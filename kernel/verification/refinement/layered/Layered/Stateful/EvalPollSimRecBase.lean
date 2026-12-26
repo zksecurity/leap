@@ -550,7 +550,10 @@ derive_rec_mode Kernel.nbe.Engine.subst_level
 derive_rec_mode Kernel.nbe.Engine.subst_list_loop
 derive_rec_mode Kernel.nbe.Engine.subst_list
 derive_rec_mode Kernel.nbe.Engine.eval_const_head
+derive_rec_mode Kernel.limits.Budget.frames_exhausted
+derive_rec_mode Kernel.limits.Budget.exhaust_frames
 derive_rec_mode Kernel.nbe.Engine.fail_str
+derive_rec_mode Kernel.nbe.Engine.frame_start
 derive_rec_mode Kernel.nbe.Engine.collect_values_slice_loop0_loop0
 derive_rec_mode Kernel.nbe.Engine.collect_values_slice_loop0_loop1
 derive_rec_mode Kernel.nbe.Engine.collect_values_slice_loop0
@@ -821,9 +824,9 @@ derive_rec_mode Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_rec_mode Kernel.nbe.region.Engine.exit_conv_region
 derive_rec_mode Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_rec_mode Kernel.nbe.region.Engine.set_domain
+derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_rec_mode Kernel.nbe.region.Engine.reinstall_plan
 derive_rec_mode Kernel.nbe.region.Engine.transfer_region_loop2
 derive_rec_mode Kernel.nbe.region.Engine.transfer_region_loop3

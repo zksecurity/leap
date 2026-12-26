@@ -169,7 +169,7 @@ fn projected_bytes_survive_region_evacuation_in_a_read_only_worker() {
         assert_eq!(en.byte_array(Arc::new(vec![0])), discarded);
         let value = en.eval_term(p).unwrap();
         let result = en.whnf(value).unwrap();
-        let roots = en.checkpoint_region(&[result]);
+        let roots = en.checkpoint_region(&[result]).unwrap();
         let Val::ByteArray(idx) = en.view().val(roots[0]) else {
             panic!("expected projected bytes")
         };

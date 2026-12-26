@@ -159,9 +159,14 @@ theorem budget_beat_false_poll {b b' : limits.Budget}
   split at htail
   · rename_i hl
     simp only [hl] at htail ⊢
-    obtain ⟨e, he, hok⟩ := bind_eq_ok htail
-    cases Result.ok_injective hok
-    rw [he, bind_ok]
+    obtain ⟨spent, hs, htail⟩ := bind_eq_ok htail
+    have same : limits.Budget.frames_exhausted { b with cancel := tok₀ } = .ok spent := hs
+    rw [← hl, same, bind_ok, hl]
+    cases spent <;> simp only [Bool.false_eq_true, ↓reduceIte] at htail ⊢
+    all_goals
+      obtain ⟨e, he, hok⟩ := bind_eq_ok htail
+      cases Result.ok_injective hok
+      rw [he, bind_ok]
   · rename_i hl
     simp only [hl] at htail ⊢
     cases Result.ok_injective htail

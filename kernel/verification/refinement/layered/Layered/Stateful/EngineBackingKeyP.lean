@@ -83,6 +83,7 @@ derive_source_backing Kernel.nbe.Engine.infer_compound_loop1_loop2_loop1
 derive_source_backing Kernel.nbe.Engine.conv_loop
 
 derive_source_backing Kernel.nbe.Engine.fail_str
+derive_source_backing Kernel.nbe.Engine.frame_start
 derive_source_backing Kernel.nbe.Engine.fail_lookup
 derive_source_backing Kernel.nbe.Engine.list
 derive_source_backing Kernel.nbe.Engine.intern_frame_one_inner
@@ -104,9 +105,9 @@ derive_source_backing Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_source_backing Kernel.nbe.region.Engine.exit_conv_region
 derive_source_backing Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_source_backing Kernel.nbe.region.Engine.set_domain
+derive_source_backing Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_source_backing Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_source_backing Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_source_backing Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_source_backing Kernel.nbe.region.Engine.reinstall_plan
 derive_source_backing Kernel.nbe.region.Engine.transfer_region_loop2
 derive_source_backing Kernel.nbe.region.Engine.transfer_region_loop3

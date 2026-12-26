@@ -46,6 +46,8 @@ theorem CursorOK.finishEnv {prev back}
   obtain ⟨J, post, trial, copy⟩ := allocated
   exact ⟨J, (state.advance post trial).environment position write copy⟩
 
+variable {action : InstallAction}
+
 theorem dense_step {v0 e0 k0 env ctx stamps roots count}
     (snap : Snapshot W Δ old start G frame)
     (state : CursorOK W Δ old start G xs en H vs es ss)
@@ -56,33 +58,38 @@ theorem dense_step {v0 e0 k0 env ctx stamps roots count}
     (cells : Cells (input old frame) xs node node.len refs)
     (position : idx.val = xs.length)
     (call : installOne en ns bs stamps roots count vs es ss v0 e0 k0 env ctx iter idx
-      (.EnvDense node.len sr refs) = ok (out, ws, fs, ts, rest)) :
-    rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.environment e]) out J ws fs ts := by
+      (.EnvDense node.len sr refs) = ok action) :
+    CursorStep W Δ old start G (xs ++ [.environment e]) iter action := by
   have kind := (env_node_is_dense_spec dense).symm
   have frameWordNe := of_decide_eq_false (env_node_is_cons_spec notCons).symm
   obtain ⟨values, planned, length, packed⟩ := cells.dense kind
   unfold installOne at call
   obtain ⟨sb, read, call⟩ := bind_eq_ok call
-  obtain ⟨pos, loc, call⟩ := bind_eq_ok call
-  obtain ⟨_, init, call⟩ := bind_eq_ok call
-  cases Result.ok_injective init
-  obtain ⟨_, loop, call⟩ := bind_eq_ok call
-  obtain ⟨ys, buf, rfl, append, resolved⟩ := dense_values _ _ _ loop
-  obtain ⟨_, fresh, call⟩ := bind_eq_ok call
-  rw [env_dense_val, bind_ok] at call
-  obtain ⟨_, link, call⟩ := bind_eq_ok call
-  cases Result.ok_injective link
-  obtain ⟨_, push, call⟩ := bind_eq_ok call
-  obtain ⟨⟨_, _⟩, write, call⟩ := bind_eq_ok call
-  have eq := Result.ok_injective call
-  simp only [Prod.mk.injEq] at eq
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := eq
-  have copies := state.resolveDense (refs := refs) snap planned resolved
-  refine ⟨rfl, state.finishEnv position write ?_⟩
-  exact dense_alloc (node := ⟨nbe.ROOT, 0#u32, node.len, sb, pos ||| DENSE_FRAME_MASK, nbe.ROOT,
-      scope_backend.ALL_VARIABLES⟩) (a := Rd.EnvCore.ofNode node) snap.valid state.post.inv
-    (by simp [Rd.envAt, stored]) frameWordNe kind rfl rfl
-    (state.resolveSubst snap plan read) length packed copies loc append rfl fresh push
+  obtain ⟨⟨slot, after⟩, run, call⟩ := bind_eq_ok call
+  have spec := frame_start_spec state.post.inv run
+  cases slot with
+  | Err f =>
+    cases Result.ok_injective call
+    exact ⟨H, f, rfl, state.post.trans spec.1, spec.2⟩
+  | Ok pos =>
+    obtain ⟨same, loc⟩ := spec; subst after
+    obtain ⟨_, init, call⟩ := bind_eq_ok call
+    cases Result.ok_injective init
+    obtain ⟨_, loop, call⟩ := bind_eq_ok call
+    obtain ⟨ys, buf, rfl, append, resolved⟩ := dense_values _ _ _ loop
+    obtain ⟨_, fresh, call⟩ := bind_eq_ok call
+    rw [env_dense_val, bind_ok] at call
+    obtain ⟨_, link, call⟩ := bind_eq_ok call
+    cases Result.ok_injective link
+    obtain ⟨_, push, call⟩ := bind_eq_ok call
+    obtain ⟨⟨_, _⟩, write, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    have copies := state.resolveDense (refs := refs) snap planned resolved
+    refine ⟨rfl, state.finishEnv position write ?_⟩
+    exact dense_alloc (node := ⟨nbe.ROOT, 0#u32, node.len, sb, pos ||| DENSE_FRAME_MASK, nbe.ROOT,
+        scope_backend.ALL_VARIABLES⟩) (a := Rd.EnvCore.ofNode node) snap.valid state.post.inv
+      (by simp [Rd.envAt, stored]) frameWordNe kind rfl rfl
+      (state.resolveSubst snap plan read) length packed copies loc append rfl fresh push
 
 theorem cons_step {v0 e0 k0 env ctx stamps roots count er vr}
     (snap : Snapshot W Δ old start G frame)
@@ -94,8 +101,8 @@ theorem cons_step {v0 e0 k0 env ctx stamps roots count er vr}
     (value : Planned frame.vals_mark (ValueAt xs) node.value vr)
     (position : idx.val = xs.length)
     (call : installOne en ns bs stamps roots count vs es ss v0 e0 k0 env ctx iter idx
-      (.EnvCons er vr node.len sr) = ok (out, ws, fs, ts, rest)) :
-    rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.environment e]) out J ws fs ts := by
+      (.EnvCons er vr node.len sr) = ok action) :
+    CursorStep W Δ old start G (xs ++ [.environment e]) iter action := by
   unfold installOne at call
   obtain ⟨p, readP, call⟩ := bind_eq_ok call
   obtain ⟨v, readV, call⟩ := bind_eq_ok call
@@ -110,9 +117,7 @@ theorem cons_step {v0 e0 k0 env ctx stamps roots count er vr}
   obtain ⟨presence, _, call⟩ := bind_eq_ok call
   obtain ⟨_, push, call⟩ := bind_eq_ok call
   obtain ⟨⟨_, _⟩, write, call⟩ := bind_eq_ok call
-  have eq := Result.ok_injective call
-  simp only [Prod.mk.injEq] at eq
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := eq
+  cases Result.ok_injective call
   have hit := vec_index get
   rw [cast_u32_usize_val] at hit
   obtain ⟨_, link⟩ := base_of_cons (p := p) (m := m) (base := base) test choose
@@ -135,8 +140,8 @@ theorem pruned_step {v0 e0 k0 env ctx stamps roots count er} {indexed : Bool}
     (keyed : indexed = true → EnvIndexHas frame.scratch.frame_ids e)
     (position : idx.val = xs.length)
     (call : installOne en ns bs stamps roots count vs es ss v0 e0 k0 env ctx iter idx
-      (.EnvPruned indexed er node.len sr node.presence refs) = ok (out, ws, fs, ts, rest)) :
-    rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.environment e]) out J ws fs ts := by
+      (.EnvPruned indexed er node.len sr node.presence refs) = ok action) :
+    CursorStep W Δ old start G (xs ++ [.environment e]) iter action := by
   have kind := (env_node_is_dense_spec sparse).symm
   have frameWordNe := of_decide_eq_false (env_node_is_cons_spec notCons).symm
   obtain ⟨values, planned, captured⟩ := cells.unpack (R := EngineRd old) rfl frameWordNe kind
@@ -144,47 +149,67 @@ theorem pruned_step {v0 e0 k0 env ctx stamps roots count er} {indexed : Bool}
   obtain ⟨p, readP, call⟩ := bind_eq_ok call
   obtain ⟨sb, readS, call⟩ := bind_eq_ok call
   obtain ⟨resolved, readV, call⟩ := bind_eq_ok call
-  obtain ⟨⟨dst, f⟩, branch, call⟩ := bind_eq_ok call
-  obtain ⟨⟨_, _⟩, write, call⟩ := bind_eq_ok call
-  have eq := Result.ok_injective call
-  simp only [Prod.mk.injEq] at eq
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := eq
+  obtain ⟨result, branch, call⟩ := bind_eq_ok call
   have par := state.resolveFrame snap parent readP
   have subst := state.resolveSubst snap plan readS
   have copies := state.resolveArgs (refs := refs) snap planned readV
   have src : (EngineRd old).envAt e = some (Rd.EnvCore.ofNode node) := by simp [Rd.envAt, stored]
-  refine ⟨rfl, state.finishEnv position write ?_⟩
-  cases indexed with
-  | true =>
-    obtain ⟨⟨_, _⟩, intern, branch⟩ := bind_eq_ok branch
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective branch)
-    have entry := (snap.valid.intern frame snap.active).frameIds e (keyed rfl)
-    have canonical := Canonical.of_entry entry src captured
-    have nonempty : 0 < en.s.envs.val.length := by
-      obtain ⟨_, _, _, read⟩ := par.env
-      obtain ⟨_, get, _⟩ := read.node
-      obtain ⟨_, atP, _⟩ := Option.map_eq_some_iff.mp get
-      exact Nat.zero_lt_of_lt (List.getElem?_eq_some_iff.mp atP).1
-    exact canonical.install (values := alloc.vec.Vec.deref resolved) snap.valid state.post.inv
-      nonempty subst (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using copies) intern
-  | false =>
-    have copy : SparseCopy W Δ old en G H e (Rd.EnvCore.ofNode node) p sb values resolved.val :=
-      ⟨snap.valid, state.post.inv, src, frameWordNe, kind, par, subst, captured, copies⟩
-    obtain ⟨pow, test, branch⟩ := bind_eq_ok branch
-    obtain ⟨⟨_, _, _⟩, choice, branch⟩ := bind_eq_ok branch
-    obtain ⟨⟨_, _⟩, sparseCall, branch⟩ := bind_eq_ok branch
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective branch)
-    cases pow with
+  have installed :
+      (∃ dst f, result = .inl (dst, f) ∧ NodeResult W Δ old en dst G H e f) ∨
+      (∃ exit, result = .inr exit ∧ InstallFailed W Δ start G exit) := by
+    cases indexed with
     | true =>
-      obtain ⟨_, read, choice⟩ := bind_eq_ok choice
-      cases Result.ok_injective choice
-      exact copy.inline (values := resolved) test read sparseCall
+      obtain ⟨⟨loc, dst⟩, intern, branch⟩ := bind_eq_ok branch
+      have entry := (snap.valid.intern frame snap.active).frameIds e (keyed rfl)
+      have canonical := Canonical.of_entry entry src captured
+      have nonempty : 0 < en.s.envs.val.length := by
+        obtain ⟨_, _, _, read⟩ := par.env
+        obtain ⟨_, get, _⟩ := read.node
+        obtain ⟨_, atP, _⟩ := Option.map_eq_some_iff.mp get
+        exact Nat.zero_lt_of_lt (List.getElem?_eq_some_iff.mp atP).1
+      have spec := canonical.install (values := alloc.vec.Vec.deref resolved) snap.valid state.post.inv
+        nonempty subst (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using copies) intern
+      cases loc with
+      | Err f =>
+        cases Result.ok_injective branch
+        exact .inr ⟨_, rfl, H, f, rfl, state.post.trans spec.1, spec.2⟩
+      | Ok f =>
+        cases Result.ok_injective branch
+        exact .inl ⟨dst, f, rfl, spec⟩
     | false =>
-      obtain ⟨_, loc, choice⟩ := bind_eq_ok choice
-      obtain ⟨_, append, choice⟩ := bind_eq_ok choice
-      cases Result.ok_injective choice
-      have pushed := vec_extend_from_slice_v append
-      simp only [alloc.vec.Vec.deref, Slice.from_val] at pushed
-      exact copy.packed test loc pushed sparseCall
+      have copy : SparseCopy W Δ old en G H e (Rd.EnvCore.ofNode node) p sb values resolved.val :=
+        ⟨snap.valid, state.post.inv, src, frameWordNe, kind, par, subst, captured, copies⟩
+      obtain ⟨pow, test, branch⟩ := bind_eq_ok branch
+      obtain ⟨choice, run, branch⟩ := bind_eq_ok branch
+      cases pow with
+      | true =>
+        obtain ⟨_, read, run⟩ := bind_eq_ok run
+        cases Result.ok_injective run
+        obtain ⟨⟨_, _⟩, sparseCall, branch⟩ := bind_eq_ok branch
+        cases Result.ok_injective branch
+        exact .inl ⟨_, _, rfl, copy.inline (values := resolved) test read sparseCall⟩
+      | false =>
+        obtain ⟨⟨loc, dst⟩, slot, run⟩ := bind_eq_ok run
+        have spec := frame_start_spec state.post.inv slot
+        cases loc with
+        | Err f =>
+          cases Result.ok_injective run
+          cases Result.ok_injective branch
+          exact .inr ⟨_, rfl, H, f, rfl, state.post.trans spec.1, spec.2⟩
+        | Ok pos =>
+          obtain ⟨same, loc⟩ := spec; subst dst
+          obtain ⟨_, append, run⟩ := bind_eq_ok run
+          cases Result.ok_injective run
+          obtain ⟨⟨_, _⟩, sparseCall, branch⟩ := bind_eq_ok branch
+          cases Result.ok_injective branch
+          have pushed := vec_extend_from_slice_v append
+          simp only [alloc.vec.Vec.deref, Slice.from_val] at pushed
+          exact .inl ⟨_, _, rfl, copy.packed test loc pushed sparseCall⟩
+  rcases installed with ⟨dst, f, rfl, alloc⟩ | ⟨exit, rfl, failure⟩
+  · obtain ⟨⟨_, _⟩, write, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    exact ⟨rfl, state.finishEnv position write alloc⟩
+  · cases Result.ok_injective call
+    exact failure
 
 end Layered.Nbe.Physical.Region

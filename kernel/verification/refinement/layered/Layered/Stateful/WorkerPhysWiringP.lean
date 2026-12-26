@@ -676,6 +676,10 @@ theorem engine_check_telescope_worker_phys_runP {own : Option InputId} {used : C
           cases r with
           | Ok _ => cases Result.ok_injective finish; exact restored.trans last
           | Err _ =>
+            obtain ⟨_, _, finish⟩ := bind_eq_ok finish
+            split at finish
+            · cases Result.ok_injective finish
+              exact restored.trans last
             cases Result.ok_injective finish
             exact restored.trans (restorePending restored.1.1.1 last known)
   obtain ⟨_, cut⟩ := body_prefix _ _ fastRun
