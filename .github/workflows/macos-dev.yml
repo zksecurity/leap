@@ -118,7 +118,17 @@ jobs:
             decide +kernel <|> omega
           EOF
           echo "=== Step 1: Build stand-in toolchain + LeapMeta artifact set ==="
-          python3 -B "$REPO/bench/file-build/dependencies.py" "$WORK/tc" toolchain
+          if ! python3 -B "$REPO/bench/file-build/dependencies.py" "$WORK/tc" toolchain; then
+            echo "=== DIAGNOSTICS ON FAILURE ==="
+            find "$WORK/tc/build" -maxdepth 3 -ls 2>/dev/null || true
+            for f in "$WORK/tc/build/"*.log "$WORK/tc/build/lanes/"*.log "$WORK/tc/build/lanes/"*/*.txt "$WORK/tc/build/lanes/"*/*.json "$WORK/tc/build/lanes/"*/*.log; do
+              [ -f "$f" ] || continue
+              echo "--- $f ($(wc -c < "$f") bytes) ---"
+              head -n 80 "$f"
+            done
+            head -n 30 "$WORK/tc/build/status.jsonl" 2>/dev/null || true
+            exit 1
+          fi
           python3 -B "$REPO/bench/file-build/dependencies.py" --deps "$WORK/tc/set" "$WORK/lm" leapmeta
           cp -a "$WORK/tc/set/artifacts/." "$WORK/lm/set/artifacts/"
           mkdir -p "$WORK/lm/set/bin"
