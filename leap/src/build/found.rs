@@ -13,7 +13,7 @@
 //! [`FoundBuilds`] alone decides by it.
 #![forbid(unsafe_code)]
 
-use super::plan::{Module, WorkspaceLayout, WorkspacePkg};
+use super::plan::{WorkspaceLayout, WorkspacePkg};
 use crate::artifact::Hash;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
@@ -161,8 +161,8 @@ pub(crate) struct Made<'a> {
     /// The workspace, with its packages.
     pub dir: &'a Path,
     pub workspace: &'a WorkspaceLayout,
-    /// The modules of its plan.
-    pub modules: &'a [Module],
+    /// The modules of its plan, each with its source.
+    pub modules: Vec<(&'a str, &'a Path)>,
     /// Those of the set that it made, beside the set's base.
     pub names: &'a rustc_hash::FxHashSet<String>,
     /// When the command began to read the sources.
@@ -197,8 +197,8 @@ pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(
         rows.push(row.filter(|_| !is_new));
     }
     if !new.is_empty() {
-        let modules: Vec<(&Module, usize)> = made.modules.iter().filter_map(|m| Some((m, *new.get(m.name.as_str())?))).collect();
-        let owners = made.workspace.owners(modules.iter().map(|(m, _)| (m.name.as_str(), Some(m.file.as_path()))));
+        let modules: Vec<(&str, &Path, usize)> = made.modules.iter().filter_map(|(m, file)| Some((*m, *file, new.remove(m)?))).collect();
+        let owners = made.workspace.owners(modules.iter().map(|(m, file, _)| (*m, Some(*file))));
         // Of each package of the workspace, its index in `packages`.
         let index: Vec<Option<u32>> = made.workspace.packages.iter().enumerate().map(|(k, p)| {
             if !owners.contains(&Some(k)) { return None; }
@@ -206,7 +206,7 @@ pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(
             Some(packages.iter().position(|had| *had == package).unwrap_or_else(|| { packages.push(package); packages.len() - 1 }) as u32)
         }).collect();
         let libs: Vec<PathBuf> = made.workspace.packages.iter().map(|p| made.dir.join(&p.lean_lib_dir)).collect();
-        let owned: Vec<(&str, usize, usize)> = modules.iter().zip(owners).filter_map(|((m, row), k)| Some((m.name.as_str(), *row, k?))).collect();
+        let owned: Vec<(&str, usize, usize)> = modules.iter().zip(owners).filter_map(|((m, _, row), k)| Some((*m, *row, k?))).collect();
         let files = files_of_all(&owned.iter().map(|(m, _, k)| (*m, libs[*k].as_path())).collect::<Vec<_>>(), Some(made.begun));
         for ((_, row, k), files) in owned.into_iter().zip(files) {
             rows[row] = index[k].zip(files).map(|(package, files)| Row { package, files });
@@ -312,17 +312,16 @@ mod tests {
 
         /// leap's build of `modules` with the packages `layout`: their artifacts are `version`.
         fn build(&self, layout: &WorkspaceLayout, modules: &[&str], version: u8) {
-            let plan: Vec<Module> = modules.iter().map(|m| module(m, &format!("{m}.lean"))).collect();
-            self.build_plan(layout, &plan, version, SystemTime::now() + Duration::from_secs(1));
+            self.build_plan(layout, modules.iter().map(|m| (*m, Path::new(m))).collect(), version, SystemTime::now() + Duration::from_secs(1));
         }
 
-        fn build_plan(&self, workspace: &WorkspaceLayout, plan: &[Module], version: u8, begun: SystemTime) {
+        fn build_plan(&self, workspace: &WorkspaceLayout, modules: Vec<(&str, &Path)>, version: u8, begun: SystemTime) {
             let set = self.dir.join("ws/set");
             let earlier = Earlier::read(&set);
-            let names: Vec<&str> = plan.iter().map(|m| m.name.as_str()).collect();
+            let names: Vec<&str> = modules.iter().map(|(m, _)| *m).collect();
             self.manifest(&names, version);
             let names = names.into_iter().map(String::from).collect();
-            record(&set, &earlier, &Made { dir: &self.dir.join("ws"), workspace, modules: plan, names: &names, begun }).unwrap();
+            record(&set, &earlier, &Made { dir: &self.dir.join("ws"), workspace, modules, names: &names, begun }).unwrap();
         }
 
         /// The set has artifacts `version` of `modules` in the place of those it had.
@@ -349,10 +348,6 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
-    }
-
-    fn module(name: &str, file: &str) -> Module {
-        serde_json::from_value(serde_json::json!({"name": name, "file": file, "package": null, "module": false, "imports": [], "settings": [], "precompile": false})).unwrap()
     }
 
     #[test]
@@ -389,8 +384,7 @@ mod tests {
         let f = Fixture::new("source");
         let both = f.layout(&[("a", &["Dep"]), ("b", &["Dep"])]);
         for (package, there) in [("a", [true, false]), ("b", [false, true])] {
-            let plan = [module("Dep", f.dir.join(package).join("Dep.lean").to_str().unwrap())];
-            f.build_plan(&both, &plan, 1, SystemTime::now() + Duration::from_secs(1));
+            f.build_plan(&both, vec![("Dep", &f.dir.join(package).join("Dep.lean"))], 1, SystemTime::now() + Duration::from_secs(1));
             assert_eq!([("a", "Dep"), ("b", "Dep")].map(|(p, m)| f.has(&f.layout(&[(p, &[m])]), "Dep")), there, "of {package}");
         }
     }
@@ -416,7 +410,7 @@ mod tests {
         std::fs::remove_file(&private).unwrap();
         assert!(!f.has(&ws, "Lib"));
         // Stock's build of it while leap builds: what leap read may be older.
-        f.build_plan(&ws, &[module("Lib", "Lib.lean")], 1, SystemTime::now() - Duration::from_secs(60));
+        f.build_plan(&ws, vec![("Lib", Path::new("Lib.lean"))], 1, SystemTime::now() - Duration::from_secs(60));
         assert!(!f.has(&ws, "Lib"));
     }
 
