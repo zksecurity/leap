@@ -16464,8 +16464,9 @@ pub fn handler_code<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> R<u32> {
     let n = rt.fns[f as usize].name();
     let native = super::syntax::native_name_ref(&mut rt.host, n);
     let e = rt.elab();
-    if !super::file_build() || e.m.env().index_of(native).is_none() || !e.m.is_own_const(native) { return Ok(f); }
     let module = e.module;
+    let own = e.m.env().index_of(native).is_some() && e.m.module_of(native).is_none_or(|m| m == module);
+    if !own || !super::file_build() { return Ok(f); }
     let env = resolve_environment(rt, module)?;
     let epoch = Env::of(env.ref_handle())?.epoch();
     if let Some(&(at, code)) = rt.host.exts.handler_code.get(&f) && at == epoch { return Ok(code); }
