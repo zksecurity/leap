@@ -43,4 +43,4 @@ for version, n in enumerate([1, 2, 3, 1, 5, 6], 1):
     if not expected <= set(messages) or any(d.get("severity") == 1 for d in found):
         wrong.append((version, n, messages))
 client.close()
-sys.exit("\n".join(map(str, wrong)))
+sys.exit("\n".join(map(str, wrong)) or None)
