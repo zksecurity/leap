@@ -1973,6 +1973,81 @@ impl LspSession {
             };
         }
 
+        // Wait for all that the kernel has to check at the end of the file: the imports, the declarations it hasn't got
+        // yet and the refusals that no command has reported. The messages of those, and the diagnostics at `$at` of
+        // what failed.
+        macro_rules! finish_kernel {
+            ($at:expr) => {{
+                let mut msgs: Vec<Rc<LogMessage>> = Vec::new();
+                let mut diags: Vec<LeanDiagnostic> = Vec::new();
+                if let Some(kernel) = self.cx.e.m.kernel.as_mut()
+                    && kernel.has_pending_imports()
+                {
+                    let t_k0 = log_startup.then(std::time::Instant::now);
+                    if let Err(err) = kernel.flush_imports() {
+                        diags.push(fatal_header_diagnostic(
+                            file_map,
+                            $at,
+                            format!("kernel import flush: {err}"),
+                        ));
+                    }
+                    if let Some(t0) = t_k0 {
+                        t_kern_ns += t0.elapsed().as_nanos();
+                    }
+                }
+                if !self.cx.e.m.kernel_pending.is_empty() {
+                    drain_pending_kernel!();
+                    let t_k0 = log_startup.then(std::time::Instant::now);
+                    let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
+                    if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
+                        diags.push(fatal_header_diagnostic(file_map, $at, reason));
+                    } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
+                        let last_snap = self.snapshots.len().saturating_sub(1);
+                        pending_kernel.push(Some(kernel), heap_start, PendingKernel {
+                            snap_idx: last_snap,
+                            cmd_start: $at,
+                            env_len: self.cx.e.m.env.len(),
+                            extra_names,
+                            lint: None,
+                        });
+                    }
+                    if let Some(t0) = t_k0 {
+                        t_kern_ns += t0.elapsed().as_nanos();
+                    }
+                }
+                drain_pending_kernel!();
+                // Drain any remaining unowned kernel refusals at end of file.
+                if let Some(kernel) = &mut self.cx.e.m.kernel {
+                    if let Err(reason) = kernel.finish() {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
+                        diags.push(fatal_header_diagnostic(file_map, $at, reason));
+                    } else {
+                        let stray = kernel.take_refusals();
+                        if !stray.is_empty() {
+                            let consts_before = self.consts.len();
+                            msgs.extend(
+                                self.cx
+                                    .e
+                                    .report_kernel_refusals_messages(stray, &mut self.consts),
+                            );
+                            let removed = consts_before.saturating_sub(self.consts.len());
+                            if removed > 0
+                                && let Some(last) = self.snapshots.last_mut()
+                            {
+                                last.consts_len = last.consts_len.saturating_sub(removed);
+                            }
+                        }
+                    }
+                }
+                (msgs, diags)
+            }};
+        }
+
         macro_rules! earliest_unlinted_snap {
             () => {{
                 let first_import = pending_import_lints.front().map(|p| p.snap_idx);
@@ -2151,70 +2226,9 @@ impl LspSession {
                         interrupted_request: None,
                     };
                 }
-                if let Some(kernel) = self.cx.e.m.kernel.as_mut()
-                    && kernel.has_pending_imports()
-                {
-                    let t_k0 = log_startup.then(std::time::Instant::now);
-                    if let Err(err) = kernel.flush_imports() {
-                        extra_diags.push(fatal_header_diagnostic(
-                            file_map,
-                            cmd_start,
-                            format!("kernel import flush: {err}"),
-                        ));
-                    }
-                    if let Some(t0) = t_k0 {
-                        t_kern_ns += t0.elapsed().as_nanos();
-                    }
-                }
-                if !self.cx.e.m.kernel_pending.is_empty() {
-                    drain_pending_kernel!();
-                    let t_k0 = log_startup.then(std::time::Instant::now);
-                    let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
-                    if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
-                        if let Some(last) = self.snapshots.last_mut() {
-                            last.kernel_checked = false;
-                        }
-                        extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
-                    } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
-                        let last_snap = self.snapshots.len().saturating_sub(1);
-                        pending_kernel.push(Some(kernel), heap_start, PendingKernel {
-                            snap_idx: last_snap,
-                            cmd_start,
-                            env_len: self.cx.e.m.env.len(),
-                            extra_names,
-                            lint: None,
-                        });
-                    }
-                    if let Some(t0) = t_k0 {
-                        t_kern_ns += t0.elapsed().as_nanos();
-                    }
-                }
-                drain_pending_kernel!();
-                // Drain any remaining unowned kernel refusals at end of file.
-                if let Some(kernel) = &mut self.cx.e.m.kernel {
-                    if let Err(reason) = kernel.finish() {
-                        if let Some(last) = self.snapshots.last_mut() {
-                            last.kernel_checked = false;
-                        }
-                        extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
-                    } else {
-                        let stray = kernel.take_refusals();
-                        if !stray.is_empty() {
-                            let consts_before = self.consts.len();
-                            cmd_msgs.extend(
-                                self.cx
-                                    .e
-                                    .report_kernel_refusals_messages(stray, &mut self.consts),
-                            );
-                            let removed = consts_before.saturating_sub(self.consts.len());
-                            if removed > 0
-                                && let Some(last) = self.snapshots.last_mut()
-                            {
-                                last.consts_len = last.consts_len.saturating_sub(removed);
-                            }
-                        }
-                    }
-                }
+                let (kernel_msgs, kernel_diags) = finish_kernel!(cmd_start);
+                cmd_msgs.extend(kernel_msgs);
+                extra_diags.extend(kernel_diags);
                 check_internal_failure!();
                 let mut diags =
                     messages_to_diagnostics(&cmd_msgs, file_map, self.silent_diagnostic_support);
@@ -2635,6 +2649,15 @@ impl LspSession {
             if terminal {
                 flush_import_lints!(true);
                 drain_pending_kernel!();
+                let (msgs, extra) = finish_kernel!(cmd_start);
+                check_internal_failure!();
+                let mut diags = messages_to_diagnostics(&msgs, file_map, self.silent_diagnostic_support);
+                diags.extend(extra);
+                if !diags.is_empty() {
+                    emit(ElaborateEvent::Diagnostics { diagnostics: diags.clone(), is_incremental: true });
+                    self.snapshots[new_snap_idx].diagnostics.extend(diags);
+                    self.cached_doc = None;
+                }
                 break;
             }
         }

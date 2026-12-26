@@ -1,6 +1,7 @@
 """LSP test: an elaborator of the end of the file runs once after each edit, on the text as it is, and what it declared at
-an earlier end is gone."""
+an earlier end is gone. It also runs in files that only import it."""
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,6 +36,30 @@ VERSIONS = [
     (HEAD, (0, 0), False),
 ]
 
+# A module whose elaborator logs at the end of the files that import it, and one whose elaborator leaves them to Lean's.
+LOGS = """\
+import Lean
+open Lean Elab Command
+@[command_elab Lean.Parser.Command.eoi] def atEnd : CommandElab := fun _ => do logInfo m!"end of {← getMainModule}"
+"""
+DECLINES = """\
+import Lean
+open Lean Elab Command
+@[command_elab Lean.Parser.Command.eoi] def atEnd : CommandElab := fun _ => throwUnsupportedSyntax
+"""
+# Files that only import, and their messages.
+IMPORTING = [
+    ("OfLogs", "import Logs\n", ["end of OfLogs"]),
+    ("OfDeclines", "import Declines\n", []),
+    ("Exits", "import Logs\n#exit\n", ["using 'exit' to interrupt Lean"]),
+]
+
+(project / "lakefile.toml").write_text('name = "Ends"\n[[lean_lib]]\nname = "Ends"\n'
+    'roots = ["Logs", "Declines", "Main", "OfLogs", "OfDeclines", "Exits"]\n')
+(project / "Logs.lean").write_text(LOGS)
+(project / "Declines.lean").write_text(DECLINES)
+subprocess.run([leap, "build", "--offline", "--no-olean", "+Logs", "+Declines"], cwd=project, check=True)
+
 main = project / "Main.lean"
 uri = main.resolve().as_uri()
 client = LspClient([leap, "serve"], project, dict(os.environ))
@@ -53,5 +78,14 @@ for version, (text, (first, second), error) in enumerate(VERSIONS, 1):
     errors = [d["message"] for d in found if d.get("severity") == 1]
     if ends != [f"end: early false, first {first}, second {second}"] or bool(errors) != error:
         wrong.append((version, ends, errors))
+for name, text, messages in IMPORTING:
+    file = project / f"{name}.lean"
+    file.write_text(text)
+    opened = file.resolve().as_uri()
+    client.did_open(opened, text, 1)
+    client.wait_for_diagnostics(opened, 1)
+    found = [d["message"] for d in client.diagnostics.get(opened)]
+    if found != messages:
+        wrong.append((name, found))
 client.close()
 sys.exit("\n".join(map(str, wrong)) or None)
