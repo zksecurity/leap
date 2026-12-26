@@ -1762,7 +1762,7 @@ struct PendingFileRestage {
     path: std::path::PathBuf,
     flushed: usize,
     pid: libc::pid_t,
-    pidfd: std::os::fd::OwnedFd,
+    pidfd: leap_sys::process::PidFd,
     start: (u64, u64),
 }
 

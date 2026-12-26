@@ -169,7 +169,7 @@ pub fn serve() -> i32 {
     base.prepare_forks();
     listener.set_nonblocking(true).expect("a nonblocking listener");
     let watchdog = template.watchdog;
-    let mut workers: Vec<std::os::fd::OwnedFd> = Vec::new();
+    let mut workers: Vec<leap_sys::process::PidFd> = Vec::new();
     let mut idle_since = Instant::now();
     let mut forks = 0usize;
     loop {

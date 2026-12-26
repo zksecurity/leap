@@ -100,7 +100,7 @@ unsafe extern "C" {
 /// observer has to stop for a build fork. Only the original parent resumes observation.
 struct Watch {
     child: Arc<Child>,
-    pidfd: OwnedFd,
+    pidfd: PidFd,
     counter: Counter,
 }
 
@@ -734,9 +734,44 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
     res
 }
 
+/// Owned process-exit descriptor (`pidfd` on Linux; `kqueue` on macOS).
+/// On macOS, `kqueue` descriptors are closed by the kernel across `fork()`, so `Drop` only closes
+/// the descriptor in the creating process (preventing a forked child from closing a newly reused fd).
+pub struct PidFd {
+    fd: Option<OwnedFd>,
+    #[cfg(target_os = "macos")]
+    owner_pid: u32,
+}
+
+impl PidFd {
+    /// Wrap an owned descriptor as a `PidFd` owned by the calling process.
+    pub fn from_owned_fd(fd: OwnedFd) -> Self {
+        Self {
+            fd: Some(fd),
+            #[cfg(target_os = "macos")]
+            owner_pid: std::process::id(),
+        }
+    }
+}
+
+impl AsRawFd for PidFd {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.fd.as_ref().expect("PidFd live").as_raw_fd()
+    }
+}
+
+impl Drop for PidFd {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.owner_pid != std::process::id() {
+            std::mem::forget(self.fd.take());
+        }
+    }
+}
+
 /// Fork a build worker child after verifying no extra threads exist; in the child sets `PR_SET_PDEATHSIG(SIGKILL)`
 /// (exiting if the parent already died) and returns `Ok(None)`; in the parent returns `Ok(Some((pid, pidfd)))`.
-pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
+pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, PidFd)>> {
     let main = std::process::id() as libc::pid_t;
     match fork_quiescent(Some(what))? {
         None => {
@@ -751,7 +786,7 @@ pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, OwnedFd)>
 
 /// A descriptor watching process `pid` that polls readable once it has exited: Linux `pidfd_open`, or a macOS
 /// `kqueue` registered for `EVFILT_PROC` `NOTE_EXIT` (pre-triggered via `EVFILT_USER` if `pid` already exited).
-pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
+pub fn pidfd_open(pid: libc::pid_t) -> io::Result<PidFd> {
     // SAFETY: Linux `pidfd_open` and macOS `kqueue`/`kevent` return a fresh owned descriptor when >= 0.
     unsafe {
         #[cfg(target_os = "linux")]
@@ -760,7 +795,7 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(OwnedFd::from_raw_fd(fd as i32))
+            Ok(PidFd::from_owned_fd(OwnedFd::from_raw_fd(fd as i32)))
         }
         #[cfg(target_os = "macos")]
         {
@@ -810,13 +845,13 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
                     return Err(err);
                 }
             }
-            Ok(fd)
+            Ok(PidFd::from_owned_fd(fd))
         }
     }
 }
 
 /// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it if so).
-pub fn pidfd_exited(pidfd: &OwnedFd) -> bool {
+pub fn pidfd_exited(pidfd: &PidFd) -> bool {
     let fd = pidfd.as_raw_fd();
     // SAFETY: Linux `waitid` writes a zeroed `siginfo_t`; macOS `kevent` reads a single queued exit event with zero
     // timeout and reaps the exited child PID with `waitpid(..., WNOHANG)`.
@@ -1887,6 +1922,30 @@ mod tests {
         }
         assert!(!process_holds_macos(&dir).unwrap(), "must clear after unmap");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inherited_pidfd_drop_in_forked_child_does_not_close_reused_fd() {
+        // On macOS, `kqueue` fds are closed by the kernel on `fork()`, so a newly opened fd in the child
+        // can reuse the inherited `PidFd`'s numeric descriptor. Dropping the inherited `PidFd` in the
+        // child must NOT close that reused descriptor.
+        let inherited = pidfd_open(std::process::id() as libc::pid_t).unwrap();
+        match fork_process().unwrap() {
+            None => {
+                let (rx, mut tx) = io::pipe().unwrap();
+                drop(inherited);
+                use std::io::{Read, Write};
+                let ok = tx.write_all(b"x").is_ok() && {
+                    let mut b = [0u8; 1];
+                    (&rx).read_exact(&mut b).is_ok() && b == [b'x']
+                };
+                exit_now(if ok { 0 } else { 1 });
+            }
+            Some(pid) => {
+                let st = wait(pid).unwrap();
+                assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "{st:#x}");
+            }
+        }
     }
 }
 

@@ -68,6 +68,7 @@ jobs:
         run: (cd leap/lean-native && cargo test --release --lib)
       - name: Build leap-elab and lean-meta
         run: |
+          mkdir -p "$HOME/.cache/leap-dev" "$HOME/code/leap-scratch/baseline-run/out"
           if [ "${{ steps.tree.outputs.hit }}" != "true" ]; then
             (cd leap && cargo build --release --bin leap-elab --bin leap-launch)
             codesign -f -s - -o runtime leap/target/release/leap-elab
@@ -100,7 +101,7 @@ jobs:
         if: steps.tc-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.cache/leap-dev"
+          mkdir -p "$HOME/.cache/leap-dev" "$HOME/code/leap-scratch/baseline-run/out"
           python3 -B bench/file-build/dependencies.py "$HOME/.cache/leap-dev/toolchain" toolchain
       - if: steps.tc-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

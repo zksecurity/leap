@@ -51,22 +51,35 @@ pub fn temp_dir(template: CString) -> Result<CString, i32> {
 }
 
 /// A directory watch whose descriptor polls readable when entries are created or moved in.
+/// On macOS, `kqueue` descriptors are closed by the kernel across `fork()`, so `Drop` only closes the
+/// kqueue fd in the creating process (preventing a forked child from closing a newly reused fd number).
 pub struct DirWatch {
-    fd: File,
+    fd: Option<File>,
     #[cfg(target_os = "macos")]
     _dir: File,
+    #[cfg(target_os = "macos")]
+    owner_pid: u32,
 }
 
 impl AsRawFd for DirWatch {
     fn as_raw_fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+        self.fd.as_ref().expect("DirWatch live").as_raw_fd()
+    }
+}
+
+impl Drop for DirWatch {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.owner_pid != std::process::id() {
+            std::mem::forget(self.fd.take());
+        }
     }
 }
 
 impl DirWatch {
     #[cfg(target_os = "linux")]
     pub fn as_file(&self) -> &File {
-        &self.fd
+        self.fd.as_ref().expect("DirWatch live")
     }
 
     /// Drain pending kqueue events on macOS (returns `Ok(())`).
@@ -78,7 +91,7 @@ impl DirWatch {
             let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
             loop {
                 let n = libc::kevent(
-                    self.fd.as_raw_fd(),
+                    self.as_raw_fd(),
                     std::ptr::null(),
                     0,
                     events.as_mut_ptr(),
@@ -112,7 +125,7 @@ pub fn watch_dir_created(dir: &Path) -> io::Result<DirWatch> {
             if wd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(DirWatch { fd: file })
+            Ok(DirWatch { fd: Some(file) })
         }
         #[cfg(target_os = "macos")]
         {
@@ -140,7 +153,7 @@ pub fn watch_dir_created(dir: &Path) -> io::Result<DirWatch> {
             if libc::kevent(fd.as_raw_fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) < 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(DirWatch { fd, _dir: dir_file })
+            Ok(DirWatch { fd: Some(fd), _dir: dir_file, owner_pid: std::process::id() })
         }
     }
 }

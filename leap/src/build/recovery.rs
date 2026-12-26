@@ -620,7 +620,7 @@ pub(crate) fn yield_to_zygote() {
 pub(crate) enum Forked {
     Child,
     /// The child's pid, and a pidfd that turns readable when it exits.
-    Parent(libc::pid_t, std::os::fd::OwnedFd),
+    Parent(libc::pid_t, leap_sys::process::PidFd),
 }
 
 /// Ask Linux to terminate this forked child with `SIGKILL` when `parent` dies, and exit immediately if `parent` already died.
@@ -645,7 +645,7 @@ pub(crate) fn fork_child(what: &str) -> Forked {
 }
 
 /// Whether the child whose pidfd is `pidfd` ([`fork_child`]) ended, which reaps it.
-pub(crate) fn exited(pidfd: &std::os::fd::OwnedFd) -> bool {
+pub(crate) fn exited(pidfd: &leap_sys::process::PidFd) -> bool {
     leap_sys::process::pidfd_exited(pidfd)
 }
 
@@ -983,7 +983,7 @@ struct LaneProcess {
     modules: Vec<usize>,
     is_olean: bool,
     olean_bytes: u64,
-    pidfd: std::os::fd::OwnedFd,
+    pidfd: leap_sys::process::PidFd,
     done: Option<std::io::PipeReader>,
     slot: Option<PoolSlot>,
     forked_at: std::time::Instant,
@@ -1978,7 +1978,7 @@ mod tests {
         }).collect();
         fs::write(works[0].join("active.json"), serde_json::to_vec(&Position { module: "B".into(), phase: Phase::Build }).unwrap()).unwrap();
         let child = || std::process::Command::new("sleep").arg("600").spawn().unwrap().id() as libc::pid_t;
-        let process = |lane| LaneProcess { lane, modules: vec![1], is_olean: false, olean_bytes: 0, pidfd: fs::File::open("/dev/null").unwrap().into(), done: None, slot: None, forked_at: std::time::Instant::now(), was_concurrent: true, solo: false, oom_at_fork: None, status_len: None, trace_len: None };
+        let process = |lane| LaneProcess { lane, modules: vec![1], is_olean: false, olean_bytes: 0, pidfd: leap_sys::process::PidFd::from_owned_fd(fs::File::open("/dev/null").unwrap().into()), done: None, slot: None, forked_at: std::time::Instant::now(), was_concurrent: true, solo: false, oom_at_fork: None, status_len: None, trace_len: None };
         let (building, ending) = (child(), child());
         let mut running = rustc_hash::FxHashMap::default();
         running.insert(building, process(0));
