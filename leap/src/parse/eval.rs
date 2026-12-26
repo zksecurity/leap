@@ -874,7 +874,7 @@ impl<'a, 'b> Eval<'a, 'b> {
         let (n, args) = match x {
             Stx::Missing => ("Lean.Syntax.missing", vec![]),
             Stx::Atom(i, v) => ("Lean.Syntax.atom", vec![info(self, *i), V::Str(v.clone())]),
-            Stx::Ident(i, (a, b), v, pre) => {
+            Stx::Ident(i, raw, v, pre) => {
                 let mut l = ctor(self, "List.nil", vec![V::Erased]);
                 for p in pre.iter().rev() {
                     let p = match p {
@@ -889,7 +889,15 @@ impl<'a, 'b> Eval<'a, 'b> {
                     };
                     l = ctor(self, "List.cons", vec![V::Erased, p, l]);
                 }
-                ("Lean.Syntax.ident", vec![info(self, *i), substr(self, *a, *b), V::Name(*v), l])
+                let sub = match raw {
+                    crate::parse::stx::IdentRaw::Span(a, b) => substr(self, *a, *b),
+                    crate::parse::stx::IdentRaw::Text(t) => ctor(
+                        self,
+                        "Substring.Raw.mk",
+                        vec![V::Str(t.clone()), pos(self, 0), pos(self, t.len() as u32)],
+                    ),
+                };
+                ("Lean.Syntax.ident", vec![info(self, *i), sub, V::Name(*v), l])
             }
             Stx::Node(i, k, a) => {
                 let mut l = ctor(self, "List.nil", vec![V::Erased]);

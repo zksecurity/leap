@@ -31,7 +31,7 @@ impl<C: Core> Elab<C> {
             let hyg = names.str(internal, "_hyg");
             names.num(hyg, 0)
         };
-        Syntax::of_node(crate::syntax::Node::Ident(n, vec![crate::syntax::Pre::Decl(c, Vec::new())]))
+        Syntax::of_node(crate::syntax::Node::Ident(n, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Decl(c, Vec::new())])))
     }
 
     /// `()`.
@@ -69,7 +69,7 @@ impl<C: Core> Elab<C> {
         let k = self.deriving_quot_scope.unwrap_or(self.command_scope);
         let id = self.add_scope(b, k);
         let pre = resolved.iter().map(|r| crate::syntax::Pre::Decl(self.m.n(r), Vec::new())).collect();
-        Syntax::of_node(crate::syntax::Node::Ident(id, pre))
+        Syntax::of_node(crate::syntax::Node::Ident(id, crate::syntax::IdentMeta::from_pre(pre)))
     }
 
     /// `withFreshMacroScope f`: `f`'s quotations under a fresh macro scope.

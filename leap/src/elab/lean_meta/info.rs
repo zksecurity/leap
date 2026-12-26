@@ -884,15 +884,19 @@ impl Conv {
                 let info = parser::encode_info(rt.host.source.borrow(), s.1);
                 Obj::<lean::Syntax>::atom(info, Obj::string_of(v))
             }
-            Node::Ident(n, pre) => {
-                let (a, b) = match s.1 {
-                    crate::syntax::Info::Orig { pos, end, .. } => (pos, end),
-                    _ => (0, 0),
-                };
+            Node::Ident(n, meta) => {
                 let info = parser::encode_info(rt.host.source.borrow(), s.1);
-                let sub = parser::substring(rt.host.source.borrow(), a, b);
+                let sub = if let Some(text) = meta.raw() {
+                    Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(text.len()))
+                } else {
+                    let (a, b) = match s.1 {
+                        crate::syntax::Info::Orig { pos, end, .. } => (pos, end),
+                        _ => (0, 0),
+                    };
+                    parser::substring(rt.host.source.borrow(), a, b)
+                };
                 let val = syntax::lean_name_owned(&mut rt.host, *n);
-                Obj::<lean::Syntax>::ident(info, sub, val, parser::encode_preresolved(&mut rt.host, pre))
+                Obj::<lean::Syntax>::ident(info, sub, val, parser::encode_preresolved(&mut rt.host, meta.pre()))
             }
         };
         self.stxs.insert(key, o.clone());

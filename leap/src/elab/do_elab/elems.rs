@@ -812,7 +812,7 @@ impl<C: Core> Elab<C> {
         }
         let pat = decl.arg(0);
         let x = self.fresh_user_name("__x");
-        let id = Syntax::with_info(Node::Ident(x, Vec::new()), pat.synth_info());
+        let id = Syntax::with_info(Node::Ident(x, crate::syntax::IdentMeta::EMPTY), pat.synth_info());
         if pat.kind() == self.k.hole {
             let dec = self.ensure_unit_at(ctx, dec, reference)?;
             let dup = dec.dup;
@@ -867,7 +867,7 @@ impl<C: Core> Elab<C> {
         };
         let el = Syntax::node(self.k.do_reassign, vec![lhs]);
         let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| me.elab_do_elem(ctx, &el, dec.clone(), true));
-        self.elab_do_id_decl(ctx, Syntax::with_info(Node::Ident(y, Vec::new()), decl.arg(0).synth_info()), ty, &decl.arg(3), k, dup)
+        self.elab_do_id_decl(ctx, Syntax::with_info(Node::Ident(y, crate::syntax::IdentMeta::EMPTY), decl.arg(0).synth_info()), ty, &decl.arg(3), k, dup)
     }
 
     /// `elabDoLetElse`: `match rhs with | pattern => body | _ => otherwise`.
@@ -884,7 +884,7 @@ impl<C: Core> Elab<C> {
             let p = {
                 let alias = self.macro_scoped("pure");
                 let decl = self.m.n("Pure.pure");
-                Syntax::of_node(crate::syntax::Node::Ident(alias, vec![crate::syntax::Pre::Decl(decl, Vec::new())]))
+                Syntax::of_node(crate::syntax::Node::Ident(alias, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Decl(decl, Vec::new())])))
             };
             let app = Syntax::node(self.k.app, vec![p, self.null(vec![unit])]);
             self.do_seq(vec![Syntax::node(self.k.do_expr, vec![app])])

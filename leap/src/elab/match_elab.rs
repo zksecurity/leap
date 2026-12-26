@@ -155,7 +155,7 @@ impl<C: Core> Elab<C> {
         let mut xs = Vec::with_capacity(n);
         let mut discrs = Vec::with_capacity(n);
         for _ in 0..n {
-            let x = Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("x"), Vec::new()), info);
+            let x = Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("x"), crate::syntax::IdentMeta::EMPTY), info);
             let discr = self.stx_with_info(info, r#"(Lean.Parser.Term.matchDiscr (null) (Lean.Parser.Term.explicit "@" $x))"#,
                 &[("x", One(x.clone()))]);
             xs.push(x);
@@ -1160,7 +1160,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `mkFreshDiscrIdentFrom`: a fresh `h` at the place of `stx`.
     pub(super) fn fresh_discr_ident(&mut self, stx: &Syntax) -> Syntax {
-        Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("h"), Vec::new()), stx.synth_info())
+        Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("h"), crate::syntax::IdentMeta::EMPTY), stx.synth_info())
     }
 
     /// Lean's `withEqs`: `h : discr = pattern` for each discriminant named `h :`.

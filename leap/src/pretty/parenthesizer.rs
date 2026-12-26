@@ -520,7 +520,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             names.num(h, 1)
         };
         let pre = ["Lean.PrettyPrinter.Parenthesizer.term", "Lean.Syntax.MonadTraverser", "Std.Format", "Lean.Parser", "Lean.Core"].iter().map(|s| Pre::Namespace(self.n(s))).collect();
-        Stx::node(self.n("hygieneInfo"), vec![Stx::Ident(Info::None, (0, 0), n, pre)])
+        Stx::node(self.n("hygieneInfo"), vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, pre)])
     }
 
     /// `(tacticSeq| $stx)` as the tactic parentheses hold it.
@@ -550,7 +550,7 @@ fn set_info_none(s: &Stx) -> Stx {
     match s {
         Stx::Node(_, k, a) => Stx::Node(Info::None, *k, a.clone()),
         Stx::Atom(_, v) => Stx::Atom(Info::None, v.clone()),
-        Stx::Ident(_, r, n, p) => Stx::Ident(Info::None, *r, *n, p.clone()),
+        Stx::Ident(_, r, n, p) => Stx::Ident(Info::None, r.clone(), *n, p.clone()),
         Stx::Missing => Stx::Missing,
     }
 }

@@ -64,7 +64,7 @@ pub fn stx_of_json(names: &mut crate::name::Names, v: &Value) -> crate::parse::s
                     .collect()
             })
             .unwrap_or_default();
-        return Stx::Ident(info(&v["s"]), (0, 0), n, pre);
+        return Stx::Ident(info(&v["s"]), crate::parse::stx::IdentRaw::EMPTY, n, pre);
     }
     let k = crate::parse::state::name_in(names, &v["k"]);
     let args: Vec<Stx> = v["c"].as_array().unwrap().iter().map(|c| stx_of_json(names, c)).collect();

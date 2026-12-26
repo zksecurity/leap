@@ -486,13 +486,19 @@ pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::
     match &*s.0 {
         Node::Missing => Obj::<lean::Syntax>::missing(),
         Node::Atom(a) => Obj::<lean::Syntax>::atom(info_to_lean(h, s.1), Obj::string_of(a)),
-        Node::Ident(n, pre) => {
+        Node::Ident(n, meta) => {
             let val = lean_name_owned(h, *n);
-            let raw = match s.1 {
-                Info::Orig { pos, end, .. } => super::parser::substring(h.source.borrow(), pos, end),
-                _ => ident_raw(h, *n),
+            let raw = if let Some(text) = meta.raw() {
+                let len = text.len();
+                Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(len))
+            } else {
+                match s.1 {
+                    Info::Orig { pos, end, .. } => super::parser::substring(h.source.borrow(), pos, end),
+                    _ => ident_raw(h, *n),
+                }
             };
-            let pres: Vec<Obj<lean::Preresolved>> = pre
+            let pres: Vec<Obj<lean::Preresolved>> = meta
+                .pre()
                 .iter()
                 .map(|p| match p {
                     Pre::Namespace(ns) => Obj::<lean::Preresolved>::namespace(lean_name_owned(h, *ns)),
@@ -534,6 +540,33 @@ pub fn of_lean<C: Core>(h: &mut MetaHost<C>, o: Ref<'_>) -> R<Stx> {
     of(h, o.downcast::<lean::Syntax>().map_err(Trap)?)
 }
 
+/// Decode an identifier's `rawVal` substring: returns `None` when it matches the default recovered text (`Info::Orig`
+/// span into `source_addr`, or plain un-scoped display matching `pretty::names::to_string`), else the explicit slice.
+pub(super) fn decode_ident_raw<C: Core>(
+    h: &MetaHost<C>,
+    info: Info,
+    raw: Ref<'_, lean::SubstringRaw>,
+    n: Name,
+    source_addr: usize,
+) -> R<Option<std::sync::Arc<str>>> {
+    let start = small(raw.start_pos())?;
+    let stop = small(raw.stop_pos())?;
+    if matches!(info, Info::Orig { pos, end, .. } if pos == start && end == stop) && raw.str().addr() == source_addr {
+        return Ok(None);
+    }
+    let s = raw.str().as_str();
+    let a = (start as usize).min(s.len());
+    let b = (stop as usize).min(s.len());
+    let slice = if a <= b && s.is_char_boundary(a) && s.is_char_boundary(b) { &s[a..b] } else { "" };
+    if !matches!(info, Info::Orig { .. }) {
+        let names = &h.elab_held().m.st_ref().names;
+        if !names.has_macro_scopes(n) && slice == names.display(n) && crate::pretty::names::to_string(names, n) == slice {
+            return Ok(None);
+        }
+    }
+    Ok(Some(std::sync::Arc::from(slice)))
+}
+
 fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
     Ok(match s.view() {
         SyntaxView::Missing => Stx::missing(),
@@ -544,12 +577,14 @@ fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
         }
         SyntaxView::Atom(x) => Stx::with_info(Node::Atom(x.val().as_str().into()), info_in(h, x.info())?),
         SyntaxView::Ident(x) => {
+            let info = info_in(h, x.info())?;
             let n = native_name_ref(h, x.val());
             let pre = x.preresolved().iter().map(|p| match p.view() {
                 PreresolvedView::Namespace(ns) => Pre::Namespace(native_name_ref(h, ns.ns())),
                 PreresolvedView::Decl(d) => Pre::Decl(native_name_ref(h, d.n()), d.fields().iter().map(|f| f.as_str().into()).collect()),
             }).collect();
-            Stx::with_info(Node::Ident(n, pre), info_in(h, x.info())?)
+            let raw = decode_ident_raw(h, info, x.raw_val(), n, h.source.borrow().addr())?;
+            Stx::with_info(Node::Ident(n, crate::syntax::IdentMeta::new(pre, raw)), info)
         }
     })
 }

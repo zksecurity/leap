@@ -12,11 +12,50 @@ pub enum Pre {
     Decl(Name, Vec<Arc<str>>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentExtra {
+    pub pre: Vec<Pre>,
+    pub raw: Option<Arc<str>>,
+}
+
+/// Optional per-identifier metadata (preresolved names and/or explicit `rawVal` text when not recovered from
+/// `Info::Orig`). Keeps `Node` at 32 bytes with zero heap allocation for ordinary parsed identifiers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdentMeta(Option<Box<IdentExtra>>);
+
+impl IdentMeta {
+    pub const EMPTY: Self = Self(None);
+
+    pub fn new(pre: Vec<Pre>, raw: Option<Arc<str>>) -> Self {
+        if pre.is_empty() && raw.is_none() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(IdentExtra { pre, raw })))
+        }
+    }
+
+    pub fn from_pre(pre: Vec<Pre>) -> Self {
+        Self::new(pre, None)
+    }
+
+    pub fn pre(&self) -> &[Pre] {
+        self.0.as_deref().map_or(&[], |e| &e.pre)
+    }
+
+    pub fn raw(&self) -> Option<&str> {
+        self.0.as_deref().and_then(|e| e.raw.as_deref())
+    }
+
+    pub fn raw_arc(&self) -> Option<Arc<str>> {
+        self.0.as_deref().and_then(|e| e.raw.clone())
+    }
+}
+
 #[derive(Debug)]
 pub enum Node {
     Missing,
     Atom(Arc<str>),
-    Ident(Name, Vec<Pre>),
+    Ident(Name, IdentMeta),
     Node(Name, Vec<Syntax>),
 }
 
@@ -26,18 +65,23 @@ pub enum Node {
 pub struct Syntax(pub Arc<Node>, pub Info);
 
 impl Syntax {
-    /// The parser's tree of this one (the inverse of `Stx::to_syntax`): an identifier's raw span is its source range.
+    /// The parser's tree of this one (the inverse of `Stx::to_syntax`): an identifier's raw text comes from its
+    /// explicit `rawVal` when present, else its original source range.
     pub fn to_stx(&self) -> crate::parse::stx::Stx {
-        use crate::parse::stx::Stx;
+        use crate::parse::stx::{IdentRaw, Stx};
         match &*self.0 {
             Node::Missing => Stx::Missing,
             Node::Atom(v) => Stx::Atom(self.1, v.clone()),
-            Node::Ident(n, pre) => {
-                let raw = match self.1 {
-                    Info::Orig { pos, end, .. } => (pos, end),
-                    Info::Synth { .. } | Info::None => (0, 0),
+            Node::Ident(n, meta) => {
+                let raw = if let Some(text) = meta.raw_arc() {
+                    IdentRaw::Text(text)
+                } else {
+                    match self.1 {
+                        Info::Orig { pos, end, .. } => IdentRaw::Span(pos, end),
+                        Info::Synth { .. } | Info::None => IdentRaw::EMPTY,
+                    }
                 };
-                Stx::Ident(self.1, raw, *n, pre.clone())
+                Stx::Ident(self.1, raw, *n, meta.pre().to_vec())
             }
             Node::Node(k, args) => Stx::Node(self.1, *k, args.iter().map(|a| a.to_stx()).collect()),
         }
@@ -255,7 +299,7 @@ impl Syntax {
         Syntax::of_node(Node::Atom(s.into()))
     }
     pub fn ident(n: Name) -> Syntax {
-        Syntax::of_node(Node::Ident(n, Vec::new()))
+        Syntax::of_node(Node::Ident(n, IdentMeta::EMPTY))
     }
     pub fn kind(&self) -> Name {
         match &*self.0 {
@@ -298,7 +342,7 @@ impl Syntax {
         if Arc::ptr_eq(&self.0, &other.0) { return true; }
         match (&*self.0, &*other.0) {
             (Node::Missing, Node::Missing) => true,
-            (Node::Ident(a, p), Node::Ident(b, q)) => a == b && p == q,
+            (Node::Ident(a, p), Node::Ident(b, q)) => a == b && p.pre() == q.pre(),
             (Node::Atom(a), Node::Atom(b)) => a == b,
             (Node::Node(k, xs), Node::Node(l, ys)) => k == l && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.struct_eq(y)),
             _ => false,
@@ -326,8 +370,14 @@ impl Syntax {
     }
     pub fn pre(&self) -> &[Pre] {
         match &*self.0 {
-            Node::Ident(_, p) => p,
+            Node::Ident(_, meta) => meta.pre(),
             _ => &[],
+        }
+    }
+    pub fn ident_raw(&self) -> Option<&str> {
+        match &*self.0 {
+            Node::Ident(_, meta) => meta.raw(),
+            _ => None,
         }
     }
     pub fn atom_val(&self) -> Option<&str> {
@@ -406,7 +456,7 @@ fn of_json_core(names: &mut Names, v: &Value) -> Syntax {
                 }
             })
             .collect();
-        return Syntax::of_node(Node::Ident(n, pre));
+        return Syntax::of_node(Node::Ident(n, IdentMeta::from_pre(pre)));
     }
     let k = name_of_json(names, &o["k"]);
     let args = o["c"].as_array().expect("children").iter().map(|c| of_json(names, c)).collect();
@@ -416,6 +466,22 @@ fn of_json_core(names: &mut Names, v: &Value) -> Syntax {
 #[cfg(test)]
 mod trailing_tests {
     use super::*;
+
+    #[test]
+    fn ident_meta_preserves_node_size_and_roundtrips_raw_text() {
+        assert_eq!(std::mem::size_of::<Node>(), 32);
+        let mut names = Names::new();
+        let n = names.of("a._@.Mod._hyg.2");
+        let s = Syntax::with_info(
+            Node::Ident(n, IdentMeta::new(Vec::new(), Some(Arc::from("a")))),
+            Info::Synth { pos: 10, end: 11, canonical: false },
+        );
+        let stx = s.to_stx();
+        let back = stx.to_syntax();
+        assert_eq!(back.ident_name(), Some(n));
+        assert_eq!(back.ident_raw(), Some("a"));
+        assert!(s.struct_eq(&back));
+    }
 
     #[test]
     fn trailing_whitespace_and_tail_position_follow_their_own_lean_queries() {

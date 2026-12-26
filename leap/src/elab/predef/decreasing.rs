@@ -30,7 +30,7 @@ fn expand<C: Core>(e: &mut Elab<C>, i: usize, stx: &Syntax) -> R<Option<Syntax>>
 /// Apply the quotation's scope to its identifiers, preserving preresolved names.
 fn add_scope<C: Core>(e: &mut Elab<C>, t: &Syntax, scope: u64) -> Syntax {
     if let Some(n) = t.ident_name() {
-        return Syntax::of_node(crate::syntax::Node::Ident(e.add_scope(n, scope), t.pre().to_vec()));
+        return Syntax::of_node(crate::syntax::Node::Ident(e.add_scope(n, scope), crate::syntax::IdentMeta::new(t.pre().to_vec(), t.ident_raw().map(Into::into))));
     }
     if t.nargs() == 0 {
         return t.clone();

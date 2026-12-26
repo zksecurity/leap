@@ -395,11 +395,11 @@ impl<C: Core> Elab<C> {
         } else if pat0.kind() == self.k.hole {
             let fsc = self.fresh_macro_scope();
             let xn = self.m.n("x");
-            Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), Vec::new()), pat0.synth_info())
+            Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), crate::syntax::IdentMeta::EMPTY), pat0.synth_info())
         } else {
             let fsc = self.fresh_macro_scope();
             let xn = self.m.n("x");
-            let x = Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), Vec::new()), pat0.synth_info());
+            let x = Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), crate::syntax::IdentMeta::EMPTY), pat0.synth_info());
             let alts = Syntax::node(self.k.match_alts, vec![null(self, vec![alt(self, pat0, body)])]);
             let discr = Syntax::node(self.k.match_discr, vec![null(self, vec![]), x.clone()]);
             let m = Syntax::node(self.k.do_match, vec![
@@ -432,7 +432,7 @@ impl<C: Core> Elab<C> {
                 .with_quotation_info(ys.synth_info(), &ys);
             let ssc = self.fresh_macro_scope();
             let sn = self.m.n("__s");
-            let s = Syntax::with_info(Node::Ident(self.add_scope(sn, ssc), Vec::new()), ys.synth_info());
+            let s = Syntax::with_info(Node::Ident(self.add_scope(sn, ssc), crate::syntax::IdentMeta::EMPTY), ys.synth_info());
             let let_id = Syntax::node(self.k.let_id, vec![s.clone()]);
             let let_id_decl = Syntax::node(self.k.let_id_decl, vec![let_id, null(self, vec![]), null(self, vec![]), Syntax::atom(":="), to_stream_app]);
             let let_decl = Syntax::node(self.k.let_decl, vec![let_id_decl]);
@@ -681,7 +681,7 @@ impl<C: Core> Elab<C> {
         let written = format!("{class}.Sliceable.mkSlice");
         let full = self.m.st().names.of(&format!("Std.{written}"));
         let written = self.m.st().names.of(&written);
-        let f = Syntax::of_node(Node::Ident(self.add_scope(written, sc), vec![Pre::Decl(full, Vec::new())]));
+        let f = Syntax::of_node(Node::Ident(self.add_scope(written, sc), crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(full, Vec::new())])));
         Some(self.core_macro_app(f, vec![stx.arg(0), range]))
     }
 
@@ -705,7 +705,7 @@ impl<C: Core> Elab<C> {
         let raw_n = self.m.st().names.of(raw);
         let full_n = self.m.st().names.of(full);
         let scoped = self.add_scope(raw_n, sc);
-        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(full_n, Vec::new())]))
+        Syntax::of_node(Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(full_n, Vec::new())])))
     }
 
     fn core_macro_app(&mut self, f: Syntax, args: Vec<Syntax>) -> Syntax {

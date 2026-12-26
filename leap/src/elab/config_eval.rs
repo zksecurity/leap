@@ -135,7 +135,7 @@ impl<C: Core> Elab<C> {
         let n = self.m.st().names.of(s);
         let n = self.add_scope(n, k);
         let full = self.m.st().names.of(full);
-        Syntax::of_node(Node::Ident(n, vec![Pre::Decl(full, Vec::new())]))
+        Syntax::of_node(Node::Ident(n, crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(full, Vec::new())])))
     }
 
     /// `quote n` for a name: the name literal `` `n `` when its components can be written, else
@@ -366,7 +366,7 @@ impl<C: Core> Elab<C> {
         let elab_id = elab_name.ident_name().ok_or_else(|| Ex::error("config elaborator name"))?;
         let suffix = self.m.n("evalConfigItem");
         let fn_id = super::hygiene::name_append(&mut self.m.st().names, elab_id, suffix);
-        let fn_name = Syntax::with_info(crate::syntax::Node::Ident(fn_id, Vec::new()), elab_name.synth_info());
+        let fn_name = Syntax::with_info(crate::syntax::Node::Ident(fn_id, crate::syntax::IdentMeta::EMPTY), elab_name.synth_info());
         let mut binder_args = Vec::new();
         for b in &binders {
             binder_args.extend(self.bracketed_binder_args(b)?);

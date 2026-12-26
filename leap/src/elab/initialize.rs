@@ -25,7 +25,7 @@ impl<C: Core> Elab<C> {
         let unsafe_ = mods.arg(5);
         let init_fn = self.hygienic("initFn")?;
         let reference = c.synth_info();
-        let fn_id = Syntax::with_info(Node::Ident(init_fn, Vec::new()), reference);
+        let fn_id = Syntax::with_info(Node::Ident(init_fn, crate::syntax::IdentMeta::EMPTY), reference);
         let user_attrs: Vec<Syntax> = attr_instances(&mods.arg(1));
         if head.nargs() > 0 {
             // `id : T ←`: ident, typeSpec, `←`.
@@ -245,7 +245,7 @@ impl<C: Core> Elab<C> {
     fn quoted_const(&mut self, n: &str) -> Syntax {
         let c = self.m.n(n);
         let scoped = self.add_scope(c, self.command_scope);
-        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(c, Vec::new())]))
+        Syntax::of_node(Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(c, Vec::new())])))
     }
 
     fn io(&mut self, ty: Syntax) -> Syntax {

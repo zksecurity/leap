@@ -306,7 +306,7 @@ impl<C: Core> Elab<C> {
         let full = self.implicit_but_inst(full, lead.len());
         // The proof: `realizeExtIffTheorem`'s script, the ext theorem by its preresolved name (`mkCIdent`).
         self.m.set_lctx(Ctx(0));
-        let ext = Syntax::of_node(crate::syntax::Node::Ident(c.name, vec![crate::syntax::Pre::Decl(c.name, Vec::new())]));
+        let ext = Syntax::of_node(crate::syntax::Node::Ident(c.name, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Decl(c.name, Vec::new())])));
         let script = self.stx(EXT_IFF_SCRIPT, &[("ext", One(ext))]);
         let pf = self.with_aux_name_base(name, |me| me.elab_ext_script(&script, full, true, "ext_iff"))?;
         Ok((full, pf))
