@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# bench/breadth/screen.sh [--width 8|16] OUT CANDIDATE: the breadth screen (plan §9.1): this checkout
+# bench/breadth/screen.sh OUT CANDIDATE: the breadth screen (plan §9.1): this checkout
 # (arm A, main) against revision CANDIDATE (arm B, fetched from origin unless this clone has it) on projects beyond the
-# verification suite, on one VM at width W (8 or 16 cores, CPUs 0-(W-1), equal resources for both arms): Duper and
+# verification suite, on one VM, on the W (8 or 16) cores BENCH_CPUS names (0-7 by default; equal resources for both arms): Duper and
 # Clean, and formal-mathfin or kernel-aeneas by turns (the day of the year's parity), at the nightly's compatibility
 # pins and targets (bench/gate/nightly-lake.txt; Clean's own modules as the nightly lists them). Each arm's measured
 # build (bench/measure-build.sh) prepares, per project, a workspace at those pins and builds it once untimed, which
 # puts the project's dependencies in the arm's cache; then the timed builds, A B B A per project, each after clearing
 # the root package's outputs and UserCache (leaving prepared dependencies cached), rebuild the project alone on W lanes
-# on CPUs 0-(W-1) with profiling off, under bench/window.py inside the sandbox (wall time, user/kernel instructions and
+# on those cores with profiling off, under bench/window.py inside the sandbox (wall time, user/kernel instructions and
 # cycles). OUT/screen.json and OUT/screen.md: width, cpus, per project the four walls in run order, each arm's mean
 # instructions and cycles, the modules rebuilt (equal and nonzero in every build, or the row is invalid), and the
 # verdict against the pairs' spread: faster when B's slower build beats A's faster one, slower in the reverse,
@@ -17,18 +17,8 @@
 set -euo pipefail
 "$(dirname "$(readlink -f "$0")")/../vm-only.sh" breadth/screen.sh || exit 2
 a=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
-width=${BENCH_WIDTH:-8}
-while [ $# -gt 0 ]; do
-  case $1 in
-    --width) width=$2; shift 2 ;;
-    --) shift; break ;;
-    -*) echo "usage: screen.sh [--width 8|16] OUT CANDIDATE" >&2; exit 2 ;;
-    *) break ;;
-  esac
-done
-case $width in 8|16) ;; *) echo "screen.sh: unsupported width $width (expected 8 or 16)" >&2; exit 2 ;; esac
-[ "$(nproc)" -ge "$width" ] || { echo "screen.sh: requested $width cores, VM has $(nproc)" >&2; exit 1; }
-cpus="0-$((width - 1))"
+cpus=${BENCH_CPUS:-0-7}
+width=$(python3 -B "$a/bench/window.py" --width "$cpus")
 out=$(realpath -m "$1") candidate=$2
 shared=$HOME/code/leap-scratch
 [[ ${REMOTE_SHARED_GENERATION:-} =~ ^[0-9]+$ ]] || { echo "screen.sh needs the synced shared data's generation in REMOTE_SHARED_GENERATION" >&2; exit 1; }
@@ -101,4 +91,4 @@ for p in "${projects[@]}"; do
   rm -rf "$HOME/breadth/work-a-$p" "$HOME/breadth/work-b-$p"
 done
 git -C "$a" worktree remove --force "$b"
-python3 -B "$a/bench/breadth/score.py" --width "$width" "$out" "${projects[@]}"
+python3 -B "$a/bench/breadth/score.py" "$cpus" "$out" "${projects[@]}"

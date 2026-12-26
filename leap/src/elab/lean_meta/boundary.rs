@@ -3125,9 +3125,8 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
     let caller_scopes = super::scopes::enter_state(rt, csref);
-    // The universe names of the declaration whose tactic or term runs the command.
-    let e = rt.elab();
-    let outer_levels = (std::mem::take(&mut e.level_names), std::mem::take(&mut e.scope_level_names), std::mem::take(&mut e.extra_level_names));
+    let outer_declaration = rt.elab().suspend_declaration();
+    rt.elab().term_reader = super::term_reader::TermReader::of_command(cctx);
     let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry, &outer_info.assignment);
     rt.elab().info = outer_info;
     rt.elab().m.engine().restore_command_settings(outer_meta_settings);
@@ -3145,8 +3144,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     // The scopes the elaborator leaves are the caller's.
     let scopes = super::scopes::all(rt);
     super::scopes::leave_state(rt, csref, caller_scopes, scopes.as_ref().ok());
-    let e = rt.elab();
-    (e.level_names, e.scope_level_names, e.extra_level_names) = outer_levels;
+    rt.elab().resume_declaration(outer_declaration);
     let (scopes, set) = match scopes {
         Ok(l) => (Ok(()), Some(l)),
         Err(e) => (Err(e), None),
