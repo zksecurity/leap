@@ -174,3 +174,74 @@ info: 11
 -/
 #guard_msgs in
 #eval again11
+/-- Parse and elaborate the command `s`, with the syntax of the commands before it. -/
+def run (s : String) : CommandElabM Unit := do
+  match Parser.runParserCategory (← getEnv) `command s with
+  | .ok stx => elabCommand stx
+  | .error e => throwError e
+-- Going back in Lean code from elaborators and macros that ran, and from one they use.
+run_cmd do
+  let s ← get
+  run "def value12 := 1"
+  run "elab \"again12\" : term => return mkNatLit value12"
+  run "elab \"again12c\" : command => logInfo \"old\""
+  run "elab \"again12t\" : tactic => logInfo \"old\""
+  run "macro \"again12m\" : term => do return Syntax.mkNatLit value12"
+  run "#eval (again12, again12m)"
+  run "again12c"
+  run "example : True := by again12t; trivial"
+  set s
+def value12 := 2
+elab "again12" : term => return mkNatLit value12
+elab "again12c" : command => logInfo "new"
+elab "again12t" : tactic => logInfo "new"
+macro "again12m" : term => do return Syntax.mkNatLit value12
+/--
+info: (2, 2)
+-/
+#guard_msgs in
+#eval (again12, again12m)
+/--
+info: new
+-/
+#guard_msgs in
+again12c
+/--
+info: new
+-/
+#guard_msgs in
+example : True := by again12t; trivial
+-- An elaborator that stays uses the new definition of a name it could not have used before.
+run_cmd do
+  let s ← get
+  run "def value13 := 1"
+  run "#eval value13"
+  set s
+def value13 := 3
+elab "uses13" : term => return mkNatLit value13
+/--
+info: 3
+-/
+#guard_msgs in
+#eval uses13
+-- Command elaborators and tactics after a failed alternative.
+def tried14 : Nat := by
+  first
+  | (run_tac liftCommandElabM do
+      run "elab \"again14c\" : command => logInfo \"old\""
+      run "elab \"again14t\" : tactic => logInfo \"old\""
+      run "again14c"
+      run "example : True := by again14t; trivial"); fail
+  | exact 2
+elab "again14c" : command => logInfo "new"
+elab "again14t" : tactic => logInfo "new"
+/--
+info: new
+-/
+#guard_msgs in
+again14c
+/--
+info: new
+-/
+#guard_msgs in
+example : True := by again14t; trivial

@@ -3776,7 +3776,7 @@ impl<C: Core> Meta<C> {
         let (current, next) = scope.current_and_next();
         let ctx = self.macro_context(stx.clone(), current);
         let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
-        let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())])
+        let r = env::handler_code(&mut self.rt, f).and_then(|f| self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())]))
             .map_err(|t| {
                 let message = if t.is_missing_extern() { t.0 } else { format!("meta layer: {}", t.0) };
                 MacroError { message, at: None }
@@ -3822,7 +3822,7 @@ impl<C: Core> Meta<C> {
     /// Run the command elaborator `f` on `stx` (consumed): `Ok(Some(records))`, the records of what it added to
     /// extensions (its constants are added as it adds them), or `Ok(None)` when it throws `unsupportedSyntax`.
     fn run_command(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
-        let cmd = closure(&mut self.rt, f).map_err(|Trap(t)| format!("meta layer: {t}"))?;
+        let cmd = env::handler_code(&mut self.rt, f).and_then(|f| closure(&mut self.rt, f)).map_err(|Trap(t)| format!("meta layer: {t}"))?;
         self.run_lean_command(stx.clone(), |rt, spec| {
             let cmd = scopes::frame_elaborator(rt, cmd.clone())?;
             lean_rt::calls::run_command(rt, spec, cmd, stx.clone(), lean_rt::typed::Erased)
@@ -4046,7 +4046,7 @@ impl<C: Core> Meta<C> {
             None => Obj::none(),
             Some(t) => Obj::some(boundary::lean_expr(&mut rt.host, t)),
         };
-        let elab_fn = closure(rt, f).map_err(tr)?;
+        let elab_fn = env::handler_code(rt, f).and_then(|f| closure(rt, f)).map_err(tr)?;
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased));
@@ -4083,7 +4083,7 @@ impl<C: Core> Meta<C> {
         let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference, command: false }).map_err(tr)?;
         let gl = lean_goals(&mut rt.host, goals);
-        let tac = closure(rt, f).map_err(tr)?;
+        let tac = env::handler_code(rt, f).and_then(|f| closure(rt, f)).map_err(tr)?;
         let elaborator = function_name(rt, f);
         if let Some(p) = &mut rt.profile {
             p.reset();

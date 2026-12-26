@@ -1511,6 +1511,9 @@ pub struct Exts {
     /// `find_ir_decl` (not from an imported module image). When an LSP edit rolls back and recompiles an in-file
     /// declaration, its new IR pointer differs, so `load_reachable` scopes the updated IR instead of running stale IR.
     pub(super) resolved_ir: rustc_hash::FxHashMap<u32, usize>,
+    /// The function that runs the code of a handler the module declares, with the constants epoch of the environment
+    /// it was looked up in ([`handler_code`]).
+    handler_code: rustc_hash::FxHashMap<u32, (usize, u32)>,
     /// Extension versions created by `lsp_snapshot_environment`: frozen per-command snapshots whose absent
     /// non-record-taking extensions read `import_state` instead of leaking later commands' live `base` states.
     frozen_lsp_versions: FxHashSet<usize>,
@@ -16454,6 +16457,24 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     rt.host.exts.eval_scoped.insert(key, scoped);
     Ok(Some(scoped))
 }
+/// The function that runs the code the current environment has for the elaborator or macro `f`. The runtime keeps the
+/// first code a name had. A name the module declares can have another since: the environment that had the first is gone
+/// (Lean code or a tactic went back), and it was declared again.
+pub fn handler_code<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> R<u32> {
+    let n = rt.fns[f as usize].name();
+    let native = super::syntax::native_name_ref(&mut rt.host, n);
+    let e = rt.elab();
+    if !super::file_build() || e.m.env().index_of(native).is_none() || !e.m.is_own_const(native) { return Ok(f); }
+    let module = e.module;
+    let env = resolve_environment(rt, module)?;
+    let epoch = Env::of(env.ref_handle())?.epoch();
+    if let Some(&(at, code)) = rt.host.exts.handler_code.get(&f) && at == epoch { return Ok(code); }
+    let Some(name) = load_reachable(rt, env.ref_handle(), n)? else { return Ok(f) };
+    let code = rt.fun_id_of(name);
+    rt.host.exts.handler_code.insert(f, (epoch, code));
+    Ok(code)
+}
+
 /// A `Except String _` error of `msg`.
 fn except_error(msg: &str) -> Obj {
     Obj::ctor(0, [Obj::string(msg)], 0)
