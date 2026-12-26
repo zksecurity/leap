@@ -365,15 +365,18 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
-/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`): under the first directory of
-/// `search_path` that has anything of the module's root, or would have, were leap's builds in `.olean` files (`built`).
+/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`).
 pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
-    let root = crate::name::module_parts(module).next().unwrap_or(module);
-    let dir = search_path.iter().find(|dir| {
-        Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.contains(dir)
-    })?;
+    let dir = find_root(crate::name::module_parts(module).next().unwrap_or(module), search_path, built)?;
     // Lean's `/` on paths: an entry that ends in one keeps it.
     Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+}
+
+/// Where Lean looks for the modules of the root `root` (`findRootWithExt`): the first directory of `search_path` that has anything of
+/// it, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
+    search_path.iter().map(String::as_str)
+        .find(|dir| Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.iter().any(|b| b == dir))
 }
 
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
