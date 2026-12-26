@@ -333,7 +333,7 @@ fn bound_context_and_whole_function_type_are_exported_without_rendering() {
     assert_eq!(lctx.bound[0].binder, Some(value));
     assert_eq!(
         error.to_string(),
-        "bad: application type mismatch at (f b0): argument b0 expected Ok(\"A\") got Ok(\"Sort(1)\") (depth 1)"
+        "bad: application type mismatch at (f b0): argument b0 expected Ok(\"A\") got Ok(\"Sort\") (depth 1)"
     );
 }
 
@@ -392,7 +392,7 @@ fn deep_mismatch_text(before: u32) -> String {
 fn error_text_depends_only_on_the_declaration() {
     let text = deep_mismatch_text(0);
     assert_eq!(text, deep_mismatch_text(37));
-    assert!(text.contains("(Pi Sort((max u v+1)) "), "{text}");
+    assert!(text.contains("(Pi Sort (Pi A "), "{text}");
     assert!(text.contains('…') && !text.contains('#'), "{text}");
 }
 

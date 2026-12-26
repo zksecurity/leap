@@ -193,7 +193,6 @@ struct Storage {
     names: FxHashMap<Name, Arc<str>>,
     exception: KernelException,
     legacy_nodes: FxHashMap<Expr, Node>,
-    legacy_levels: FxHashMap<u32, Univ>,
     provisional_constants: Vec<Signature>,
 }
 struct Details {
@@ -259,7 +258,6 @@ impl Diagnostic {
             index += 1;
         }
         let mut legacy_nodes = FxHashMap::default();
-        let mut legacy_levels = FxHashMap::default();
         let mut names = FxHashMap::default();
         if let Presentation::Application {
             app,
@@ -276,21 +274,10 @@ impl Diagnostic {
                 }
                 let node = terms.unpack(e);
                 match node {
-                    Node::Const(n, _) => keep_name(&mut names, n, env),
-                    Node::Sort(l) => {
-                        let mut levels = vec![l];
-                        while let Some(l) = levels.pop() {
-                            if legacy_levels.contains_key(&l) {
-                                continue;
-                            }
-                            let level = terms.u.levels[l as usize];
-                            match level {
-                                Univ::Zero => {}
-                                Univ::Param(n) => keep_name(&mut names, n, env),
-                                Univ::Succ(a) => levels.push(a),
-                                Univ::Max(a, b) | Univ::IMax(a, b) => levels.extend([a, b]),
-                            }
-                            legacy_levels.insert(l, level);
+                    Node::Const(n, _) => {
+                        // Guard bounds so `attach` never fails on an out-of-range name handle.
+                        if !names.contains_key(&n) && (n as usize) < env.names().len() {
+                            names.insert(n, Arc::clone(env.names().get_uncached(n as usize).as_ref()));
                         }
                     }
                     Node::App(a, b) | Node::Lam(a, b) | Node::Pi(a, b) => {
@@ -303,7 +290,10 @@ impl Diagnostic {
                         todo.push(c);
                     }
                     Node::Proj(n, _, a) => {
-                        keep_name(&mut names, n, env);
+                        // Guard bounds so `attach` never fails on an out-of-range name handle.
+                        if !names.contains_key(&n) && (n as usize) < env.names().len() {
+                            names.insert(n, Arc::clone(env.names().get_uncached(n as usize).as_ref()));
+                        }
                         todo.push(a);
                     }
                     _ => {}
@@ -316,7 +306,6 @@ impl Diagnostic {
             names,
             exception,
             legacy_nodes,
-            legacy_levels,
             provisional_constants,
         });
     }
@@ -453,41 +442,18 @@ impl fmt::Display for Error {
         }
     }
 }
-/// Keep the text of name `n`. A handle outside the environment's names has none, so that `attach` never fails.
-fn keep_name(names: &mut FxHashMap<Name, Arc<str>>, n: Name, env: &Environment) {
-    if !names.contains_key(&n) && (n as usize) < env.names().len() {
-        names.insert(n, Arc::clone(env.names().get_uncached(n as usize).as_ref()));
-    }
-}
-/// What stands for the parts of a term or level below the depth shown. The text depends only on the declaration:
-/// handles depend on what the process stored before.
-const CUT: &str = "…";
 impl Storage {
-    fn show_level(&self, mut l: u32, depth: usize) -> String {
-        let mut succs = 0usize;
-        while let Univ::Succ(a) = self.legacy_levels[&l] {
-            l = a;
-            succs += 1;
-        }
-        let base = match self.legacy_levels[&l] {
-            Univ::Zero => return succs.to_string(),
-            _ if depth == 0 => CUT.to_owned(),
-            Univ::Param(n) => self.names.get(&n).map_or(CUT, |n| n).to_owned(),
-            Univ::Max(a, b) => format!("(max {} {})", self.show_level(a, depth - 1), self.show_level(b, depth - 1)),
-            Univ::IMax(a, b) => format!("(imax {} {})", self.show_level(a, depth - 1), self.show_level(b, depth - 1)),
-            Univ::Succ(_) => unreachable!(),
-        };
-        if succs == 0 { base } else { format!("{base}+{succs}") }
-    }
+    /// `e` down to `depth`, with `…` for what is deeper. Handles depend on what the process stored before, so none is
+    /// shown: a sort stands without its level.
     fn show(&self, e: Expr, depth: usize) -> String {
         if depth == 0 {
-            return CUT.to_owned();
+            return "…".to_owned();
         }
         let sub = |e| self.show(e, depth - 1);
         match &self.legacy_nodes[&e] {
             Node::Bound(i) => format!("b{i}"),
             Node::Free(i) => format!("x{i}"),
-            Node::Sort(l) => format!("Sort({})", self.show_level(*l, depth - 1)),
+            Node::Sort(_) => "Sort".to_owned(),
             Node::Const(n, _) => self.names[n].to_string(),
             Node::App(a, b) => format!("({} {})", sub(*a), sub(*b)),
             Node::Lam(a, b) => format!("(fun {} {})", sub(*a), sub(*b)),
