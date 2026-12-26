@@ -16,6 +16,7 @@ files, in a `leap-elab build` of its own (Lean runs each file in a process of it
 info message's text alone, a warning or error as `printMessageEndPos` prints it, `FILE:LINE:COL[-LINE:COL]:
 SEVERITY[(ERROR NAME)]: TEXT`), our exit status 1 when the build
 failed the module or logged an error.
+`run.py failed OUT` lists the tests that failed in OUT's shards, but for the known deviations.
 
 A test passes as Lean's test runner has it (the pile's run_test.sh): its output, with `?m.N` suffixes, reference URLs
 and measurements normalized, equals FILE.out.expected (or is empty without one, or is not checked with
@@ -566,6 +567,13 @@ def shard_targets(prep, shard, shards, files=()):
     return targets[shard::shards]
 
 
+def failed(out):
+    """The tests that failed in OUT (build's ours-K.jsonl), each PILE/FILE, without the known deviations."""
+    deviations = {line.split('\t')[0] for line in (HERE / 'deviations.tsv').read_text().splitlines()}
+    tests = {test_rel(r['dir'], r['name']) for f in out.glob('ours-*.jsonl') for r in map(json.loads, f.read_text().splitlines()) if not r['pass']}
+    return tests - deviations
+
+
 def target_rel(t):
     """A shard target's test, PILE/FILE (test_rel)."""
     q, _, case = t.replace('«', '').replace('»', '').partition('@')
@@ -921,6 +929,9 @@ def build_shard(work, targets, checkpoints, results):
 if __name__ == '__main__':
     if sys.argv[1] == 'prepare':
         prepare()
+    elif sys.argv[1] == 'failed':
+        for test in sorted(failed(Path(sys.argv[2]))):
+            print(test)
     elif sys.argv[1] == 'exports':
         exports(Path(sys.argv[2]).resolve())
     elif sys.argv[1] == 'exchange':

@@ -8,8 +8,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
+use std::time::Instant;
 
 /// Standard streams of a Lean child. The parent's pipe ends are regular Lean file handles.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -618,18 +619,55 @@ pub fn remove_env_var(key: impl AsRef<OsStr>) {
     }
 }
 
-static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+/// The resolver can be waiting for a batch of concurrent checkouts. Each has
+/// its own process group, visited without a lock from the signal handler.
+pub const SOURCE_FETCHES: usize = 4;
+const MANAGED_CHILDREN: usize = 1 + SOURCE_FETCHES;
+static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
+static JOINING_CHILDREN: AtomicBool = AtomicBool::new(false);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNALS_INSTALLED: Once = Once::new();
+/// The origin of the times of signals, set before the handlers are installed.
+static SIGNAL_CLOCK: OnceLock<Instant> = OnceLock::new();
+/// When the first signal came, in ms from [`SIGNAL_CLOCK`]; [`NO_SIGNAL`] before.
+static FIRST_SIGNAL: AtomicU64 = AtomicU64::new(NO_SIGNAL);
+const NO_SIGNAL: u64 = u64::MAX;
+/// Signals this close, in ms, are one request: `timeout` signals its command and then the group the command is in.
+const SAME_REQUEST: u64 = 1000;
+
+/// What a signal is, of those a process gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signal { First, Duplicate, Again }
+
+/// What the signal is that comes at `now`, in ms, `first` having the time of the first. Handlers that run at once on
+/// several threads agree on one first, whose time each of them sees.
+fn signal_at(first: &AtomicU64, now: u64) -> Signal {
+    match first.compare_exchange(NO_SIGNAL, now, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => Signal::First,
+        Err(first) if now.saturating_sub(first) < SAME_REQUEST => Signal::Duplicate,
+        Err(_) => Signal::Again,
+    }
+}
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
-    let prev = RECEIVED_SIGNAL.swap(sig, Ordering::AcqRel);
-    let pgid = ACTIVE_CHILD_PGID.load(Ordering::Acquire);
-    if pgid > 0 {
-        let _ = kill(-pgid, true);
+    let now = SIGNAL_CLOCK.get().map_or(0, |clock| clock.elapsed().as_millis() as u64);
+    let signal = signal_at(&FIRST_SIGNAL, now);
+    // The first one's handler does all there is to do, and the process may be past its children, at its cleanups.
+    if signal == Signal::Duplicate { return; }
+    RECEIVED_SIGNAL.store(sig, Ordering::Release);
+    let mut active = false;
+    for slot in &ACTIVE_CHILDREN {
+        let pgid = slot.load(Ordering::Acquire);
+        if pgid > 0 {
+            active = true;
+            let _ = kill(pgid, true);
+        }
     }
-    // On a second signal, or when no managed child wait loop is active to run cleanups, exit immediately.
-    if prev != 0 || pgid <= 0 {
+    // A worker between spawn and registration still has to stop its group.
+    // The coordinator handles the signal after every worker has joined.
+    if JOINING_CHILDREN.load(Ordering::Acquire) { return; }
+    // On a second request, or when no managed child wait loop is active to run cleanups, exit immediately.
+    if signal == Signal::Again || !active {
         exit_now(128 + sig);
     }
 }
@@ -638,7 +676,8 @@ extern "C" fn handle_termination_signal(sig: libc::c_int) {
 pub fn install_managed_child_signals() {
     #[cfg(unix)]
     SIGNALS_INSTALLED.call_once(|| {
-        // SAFETY: `handle_termination_signal` uses only atomics, `killpg`, and `_exit` (all async-signal-safe).
+        SIGNAL_CLOCK.get_or_init(Instant::now);
+        // SAFETY: `handle_termination_signal` uses only atomics, `clock_gettime`, `killpg`, and `_exit` (all async-signal-safe).
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = handle_termination_signal as *const () as usize;
@@ -650,14 +689,32 @@ pub fn install_managed_child_signals() {
     });
 }
 
-/// Record the active managed child's process group id (`0` to disarm).
-pub fn set_active_child_pgid(pgid: i32) {
-    ACTIVE_CHILD_PGID.store(pgid, Ordering::Release);
+/// Defer signal exits across concurrent spawns, including the intervals when
+/// no child is registered yet. The caller checks the signal on return.
+pub fn join_managed_children<T>(work: impl FnOnce() -> T) -> T {
+    struct Joining;
+    impl Drop for Joining {
+        fn drop(&mut self) {
+            JOINING_CHILDREN.store(false, Ordering::Release);
+        }
+    }
+    install_managed_child_signals();
+    assert!(!JOINING_CHILDREN.swap(true, Ordering::AcqRel));
+    let _joining = Joining;
+    work()
 }
 
-/// Clear the active managed child's process group id if it still equals `pgid`.
+/// Register a managed child while the caller waits for it.
+pub fn register_child_pgid(pgid: i32) {
+    assert!(pgid > 0);
+    assert!(ACTIVE_CHILDREN.iter().any(|slot| slot.compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Acquire).is_ok()));
+}
+
+/// Unregister just this child, leaving concurrent process groups armed.
 pub fn clear_active_child_pgid(pgid: i32) {
-    let _ = ACTIVE_CHILD_PGID.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire);
+    for slot in &ACTIVE_CHILDREN {
+        if slot.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() { break; }
+    }
 }
 
 /// The termination signal received so far (`0` if none).
@@ -948,6 +1005,49 @@ pub fn recv_same_uid_dgram(
 mod tests {
     use super::*;
     use std::os::unix::net::{UnixDatagram, UnixStream};
+
+    #[test]
+    fn signals_close_to_each_other_are_one_request() {
+        for _ in 0..200 {
+            let first = AtomicU64::new(NO_SIGNAL);
+            let start = std::sync::Barrier::new(4);
+            // After hours of a build, by clocks read in any order.
+            let signals: Vec<Signal> = std::thread::scope(|scope| {
+                let handlers: Vec<_> = [7_200_000, 7_200_001, 7_200_002, 7_200_000].map(|now| {
+                    let (first, start) = (&first, &start);
+                    scope.spawn(move || { start.wait(); signal_at(first, now) })
+                }).into();
+                handlers.into_iter().map(|handler| handler.join().unwrap()).collect()
+            });
+            assert_eq!(signals.iter().filter(|&&signal| signal == Signal::First).count(), 1);
+            assert_eq!(signals.iter().filter(|&&signal| signal == Signal::Duplicate).count(), 3);
+        }
+        let first = AtomicU64::new(NO_SIGNAL);
+        assert_eq!([0, 999, 1000].map(|now| signal_at(&first, now)), [Signal::First, Signal::Duplicate, Signal::Again]);
+        let first = AtomicU64::new(NO_SIGNAL);
+        assert_eq!([5, 3].map(|now| signal_at(&first, now)), [Signal::First, Signal::Duplicate]);
+    }
+
+    /// `timeout`'s second signal can come once the build has ended on the first, while its log is kept.
+    #[test]
+    fn a_duplicate_signal_does_not_end_the_cleanups() {
+        // No process group has this number: `/proc/sys/kernel/pid_max` is at most 2^22.
+        const CHILD: i32 = 1 << 23;
+        match fork_process().unwrap() {
+            None => {
+                install_managed_child_signals();
+                register_child_pgid(CHILD);
+                let _ = terminate(std::process::id() as i32);
+                clear_active_child_pgid(CHILD);
+                let _ = terminate(std::process::id() as i32);
+                exit_now(if received_signal() == libc::SIGTERM { 0 } else { 1 });
+            }
+            Some(pid) => {
+                let status = wait(pid).unwrap();
+                assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "{status:#x}");
+            }
+        }
+    }
 
     #[test]
     fn unix_stream_peer_uid_matches_self() {

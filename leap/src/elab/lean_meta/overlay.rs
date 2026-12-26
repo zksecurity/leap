@@ -528,6 +528,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
     let mut has_instances = false;
     let mut has_hints = false;
     let mut has_reducibility = false;
+    let mut has_namespaces = false;
     let mut has_simproc = false;
     {
         let cache = &rt.host.overlays;
@@ -544,7 +545,11 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
                 if name == super::instances::EXTENSION { has_instances = true; }
                 if name == UNIFICATION_HINT_EXTENSION { has_hints = true; }
                 if name == REDUCIBILITY_SCOPE_EXTENSION { has_reducibility = true; }
-                changed_non_simp.push(name_obj.clone());
+                if name == super::env::NAMESPACES_EXT {
+                    has_namespaces = true;
+                } else {
+                    changed_non_simp.push(name_obj.clone());
+                }
                 changed_states.push((idx, state));
             }
         }
@@ -598,7 +603,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
         }
     }
     let env = State::of(env);
-    let (simp_records, simp_erased, defeq_tags, other_records) = if changed_non_simp.is_empty() && uncached_compare.is_empty() {
+    let (simp_records, simp_erased, defeq_tags, mut other_records) = if changed_non_simp.is_empty() && uncached_compare.is_empty() {
         let simp_records = need_simp.then(|| merge_rc_slices(cached_simp));
         let simp_erased = need_simp.then(|| merge_rc_slices(cached_erased));
         (simp_records, simp_erased, Rc::from([]), Vec::new())
@@ -696,6 +701,12 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
         let simp_erased = need_simp.then(|| merge_rc_slices(cached_erased));
         (simp_records, simp_erased, Rc::from(defeq_tags), other_records)
     };
+    if has_namespaces {
+        for ns in super::env::added_namespaces(rt, &env0, env.ref_handle())? {
+            let native = super::syntax::native_name_ref(&mut rt.host, ns.borrow());
+            other_records.push(crate::record::Record::Tag(crate::record::Tag::Namespace, native));
+        }
+    }
     let instances = if has_instances {
         super::instances::view_change(rt, env0.ref_handle(), env.ref_handle())?.map(std::sync::Arc::new)
     } else {

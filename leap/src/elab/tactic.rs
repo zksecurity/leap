@@ -159,7 +159,7 @@ impl<C: Core> Elab<C> {
                     self.m.set_lctx(saved_lctx);
                     r?
                 };
-                self.m.set_assignment(mvar, e);
+                self.m.assign(mvar, e);
             }
             Ok(())
         })();
@@ -464,11 +464,16 @@ impl<C: Core> Elab<C> {
         }
         // The handler Lean's `expandEval` runs for the kind records its declaration: a macro once it expanded, a
         // tactic elaborator that is not builtin once it succeeded.
-        // A macro's record comes before its expansion runs; when the native elaborator does not take the kind, the
-        // handler search below records the macro that applies instead.
+        // A macro's record comes before its expansion runs; when a non-core macro or tactic elaborator applies,
+        // delegate to `lean_meta_tactic` so it runs before any native fast path.
         let handler = self.lean_tactic_handler(k)?;
+        if handler.has_non_core {
+            if let Some(result) = self.lean_meta_tactic(stx, goals) {
+                return result;
+            }
+        }
         let mut before_record = None;
-        if let Some((decl, true)) = handler
+        if let Some((decl, true)) = handler.record
             && self.adds_extra_mod_uses(decl, true)?
         {
             before_record = Some(self.save_elab());
@@ -486,7 +491,7 @@ impl<C: Core> Elab<C> {
             let msg = format!("Tactic `{}` has not been implemented", self.m.st_ref().names.display(k));
             return self.with_ref(stx, |_| err(msg));
         }
-        if let (Some((decl, false)), Ok(())) = (handler, &r) {
+        if let (Some((decl, false)), Ok(())) = (handler.record, &r) {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         r
@@ -512,8 +517,7 @@ impl<C: Core> Elab<C> {
             return self.tac_if(stx, k == kk.tactic_dep_if, goals);
         }
         if k == kk.tactic_calc {
-            let steps = stx.arg(1);
-            return self.with_ref(&stx.arg(0), |me| me.eval_calc(&steps, goals));
+            return self.eval_calc_stx(stx, None, goals);
         }
         if k == kk.tactic_refine || k == kk.tactic_refine_prime {
             return self.refine_core(&stx.arg(1), goals, k == kk.tactic_refine_prime);
@@ -1302,7 +1306,16 @@ impl<C: Core> Elab<C> {
         Ok(new)
     }
 
-    fn eval_calc(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+    /// Elaborate a `Lean.calcTactic` node (`calc%$tk $steps:calcSteps`) under `tk`'s reference.
+    /// Native dispatch passes `elaborator = None` (recording `Lean.calcTactic`'s builtin elaborator);
+    /// calls through the `Tactic.evalCalc` override pass the caller's `Tactic.Context.elaborator` so
+    /// the `calcSteps` `TacticInfo` node records the enclosing wrapper's declaration, matching stock.
+    pub(super) fn eval_calc_stx(&mut self, stx: &Syntax, elaborator: Option<Name>, goals: &mut Goals) -> R<()> {
+        let steps = stx.arg(1);
+        self.with_ref(&stx.arg(0), |me| me.eval_calc(&steps, elaborator, goals))
+    }
+
+    pub(super) fn eval_calc(&mut self, stx: &Syntax, elaborator: Option<Name>, goals: &mut Goals) -> R<()> {
         let g = self.main_goal(goals)?;
         let mut target = self.enter_goal(g);
         while let E::MData(_, body) = self.m.st_ref().get(target) { target = body; }
@@ -1311,6 +1324,9 @@ impl<C: Core> Elab<C> {
         let mark = self.m.num_mvars() as u32;
         goals.remove(0);
         let res = self.with_tactic_info(stx, self.k.tactic_calc, goals, |me, goals| {
+            if let Some(decl) = elaborator && me.info.enabled && !stx.is_missing() {
+                me.info.tactic_elaborator = Some(decl);
+            }
             let steps = me.calc_steps(stx)?;
             let val = me.run_term_elab(Postpone::No, |me| me.calc_tactic_value(&steps, target, tag))?;
             let holes = me.collect_goal_holes(val, mark, tag, suffix, false)?;
@@ -2262,10 +2278,38 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// Whether `kind` has a module-local or non-core macro or tactic elaborator in the loaded meta layer,
+    /// so a native fast path that would otherwise run it directly must evaluate its syntax via `eval_tactic`.
+    pub(super) fn has_custom_tactic(&mut self, kind: Name) -> R<bool> {
+        Ok(self.meta_layer_loaded()
+            && (!self.module_macros_for(kind).is_empty() || self.lean_tactic_handler(kind)?.has_non_core))
+    }
+
+    /// Evaluate a zero-argument core tactic (`trivial`, `assumption`, `contradiction`, `decide`, `omega`,
+    /// `get_elem_tactic_extensible`) through `eval_tactic` when a module-local or non-core handler applies,
+    /// otherwise run its native fast path `native`.
+    pub(super) fn eval_or_native_tactic(
+        &mut self,
+        kind: Name,
+        atom: &str,
+        goals: &mut Goals,
+        native: impl FnOnce(&mut Self, &mut Goals) -> R<()>,
+    ) -> R<()> {
+        if self.has_custom_tactic(kind)? {
+            let stx = Syntax::node(kind, vec![Syntax::atom(atom)]);
+            return self.eval_tactic(&stx, goals);
+        }
+        native(self, goals)
+    }
+
     /// `get_elem_tactic`: `first | done | assumption | get_elem_tactic_extensible | fail`.
     fn tac_get_elem(&mut self, goals: &mut Goals) -> R<()> {
         self.prune(goals);
-        if goals.is_empty() || self.backtracking(goals, |me, gs| me.tac_assumption(gs))?.is_ok() {
+        if goals.is_empty()
+            || self.backtracking(goals, |me, gs| {
+                me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", gs, Self::tac_assumption)
+            })?.is_ok()
+        {
             return Ok(());
         }
         if self.backtracking(goals, |me, gs| me.get_elem_extensible(gs))?.is_ok() {
@@ -2282,10 +2326,11 @@ impl<C: Core> Elab<C> {
     /// alternatives (the syntax evaluated with all of them).
     fn get_elem_extensible(&mut self, goals: &mut Goals) -> R<()> {
         let ext = self.k.tactic_get_elem_extensible;
-        if !self.module_macros_for(ext).is_empty() {
-            let stx = Syntax::node(ext, vec![Syntax::atom("get_elem_tactic_extensible")]);
-            return self.eval_tactic(&stx, goals);
-        }
+        self.eval_or_native_tactic(ext, "get_elem_tactic_extensible", goals, |me, goals| me.get_elem_extensible_native(goals))
+    }
+
+    fn get_elem_extensible_native(&mut self, goals: &mut Goals) -> R<()> {
+        let ext = self.k.tactic_get_elem_extensible;
         let range = self.m.n("Init.Data.Range.Polymorphic.GetElemTactic");
         // Each alternative records the macro it is, declared in the module named, as it starts (`expandEval`).
         if self.m.visible_module_named(range) && self.backtracking(goals, |me, gs| {
@@ -2301,7 +2346,7 @@ impl<C: Core> Elab<C> {
             let mut main = vec![g];
             let lemma = me.m.n(lemma);
             me.apply_const_pub(lemma, &mut main)?;
-            me.tac_assumption(&mut main)?;
+            me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", &mut main, Self::tac_assumption)?;
             if rfl { me.tac_rfl(&mut main)? } else { me.tac_trivial(&mut main)? }
             me.prune(&mut main);
             if !main.is_empty() {
@@ -2359,10 +2404,18 @@ impl<C: Core> Elab<C> {
             me.record_macro_alternative(ext, "Init.Tactics")?;
             let g = me.main_goal(gs)?;
             let none = Syntax::node(me.k.null, vec![]);
-            let mut ctx = me.simp_ctx(false, &none, &none, super::simp_args::SimpKind::Simp, gs)?;
-            ctx.cfg.arith = true;
             let mut main = vec![g];
-            me.simp_location(&mut ctx, &none, &mut main)?;
+            if me.has_custom_tactic(me.k.tactic_simp)? {
+                let field = Syntax::ident(me.m.n("arith"));
+                let config = Syntax::node(me.k.pos_config_item, vec![Syntax::atom("+"), field]);
+                let config = Syntax::node(me.k.null, vec![Syntax::node(me.k.null, vec![Syntax::node(me.k.null, vec![config])])]);
+                let simp = Syntax::node(me.k.tactic_simp, vec![Syntax::atom("simp"), config, none.clone(), none.clone(), none.clone(), none]);
+                me.eval_tactic(&simp, &mut main)?;
+            } else {
+                let mut ctx = me.simp_ctx(false, &none, &none, super::simp_args::SimpKind::Simp, gs)?;
+                ctx.cfg.arith = true;
+                me.simp_location(&mut ctx, &none, &mut main)?;
+            }
             me.prune(&mut main);
             if !main.is_empty() {
                 return err("simp +arith left a goal");
@@ -2375,10 +2428,12 @@ impl<C: Core> Elab<C> {
         }
         self.backtracking(goals, |me, gs| {
             me.record_macro_alternative(ext, "Init.Tactics")?;
-            // `omegaTactic`: all of `Init.Omega` is a dependency.
-            let init_omega = me.m.n("Init.Omega");
-            me.record_extra_mod_use(init_omega, false)?;
-            me.tac_omega(gs, Default::default())
+            me.eval_or_native_tactic(me.k.tactic_omega, "omega", gs, |me, gs| {
+                // `omegaTactic`: all of `Init.Omega` is a dependency.
+                let init_omega = me.m.n("Init.Omega");
+                me.record_extra_mod_use(init_omega, false)?;
+                me.tac_omega(gs, Default::default())
+            })
         })?.map_err(crate::meta::Caught::raise)
     }
 
@@ -2409,14 +2464,18 @@ impl<C: Core> Elab<C> {
         let config = Syntax::node(self.k.null, vec![Syntax::node(self.k.null, vec![Syntax::node(self.k.null, vec![config])])]);
         let only = Syntax::node(self.k.null, vec![Syntax::atom("only")]);
         let dsimp = Syntax::node(self.k.tactic_dsimp, vec![Syntax::atom("dsimp"), config, none.clone(), only.clone(), dsimp_args, loc.clone()]);
-        let _ = self.backtracking(&mut main, |me, gs| me.tac_dsimp(&dsimp, gs))?;
+        let _ = self.backtracking(&mut main, |me, gs| {
+            if me.has_custom_tactic(dsimp.kind())? { me.eval_tactic(&dsimp, gs) } else { me.tac_dsimp(&dsimp, gs) }
+        })?;
         let simp_args = lemma_args(self, &[
             "Array.size_mkSlice_rco", "Array.size_mkSlice_rcc", "Array.size_mkSlice_rci",
             "Array.size_mkSlice_roo", "Array.size_mkSlice_roc", "Array.size_mkSlice_roi",
             "Array.size_mkSlice_rio", "Array.size_mkSlice_ric", "Array.size_mkSlice_rii",
         ]);
         let simp = Syntax::node(self.k.tactic_simp, vec![Syntax::atom("simp"), none.clone(), none.clone(), only, simp_args, none]);
-        let _ = self.backtracking(&mut main, |me, gs| me.tac_simp(&simp, gs))?;
+        let _ = self.backtracking(&mut main, |me, gs| {
+            if me.has_custom_tactic(simp.kind())? { me.eval_tactic(&simp, gs) } else { me.tac_simp(&simp, gs) }
+        })?;
         let omega = Syntax::node(self.k.tactic_omega, vec![Syntax::atom("omega")]);
         self.eval_tactic(&omega, &mut main)?;
         goals.splice(0..1, main);

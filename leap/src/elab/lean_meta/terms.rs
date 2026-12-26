@@ -2523,6 +2523,11 @@ fn spine_args<'a, C: Core>(rt: &mut Rt<H<C>>, mut h: E<'a>) -> R<smallvec::Small
 /// object, as Lean's own operations return the very objects they were given (an assignment's value, a subterm of the
 /// body `mkLambdaFVars` closes); the nodes above them are Lean's, and every other subterm is a handle.
 pub(super) fn lean_term<C: Core>(rt: &mut Rt<H<C>>, e: crate::expr::Expr) -> R<Obj<lean::Expr>> {
+    // The walk only rebuilds paths to recovered objects. If no lookup can
+    // succeed, every node would return None and the root keeps its handle.
+    if !rt.host.hs.has_reverse_exprs() {
+        return Ok(expr(&mut rt.host, e));
+    }
     let mut memo = FxHashMap::default();
     Ok(match lean_term_go(rt, e, &mut memo)? {
         Some(o) => o,
@@ -6049,6 +6054,38 @@ mod tests {
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn lean_term_recovers_a_shared_child_only_in_unambiguous_bindings() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                rt.host.hs.release_conversions();
+                let child = rt.elab().m.st().bvar(0);
+                let root = rt.elab().m.st().app(child, child);
+                let handle = expr(&mut rt.host, root);
+                assert!(lean_term(rt, root).unwrap().borrow().same(handle.borrow()));
+
+                let original = mk_bvar(rt, 0).unwrap();
+                let shared = original.clone();
+                assert_eq!(super::super::handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), child);
+                let result = lean_term(rt, root).unwrap();
+                let ExprView::App(app) = result.borrow().view(rt).unwrap() else { panic!("expected application") };
+                assert!(app.fn_(rt).unwrap().same(original.borrow()));
+                assert!(app.arg(rt).unwrap().same(original.borrow()));
+
+                let id = lean_rt::name::NameKey::from_owned(Obj::<lean::Name>::of_str("x"));
+                rt.host.hs.add_fvar_alt(id, 1, 2);
+                assert!(lean_term(rt, root).unwrap().borrow().same(handle.borrow()));
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn deep_equality_reuses_only_strictly_equal_subterms() {
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
             type Native = crate::meta::Meta;
@@ -6753,23 +6790,23 @@ mod tests {
                 // Reassignment with same native value clears marker and preserves exact Lean pointer;
                 // rolling back restores the write-back marker.
                 let snap_same = rt.elab().m.save();
-                rt.elab().m.set_assignment(p_e_id, id_lam_nat);
+                rt.elab().m.assign(p_e_id, id_lam_nat);
                 assert!(!rt.elab().m.is_delayed_written_back(p_e_id),
-                    "5f: set_assignment(same) must clear write-back marker");
+                    "5f: assign(same) must clear write-back marker");
                 let r_same = instantiate_live_mvars_compress(rt, mctx_5f_same.borrow(), p_e_obj.borrow(), &mut Compressed::default()).unwrap();
                 assert!(r_same.borrow().same(fresh_lean_same.borrow()),
-                    "5f: set_assignment(same) must preserve exact Lean pointer");
+                    "5f: assign(same) must preserve exact Lean pointer");
                 rt.elab().m.restore(snap_same);
                 assert!(rt.elab().m.is_delayed_written_back(p_e_id),
-                    "5f: restoring set_assignment(same) must restore write-back marker");
+                    "5f: restoring assign(same) must restore write-back marker");
 
                 // Reassignment with distinct native value clears marker and preserves exact Lean pointer.
-                rt.elab().m.set_assignment(p_e_id, b_fv);
+                rt.elab().m.assign(p_e_id, b_fv);
                 assert!(!rt.elab().m.is_delayed_written_back(p_e_id),
-                    "5f: set_assignment(new) must clear write-back marker");
+                    "5f: assign(new) must clear write-back marker");
                 let r_new = instantiate_live_mvars_compress(rt, mctx_5f_new.borrow(), p_e_obj.borrow(), &mut Compressed::default()).unwrap();
                 assert!(r_new.borrow().same(fresh_lean_new.borrow()),
-                    "5f: set_assignment(new) must preserve exact Lean pointer");
+                    "5f: assign(new) must preserve exact Lean pointer");
                 rt.elab().m.restore(snap_5f);
                 assert!(!rt.elab().m.is_delayed_written_back(p_e_id));
 
@@ -6803,7 +6840,7 @@ mod tests {
                     "5g.1: native delayed K_EXPR resolves natively under non-empty mctx");
 
                 // 5g.2: pending goal mentions `?u_g`, unassigned natively but assigned in `mctx.e_assignment`.
-                rt.elab().m.set_assignment(p_g_id, u_g);
+                rt.elab().m.assign(p_g_id, u_g);
                 let u_g_name = super::super::handles::mvar_name(&mut rt.host, u_g_id);
                 let mctx_5g_u = add_e(mctx.clone(), u_g_name, b_obj_g.clone());
                 let d_g_a_nat = rt.elab().m.st().app(d_g, a_fv);
@@ -7077,7 +7114,7 @@ mod tests {
                 // (a) Without overriding `?q_14`, `native_covers_mctx` covers `?p_14` and returns `b`.
                 // (b) When `mctx` overrides `?q_14 := a`, traversing `e_lean = ?q_14` catches the
                 //     override and `instantiate_mvars_in` returns `a` (not compressed `b`).
-                // (c) When native `set_assignment(?q_14, a)` overwrites `?q_14`, `compressed_from`
+                // (c) When native `assign(?q_14, a)` overwrites `?q_14`, `compressed_from`
                 //     is cleared and `instantiate_mvars_in` returns `a`.
                 let snap_5g14 = rt.elab().m.save();
                 let p_14 = rt.elab().m.new_mvar(prop_nat_g, crate::meta::MKind::Natural);
@@ -7131,7 +7168,7 @@ mod tests {
                 assert!(eq(rt, r_14b.borrow(), a_obj_g.borrow(), false).unwrap(),
                     "5g.14b: saved override on ?q_14 must produce a, not compressed b");
                 // (c) Overwriting native `?q_14 := a` invalidates the prior path-compression.
-                rt.elab().m.set_assignment(q_14_id, a_fv);
+                rt.elab().m.assign(q_14_id, a_fv);
                 assert_eq!(rt.elab().m.compressed_from_epoch(p_14_id, q_14), None,
                     "5g.14c: set_assignment overwrite must invalidate compressed_from");
                 let r_14c = instantiate_mvars_in(rt, mctx_14_pre.borrow(), p_14_handle.borrow()).unwrap();
@@ -7457,7 +7494,7 @@ mod tests {
 
                     // Overwrite `?q_18 := b` in native and in Lean `mctx` while `mctx` still holds
                     // `?p_18 := ?inner_18 ?u_18`.
-                    rt.elab().m.set_assignment(q_18_id, b_fv);
+                    rt.elab().m.assign(q_18_id, b_fv);
                     let p_18_name = super::super::handles::mvar_name(&mut rt.host, p_18_id);
                     let q_18_name = super::super::handles::mvar_name(&mut rt.host, q_18_id);
                     let inner_u_18_handle = super::super::boundary::lean_expr(&mut rt.host, inner_u_18);

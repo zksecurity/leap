@@ -3,7 +3,7 @@
 status): a line for the unit (cargo's exit status, its test binaries, its targets that did not compile) and a line per
 test binary (its tests' outcomes, and whether it reached libtest's summary). cargo's output: `Running [unittests] SRC
 (PATH)` starts a binary and `Doc-tests CRATE` the crate's doctests, each a binary of its own here; libtest prints `test
-NAME ... ok|FAILED|ignored` per test and `test result: ...` when the binary ends normally; cargo says `process didn't
+NAME ... ok|FAILED|ignored` per test (behind the `test NAME ... ` a test's child process may have begun) and `test result: ...` when the binary ends normally; cargo says `process didn't
 exit successfully` otherwise."""
 import json, re, sys
 
@@ -19,7 +19,7 @@ for line in open(log, errors='replace'):
         binaries.append(current)
     elif current is None:
         continue
-    elif m := re.fullmatch(r'test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)', line):
+    elif m := re.search(r'(?:^|\.\.\. )test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)$', line):
         if m.group(2) == 'ok':
             current['passed'] += 1
         else:

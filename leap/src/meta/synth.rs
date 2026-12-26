@@ -1188,11 +1188,17 @@ impl Meta {
         Ok(out)
     }
 
-    /// `(class, number of arguments)` when every argument of `body` is an unassigned metavariable.
+    /// `(class, number of arguments)` when every argument of `body` is an unassigned metavariable
+    /// (requiring `stuck_ex` whenever arguments are present).
     fn star_key(&mut self, body: Expr) -> Option<(Name, usize)> {
         let b = self.instantiate_mvars(body);
         let (f, args) = self.st.app_args(b);
         let c = self.st.const_name(f)?;
+        // `star_insts` assumes every metavariable argument matches as a wildcard (`Key::Star`) and is
+        // keyed without `cfg.stuck_ex`, so require `stuck_ex` whenever arguments are present.
+        if !self.cfg.stuck_ex && !args.is_empty() {
+            return None;
+        }
         args.iter().all(|&a| matches!(self.st.get(a), E::MVar(_))).then_some((c, args.len()))
     }
 
@@ -1261,21 +1267,23 @@ impl Meta {
                     }
                 },
                 None => {
-                    debug_assert!(self.cfg.stuck_ex);
                     let body = self.instantiate_mvars(body);
                     // Zeta tracking, a custom unfolding predicate or a `zetaDeltaSet` make retrieval's reductions
-                    // the scope's own, so its candidates are not kept.
-                    match self.cache_settings() {
-                        None => Rc::new(self.global_candidates(body)?),
-                        Some(_) => {
-                            let key = (body, reducible_class_field, self.defeq_config_key(), self.smart_unfolding);
-                            match self.synth.scope(self.exporting).goal_insts.get(&key) {
-                                Some(c) => c.clone(),
-                                None => {
-                                    let c = Rc::new(self.global_candidates(body)?);
-                                    self.synth.scope(self.exporting).goal_insts.insert(key, c.clone());
-                                    c
-                                }
+                    // the scope's own, so its candidates are not kept. Outside `synthInstance` (`!cfg.stuck_ex`),
+                    // metavariables in `body` depend on assignability depth and `SyntheticOpaque` kind, and
+                    // universe metavariables may behave differently without `stuck_ex`, none of which are in
+                    // `goal_insts`'s key.
+                    let can_cache = (self.cfg.stuck_ex || !self.st.ex.has_any_mvar(body)) && self.cache_settings().is_some();
+                    if !can_cache {
+                        Rc::new(self.global_candidates(body)?)
+                    } else {
+                        let key = (body, reducible_class_field, self.defeq_config_key(), self.smart_unfolding);
+                        match self.synth.scope(self.exporting).goal_insts.get(&key) {
+                            Some(c) => c.clone(),
+                            None => {
+                                let c = Rc::new(self.global_candidates(body)?);
+                                self.synth.scope(self.exporting).goal_insts.insert(key, c.clone());
+                                c
                             }
                         }
                     }
@@ -2846,5 +2854,71 @@ mod tests {
         assert!(m.is_custom_inst_ctx(erased));
         assert!(m.ctx_insts(erased).is_empty());
         assert_eq!(m.local_bi(erased, id_inst_b), BI::Implicit);
+    }
+
+    /// Calling `get_instances` outside `synthInstance` (`cfg.stuck_ex == false`, as `config_eval` does)
+    /// succeeds on concrete goals and does not poison `star_insts`/`goal_insts` when `body` contains a
+    /// read-only or `SyntheticOpaque` metavariable.
+    #[test]
+    fn get_instances_outside_synth_handles_stuck_ex_false_and_opaque_mvars() {
+        use crate::env::{Const, Kind};
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        assert!(!m.cfg.stuck_ex);
+        let prop = m.st.prop();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let tag_n = m.n("Tag");
+        m.env.push(Const { name: tag_n, lparams: vec![], ty: type0, kind: Kind::Axiom, unsafe_: false });
+        let tag_e = m.st.cnst(tag_n, &[]);
+        let t1_n = m.n("t1");
+        m.env.push(Const { name: t1_n, lparams: vec![], ty: tag_e, kind: Kind::Axiom, unsafe_: false });
+        let t1_e = m.st.cnst(t1_n, &[]);
+        let wrap_n = m.n("Wrap");
+        let wrap_ty = m.st.pi(Name::ANON, BI::Default, tag_e, tag_e);
+        m.env.push(Const { name: wrap_n, lparams: vec![], ty: wrap_ty, kind: Kind::Axiom, unsafe_: false });
+        let wrap_e = m.st.cnst(wrap_n, &[]);
+
+        let cls_n = m.n("StuckCls");
+        let cls_ty = m.st.pi(Name::ANON, BI::Default, tag_e, prop);
+        m.env.push(Const { name: cls_n, lparams: vec![], ty: cls_ty, kind: Kind::Axiom, unsafe_: false });
+        m.info.classes.insert(cls_n, crate::info::ClassInfo::default());
+        let cls_e = m.st.cnst(cls_n, &[]);
+
+        let goal_t1 = m.st.app(cls_e, t1_e);
+        let wrap_t1 = m.st.app(wrap_e, t1_e);
+        let goal_wrap_t1 = m.st.app(cls_e, wrap_t1);
+        add_test_inst(&mut m, "inst_t1", cls_n, goal_t1, 1000, vec![], vec!["const:StuckCls:1".into(), "const:t1:0".into()]);
+        add_test_inst(&mut m, "inst_wrap_t1", cls_n, goal_wrap_t1, 1000, vec![], vec!["const:StuckCls:1".into(), "const:Wrap:1".into(), "const:t1:0".into()]);
+        m.prepare_instance_indexes();
+
+        // 1. Concrete goal with `stuck_ex == false` (the `config_eval` path): succeeds without panic.
+        assert_eq!(m.get_instances(goal_t1).unwrap().len(), 1);
+        assert_eq!(m.get_instances(goal_wrap_t1).unwrap().len(), 1);
+
+        // 2. Opaque metavariable under `stuck_ex == false`: `Key::Other` yields no concrete candidates,
+        //    and must not poison `star_insts` or `goal_insts` for `stuck_ex == true`.
+        let opaque = m.new_mvar(tag_e, MKind::SyntheticOpaque);
+        let goal_opaque = m.st.app(cls_e, opaque);
+        let wrap_opaque = m.st.app(wrap_e, opaque);
+        let goal_wrap_opaque = m.st.app(cls_e, wrap_opaque);
+        assert!(m.get_instances(goal_opaque).unwrap().is_empty());
+        assert!(m.get_instances(goal_wrap_opaque).unwrap().is_empty());
+
+        // 3. Natural metavariable at outer depth (`!is_assignable` inside `new_depth`) vs assignable at depth 0.
+        let nat_mv = m.new_mvar(tag_e, MKind::Natural);
+        let goal_nat = m.st.app(cls_e, nat_mv);
+        let wrap_nat = m.st.app(wrap_e, nat_mv);
+        let goal_wrap_nat = m.st.app(cls_e, wrap_nat);
+        m.new_depth(|m| {
+            assert!(m.get_instances(goal_nat).unwrap().is_empty());
+            assert!(m.get_instances(goal_wrap_nat).unwrap().is_empty());
+        });
+        assert_eq!(m.get_instances(goal_nat).unwrap().len(), 2);
+        assert_eq!(m.get_instances(goal_wrap_nat).unwrap().len(), 1);
+
+        // 4. With `stuck_ex == true`, even `SyntheticOpaque` matches as a wildcard (`Key::Star`).
+        m.cfg.stuck_ex = true;
+        assert_eq!(m.get_instances(goal_opaque).unwrap().len(), 2);
+        assert_eq!(m.get_instances(goal_wrap_opaque).unwrap().len(), 1);
     }
 }
