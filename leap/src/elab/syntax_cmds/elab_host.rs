@@ -143,10 +143,10 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.regular_hints(value)
     }
     fn expand_macro(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
     fn expand_macro_reporting_deprecated(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.expand_macro_reporting_deprecated(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.expand_macro_reporting_deprecated(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
     fn with_macro_stack_entry<T>(&mut self, stx: &Stx, new: &Stx, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.e.term_reader.expansions.push_back((stx.to_syntax(), new.to_syntax()));
@@ -155,7 +155,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
         r
     }
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| Stx::of_syntax(&s)))
+        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
     fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()> {
         let decl = if local { "Leap.precheckLocalNotationCommand" } else { "Leap.precheckNotationCommand" };
@@ -708,7 +708,7 @@ impl<C: Core> Elab<C> {
                     None => Syntax::node(null, Vec::new()),
                 };
                 let args = Syntax::node(null, vec![Syntax::ident(kind), opt_str(text), opt_str(since)]);
-                self.lean_builtin_command("Leap.addDeprecatedSyntaxCommand", "deprecatedSyntax", false, &Stx::of_syntax(&args))?;
+                self.lean_builtin_command("Leap.addDeprecatedSyntaxCommand", "deprecatedSyntax", false, &args.to_stx())?;
             }
             self.forget_deprecated_syntax();
         }

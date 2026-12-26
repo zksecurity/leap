@@ -804,7 +804,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_command_expansion(&mut self, original: &Syntax, expanded: &Syntax, schedule: Schedule<'_, C>) -> R<()> {
-        let stx = Stx::of_syntax(expanded);
+        let stx = expanded.to_stx();
         let schedule = match schedule {
             Schedule::Theorem { .. } if !self.proof_candidate(&stx) => {
                 schedule.ordered(self)?;
@@ -1257,7 +1257,7 @@ impl<C: Core> Elab<C> {
             scopes(self, 3);
             let open = Syntax::node(self.k.namespace, vec![Syntax::atom("namespace"), Syntax::ident(namespace)]);
             self.scope_command(&open)?;
-            let result = self.elab_nested_command(&Stx::of_syntax(&block));
+            let result = self.elab_nested_command(&block.to_stx());
             let ended = self.end_scopes(Some(namespace));
             return result.and(ended);
         }
@@ -1664,7 +1664,7 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         let args = Syntax::node(self.k.null, vec![Syntax::ident(name), doc]);
-        self.lean_builtin_command("Leap.markdownDocCommand", "addMarkdownDocString", false, &Stx::of_syntax(&args))
+        self.lean_builtin_command("Leap.markdownDocCommand", "addMarkdownDocString", false, &args.to_stx())
     }
 
     /// The parameter binders of the declaration command `cmd` (`header.binders`), for its Verso comment.
@@ -2615,9 +2615,9 @@ impl<C: Core> Elab<C> {
             let conflicts = conflicts.into_iter().map(|(bad, before)| {
                 Syntax::node(self.k.null, vec![Syntax::ident(bad), names(&before)])
             }).collect();
-            Some(Stx::of_syntax(&Syntax::node(self.k.null, vec![
+            Some(Syntax::node(self.k.null, vec![
                 state.view.reference.clone(), names(&parent_names), Syntax::node(self.k.null, conflicts),
-            ])))
+            ]).to_stx())
         } else { None };
         let rec = crate::record::Record::Structure { name: s, field_names, fields, parents, resolution_order: order };
         self.m.add_entry(&rec);
@@ -3657,7 +3657,7 @@ impl<C: Core> Elab<C> {
             // `elabEnd`: the scopes it closes, else the error its checks throw, which the command frame logs as the
             // command loop does; the scopes stay.
             if !self.end_closes_scopes(id) {
-                self.lean_builtin_command("Leap.checkEndCommand", "end", false, &Stx::of_syntax(c))?;
+                self.lean_builtin_command("Leap.checkEndCommand", "end", false, &c.to_stx())?;
                 return Ok(true);
             }
             if self.info.enabled {

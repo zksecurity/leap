@@ -7564,6 +7564,33 @@ def multiSpliceStx (s : Syntax) : MacroM Nat :=
 def optSuffixQuot (m? : Option (TSyntax `term)) : MacroM (TSyntax `term) :=
   `(let x $[: $(m?)]? := 0; x)
 
+syntax "opt_kw " (term)? : term
+def optSuffixSplice (t? : Option (TSyntax `term)) : MacroM (TSyntax `term) := do
+  let a ← `(opt_kw $(t?)?)
+  let _ ← `(1)
+  return a
+
+def sliceStx (s : Syntax) : MacroM Nat :=
+  match s with
+  | `(f $x $ys*) => do
+    let _ := (x, ys)
+    let _ ← `(1)
+    pure 1
+  | `([$x, $xs,*]) => do
+    let _ := (x, xs)
+    let _ ← `(2)
+    pure 2
+  | _ => pure 0
+
+def tokenAntiquot (tk : Syntax) : MacroM (TSyntax `term) := do
+  let a ← `(fun%$tk x => x)
+  let _ ← `(1)
+  return a
+
+def eqMatch : Syntax → MacroM Nat
+  | `(1) => pure 1
+  | _ => pure 0
+
 def floatSpliceQuot (xs : Array (TSyntax `term)) : MacroM (TSyntax `term) :=
   `(f $(xs.map id)*)
 
@@ -7572,6 +7599,8 @@ def floatBracketSpliceQuot (xs : Array (TSyntax `ident)) : MacroM (TSyntax `term
 
 def noHygieneQuot : MacroM (TSyntax `term) :=
   set_option hygiene false in `(a)
+
+def hygieneQuot : MacroM (TSyntax `term) := `(a)
 
 run_cmd do
   let cmd ← `(
@@ -7597,9 +7626,13 @@ run_cmd do
     | .proj _ _ e => collect e
     | _ => []
   for name in [`quoted, `twoQuoted, `matchStx, `funMatchStx, `doMatchStx,
-      `spliceStx, `multiSpliceStx, `optSuffixQuot, `floatSpliceQuot, `floatBracketSpliceQuot, `noHygieneQuot] do
+      `spliceStx, `multiSpliceStx, `optSuffixQuot, `optSuffixSplice, `sliceStx,
+      `tokenAntiquot, `eqMatch, `floatSpliceQuot, `floatBracketSpliceQuot, `noHygieneQuot] do
     let some ci := env.find? name | throwError "missing {name}"
     logInfo m!"CHECK:{name}={collect ci.value!}"
+  let noHyg ← liftMacroM noHygieneQuot
+  let hyg ← liftMacroM hygieneQuot
+  logInfo m!"CHECK:hygiene={(noHyg.raw.getId.hasMacroScopes, noHyg.raw.getId, hyg.raw.getId.hasMacroScopes, hyg.raw.getId.eraseMacroScopes)}"
   let nested := env.constants.map₂.toList.filterMap fun (n, ci) =>
     if n.eraseMacroScopes == `nestedQuot then
       some ((extractMacroScopes n).scopes, collect ci.value!)
@@ -7633,7 +7666,7 @@ run_cmd do
 
     let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
-    assert_eq!(stock_out.matches("CHECK:").count(), 12, "expected 12 CHECK outputs from stock:\n{stock_out}");
+    assert_eq!(stock_out.matches("CHECK:").count(), 17, "expected 17 CHECK outputs from stock:\n{stock_out}");
     assert_eq!(
         leap_out, stock_out,
         "quotation/syntax-match macro scopes differ from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"

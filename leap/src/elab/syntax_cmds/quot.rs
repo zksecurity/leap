@@ -688,6 +688,7 @@ impl<'a, H: Host> Q<'a, H> {
                     let tru = self.cid("Bool.true");
                     let named = self.node("Lean.Parser.Term.namedArgument", vec![Syntax::atom("("), canonical, Syntax::atom(":="), tru, Syntax::atom(")")]);
                     let from = self.capp("Lean.SourceInfo.fromRef", vec![t, named]);
+                    let from = self.paren_curr(from);
                     let v = self.str_lit(&val);
                     return Ok(self.capp("Lean.Syntax.atom", vec![from, v]));
                 }
@@ -742,7 +743,8 @@ impl<'a, H: Host> Q<'a, H> {
                                     let x = self.h.quoted_name("x");
                                     let some = self.capp("Option.some", vec![s_ident(x)]);
                                     let empty = self.cid("Array.empty");
-                                    let pushed = self.capp("Array.push", vec![empty.clone(), s_ident(x)]);
+                                    let push = self.proj(empty.clone(), "push");
+                                    let pushed = self.app(push, vec![s_ident(x)]);
                                     let none = self.cid("Option.none");
                                     self.mk_match(vec![d], vec![(vec![some], pushed), (vec![none], empty)])
                                 }
@@ -803,7 +805,7 @@ impl<'a, H: Host> Q<'a, H> {
         for alt in m.arg(5).arg(0).args() {
             for g in alt.arg(1).args().iter().filter(|g| g.atom_val().is_none()) {
                 for p in g.args().iter().filter(|p| p.atom_val().is_none()) {
-                    let p = Stx::of_syntax(p);
+                    let p = p.to_stx();
                     self.check_quot_pat_kind(&p)?;
                 }
             }
@@ -812,7 +814,7 @@ impl<'a, H: Host> Q<'a, H> {
         for alt in m.arg(5).arg(0).args() {
             // `expandMatchAlts?`: an alternative for each pattern group.
             for g in alt.arg(1).args().iter().filter(|g| g.atom_val().is_none()) {
-                let pats = g.args().iter().filter(|p| p.atom_val().is_none()).map(|p| self.pat(&Stx::of_syntax(p))).collect::<R<Vec<_>>>()?;
+                let pats = g.args().iter().filter(|p| p.atom_val().is_none()).map(|p| self.pat(&p.to_stx())).collect::<R<Vec<_>>>()?;
                 alts.push(Alternative { patterns: pats, rhs: alt.arg(3), reference: Some(alt.arg(0)) });
             }
         }
@@ -1531,7 +1533,7 @@ impl<H: Host> Q<'_, H> {
                 self.capp("ite", vec![eq, y, n])
             }
             Head::Slice { prefix, suffix, .. } => {
-                let count = self.capp("Lean.Syntax.getNumArgs", vec![d.clone()]);
+                let count = self.proj(d.clone(), "getNumArgs");
                 let fixed = self.num_lit((prefix + suffix) as u64);
                 let cond = self.capp("GE.ge", vec![count.clone(), fixed]);
                 let cond = self.paren_curr(cond);
@@ -1540,12 +1542,13 @@ impl<H: Host> Q<'_, H> {
                     let idx = self.num_lit(i as u64);
                     ds.push(self.capp("Lean.Syntax.getArg", vec![d.clone(), idx]));
                 }
-                let args = self.capp("Lean.Syntax.getArgs", vec![d.clone()]);
+                let args = self.proj(d.clone(), "getArgs");
+                let extract = self.proj(args, "extract");
                 let start = self.num_lit(*prefix as u64);
                 let tail = self.num_lit(*suffix as u64);
                 let stop = self.capp("Nat.sub", vec![count.clone(), tail]);
                 let stop = self.paren_curr(stop);
-                let middle = self.capp("Array.extract", vec![args, start, stop]);
+                let middle = self.app(extract, vec![start, stop]);
                 let middle = self.paren_curr(middle);
                 ds.push(self.capp("Lean.mkNullNode", vec![middle]));
                 for i in (1..=*suffix).rev() {
