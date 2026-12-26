@@ -1872,3 +1872,258 @@ run_meta do
 "#,
     )]);
 }
+
+/// `lean --githash` / `-g` and `lake env` (inside and outside a workspace, with and without a command,
+/// fetching pinned git deps, creating a missing manifest, `-d DIR`, and running workspace executables)
+/// must match stock Lean / Lake.
+#[test]
+fn lean_githash_and_lake_env_match_stock() {
+    use std::fs;
+    use std::path::Path;
+    let fixture = Project::temporary("leap-githash-lake-env");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let stock_bin = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let stock_lean = stock_bin.join("lean");
+    let stock_lake = stock_bin.join("lake");
+
+    // Set up a toolchain-style bin/ directory matching the release layout:
+    // `bin/leap-elab` alongside relative symlinks `bin/lean -> leap-elab` and `bin/lake -> leap-elab`.
+    let leap_tc = root.join("leap-tc");
+    let leap_bin = leap_tc.join("bin");
+    fs::create_dir_all(&leap_bin).unwrap();
+    let leap_elab_src = PathBuf::from(env!("CARGO_BIN_EXE_leap-elab"));
+    let leap_elab = leap_bin.join("leap-elab");
+    if fs::hard_link(&leap_elab_src, &leap_elab).is_err() {
+        fs::copy(&leap_elab_src, &leap_elab).unwrap();
+    }
+    let leap_lean = leap_bin.join("lean");
+    let leap_lake = leap_bin.join("lake");
+    std::os::unix::fs::symlink("leap-elab", &leap_lean).unwrap();
+    std::os::unix::fs::symlink("leap-elab", &leap_lake).unwrap();
+    let launch_src = leap_elab_src.with_file_name("leap-launch");
+    if launch_src.is_file() {
+        let launch_dst = leap_bin.join("leap-launch");
+        if fs::hard_link(&launch_src, &launch_dst).is_err() {
+            fs::copy(&launch_src, &launch_dst).unwrap();
+        }
+    }
+
+    let run = |bin: &Path, cwd: &Path, args: &[&str], is_leap: bool, extra_env: &[(&str, &str)]| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env_remove("ELAN_TOOLCHAIN")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAN_SRC_PATH")
+            .env_remove("LEAN_GITHASH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1");
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let parse_env_lines = |out: &[u8]| -> Vec<(String, String)> {
+        String::from_utf8_lossy(out)
+            .lines()
+            .map(|l| {
+                let (k, v) = l.split_once('=').unwrap_or_else(|| panic!("not KEY=VAL: {l:?}"));
+                (k.to_owned(), v.to_owned())
+            })
+            .collect()
+    };
+
+    // 1. `lean --githash` / `-g` and `lake env lean --githash` / `-g`.
+    let stock_gh = run(&stock_lean, root, &["--githash"], false, &[]);
+    assert!(stock_gh.status.success());
+    let expected_gh = String::from_utf8_lossy(&stock_gh.stdout).into_owned();
+    assert!(!expected_gh.trim().is_empty());
+    for (bin, args) in [
+        (&leap_lean, &["--githash"][..]),
+        (&leap_lean, &["-g"][..]),
+        (&leap_lake, &["env", "lean", "--githash"][..]),
+        (&leap_lake, &["env", "lean", "-g"][..]),
+    ] {
+        let out = run(bin, root, args, true, &[]);
+        assert!(out.status.success(), "{args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected_gh, "{args:?} mismatch");
+    }
+
+    // 2. `lake env` outside a Lake workspace (no command + `printenv LEAN_GITHASH`).
+    let empty_dir = root.join("empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let stock_base_out = run(&stock_lake, &empty_dir, &["env"], false, &[]);
+    let leap_base_out = run(&leap_lake, &empty_dir, &["env"], true, &[]);
+    assert!(stock_base_out.status.success());
+    assert!(leap_base_out.status.success(), "leap lake env outside ws failed: {}", String::from_utf8_lossy(&leap_base_out.stderr));
+    let stock_base = parse_env_lines(&stock_base_out.stdout);
+    let leap_base = parse_env_lines(&leap_base_out.stdout);
+    let stock_keys: Vec<&str> = stock_base.iter().map(|(k, _)| k.as_str()).collect();
+    let leap_keys: Vec<&str> = leap_base.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(leap_keys, stock_keys, "outside-workspace env keys differ");
+    fn get<'a>(rows: &'a [(String, String)], k: &str) -> &'a str {
+        rows.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap()
+    }
+    assert_eq!(get(&leap_base, "LEAN_GITHASH"), expected_gh.trim());
+    assert_eq!(get(&leap_base, "LEAN_SYSROOT"), leap_tc.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LAKE_HOME"), leap_tc.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LEAN"), leap_lean.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LAKE"), leap_lake.to_str().unwrap());
+    assert!(get(&leap_base, "PATH").split(':').next() == Some(leap_bin.to_str().unwrap()));
+    assert!(!get(&leap_base, "LEAN_PATH").is_empty());
+
+    // 3. Local git dependency repository to test `lake env true` fetching and `LEAN_PATH` ordering.
+    let dep_repo = root.join("dep-repo");
+    fs::create_dir_all(dep_repo.join("Dep")).unwrap();
+    fs::write(dep_repo.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    fs::write(dep_repo.join("lakefile.toml"), "name = \"dep\"\n\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+    fs::write(dep_repo.join("Dep.lean"), "def depVal : Nat := 42\n").unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&dep_repo, &["init", "-b", "main"]);
+    git(&dep_repo, &["add", "."]);
+    git(&dep_repo, &["commit", "-m", "init"]);
+    let dep_rev = git(&dep_repo, &["rev-parse", "HEAD"]);
+
+    let setup_ws = |ws: &Path| {
+        fs::create_dir_all(ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+        fs::write(
+            ws.join("lakefile.toml"),
+            format!(
+                "name = \"app\"\n\n[[require]]\nname = \"dep\"\ngit = \"{}\"\nrev = \"main\"\n\n[[lean_lib]]\nname = \"App\"\n\n[[lean_exe]]\nname = \"appbin\"\nroot = \"Main\"\n",
+                dep_repo.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            ws.join("lake-manifest.json"),
+            format!(
+                "{{\"version\":\"1.1.0\",\"packagesDir\":\".lake/packages\",\"packages\":[{{\"type\":\"git\",\"url\":\"{}\",\"subDir\":null,\"scope\":\"\",\"rev\":\"{}\",\"name\":\"dep\",\"manifestFile\":\"lake-manifest.json\",\"inputRev\":\"main\",\"inherited\":false,\"configFile\":\"lakefile.toml\"}}],\"name\":\"app\",\"lakeDir\":\".lake\"}}",
+                dep_repo.display(),
+                dep_rev
+            ),
+        )
+        .unwrap();
+        fs::write(ws.join("App.lean"), "import Dep\ndef appVal : Nat := depVal + 1\n").unwrap();
+        fs::write(ws.join("Main.lean"), "import App\ndef main : IO Unit := IO.println s!\"app={appVal}\"\n").unwrap();
+    };
+
+    let stock_ws = root.join("stock-ws");
+    let leap_ws = root.join("leap-ws");
+    setup_ws(&stock_ws);
+    setup_ws(&leap_ws);
+
+    // 3a. `lake env true` fetches the pinned git dependency.
+    assert!(!leap_ws.join(".lake/packages/dep").exists());
+    let stock_fetch = run(&stock_lake, &stock_ws, &["env", "true"], false, &[]);
+    let leap_fetch = run(&leap_lake, &leap_ws, &["env", "true"], true, &[]);
+    assert!(stock_fetch.status.success(), "stock lake env true failed: {}", String::from_utf8_lossy(&stock_fetch.stderr));
+    assert!(leap_fetch.status.success(), "leap lake env true failed: {}", String::from_utf8_lossy(&leap_fetch.stderr));
+    assert!(leap_ws.join(".lake/packages/dep/Dep.lean").is_file(), "leap `lake env true` did not fetch dep");
+
+    // 3b. `lake env` (no cmd) and `lake env printenv LEAN_PATH` / `LEAN_SRC_PATH` / `LEAN_GITHASH`.
+    let stock_ws_env_out = run(&stock_lake, &stock_ws, &["env"], false, &[]);
+    let leap_ws_env_out = run(&leap_lake, &leap_ws, &["env"], true, &[]);
+    assert!(stock_ws_env_out.status.success());
+    assert!(leap_ws_env_out.status.success(), "leap lake env in ws failed: {}", String::from_utf8_lossy(&leap_ws_env_out.stderr));
+    let stock_ws_env = parse_env_lines(&stock_ws_env_out.stdout);
+    let leap_ws_env = parse_env_lines(&leap_ws_env_out.stdout);
+    assert_eq!(
+        leap_ws_env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        stock_ws_env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        "workspace env keys differ"
+    );
+    let norm_ws = |s: &str, ws: &Path| s.replace(ws.to_str().unwrap(), "<WS>");
+    let stock_lp = run(&stock_lake, &stock_ws, &["env", "printenv", "LEAN_PATH"], false, &[]);
+    let leap_lp = run(&leap_lake, &leap_ws, &["env", "printenv", "LEAN_PATH"], true, &[]);
+    assert!(stock_lp.status.success());
+    assert!(leap_lp.status.success(), "leap printenv LEAN_PATH failed: {}", String::from_utf8_lossy(&leap_lp.stderr));
+    let stock_lp_ws: Vec<String> = String::from_utf8_lossy(&stock_lp.stdout)
+        .trim()
+        .split(':')
+        .take(2)
+        .map(|p| norm_ws(p, &stock_ws))
+        .collect();
+    let leap_lp_ws: Vec<String> = String::from_utf8_lossy(&leap_lp.stdout)
+        .trim()
+        .split(':')
+        .take(2)
+        .map(|p| norm_ws(p, &leap_ws))
+        .collect();
+    assert_eq!(leap_lp_ws, stock_lp_ws, "workspace LEAN_PATH entries differ");
+    assert_eq!(
+        leap_lp_ws,
+        vec!["<WS>/.lake/packages/dep/.lake/build/lib/lean", "<WS>/.lake/build/lib/lean"]
+    );
+
+    let leap_gh_env = run(&leap_lake, &leap_ws, &["env", "printenv", "LEAN_GITHASH"], true, &[]);
+    assert_eq!(String::from_utf8_lossy(&leap_gh_env.stdout), expected_gh);
+    let leap_gh_override = run(
+        &leap_lake,
+        &leap_ws,
+        &["env", "printenv", "LEAN_GITHASH"],
+        true,
+        &[("LEAN_GITHASH", "custom-override")],
+    );
+    assert_eq!(String::from_utf8_lossy(&leap_gh_override.stdout).trim(), "custom-override");
+
+    // 3c. `lake -d <ws> env pwd` keeps caller's cwd while exporting <ws>'s LEAN_PATH.
+    let stock_pwd = run(&stock_lake, &empty_dir, &["-d", stock_ws.to_str().unwrap(), "env", "pwd"], false, &[]);
+    let leap_pwd = run(&leap_lake, &empty_dir, &["-d", leap_ws.to_str().unwrap(), "env", "pwd"], true, &[]);
+    assert_eq!(String::from_utf8_lossy(&leap_pwd.stdout), String::from_utf8_lossy(&stock_pwd.stdout));
+    let leap_d_lp = run(
+        &leap_lake,
+        &empty_dir,
+        &["-d", leap_ws.to_str().unwrap(), "env", "printenv", "LEAN_PATH"],
+        true,
+        &[],
+    );
+    assert!(String::from_utf8_lossy(&leap_d_lp.stdout).contains(leap_ws.join(".lake/build/lib/lean").to_str().unwrap()));
+
+    // 3d. `lake env` in a workspace with a dependency and no `lake-manifest.json` creates it and fetches the dep.
+    let noman_ws = root.join("noman-ws");
+    fs::create_dir_all(&noman_ws).unwrap();
+    fs::write(noman_ws.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    fs::write(
+        noman_ws.join("lakefile.toml"),
+        format!(
+            "name = \"noman\"\n\n[[require]]\nname = \"dep\"\ngit = \"{}\"\nrev = \"main\"\n",
+            dep_repo.display()
+        ),
+    )
+    .unwrap();
+    assert!(!noman_ws.join("lake-manifest.json").exists());
+    let noman_out = run(&leap_lake, &noman_ws, &["env", "true"], true, &[]);
+    assert!(noman_out.status.success(), "lake env true without manifest failed: {}", String::from_utf8_lossy(&noman_out.stderr));
+    assert!(noman_ws.join("lake-manifest.json").is_file(), "lake env did not create missing lake-manifest.json");
+    assert!(noman_ws.join(".lake/packages/dep/Dep.lean").is_file(), "lake env did not materialize dep");
+
+    // 3e. `lake env <workspace-exe>` finds a built executable via augmented PATH.
+    if launch_src.is_file() {
+        let build = run(&leap_lake, &leap_ws, &["build", "--no-olean", "appbin"], true, &[]);
+        assert!(build.status.success(), "leap build appbin failed: {}", String::from_utf8_lossy(&build.stderr));
+        let run_exe = run(&leap_lake, &leap_ws, &["env", "appbin"], true, &[]);
+        assert!(run_exe.status.success(), "leap lake env appbin failed: {}", String::from_utf8_lossy(&run_exe.stderr));
+        assert_eq!(String::from_utf8_lossy(&run_exe.stdout), "app=43\n");
+    }
+}
