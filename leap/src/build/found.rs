@@ -23,7 +23,7 @@ const PLACES: &str = "places.bin";
 
 /// The file by which leap knows a package's directory again, relative to it. It is not in Lake's build directory, whose presence
 /// keeps Lake from fetching a release's build.
-const PACKAGE_ID: &str = ".lake/leap-package";
+const PACKAGE_ID: &str = ".lake/leap/package-id";
 
 /// The endings of a module's files in stock's build that `lean` reads (`readModuleDataPartsOfMod`, `readIRPartsOfMod`).
 const PARTS: [&str; 5] = ["olean", "olean.server", "olean.private", "ir.sig", "ir"];
@@ -257,7 +257,7 @@ mod tests {
             WorkspaceLayout {
                 packages: packages.iter().map(|(p, _)| WorkspacePkg { key_name: p.to_string(), dir: self.dir.join(p),
                     lean_lib_dir: self.lib(p).display().to_string(), ir_dir: String::new() }).collect(),
-                libraries: packages.iter().flat_map(|(p, roots)| roots.iter().map(|root| WorkspaceLib { pkg_key_name: p.to_string(), src_dir: self.dir.join(p),
+                libraries: packages.iter().flat_map(|(p, roots)| roots.iter().map(move |root| WorkspaceLib { pkg_key_name: p.to_string(), src_dir: self.dir.join(p),
                     roots: vec![root.to_string()], globs: vec![GlobMeta { kind: "one".into(), name: root.to_string() }], should_precompile_imports: false })).collect(),
                 exe_roots: Vec::new(),
             }
