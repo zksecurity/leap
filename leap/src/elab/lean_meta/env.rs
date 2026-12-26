@@ -8891,6 +8891,7 @@ impl<C: Core> crate::elab::Elab<C> {
         let Some(mut meta) = super::Meta::enter(self) else { return };
         let exts = &mut meta.rt.host.exts;
         exts.code_left |= !exts.code_ran.is_empty();
+        exts.handler_code.clear();
         exts.resolve_env = None;
     }
 
@@ -16565,7 +16566,10 @@ fn scope_reachable<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'static, lean::Name>, own:
 /// and with them the code that ran of theirs.
 pub fn note_code_left<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) {
     let exts = &mut rt.host.exts;
-    exts.code_left |= names.iter().any(|n| exts.code_ran.contains(n));
+    if !names.iter().any(|n| exts.code_ran.contains(n)) { return; }
+    exts.code_left = true;
+    // Environments since can have the number of one that is gone.
+    exts.handler_code.clear();
 }
 
 /// Function `f` runs the IR declaration at `decl` from now on.
