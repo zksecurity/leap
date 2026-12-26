@@ -169,6 +169,217 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         cur_ver, cur_src = next_ver, next_src
         client.wait_for_diagnostics(main_uri, cur_ver)
 
+        # 3a. `didChange` below the `codeAction` range while `mid_ver` is still elaborating (#789):
+        #     write `didChange(mid_ver)` + `codeAction` + `didChange(post_ver)` atomically so
+        #     `mid_ver` is not yet finished when `post_ver` arrives. Both servers answer the
+        #     `codeAction` with edits targeting `mid_ver`.
+        mid_ver = cur_ver + 1
+        post_ver = cur_ver + 2
+        mid_src = cur_src + "\ndef aboveMidElab : Nat := 1\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 1\n"
+        post_src = cur_src + "\ndef aboveMidElab : Nat := 1\ndef midElabDef : Nat := extraSpecialValue 13\ndef afterMidElab : Nat := 2\n"
+        _, q_mid = client.notify_request_notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": mid_ver},
+                "contentChanges": [{"text": mid_src}],
+            },
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(mid_src, "extraSpecialValue 13", "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": post_ver},
+                "contentChanges": [{"text": post_src}],
+            },
+        )
+        mid_edit_resp = q_mid.get(timeout=30.0)
+        assert "error" not in mid_edit_resp, (
+            f"expected pre-edit codeAction result after mid-elaboration didChange, got: {mid_edit_resp}"
+        )
+        out["did_change_mid_elab"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (mid_edit_resp.get("result") or [])
+        ]
+        assert any(
+            title == "Import extraSpecialValue from App.Extra"
+            for title, _, _ in out["did_change_mid_elab"]
+        ), out["did_change_mid_elab"]
+        for title, _, edit in out["did_change_mid_elab"]:
+            for ch in (edit or {}).get("documentChanges") or []:
+                assert ch["textDocument"]["version"] == mid_ver, (
+                    f"expected edit for pre-edit version {mid_ver}, got {ch} ({title})"
+                )
+        cur_ver, cur_src = post_ver, post_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
+        # 3b. `didChange` in a declaration ABOVE the `codeAction` range while `mid2_ver` is still
+        #     elaborating: put a nontrivial proof between the edited command and the target so
+        #     neither server can reach `midElabDef2` before reading the second `didChange`. Stock
+        #     cancels from the changed command onward and returns `[]` promptly (without `-32801`).
+        slow_steps = "\n".join(
+            f"  have h{i} : Nat.add {i} 0 = {i} := by simp only [Nat.add_zero]"
+            for i in range(40)
+        )
+        slow_cmd = f"theorem slowBetweenAbove : True := by\n{slow_steps}\n  trivial\n"
+        mid2_ver = cur_ver + 1
+        above_ver = cur_ver + 2
+        mid2_src = cur_src.replace(
+            "def aboveMidElab : Nat := 1\n",
+            f"def aboveMidElab : Nat := 10\n{slow_cmd}",
+        ) + "def midElabDef2 : Nat := extraSpecialValue 17\n"
+        above_src = cur_src.replace(
+            "def aboveMidElab : Nat := 1\n",
+            f"def aboveMidElab : Nat := 20\n{slow_cmd}",
+        ) + "def midElabDef2 : Nat := extraSpecialValue 17\n"
+        _, q_above = client.notify_request_notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": mid2_ver},
+                "contentChanges": [{"text": mid2_src}],
+            },
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(mid2_src, "extraSpecialValue 17", "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": above_ver},
+                "contentChanges": [{"text": above_src}],
+            },
+        )
+        above_resp = q_above.get(timeout=30.0)
+        assert "error" not in above_resp, (
+            f"expected empty codeAction result after edit above range, got: {above_resp}"
+        )
+        out["did_change_mid_elab_above"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (above_resp.get("result") or [])
+        ]
+        assert out["did_change_mid_elab_above"] == [], out["did_change_mid_elab_above"]
+        cur_ver, cur_src = above_ver, above_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
+        # 3c. `didChange` AFTER the `codeAction` range but inside the SAME non-tactic command:
+        #     both servers cancel the changed command and return `[]`.
+        #     Put slow pure reduction (`Eq.refl 0`, no `by` block) BEFORE `extraSpecialValue 19`
+        #     inside `sameCmdDef` and edit the trailing `1` -> `2` AFTER the `codeAction` range,
+        #     so a server that checks only `edit >= range_end` would wait and return the import
+        #     action while stock cancels `sameCmdDef` immediately and returns `[]`.
+        helper_ver = cur_ver + 1
+        helper_src = (
+            cur_src
+            + "def slowZero : Nat → Nat\n"
+            + "  | 0 => 0\n"
+            + "  | n + 1 => slowZero n + slowZero n\n"
+        )
+        client.notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": helper_ver},
+                "contentChanges": [{"text": helper_src}],
+            },
+        )
+        client.wait_for_diagnostics(main_uri, helper_ver)
+        cur_ver, cur_src = helper_ver, helper_src
+
+        same_ver = cur_ver + 1
+        same_edit_ver = cur_ver + 2
+        same_cmd_1 = (
+            "def sameCmdDef : Nat :=\n"
+            "  let _ : slowZero 17 = 0 := Eq.refl 0\n"
+            "  let _ := extraSpecialValue 19\n"
+            "  1\n"
+        )
+        same_cmd_2 = (
+            "def sameCmdDef : Nat :=\n"
+            "  let _ : slowZero 17 = 0 := Eq.refl 0\n"
+            "  let _ := extraSpecialValue 19\n"
+            "  2\n"
+        )
+        same_src = cur_src + same_cmd_1
+        same_edit_src = cur_src + same_cmd_2
+        _, q_same = client.notify_request_notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": same_ver},
+                "contentChanges": [{"text": same_src}],
+            },
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": range_of(same_src, "extraSpecialValue 19", "extraSpecialValue"),
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": same_edit_ver},
+                "contentChanges": [{"text": same_edit_src}],
+            },
+        )
+        same_resp = q_same.get(timeout=30.0)
+        assert "error" not in same_resp, (
+            f"expected empty codeAction result after same-command edit, got: {same_resp}"
+        )
+        out["did_change_same_cmd_after_range"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (same_resp.get("result") or [])
+        ]
+        assert out["did_change_same_cmd_after_range"] == [], out["did_change_same_cmd_after_range"]
+        cur_ver, cur_src = same_edit_ver, same_edit_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
+        # 3d. `didChange` starting at the exact `end_pos` of a line-spanning `codeAction` range
+        #     (`(line, 0)..(line + 1, 0)`), changing the first non-trivia byte of the NEXT command
+        #     while the target command is unchanged: both servers keep the unchanged command and
+        #     return its `Try this` code action (a position-only `edit > range_end` check would
+        #     cancel and return `[]`).
+        edge_ver = cur_ver + 1
+        edge_edit_ver = cur_ver + 2
+        edge_line_cmd = "theorem edgeTry : 1 + 0 = 1 := by simp?\n"
+        edge_src = cur_src + edge_line_cmd + "def edgeNext : Nat := 1\n"
+        edge_edit_src = cur_src + edge_line_cmd + "theorem edgeNext : True := trivial\n"
+        edge_line = cur_src.count("\n")
+        _, q_edge = client.notify_request_notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {"uri": main_uri, "version": edge_ver},
+                "contentChanges": [{"text": edge_src}],
+            },
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": {
+                    "start": {"line": edge_line, "character": 0},
+                    "end": {"line": edge_line + 1, "character": 0},
+                },
+                "context": {"diagnostics": []},
+            },
+            "textDocument/didChange",
+            lambda _id: {
+                "textDocument": {"uri": main_uri, "version": edge_edit_ver},
+                "contentChanges": [{"text": edge_edit_src}],
+            },
+        )
+        edge_resp = q_edge.get(timeout=30.0)
+        assert "error" not in edge_resp, (
+            f"expected codeAction result when edit starts at exact end_pos of unchanged command, got: {edge_resp}"
+        )
+        out["did_change_at_end_pos_unchanged_cmd"] = [
+            (a.get("title", ""), a.get("kind"), a.get("edit"))
+            for a in (edge_resp.get("result") or [])
+        ]
+        assert any(
+            "Try this" in title or "simp" in title
+            for title, _, _ in out["did_change_at_end_pos_unchanged_cmd"]
+        ), out["did_change_at_end_pos_unchanged_cmd"]
+        cur_ver, cur_src = edge_edit_ver, edge_edit_src
+        client.wait_for_diagnostics(main_uri, cur_ver)
+
         if check_cancel:
             # 1b. Coalesced `codeAction` + `$/cancelRequest` exercises pre-delay / phase-1
             #     cancellation (`PendingRequest.cancelled`) with RequestCancelled (-32800).
@@ -242,6 +453,10 @@ for key in (
     "multi_decl",
     "did_change_coalesced",
     "did_change_delayed",
+    "did_change_mid_elab",
+    "did_change_mid_elab_above",
+    "did_change_same_cmd_after_range",
+    "did_change_at_end_pos_unchanged_cmd",
 ):
     assert leap_res[key] == stock_res[key], (
         f"{key} code actions differ:\nstock={stock_res[key]}\nleap={leap_res[key]}"

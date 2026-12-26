@@ -264,7 +264,8 @@ pub fn decode_ptr(region: &Region, rel: usize) -> Option<O> {
 
 /// Map the region of `size` bytes at `offset` of `file` (at `path`), whose bytes hash to `content`
 /// and point into nothing outside it. `offset` is a multiple of 8, as the objects' words are read in place; another is
-/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it.
+/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it. A file that ends before
+/// the region does is refused too.
 pub fn map_section(path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32]) -> Result<Region, Error> {
     map_section_cached(path, file, offset, size, content, None)
 }
@@ -285,6 +286,11 @@ pub fn map_section_cached(
 ) -> Result<Region, Error> {
     if !offset.is_multiple_of(8) {
         return Err(Error::Format(format!("{}: a region at offset {offset}, not a multiple of 8", path.display())));
+    }
+    // A page mapped past the file's end faults when it is read.
+    let readable = file.metadata()?.len();
+    if offset.checked_add(size).is_none_or(|end| end as u64 > readable) {
+        return Err(Error::Format(format!("{}: {readable} bytes, without all of the {size} at offset {offset}", path.display())));
     }
     let fingerprint = section_fingerprint(content);
     if let Some(hdr) = cached
@@ -1247,10 +1253,10 @@ impl Compactor {
                             } else if t == TASK {
                                 r_o.task_result().map_or(std::ptr::null_mut(), |v| std::ptr::with_exposed_provenance_mut(v.addr()))
                             } else {
-                                std::ptr::with_exposed_provenance_mut(r_o.local_ref_borrow().addr())
+                                r_o.try_local_ref_borrow().map_or(std::ptr::null_mut(), |v| std::ptr::with_exposed_provenance_mut(v.addr()))
                             };
                             if v.is_null() {
-                                return Err(fail("an unforced thunk".into()));
+                                return Err(fail(if t == REF { "an empty reference" } else { "an unforced thunk" }.into()));
                             }
                             let vals_start = vals.len();
                             vals.push(0);
@@ -1988,6 +1994,15 @@ mod tests {
                 assert_eq!(r.begin == r.base, offset % page == 0);
                 assert_eq!(r.root().field(0).array_get(0).str(), "entry");
                 unmap(r);
+            }
+        }
+        // A file cut short of the region's end is refused before any of it is read.
+        let whole = page + entries.bytes.len();
+        for len in [whole - 1, page + 64, page, 0] {
+            File::options().write(true).open(&path).unwrap().set_len(len as u64).unwrap();
+            for cached in [None, Some(cached)] {
+                let r = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, cached);
+                assert!(matches!(&r, Err(Error::Format(e)) if e.contains("without all of")), "{len} of {whole} bytes");
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

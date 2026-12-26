@@ -1814,3 +1814,42 @@ declare_config_elab readBigConfig BigCfg
 fn do_for_macro_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/do_for_macro_compat.lean"))]);
 }
+
+/// Well-founded definitions run `abstractNestedProofs` with `cache = false`; repeated closures
+/// under distinct binders or match arms must match stock's auxiliary proof constants.
+#[test]
+fn nested_proofs_wf_repeated_closure_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_proofs_wf_compat.lean"))]);
+}
+
+/// A Lean `@[term_elab]` returning an assigned metavariable keeps that metavariable across `runTerm`
+/// instead of instantiating it before `ensure_has_type`, matching stock `elabUsingElabFnsAux`.
+#[test]
+fn run_term_preserves_assigned_mvars() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/run_term_assigned_mvar.lean"))]);
+}
+
+/// Batched `let [mut] x [: T] ← e` elaboration matches stock Lean on plain/mutable bind runs,
+/// `e >>= pure` contraction, `pure` fallback, coercions, partial batches, and deferred metavariables.
+#[test]
+fn do_bind_batch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_bind_batch_compat.lean"))]);
+}
+
+/// `attribute [-instance]` erases from Lean's `instanceExtension` as well as the native scope,
+/// reports missing `[instance]` attributes, and restores on section exit.
+#[test]
+fn erase_instance_matches_stock() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/erase_instance_compat.lean"))]);
+}
+
+/// Non-exporting `Environment.find?` and `Kernel.Environment.constants.find?` must still see a
+/// non-exposed definition's body when called from Lean code inside a `module` file's `public section`
+/// (e.g. `compileDecl` inside a deriving handler), while exporting `Environment.find?` still masks it.
+#[test]
+fn public_section_deriving_compile_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/public_section_deriving_compile_handler.lean")),
+        ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
+    ]);
+}

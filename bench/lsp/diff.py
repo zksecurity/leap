@@ -227,6 +227,35 @@ class LspClient:
             self.proc.stdin.flush()
         return req_id, q
 
+    def notify_request_notify(
+        self,
+        pre_method: str,
+        pre_params: Any,
+        method: str,
+        params: Any,
+        post_method: str,
+        post_params_fn: Any,
+    ) -> tuple[int, queue.Queue]:
+        """Write a leading notification, request, and follow-up notification in one stdin write."""
+        assert self.proc and self.proc.stdin
+        with self._lock:
+            req_id = self._next_id
+            self._next_id += 1
+            q: queue.Queue = queue.Queue()
+            self._pending[req_id] = q
+            pre_msg: dict[str, Any] = {"jsonrpc": "2.0", "method": pre_method, "params": pre_params}
+            req_msg: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+            if params is not None:
+                req_msg["params"] = params
+            post_msg: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "method": post_method,
+                "params": post_params_fn(req_id),
+            }
+            self.proc.stdin.write(lsp_encode(pre_msg) + lsp_encode(req_msg) + lsp_encode(post_msg))
+            self.proc.stdin.flush()
+        return req_id, q
+
     def await_response(self, method: str, req_id: int, q: queue.Queue, timeout: float | None = None) -> dict[str, Any]:
         try:
             resp = q.get(timeout=timeout or self.timeout)

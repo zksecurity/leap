@@ -3330,7 +3330,7 @@ mod tests {
         m.st.pool.give(seen); seen = m.st.pool.take();
         assert!(!m.ca_quick(ni, cb, &[], false, t, &mut seen));
         m.st.pool.give(seen); seen = m.st.pool.take();
-        m.set_assignment(ni, a);
+        m.assign(ni, a);
         assert!(!m.ca_quick(u32::MAX, cb, &[], false, t, &mut seen));
         m.st.pool.give(seen);
         assert_eq!(m.dq.assignment_scopes.get(cb, e.0), Some(true));

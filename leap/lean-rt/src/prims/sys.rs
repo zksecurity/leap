@@ -278,11 +278,13 @@ pub fn nanos() -> u64 {
 }
 crate::prim! {
     pub(crate) fn mono_nanos(rt, _w: Erased) -> Obj {
+        super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos()).erase())
     }
 }
 crate::prim! {
     pub(crate) fn mono_ms(rt, _w: Erased) -> Obj {
+        super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos() / 1_000_000).erase())
     }
 }
