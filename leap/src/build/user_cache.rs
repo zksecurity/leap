@@ -2983,6 +2983,7 @@ mod tests {
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
                 lean_file: None,
+                set: Mutex::new(None),
             };
             uc.preload_stamps(&ws);
             assert!(uc.file_stamps.read().unwrap().is_some());
@@ -3047,6 +3048,7 @@ mod tests {
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             lean_file: None,
+            set: Mutex::new(None),
         };
         let build = root.join("build");
         let ws = root.join("ws");
@@ -3120,6 +3122,7 @@ mod tests {
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             lean_file: None,
+            set: Mutex::new(None),
         };
         for d in [&ws.join("Pkg"), &build, &cache.store, &cache.index, &cache.modules] {
             std::fs::create_dir_all(d).unwrap();
