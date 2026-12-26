@@ -344,6 +344,8 @@ pub struct MetaHost<C: Core> {
     /// Active non-command Lean frames (`run_term`, `run_tactic`, `messages::run_frame`, `do` handlers,
     /// snapshot forcing): their environment reads select record layers as a Lean command's do.
     lean_frames: usize,
+    /// Active tail-call deferral slot for the innermost `run_tactic` frame (cleared across nested Lean frames and tasks).
+    tail_tactic: Option<boundary::TailTacticSlot>,
     /// Where the auxiliary declarations the running command's Lean code has the native elaborator make start.
     command_aux: usize,
     /// The extensions whose entries become records (`LeapMeta.recordExtensions`), on first use.
@@ -549,6 +551,7 @@ struct TaskCalls<C: Core> {
     realizing: Vec<Option<crate::name::Name>>,
     command: bool,
     lean_frames: usize,
+    tail_tactic: Option<boundary::TailTacticSlot>,
     command_aux: usize,
     branch_view: crate::meta::BranchState,
     adds_native: Option<String>,
@@ -600,6 +603,7 @@ impl<C: Core> TaskContext<C> {
                 realizing: h.realizing.clone(),
                 command: h.command,
                 lean_frames: h.lean_frames,
+                tail_tactic: None,
                 command_aux: h.command_aux,
                 branch_view: crate::meta::BranchState { view: h.exts.none_hidden(), aux_revision: 0, found: None },
                 adds_native: h.adds_native.clone(),
@@ -664,7 +668,7 @@ impl<C: Core> TaskContext<C> {
         let h = &mut rt.host;
         let c = &mut self.calls;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
+        fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, tail_tactic, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
             unfold_reducible_caches);
         // Native code holds the cell; the task's Lean caller is its value.
@@ -1708,10 +1712,19 @@ pub(super) enum AttrTime {
     BeforeElaboration,
 }
 
+/// Deferred native tactic execution captured from a tail call inside `Leap.runTactic`.
+struct DeferredCalc {
+    calc_ref: Stx,
+    steps: Stx,
+    elaborator: Name,
+    recover: bool,
+}
+
 /// State and exception from an interpreted tactic handler.
 struct TacticOut {
     goals: Goals,
     result: R<()>,
+    deferred: Option<DeferredCalc>,
 }
 
 /// An internal Lean exception whose payload is carried back to an enclosing Lean handler.
@@ -2998,6 +3011,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         realizing: Vec::new(),
         command: false,
         lean_frames: 0,
+        tail_tactic: None,
         command_aux: 0,
         record_exts: None,
         adds_native: None,
@@ -4044,7 +4058,7 @@ impl<C: Core> Meta<C> {
 
     /// Run one interpreted tactic elaborator. Unsupported syntax declines this entry; an exception that escapes its
     /// `tryCatch` (a runtime error's) is the error.
-    fn run_tactic(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>, reference: Obj<lean_rt::views::Syntax>, goals: &Goals) -> R<Option<TacticOut>> {
+    fn run_tactic(&mut self, f: u32, orig_stx: &Stx, stx: Obj<lean_rt::views::Syntax>, reference: Obj<lean_rt::views::Syntax>, goals: &Goals) -> R<Option<TacticOut>> {
         let rt = &mut self.rt;
         let tr = |Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}"));
         let roots: Vec<crate::expr::Expr> = goals.iter().map(|&g| rt.elab().m.st().mvar(g)).collect();
@@ -4061,7 +4075,12 @@ impl<C: Core> Meta<C> {
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let recover = rt.elab().tactic_recover;
-        let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_tactic(rt, spec, tac, elaborator, stx, gl, recover, lean_rt::typed::Erased));
+        let (r, deferred) = layers::in_lean_frame(rt, |rt| {
+            rt.host.tail_tactic = Some(boundary::TailTacticSlot::new(spec.clone(), stx.clone(), orig_stx.clone()));
+            let r = lean_rt::calls::run_tactic(rt, spec, tac, elaborator, stx, gl, recover, lean_rt::typed::Erased);
+            let deferred = rt.host.tail_tactic.take().and_then(|s| s.deferred);
+            (r, deferred)
+        });
         boundary::end_term_state_roots(rt, roots);
         let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
@@ -4070,7 +4089,7 @@ impl<C: Core> Meta<C> {
             Err(ex) if ex.is_unsupported_syntax() => return Ok(None),
             // An exception Lean's `try … catch` lets through (an internal one, an interrupt), carried on to the
             // enclosing handlers.
-            Err(ex) if ex.is_internal() || ex.is_interrupt() => return Ok(Some(TacticOut { goals: goals.clone(), result: Err(ex) })),
+            Err(ex) if ex.is_internal() || ex.is_interrupt() => return Ok(Some(TacticOut { goals: goals.clone(), result: Err(ex), deferred: None })),
             Err(ex) => return Err(ex),
         };
         let result = if gs.tag() == 0 {
@@ -4081,6 +4100,10 @@ impl<C: Core> Meta<C> {
                 ex => Err(ex),
             }
         };
+        if result.is_ok() && let Some(boundary::DeferredTailTactic::Calc { calc_ref, steps, elaborator, recover, goals: deferred_goals }) = deferred {
+            let out = goals_of(&mut rt.host, deferred_goals.borrow()).map_err(tr)?;
+            return Ok(Some(TacticOut { goals: out, result: Ok(()), deferred: Some(DeferredCalc { calc_ref, steps, elaborator, recover }) }));
+        }
         let out = gs.field(0).downcast().map_err(Trap).and_then(|goals| goals_of(&mut rt.host, goals)).map_err(tr)?;
         if rt.trace_frames {
             let e = rt.elab();
@@ -4094,7 +4117,7 @@ impl<C: Core> Meta<C> {
             eprintln!("[meta] {} goals in: {:?}", e.m.st_ref().names.display(e.module), show(e, goals));
             eprintln!("[meta] goals out: {:?}", show(e, &out));
         }
-        Ok(Some(TacticOut { goals: out, result }))
+        Ok(Some(TacticOut { goals: out, result, deferred: None }))
     }
 }
 

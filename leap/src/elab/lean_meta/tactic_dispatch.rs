@@ -45,7 +45,7 @@ impl<C: Core> Meta<C> {
         let el = self.rt.elab();
         let floor = el.m.level_floor();
         let (lctx, transparency, depth) = (el.m.lctx(), el.m.transparency(), el.m.mctx_depth());
-        let result = self.core_run(core, kind, |m| m.run_tactic(f, tactic, reference, goals));
+        let result = self.core_run(core, kind, |m| m.run_tactic(f, stx, tactic, reference, goals));
         state::resume(&mut self.rt, caller);
         let el = self.rt.elab();
         el.m.set_mctx_depth(depth);
@@ -53,10 +53,36 @@ impl<C: Core> Meta<C> {
         el.m.set_transparency(transparency);
         el.m.set_lctx(lctx);
         if let Some(s) = &core_state { frame::give_macro_scope(&mut self.rt, s.borrow()).map_err(crate::meta::Ex::trap)?; }
-        Ok(result?.map(|out| {
-            *goals = out.goals;
-            out.result
-        }))
+        let Some(out) = result? else { return Ok(None); };
+        if let Some(DeferredCalc { calc_ref, steps, elaborator, recover }) = out.deferred {
+            let mut deferred_goals = out.goals;
+            let el = self.rt.elab();
+            let tactic_lctx = el.tactic_lctx.unwrap_or_else(|| el.m.lctx());
+            let outer_ref = if calc_ref.head_pos().is_none() && steps.head_pos().is_none() && stx.head_pos().is_some() {
+                Some(std::mem::replace(&mut el.reference, stx.clone()))
+            } else {
+                None
+            };
+            let outer_recover = std::mem::replace(&mut el.tactic_recover, recover);
+            let outer_lctx = el.m.lctx();
+            el.m.set_lctx(tactic_lctx);
+            let res = el.with_tactic_context(tactic_lctx, |e| {
+                e.with_ref(&calc_ref, |me| me.eval_calc(&steps, Some(elaborator), &mut deferred_goals))
+            });
+            let el = self.rt.elab();
+            el.m.set_lctx(outer_lctx);
+            if let Some(reference) = outer_ref { el.reference = reference; }
+            el.tactic_recover = outer_recover;
+            return match res {
+                Err(ex) if ex.is_unsupported_syntax() => Ok(None),
+                other => {
+                    *goals = deferred_goals;
+                    Ok(Some(other))
+                }
+            };
+        }
+        *goals = out.goals;
+        Ok(Some(out.result))
     }
 }
 
