@@ -123,9 +123,10 @@ class Publish(unittest.TestCase):
         meta = json.dumps({"revision": revision, "toolchain": f"leanprover/lean4:v{lean}", "platform": platform})
         for f in (d / "metadata.json", d / name / "metadata.json"):
             f.write_text(meta)
-        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch")}
+        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch", "leap-unpack")}
         for binary, content in binaries.items():
             (d / name / "bin" / binary).write_bytes(content)
+            (d / name / "bin" / binary).chmod(0o755)
         record: dict[str, Any] = {"environment": {"SOURCE_DATE_EPOCH": "1797989055"}, "target": "x86", "rustc": {"version": "rustc 1"},
                                   "binaries": {b: {"sha256": hashlib.sha256(content).hexdigest()} for b, content in binaries.items()}}
         debug = f"debug {lean} {platform}".encode()
@@ -176,17 +177,23 @@ class Publish(unittest.TestCase):
         self.assertEqual((new["draft"], new["target"], new["latest"]), (False, self.main, True))
         self.assertEqual((old["draft"], old["target"], old["latest"]), (False, self.old, False))
         self.assertEqual(new["files"], ["SHA256SUMS", "build-linux-aarch64.json", "build.json",
-                                        "leap-4.37-0.15-linux-aarch64.debug", "leap-4.37-0.15-linux-aarch64.tar.gz",
-                                        "leap-4.37-0.15-linux-x86_64.debug", "leap-4.37-0.15-linux-x86_64.tar.gz",
+                                        "leap-4.37-0.15-linux-aarch64.debug", "leap-4.37-0.15-linux-aarch64.tar.zst",
+                                        "leap-4.37-0.15-linux-x86_64.debug", "leap-4.37-0.15-linux-x86_64.tar.zst",
+                                        "leap-unpack-4.37-0.15-linux-aarch64", "leap-unpack-4.37-0.15-linux-x86_64",
                                         "metadata-linux-aarch64.json", "metadata.json"])
         for tag in ("4.36-0.15", "4.37-0.15"):
             folder = self.state / "assets" / tag
-            self.assertEqual(len((folder / "SHA256SUMS").read_text().splitlines()), 2 if tag.startswith("4.36") else 4)
+            self.assertEqual(len((folder / "SHA256SUMS").read_text().splitlines()), 3 if tag.startswith("4.36") else 6)
             subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=folder, check=True)
+            for archive in folder.glob("*.tar.zst"):
+                name = archive.name.removesuffix(".tar.zst")
+                unpack = folder / name.replace("leap-", "leap-unpack-", 1)
+                packed = subprocess.check_output(["tar", "--zstd", "-xOf", archive, f"{name}/bin/leap-unpack"])
+                self.assertEqual(packed, unpack.read_bytes())
         self.assertTrue(new["notes"].startswith("- Fast.\n") and "sh -s -- 4.37-0.15" in new["notes"])
         self.assertTrue(old["notes"].startswith("- Fast.\n") and "sh -s -- 4.36-0.15" in old["notes"])
         self.assertEqual(json.loads((self.out / "4.36-0.15/metadata.json").read_text())["tag"], "4.36-0.15")
-        inside = subprocess.run(["tar", "-tzf", self.out / "4.36-0.15/leap-4.36-0.15-linux-x86_64.tar.gz"], capture_output=True, text=True, check=True).stdout
+        inside = subprocess.run(["tar", "--zstd", "-tf", self.out / "4.36-0.15/leap-4.36-0.15-linux-x86_64.tar.zst"], capture_output=True, text=True, check=True).stdout
         self.assertIn("leap-4.36-0.15-linux-x86_64/bin/leap-elab\n", inside)
         self.assertEqual(self.listed(), "4.36.0 4.36-0.15 maintenance\n4.37.0 4.37-0.15 active\n")
         self.assertIn("4.36-0.15 and 4.37-0.15.\n\nThread: the-thread", (self.state / "pr-body").read_text())
@@ -271,7 +278,7 @@ class Publish(unittest.TestCase):
         for build in (self.b36, arm):
             kept = (build / "build.json").read_text()
             record = json.loads(kept)
-            for binary in ("leap-elab", "leap-launch"):
+            for binary in ("leap-elab", "leap-launch", "leap-unpack"):
                 others = {b: r for b, r in record["binaries"].items() if b != binary}
                 for binaries in ({**others, binary: {"sha256": "0" * 64}}, others):
                     with self.subTest(build=build.name, binaries=binaries):
@@ -363,11 +370,11 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
         self.git("fetch", "-q", "origin")
         self.git("reset", "-q", "--hard", "origin/main")
-        with open(self.state / "assets/4.37-0.15/leap-4.37-0.15-linux-x86_64.tar.gz", "ab") as f:
+        with open(self.state / "assets/4.37-0.15/leap-4.37-0.15-linux-x86_64.tar.zst", "ab") as f:
             f.write(b"x")
         status, err = self.publish(self.b36, self.b37)
         self.assertEqual(status, 1)
-        self.assertIn("4.37-0.15 is published without this leap-4.37-0.15-linux-x86_64.tar.gz", err)
+        self.assertIn("4.37-0.15 is published without this leap-4.37-0.15-linux-x86_64.tar.zst", err)
 
     def again(self, *builds: Path) -> tuple[int, str]:
         """publish.py in a checkout of the main that has the lists; `uploads` starts anew."""
@@ -380,7 +387,8 @@ class Publish(unittest.TestCase):
         """The files uploaded one by one, as `TAG NAME`."""
         return (self.state / "uploads").read_text().splitlines() if (self.state / "uploads").exists() else []
 
-    ARM = ["metadata-linux-aarch64.json", "build-linux-aarch64.json", "leap-4.37-0.15-linux-aarch64.tar.gz", "leap-4.37-0.15-linux-aarch64.debug"]
+    ARM = ["metadata-linux-aarch64.json", "build-linux-aarch64.json", "leap-4.37-0.15-linux-aarch64.tar.zst",
+           "leap-unpack-4.37-0.15-linux-aarch64", "leap-4.37-0.15-linux-aarch64.debug"]
 
     def test_a_platform_that_came_later_is_added(self) -> None:
         self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
@@ -400,7 +408,7 @@ class Publish(unittest.TestCase):
         # The other Lean version's follows on its own, and none goes again.
         arm36 = self.build(self.old, "4.36.0", "linux-aarch64")
         self.assertEqual(self.again(self.b36, self.b37, arm37, arm36), (0, ""))
-        self.assertIn("leap-4.36-0.15-linux-aarch64.tar.gz", self.releases()["4.36-0.15"]["files"])
+        self.assertIn("leap-4.36-0.15-linux-aarch64.tar.zst", self.releases()["4.36-0.15"]["files"])
         status, err = self.again(self.b36, self.b37, arm37)
         self.assertEqual((status, "4.36-0.15 is published without this SHA256SUMS" in err), (1, True), err)
         self.assertEqual((self.state / "calls").read_text().count("pr create"), 1)
@@ -419,13 +427,15 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.again(self.b36, self.b37, arm), (0, ""))
         self.assertEqual(self.uploads(), ["4.37-0.15 SHA256SUMS"])
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
-        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 4)
+        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 6)
 
     def test_a_public_release_that_lost_a_file_is_refused_and_not_filled_again(self) -> None:
         self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
         arm, store = self.build(self.main, "4.37.0", "linux-aarch64"), self.state / "assets/4.37-0.15"
         kept = {f.name: f.read_bytes() for f in store.iterdir()}
-        for gone in (["metadata.json"], ["build.json"], ["leap-4.37-0.15-linux-x86_64.debug"], ["leap-4.37-0.15-linux-x86_64.tar.gz"], list(kept), ["leap-4.37-0.15-linux-x86_64.tar.gz", "SHA256SUMS"]):
+        for gone in (["metadata.json"], ["build.json"], ["leap-4.37-0.15-linux-x86_64.debug"],
+                     ["leap-unpack-4.37-0.15-linux-x86_64"], ["leap-4.37-0.15-linux-x86_64.tar.zst"],
+                     list(kept), ["leap-4.37-0.15-linux-x86_64.tar.zst", "SHA256SUMS"]):
             for name in gone:
                 (store / name).unlink()
             for builds in ((self.b36, self.b37), (self.b36, self.b37, arm)):
@@ -436,7 +446,7 @@ class Publish(unittest.TestCase):
             for name in gone:
                 (store / name).write_bytes(kept[name])
         # Checksums of ARM's build alone, or of none, are no release's.
-        for sums in (f"{'0' * 64}  leap-4.37-0.15-linux-aarch64.tar.gz\n", ""):
+        for sums in (f"{'0' * 64}  leap-4.37-0.15-linux-aarch64.tar.zst\n", ""):
             (store / "SHA256SUMS").write_text(sums)
             self.assertIn("published without this SHA256SUMS", self.again(self.b36, self.b37, arm)[1])
         # SHA256SUMS goes only once all of ARM's files are there.
@@ -459,7 +469,7 @@ class Publish(unittest.TestCase):
         arm, store = self.build(self.main, "4.37.0", "linux-aarch64"), self.state / "assets/4.37-0.15"
         (store / "build.json").write_text("{}")
         self.assertIn("4.37-0.15 is published without this build.json", self.again(self.b36, self.b37, arm)[1])
-        self.assertFalse((store / "leap-4.37-0.15-linux-aarch64.tar.gz").exists())
+        self.assertFalse((store / "leap-4.37-0.15-linux-aarch64.tar.zst").exists())
 
     def test_lists_dropped_from_the_queue_fail_and_a_second_run_lands_them(self) -> None:
         (self.state / "dropped").touch()

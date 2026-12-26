@@ -71,39 +71,60 @@ lean=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2; exit}')
 [ -n "$lean" ] || fail "no release $tag in $repo/release/tags.txt"
 toolchain=leanprover--lean4---v$lean
 name=leap-$tag-linux-$arch
-tmp=$(mktemp -d)
-stage=
+# Stage on the installation filesystem. The temporary directory is private,
+# executable even with a noexec /tmp, and invisible to the toolchain selector.
+mkdir -p "$home"
+tmp=$(mktemp -d "$home/.install.XXXXXXXX")
 link_stage=
 cleanup() {
-  rm -rf "$tmp"
   if [ -n "$link_stage" ]; then rm -rf "$link_stage"; fi
-  if [ -n "$stage" ]; then
-    if [ -d "$stage/old" ] && [ ! -e "$dir" ]; then
-      mv -T "$stage/old" "$dir" || { echo "install.sh: previous release saved in $stage/old" >&2; return 1; }
-    fi
-    rm -rf "$stage"
+  if [ -d "$tmp/old" ] && [ ! -e "$dir" ]; then
+    mv -T "$tmp/old" "$dir" || { echo "install.sh: previous release saved in $tmp/old" >&2; return 1; }
   fi
+  rm -rf "$tmp"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-# SHA256SUMS has a line for the release's tarball of each platform it is built for.
 asset SHA256SUMS "$tmp/SHA256SUMS" -sS
-awk -v n="$name.tar.gz" '$2 == n' "$tmp/SHA256SUMS" > "$tmp/sum"
-[ -s "$tmp/sum" ] || fail "leap $tag has no build for Linux $arch"
-echo "Downloading leap $tag"
-asset "$name.tar.gz" "$tmp/$name.tar.gz" --progress-bar
-echo "Verifying and extracting leap $tag..."
-(cd "$tmp" && sha256sum -c --quiet sum) || fail "the download does not match the release's SHA256SUMS"
+unpack=leap-unpack-$tag-linux-$arch
+# A release offers exactly one archive for this platform. Older releases
+# have gzip alone. A partial zstd listing must never select gzip.
+archive=$(awk -v n="$name" -v u="$unpack" '
+  $2 == n ".tar.gz" { gz++ }
+  $2 == n ".tar.zst" { zst++ }
+  $2 == u { decoder++ }
+  END {
+    if (gz == 1 && !zst && !decoder) print n ".tar.gz"
+    else if (!gz && zst == 1 && decoder == 1) print n ".tar.zst"
+    else exit 1
+  }' "$tmp/SHA256SUMS") || fail "leap $tag has no complete build for Linux $arch"
 
-# Private staging lets simultaneous installs of the same tag unpack independently.
-dir=$home/toolchains/$lean/$tag
-mkdir -p "$home"
-stage=$(mktemp -d "$home/.install.XXXXXXXX")
-tar -C "$stage" -xzf "$tmp/$name.tar.gz"
-staged=$stage/$name
+checked_asset() {
+  awk -v n="$1" '$2 == n && NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {print $1 "  " n}' \
+    "$tmp/SHA256SUMS" > "$tmp/sum"
+  [ -s "$tmp/sum" ] || fail "missing checksum for $1"
+  asset "$1" "$tmp/$1" --progress-bar
+  (cd "$tmp" && sha256sum -c --quiet sum) || fail "$1 does not match the release's SHA256SUMS"
+}
+
+echo "Downloading leap $tag"
+checked_asset "$archive"
+mkdir "$tmp/stage"
+case $archive in
+  *.tar.zst)
+    checked_asset "$unpack"
+    chmod 700 "$tmp/$unpack"
+    "$tmp/$unpack" "$tmp/$archive" "$tmp/stage"
+    ;;
+  *.tar.gz) tar -C "$tmp/stage" -xzf "$tmp/$archive" ;;
+esac
+staged=$tmp/stage/$name
+[ -x "$staged/bin/leap" ] && [ -x "$staged/bin/leap-launch" ] && [ -d "$staged/toolchain" ] ||
+  fail "incomplete toolchain in $archive"
 
 # Stage the toolchain link on the cache filesystem, which may be separate
 # from LEAP_HOME. An unwritable cache must fail before any release changes.
+dir=$home/toolchains/$lean/$tag
 links=$HOME/.cache/leap/toolchains
 mkdir -p "$links"
 link_stage=$(mktemp -d "$links/.install.XXXXXXXX")
@@ -141,26 +162,26 @@ current_lean=$(readlink "$home/current" 2> /dev/null | cut -d/ -f2)
 front=$home/current/bin/leap-launch
 if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | sort -V | tail -n 1)" = "$lean" ]; then
   front=$staged/bin/leap-launch
-  ln -s "toolchains/$lean/$tag" "$stage/current"
+  ln -s "toolchains/$lean/$tag" "$tmp/current"
 fi
-cp "$front" "$stage/leap"
-chmod 755 "$stage/leap"
+cp "$front" "$tmp/leap"
+chmod 755 "$tmp/leap"
 
 # A reinstall holds the old directory's lock until the replacement is in place.
 if [ -d "$dir" ]; then
   (
     flock -xn 9 || fail "$dir is in use; retry after its commands finish"
-    mv -T "$dir" "$stage/old"
+    mv -T "$dir" "$tmp/old"
     mv -T "$staged" "$dir"
   ) 9< "$dir"
 else
   mv -T "$staged" "$dir"
 fi
-if [ -L "$stage/current" ]; then
-  mv -fT "$stage/current" "$home/current"
+if [ -L "$tmp/current" ]; then
+  mv -fT "$tmp/current" "$home/current"
 fi
 mv -fT "$link_stage/toolchain" "$links/$toolchain"
-mv -fT "$stage/leap" "$home/bin/leap"
+mv -fT "$tmp/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
 for command in leap lean lake; do
   ln -sfn ../../bin/leap "$home/front/bin/$command"

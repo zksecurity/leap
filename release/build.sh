@@ -12,6 +12,7 @@
 #   bin/leap-elab     the binary (cargo's `measure` profile: fat LTO; x86-64-v3 on x86-64, ARMv8.0-A on aarch64)
 #   bin/leap-launch   version-free front (installed as ~/.leap/bin/leap and ~/.leap/front/bin/{leap,lean,lake}) and
 #                     stub for compiled Lean executables
+#   bin/leap-unpack   the standalone extractor for a published tar.zst, also shipped as a separate download
 #   bin/native/       the toolchain's native library, built for this binary over SET (`leap-elab native-env`)
 #   programs/         pre-built helper program artifacts (`LakeOptions` resolver and `LeapServer` LSP adapter)
 #   toolchain/        SET, which the installation links as leap's toolchain set (~/.cache/leap/toolchains/NAME)
@@ -53,7 +54,7 @@ name=leap-${revision:0:10}-$platform
 
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-cargo_args=(build --locked --profile measure -v --bin leap-elab --bin leap-launch)
+cargo_args=(build --locked --profile measure -v --bin leap-elab --bin leap-launch --bin leap-unpack)
 cd "$repo/leap"
 case $arch in
   x86_64)
@@ -79,7 +80,8 @@ if [[ $arch = x86_64 ]]; then
 fi
 root=$stage/$name
 mkdir -p "$root/bin" "$root/elan/toolchains/$toolchain"
-cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$root/bin/"
+cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$repo/leap/target/measure/leap-unpack" "$root/bin/"
+objcopy --strip-debug "$root/bin/leap-unpack"
 # Keep the symbols in the executable for backtraces. The debuglink checksum covers the compressed file.
 objcopy --only-keep-debug --compress-debug-sections=zlib "$root/bin/leap-elab" "$stage/leap-elab.debug"
 objcopy --strip-debug --add-gnu-debuglink="$stage/leap-elab.debug" "$root/bin/leap-elab"
@@ -181,7 +183,7 @@ def elf(path):
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
             'buildId': build_id(path),
             'rustc': re.search(r'(rustc version [^\n]*)', comment).group(1).strip()}
-binaries = {b: elf(Path(bin_, b)) for b in ['leap-elab', 'leap-launch']}
+binaries = {b: elf(Path(bin_, b)) for b in ['leap-elab', 'leap-launch', 'leap-unpack']}
 debug = Path(stage, 'leap-elab.debug')
 sections = subprocess.run(['readelf', '-SW', debug], capture_output=True, text=True, check=True).stdout
 if '.debug_info ' not in sections or '.debug_line ' not in sections:

@@ -10,9 +10,22 @@ The platforms are Linux on x86-64 (with AVX2) and on aarch64. The aarch64 build,
 
 Train a separate x86-64 profile for each Lean version. Run `bench/pgo.sh COMMIT OUT` in a clean checkout of the final source commit with its artifact toolchain set in `LEAP_TOOLCHAIN`. Commit only `OUT/leap.profdata.zst` and `OUT/training.txt` under `leap/pgo/` on top of that commit. Validate and measure this candidate. Build both platforms from it. The aarch64 build uses the plain measure profile. Publishing checks that the x86-64 build used the candidate's profile, the sources match the training revision and LLVM reported zero function hash mismatches. Any source fix needs a new profile before publication.
 
+### Release downloads
+
+The build produces a gzip tarball. The publisher sets the tag in its directory name and metadata, then compresses the sorted tar stream with zstd at level 15 with a 128 MiB window. It also copies `bin/leap-unpack` out of the tar as `leap-unpack-TAG-PLATFORM`. The build records its digest in `build.json`. The installer verifies both downloads against the release's `SHA256SUMS` before running the extractor in an empty staging directory. No system zstd is needed. If the machine cannot allocate the decoder window or write the extracted files, installation stops before replacing the installed toolchain. Older releases with only a gzip tarball use system tar.
+
+To unpack manually, download the platform archive and `SHA256SUMS` from the same GitHub Release. Run these commands in an empty directory containing those files, with `TAG` and `PLATFORM` set to the release tag and platform (for example `linux-x86_64`). This uses system zstd and needs room for the uncompressed tar.
+
+```sh
+name=leap-$TAG-$PLATFORM
+awk -v n="$name.tar.zst" '$2 == n' SHA256SUMS | sha256sum -c - &&
+  zstd -d --long=27 "$name.tar.zst" &&
+  tar -xf "$name.tar"
+```
+
 ### Debugging a release
 
-The installed `bin/leap-elab` keeps its symbol table for function names in backtraces. For source locations and inline frames, download `leap-TAG-PLATFORM.debug` and `SHA256SUMS` from the same GitHub Release as the installed binary. Verify the debug file under its published name, then put it beside the executable as `leap-elab.debug`, the name in its GNU debug link. The file is an ELF with zlib-compressed debug sections. Its GNU build ID matches the executable's. The installer and `leap update` fetch only the platform tarball and its checksums.
+The installed `bin/leap-elab` keeps its symbol table for function names in backtraces. For source locations and inline frames, download `leap-TAG-PLATFORM.debug` and `SHA256SUMS` from the same GitHub Release as the installed binary. Verify the debug file under its published name, then put it beside the executable as `leap-elab.debug`, the name in its GNU debug link. The file is an ELF with zlib-compressed debug sections. Its GNU build ID matches the executable's. The installer and `leap update` leave the debug file on the server.
 
 ## Binary cache
 
