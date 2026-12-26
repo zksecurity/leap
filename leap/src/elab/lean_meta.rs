@@ -1917,6 +1917,7 @@ fn boxed_function<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp:
         }
         return Ok(f);
     }
+    let unboxed_body = !head.is_extern() && (scalar(&head.ret) || head.params.iter().any(|p| scalar(&p.ty)));
     let boxed = lean_rt::name::mk_str(rt.fns[f as usize].name().to_owned(), "_boxed");
     let g = match rt.find_name(boxed.borrow()) {
         Some(g) if rt.fns[g as usize].head.is_some() => Some(g),
@@ -1925,6 +1926,10 @@ fn boxed_function<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp:
             <MetaHost<C> as Host>::resolve(rt, g)?.then_some(g)
         }
     };
+    // Arguments and results of a closure are boxed: a body for unboxed ones would take them for something else.
+    if g.is_none() && unboxed_body {
+        return Err(Trap(format!("closure of {} without its boxed version", rt.name_of(f))));
+    }
     let out = g.unwrap_or(f);
     if !rt.host.exts.resolved_ir.contains_key(&f) && !rt.host.exts.resolved_ir.contains_key(&out) {
         rt.host.boxed_fn_cache.insert(f, out);

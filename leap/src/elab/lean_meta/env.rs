@@ -16636,7 +16636,8 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
 /// (`Leap.scopeIRDecls`). They include a lakefile's definitions in Lake's
 /// temporary environment and `#eval`'s `_eval` and its closed terms. Returns
 /// `Some(name)` under which to run `n`, or `None` when `n` has no IR declaration
-/// in `env` and is not a host primitive.
+/// in `env` and is not a host primitive. The boxed version of a function `n` comes
+/// with it (`boxed_version`).
 fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Option<Ref<'static, lean::Name>>> {
     let module = rt.elab().module;
     let module_env = environment(rt, module)?;
@@ -16655,6 +16656,8 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
         };
     }
     let mut todo = vec![n];
+    // The root's boxed version, and whether the root has a name of its own: they go together.
+    let mut boxed: Option<(u32, bool)> = None;
     while let Some(m) = todo.pop() {
         let f = rt.fun_id_of(m);
         if !seen.insert(f) {
@@ -16678,7 +16681,7 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
         if !changed && !m.same(n) && super::file_build() && is_imported_for_eval(rt, env, m)? {
             continue;
         }
-        let scoped = changed || (decl.is_some()
+        let scoped = changed || boxed == Some((f, true)) || (decl.is_some()
             && !env.same(module_env.ref_handle())
             && visible_build_ir_decl(rt, m.erase()).is_none()
             && find(rt, module_env.ref_handle(), m)?.is_none());
@@ -16686,6 +16689,10 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
             continue;
         }
         if let Some(d) = decl {
+            if m.same(n) && let Some(b) = boxed_version(rt, d.borrow()) {
+                boxed = Some((b, scoped));
+                todo.push(rt.fns[b as usize].name());
+            }
             if scoped { own.push(d.clone()); }
             // The names it uses stay: the runtime's function table keeps them.
             let uses = lean_rt::calls::ir_uses(rt, env, d)?.persist();
@@ -16693,6 +16700,15 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
         }
     }
     scope_reachable(rt, n, own).map(Some)
+}
+
+/// The runtime's function for the version for boxed arguments that a function `d` can have. A function value is a closure of it
+/// (`boxed_function`), and nothing in the function's own code names it.
+fn boxed_version<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_, lean::IrDecl>) -> Option<u32> {
+    match d.view() {
+        lean::IrDeclView::Fdecl(f) if !f.xs().is_empty() => Some(rt.fun_id_of(lean_rt::name::mk_str(f.f().to_owned(), "_boxed").borrow())),
+        _ => None,
+    }
 }
 
 /// `load_reachable` once code has left the environment: the declarations that `n` reaches in `env` which the runtime's
@@ -16729,6 +16745,8 @@ fn changed_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, module_env: Ref<'
             && find(rt, module_env, m)?.is_none());
         let used = lean_rt::calls::ir_uses(rt, env, decl.clone())?;
         let uses: Vec<u32> = used.borrow().iter().map(|u| rt.fun_id_of(u)).collect();
+        // The boxed version uses the root, so it gets a name of its own whenever the root does.
+        if m.same(n) && let Some(b) = boxed_version(rt, decl.borrow()) { todo.push(rt.fns[b as usize].name()); }
         // The runtime keeps the names of its functions.
         todo.extend(uses.iter().map(|&u| rt.fns[u as usize].name()));
         nodes.push(Node { f, decl, uses, own });
