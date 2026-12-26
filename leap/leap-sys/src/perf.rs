@@ -1,7 +1,9 @@
 //! Instruction and cycle counters (`perf_event_open`) and process CPU times (`getrusage`).
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::{FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
 
 /// Which threads or descendants a perf counter measures.
 #[derive(Clone, Copy)]

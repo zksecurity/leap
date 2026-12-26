@@ -1425,7 +1425,37 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
         pfi: ProcFileInfo,
         pvip: libc::vnode_info_path,
     }
+    #[repr(C)]
+    struct ProcRegionInfo {
+        pri_protection: u32,
+        pri_max_protection: u32,
+        pri_inheritance: u32,
+        pri_flags: u32,
+        pri_offset: u64,
+        pri_behavior: u32,
+        pri_user_wired_count: u32,
+        pri_user_tag: u32,
+        pri_pages_resident: u32,
+        pri_pages_shared_now_private: u32,
+        pri_pages_swapped_out: u32,
+        pri_pages_dirtied: u32,
+        pri_ref_count: u32,
+        pri_shadow_depth: u32,
+        pri_share_mode: u32,
+        pri_private_pages_resident: u32,
+        pri_shared_pages_resident: u32,
+        pri_obj_id: u32,
+        pri_depth: u32,
+        pri_address: u64,
+        pri_size: u64,
+    }
+    #[repr(C)]
+    struct ProcRegionWithPathInfo {
+        prp_prinfo: ProcRegionInfo,
+        prp_vip: libc::vnode_info_path,
+    }
     const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+    const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
     // SAFETY: `proc_listallpids`, `proc_pidinfo`, and `proc_pidfdinfo` fill caller-provided buffers of the stated byte sizes.
     unsafe {
         let nbytes = libc::proc_listallpids(std::ptr::null_mut(), 0);
@@ -1479,12 +1509,12 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
             // Check file-backed VM regions.
             let mut addr: u64 = 0;
             loop {
-                let mut rinfo: libc::proc_regionwithpathinfo = std::mem::zeroed();
+                let mut rinfo: ProcRegionWithPathInfo = std::mem::zeroed();
                 let rrc = libc::proc_pidinfo(
-                    pid, libc::PROC_PIDREGIONPATHINFO, addr, (&raw mut rinfo).cast(),
-                    size_of::<libc::proc_regionwithpathinfo>() as libc::c_int,
+                    pid, PROC_PIDREGIONPATHINFO, addr, (&raw mut rinfo).cast(),
+                    size_of::<ProcRegionWithPathInfo>() as libc::c_int,
                 );
-                if rrc < size_of::<libc::proc_regionwithpathinfo>() as libc::c_int {
+                if rrc < size_of::<ProcRegionWithPathInfo>() as libc::c_int {
                     break;
                 }
                 let flat: &[libc::c_char; 1024] = &*(&rinfo.prp_vip.vip_path as *const [[libc::c_char; 32]; 32] as *const [libc::c_char; 1024]);

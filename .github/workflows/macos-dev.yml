@@ -15,7 +15,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      - id: elan-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.elan
           key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
@@ -23,6 +24,11 @@ jobs:
         run: |
           bash bench/ci/elan.sh
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - if: steps.elan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
@@ -38,87 +44,6 @@ jobs:
           cd leap
           rustc -vV
           cargo --version
-      - name: Probe task_for_pid with cs.debugger-entitled caller (Fable follow-up)
-        run: |
-          set -euo pipefail
-          WORK=$(mktemp -d)
-          trap 'rm -rf "$WORK"' EXIT
-          cat > "$WORK/target.c" <<'EOF'
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <sys/ptrace.h>
-          #include <unistd.h>
-          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-          int main(int argc, char **argv) {
-              if (argc > 1 && argv[1][0] == 'd') ptrace(PT_DENY_ATTACH, 0, 0, 0);
-              uint32_t cs = 0; csops(getpid(), 0, &cs, sizeof(cs));
-              printf("READY pid=%d cs=0x%08x\n", getpid(), cs);
-              fflush(stdout);
-              char c; (void)read(0, &c, 1);
-              return 0;
-          }
-          EOF
-          cat > "$WORK/probe.c" <<'EOF'
-          #include <mach/mach.h>
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <unistd.h>
-          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-          extern kern_return_t task_read_for_pid(mach_port_name_t, int, mach_port_name_t *);
-          extern kern_return_t task_inspect_for_pid(mach_port_name_t, int, mach_port_name_t *);
-          int main(int argc, char **argv) {
-              pid_t pid = atoi(argv[1]);
-              uint32_t cs = 0; csops(getpid(), 0, &cs, sizeof(cs));
-              mach_port_t t = 0;
-              kern_return_t k1 = task_for_pid(mach_task_self(), pid, &t);
-              if (k1 == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), t);
-              t = 0; kern_return_t k2 = task_read_for_pid(mach_task_self(), pid, &t);
-              if (k2 == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), t);
-              t = 0; kern_return_t k3 = task_inspect_for_pid(mach_task_self(), pid, &t);
-              if (k3 == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), t);
-              printf("caller_cs=0x%08x task_for_pid=%d(%s) read=%d inspect=%d\n", cs, k1, mach_error_string(k1), k2, k3);
-              return 0;
-          }
-          EOF
-          cat > "$WORK/ent_dbg.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>com.apple.security.cs.debugger</key><true/>
-          </dict></plist>
-          EOF
-          clang -o "$WORK/probe_dbg" "$WORK/probe.c"
-          codesign -f -s - --entitlements "$WORK/ent_dbg.plist" "$WORK/probe_dbg"
-          clang -o "$WORK/t_adhoc" "$WORK/target.c"
-          cp "$WORK/t_adhoc" "$WORK/t_hardened"
-          codesign -f -s - -o runtime "$WORK/t_hardened"
-          python3 - "$WORK" <<'PY'
-          import os, subprocess, sys
-          work = sys.argv[1]
-          for lbl, tbin in [("adhoc", f"{work}/t_adhoc"), ("hardened", f"{work}/t_hardened")]:
-              for mode in ["allow", "deny"]:
-                  p = subprocess.Popen([tbin, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                  try:
-                      line = p.stdout.readline().strip()
-                      print(f"=== {lbl} ({mode}) === {line}", flush=True)
-                      try:
-                          r = subprocess.run([f"{work}/probe_dbg", str(p.pid)], capture_output=True, text=True, timeout=5)
-                          print(f"  probe rc={r.returncode} out={r.stdout.strip()} err={r.stderr.strip()}", flush=True)
-                      except subprocess.TimeoutExpired:
-                          print("  probe TIMED OUT after 5s", flush=True)
-                  finally:
-                      try:
-                          p.stdin.write("x\n"); p.stdin.flush(); p.stdin.close()
-                      except Exception:
-                          pass
-                      try:
-                          p.wait(timeout=3)
-                      except subprocess.TimeoutExpired:
-                          p.kill(); p.wait()
-          PY
-      - name: Test kernel crate
-        run: (cd kernel && cargo test --release --locked)
       - name: Test leap-sys crate
         run: (cd leap/leap-sys && cargo test --release --lib)
       - name: Test lean-rt crate

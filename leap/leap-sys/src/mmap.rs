@@ -4,9 +4,12 @@ use std::cell::Cell;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::{Arc, Once, OnceLock};
+#[cfg(target_os = "linux")]
+use std::sync::Once;
+use std::sync::{Arc, OnceLock};
 
 /// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
 /// pages read around it, and pages pushed out before their use are read again.
