@@ -271,7 +271,7 @@ impl<C: Core> Elab<C> {
         let section_fvars = std::mem::take(&mut self.section_fvars);
         let name: R<Name> = (|| {
             // Auto-implicit binder types may depend on the section variables in scope at the restart.
-            let (locals, autos) = self.elab_section_vars(&vars, vars.len())?;
+            let (locals, autos) = self.elab_section_vars(&vars, vars.len(), None)?;
             let locals = self.add_auto_bound_inferring_names(autos, locals, &mut [])?;
             let declared = &locals[locals.len() - vars.len()..];
             self.section_fvars.extend(vars.iter().map(|v| v.uid).zip(declared.iter().copied()));
@@ -730,8 +730,8 @@ impl<C: Core> Elab<C> {
             Key::Const(n, a) => format!("const:{}:{a}", name(n)),
             Key::FVar(..) => "fvar".into(),
             Key::Lit(v) => format!("lit:{v}"),
-            Key::BigLit(i) => match self.m.info().big_lits.iter().find(|(_, j)| **j == i) {
-                Some((v, _)) => format!("lit:{v}"),
+            Key::BigLit(i) => match self.m.info().big_lit_value(i) {
+                Some(v) => format!("lit:{v}"),
                 None => return err("a key's literal is not in the literal table"),
             },
             Key::Str(n) => format!("lit:{}", super::core_macros::quote_str(names.last_str(n).expect("literal string component"))),

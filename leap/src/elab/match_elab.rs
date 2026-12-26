@@ -16,7 +16,14 @@ use crate::syntax::Syntax;
 #[derive(Clone)]
 pub(super) struct Discr {
     pub(super) expr: Expr,
-    pub(super) h: Option<Name>,
+    /// The identifier of `h : `.
+    pub(super) h: Option<Syntax>,
+}
+
+impl Discr {
+    pub(super) fn info(&self) -> DiscrInfo {
+        DiscrInfo { h_name: self.h.as_ref().and_then(Syntax::ident_name) }
+    }
 }
 
 /// Lean's `MatchAltView`: the patterns and right-hand side of one alternative.
@@ -393,7 +400,7 @@ impl<C: Core> Elab<C> {
         let mut res = self.mk_matcher(MkMatcherInput {
             name,
             match_type,
-            discr_infos: discrs.iter().map(|d| DiscrInfo { h_name: d.h }).collect(),
+            discr_infos: discrs.iter().map(Discr::info).collect(),
             lhss: lhss.clone(),
             is_splitter: None,
         })?;
@@ -556,8 +563,8 @@ impl<C: Core> Elab<C> {
             } else {
                 let h = d.arg(0).arg(0);
                 Some(match h.ident_name() {
-                    Some(n) => n,
-                    None => self.macro_scoped("h"),
+                    Some(_) => h,
+                    None => self.fresh_discr_ident(&h),
                 })
             };
             discrs.push(Discr { expr: e, h });
@@ -633,7 +640,8 @@ impl<C: Core> Elab<C> {
     fn elab_match_alt_views(&mut self, generalizing: Option<bool>, discrs: Vec<Discr>, match_type: Expr, alts: Vec<AltView>) -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
         let (mut discrs, mut match_type, mut alts) = (discrs, match_type, alts);
         let mut to_clear: Vec<u32> = Vec::new();
-        let mut first: Option<(super::app::ElabSaved<C>, crate::meta::Ex)> = None;
+        let base_trees = self.info.trees.len();
+        let mut first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)> = None;
         loop {
             let s = self.save_elab();
             let (discrs2, to_clear2, match_type2, alts2, refined) = self.match_generalize(discrs.clone(), match_type, alts.clone(), generalizing)?;
@@ -651,10 +659,12 @@ impl<C: Core> Elab<C> {
                 }
             }
             let Some(ex) = failure else { return Ok((discrs2, match_type2, out, first.is_some() || refined)) };
-            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
+            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
                 match first {
-                    Some((st, e)) => {
-                        me.restore_elab(&st);
+                    Some((st, trees, e)) => {
+                        me.restore_elab_info(&st);
+                        me.info.trees.truncate(base_trees);
+                        me.info.trees.extend(trees);
                         Err(e)
                     }
                     None => Err(ex),
@@ -674,9 +684,10 @@ impl<C: Core> Elab<C> {
                 return throw(self, first, ex);
             }
             if first.is_none() {
-                first = Some((self.save_elab(), ex));
+                let saved_trees = self.info.trees[base_trees..].to_vec();
+                first = Some((self.save_elab(), saved_trees, ex));
             }
-            self.restore_elab(&s);
+            self.restore_elab_info(&s);
             let exprs: Vec<Expr> = discrs.iter().map(|d| d.expr).collect();
             let indices = self.match_collect_deps(&[index], &exprs)?;
             match self.update_match_type(&indices, match_type) {
@@ -704,7 +715,7 @@ impl<C: Core> Elab<C> {
                 .collect();
             let mut new_discrs = Vec::new();
             for &ix in &indices {
-                let h = discr.h.map(|_| self.macro_scoped("h"));
+                let h = discr.h.as_ref().map(|h| self.fresh_discr_ident(h));
                 new_discrs.push(Discr { expr: ix, h });
             }
             new_discrs.extend(discrs);
@@ -1147,14 +1158,21 @@ impl<C: Core> Elab<C> {
         Ok((AltLhs { reference: alt.lhs.clone(), fvar_decls: decls, patterns: pats }, rhs))
     }
 
+    /// Lean's `mkFreshDiscrIdentFrom`: a fresh `h` at the place of `stx`.
+    pub(super) fn fresh_discr_ident(&mut self, stx: &Syntax) -> Syntax {
+        Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("h"), Vec::new()), stx.synth_info())
+    }
+
     /// Lean's `withEqs`: `h : discr = pattern` for each discriminant named `h :`.
     pub(super) fn alt_eqs(&mut self, discrs: &[Discr], pats: &[Pattern]) -> R<Vec<Expr>> {
         let mut out = Vec::new();
         for (d, p) in discrs.iter().zip(pats) {
-            if let Some(h) = d.h {
+            if let Some(h) = &d.h {
                 let pe = self.pattern_expr(p);
                 let t = self.mk_eq_heq(d.expr, pe)?;
-                out.push(self.m.push_local(h, t, None, BI::Default, false));
+                let eq = self.m.push_local(h.ident_name().expect("an identifier"), t, None, BI::Default, false);
+                self.add_local_var_info(h, eq);
+                out.push(eq);
             }
         }
         Ok(out)
@@ -1205,7 +1223,7 @@ impl<C: Core> Elab<C> {
             let e = match r {
                 Ok(e) => e,
                 Err(ex) => {
-                    self.restore_elab(&saved);
+                    self.restore_elab_info(&saved);
                     self.messages = Default::default();
                     let retry = self.with_pattern_elab_config(|me| {
                         let expected = me.erase_indices(d)?;

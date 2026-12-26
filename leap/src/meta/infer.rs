@@ -847,6 +847,65 @@ impl Meta {
         self.is_prop(t)
     }
 
+    /// Whether `instantiate_rev(e, bvars)` is a proof, avoiding eager full-body instantiation
+    /// for applications (via `infer_app_inst`) and nested binders.
+    pub fn is_proof_under(&mut self, e: Expr, bvars: &[Expr]) -> R<bool> {
+        if bvars.is_empty() || self.st.ex.closed(e) {
+            return self.is_proof(e);
+        }
+        match self.is_proof_quick(e) {
+            LB3::True => return Ok(true),
+            LB3::False => return Ok(false),
+            LB3::Undef => {}
+        }
+        match self.st.get(e) {
+            E::BVar(idx) => {
+                let Some(&fv) = bvars.len().checked_sub(1 + idx as usize).and_then(|i| bvars.get(i)) else {
+                    return Ok(false);
+                };
+                self.is_proof(fv)
+            }
+            E::MData(_, b) => self.is_proof_under(b, bvars),
+            E::App(..) => {
+                let t = self.with_inc_rec_depth(|m| {
+                    m.sync_reducibility();
+                    m.with_infer_type_config(|m| m.infer_app_inst(e, bvars))
+                })?;
+                self.is_prop(t)
+            }
+            E::Lam(..) | E::Let(..) => {
+                let saved = self.lctx;
+                let mut ext: SmallVec<[Expr; 16]> = SmallVec::from_slice(bvars);
+                let mut b = e;
+                let r = (|| {
+                    loop {
+                        match self.st.get(b) {
+                            E::Lam(x, bi, d, body) => {
+                                let d = self.st.instantiate_rev(d, &ext);
+                                ext.push(self.push_local_raw(x, d, None, bi));
+                                b = body;
+                            }
+                            E::Let(x, t, v, body, nd) => {
+                                let t = self.st.instantiate_rev(t, &ext);
+                                let v = self.st.instantiate_rev(v, &ext);
+                                ext.push(self.push_local(x, t, Some(v), BI::Default, nd));
+                                b = body;
+                            }
+                            _ => break,
+                        }
+                    }
+                    self.is_proof_under(b, &ext)
+                })();
+                self.lctx = saved;
+                r
+            }
+            _ => {
+                let inst = self.st.instantiate_rev(e, bvars);
+                self.is_proof(inst)
+            }
+        }
+    }
+
     /// The type of an application head that `isProofQuick`/`isPropQuick` inspect, with the universe substitution
     /// still to be applied to it.
     fn quick_head_type(&mut self, e: Expr) -> Option<(Expr, LSub)> {

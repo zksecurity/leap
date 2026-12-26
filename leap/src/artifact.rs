@@ -11,8 +11,9 @@
 use std::{io::{self, Write}, path::{Path, PathBuf}};
 
 const MAGIC: &[u8; 8] = b"leapmod\0";
-/// The layout of the container and of every section's encoding.
-const VERSION: u32 = 4;
+/// The version of the container and of every section's encoding. Raised also where an artifact written before must not be
+/// read although its layout is the same, since a reader refuses every file of another version.
+const VERSION: u32 = 5;
 /// The Lean version (`leap/lean-meta/lean-toolchain`), NUL-padded.
 const LEAN: &[u8; 32] = &{
     let (v, mut a, mut i) = (env!("LEAN_VERSION").as_bytes(), [0u8; 32], 0);
@@ -35,7 +36,7 @@ pub type Hash = [u8; 32];
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
 pub const FORMAT: [(&str, &str); 6] = [
-    ("container", "213746db4e38ef8fce4dd160e8b4d4d19eeb212a30dcf428399af7928656cfee"),
+    ("container", "133370b9c7d21e07b2ec79cd415f4696acb10a39b114f90621f9b0a20b0c0fc5"),
     ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
     ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
@@ -58,7 +59,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "c79a102faeeea8b1ab48116e7399a20b5b6e8297ee8a1ccb83289e7367e9191c";
+pub const FORMAT_DIGEST: &str = "3a3678012fa81aa71ab6d0fdf028e9644c5e72711a069ad0c99cd9f5061491df";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
 /// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
@@ -572,11 +573,10 @@ pub fn map_immutable_range(file: &std::fs::File, offset: usize, len: usize) -> i
     leap_sys::mmap::map_immutable_range(file, offset, len)
 }
 
-/// An artifact's mapping reads only the pages its readers touch: a build maps a dependency's artifact to read a few of
-/// its sections, so readahead around each fault would read most of the artifact into the page cache. A section read
-/// whole is requested whole ([`Artifact::section`]).
+/// A build maps a dependency's artifact to read a few of its sections: their pages, and those around them when memory
+/// allows. A section read whole is requested whole ([`Artifact::section`]).
 fn advise(map: &memmap2::Mmap) -> io::Result<()> {
-    map.advise(memmap2::Advice::Random)
+    map.advise(leap_sys::mmap::scattered_reads())
 }
 
 /// Reusable buffer size for streaming artifact verification (sequential kernel readahead without mmap page faults).
@@ -738,9 +738,8 @@ impl Artifact {
 
     /// Check that the header and directory hash to the artifact's name and every section to its directory entry.
     ///
-    /// Streams `self.file` sequentially with `read_at` into a bounded buffer rather than scanning `self.map` (which
-    /// uses `Advice::Random`), so full verification gets kernel readahead without faulting lazy sections into process
-    /// page tables.
+    /// Streams `self.file` sequentially with `read_at` into a bounded buffer rather than scanning `self.map`, so
+    /// that full verification faults no lazy section into the process's page tables.
     pub fn verify(&self) -> Result<(), String> {
         let mut buf = vec![0u8; VERIFY_BUF];
         self.verify_with_buf(&mut buf)
@@ -958,7 +957,7 @@ impl Artifact {
     /// The bytes of `section`, requesting the whole section into page cache.
     pub fn section(&self, section: Section) -> Result<&[u8], String> {
         let e = self.readable_entry(section)?;
-        // Its caller reads it whole: one request for its pages, as the mapping reads no further than a fault.
+        // Its caller reads it whole: one request for its pages.
         if e.len >= 64 * 1024 {
             let start = e.offset - e.offset % PAGE;
             self.map.advise_range(memmap2::Advice::WillNeed, start, e.offset + e.len - start).map_err(|err| err.to_string())?;

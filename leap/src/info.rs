@@ -1699,7 +1699,7 @@ impl SimpSets {
     fn try_map(path: &std::path::Path, stamp: u64, validate_contents: bool) -> Result<SimpSets, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-        mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
+        mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
         let data: &[u8] = &mmap;
         if data.len() < 16 + 15 * 8 {
@@ -2122,6 +2122,11 @@ pub fn name(names: &mut Names, v: &Value) -> Name {
 }
 
 impl Info {
+    /// The natural number represented by an interned discrimination tree literal.
+    pub(crate) fn big_lit_value(&self, id: u32) -> Option<&num_bigint::BigUint> {
+        self.big_lits.iter().find_map(|(n, &i)| (i == id).then_some(n))
+    }
+
     /// Lean's `getDefaultInstances`: `class`'s default instances with their priorities, in the order the import added them.
     pub fn default_instances_of(&self, class: Name) -> Vec<(Name, u32)> {
         let Some(defs) = self.default_instances.get(&class) else { return Vec::new() };

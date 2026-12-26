@@ -1,4 +1,5 @@
 import Lean.Data.SMap
+import Dep.Proof
 
 def Dep.answer : Nat := 41
 

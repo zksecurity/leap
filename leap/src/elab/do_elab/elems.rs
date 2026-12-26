@@ -4,7 +4,7 @@ use super::super::Elab;
 use super::super::binders::LetConfig;
 use super::{DoCont, DoCtx, DoK, MutVar};
 use crate::core::Core;
-use crate::expr::{BI, Expr};
+use crate::expr::{BI, E, Expr};
 use crate::meta::{R, err};
 use crate::name::Name;
 use crate::syntax::{Node, Syntax};
@@ -16,6 +16,45 @@ enum LetKind {
     Let { mutable: bool, erased: bool },
     Have,
     Reassign,
+}
+
+pub(super) struct BatchDoLet {
+    kind: LetKind,
+    raw_decl: Syntax,
+    vars: Vec<Syntax>,
+}
+
+/// One batched `let`/`have`/reassignment entry plus the synthetic `continueWithUnit` binder
+/// (`__r : PUnit := PUnit.unit`) pushed into `lctx` before the following element.
+pub(super) struct BatchDoLetEntry {
+    pub(super) x_id: u32,
+    pub(super) r_id: u32,
+    pub(super) lctx_with_x: crate::meta::Ctx,
+    pub(super) lctx_with_r: crate::meta::Ctx,
+}
+
+pub(super) struct BatchDoBindCandidate {
+    mutable: bool,
+    id: Syntax,
+    ty: Option<Syntax>,
+    rhs: Syntax,
+}
+
+pub(super) struct BatchDoBind {
+    pub(super) id: u32,
+    pub(super) r_id: u32,
+    pub(super) name: Name,
+    pub(super) ety: Expr,
+    pub(super) kty: Expr,
+    pub(super) e: Expr,
+    pub(super) lctx_with_x: crate::meta::Ctx,
+    pub(super) lctx_with_r: crate::meta::Ctx,
+}
+
+pub(super) enum BatchBindStep<C: Core> {
+    Batched(DoCtx<C>, BatchDoBind),
+    PureFallback { ety: Expr, e: Expr, id: Syntax, mutable: bool },
+    RhsPostponed { ety: Expr, id: Syntax, mutable: bool, rhs: Syntax, rhs_scope: u64 },
 }
 
 impl<C: Core> Elab<C> {
@@ -218,7 +257,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `declareMutVars`: the context with `vars` (just bound) as `mut` variables.
-    fn declare_mut_vars(&mut self, ctx: &DoCtx<C>, vars: &[Syntax], erased: bool) -> R<DoCtx<C>> {
+    pub(super) fn declare_mut_vars(&mut self, ctx: &DoCtx<C>, vars: &[Syntax], erased: bool) -> R<DoCtx<C>> {
         let mut muts = (*ctx.muts).clone();
         for ident in vars {
             let name = ident.ident_name().expect("mutable binder is an identifier");
@@ -229,16 +268,21 @@ impl<C: Core> Elab<C> {
     }
 
     /// `elabWithReassignments` then `continueWithUnit`.
-    fn continue_with_reassignments(&mut self, ctx: &DoCtx<C>, kind: LetKind, vars: &[Syntax], dec: DoCont<C>) -> R<Expr> {
-        let ctx = match kind {
+    fn apply_do_let_ctx(&mut self, ctx: &DoCtx<C>, kind: LetKind, vars: &[Syntax]) -> R<DoCtx<C>> {
+        let next_ctx = match kind {
             LetKind::Let { mutable: true, erased } => self.declare_mut_vars(ctx, vars, erased)?,
             _ => ctx.clone(),
         };
         if kind == LetKind::Reassign {
             for id in vars {
-                self.register_mut_var_alias(&ctx, id.ident_name().unwrap())?;
+                self.register_mut_var_alias(&next_ctx, id.ident_name().unwrap())?;
             }
         }
+        Ok(next_ctx)
+    }
+
+    fn continue_with_reassignments(&mut self, ctx: &DoCtx<C>, kind: LetKind, vars: &[Syntax], dec: DoCont<C>) -> R<Expr> {
+        let ctx = self.apply_do_let_ctx(ctx, kind, vars)?;
         if Self::is_erased_binding(&ctx, kind, vars) {
             self.with_erased_projections(&ctx, vars.iter(), true, |me| me.continue_with_unit(&ctx, dec))
         } else {
@@ -339,40 +383,9 @@ impl<C: Core> Elab<C> {
             return err("unsupported syntax");
         }
         let name = vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| self.macro_scoped("x"));
-        let binders: Vec<Syntax> = d.arg(1).args().to_vec();
-        let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.do_hole() };
-        let val_stx = d.arg(4);
         let nondep = cfg.nondep || kind == LetKind::Have;
         let lctx = self.m.lctx();
-        let tv = self.elab_binders_then(&binders, |me, xs| {
-            let ty = me.with_synthesize_as(super::super::Postpone::Partial, |me| me.elab_type(&ty_stx))?;
-            me.register_level_error(ty, &ty_stx, if nondep { crate::meta::LevelErrorSite::Have } else { crate::meta::LevelErrorSite::Let });
-            me.register_let_type_error(ty, &ty_stx, nondep);
-            let original = me.m.lctx();
-            let mut replacements = super::super::goal::FVarSubst::default();
-            let mut clean_xs = Vec::with_capacity(xs.len());
-            me.m.set_lctx(lctx);
-            for &x in &xs {
-                let id = me.m.fvar_id(x);
-                let d = me.m.fdecl(id);
-                let (domain, nondep) = (d.ty, d.nondep);
-                let domain = me.cleanup_annotations(domain);
-                let local = me.push_do_local_decl(original, id, domain, nondep, &mut replacements);
-                clean_xs.push(crate::meta::binding::Bound::FVar(me.m.fvar_id(local)));
-            }
-            let expected = me.fsub_apply(&replacements, ty);
-            let val = me.elab_ensuring(&val_stx, Some(expected))?;
-            let opts = crate::meta::binding::BindingOpts {
-                lambda: true, used_only: false, used_let_only: false,
-                eta_reduce: false, generalize_nondep: true, mvar_bi: BI::Implicit,
-            };
-            let val = me.m.mk_binding_vars(&clean_xs, val, opts, &[])?;
-            me.m.set_lctx(original);
-            let ty = me.m.mk_forall(&xs, ty)?;
-            Ok((ty, val))
-        });
-        self.m.set_lctx(lctx);
-        let (ty, val) = tv?;
+        let (ty, val) = self.elab_do_let_id_tv(&d, nondep)?;
         let r = (|| {
             let x = self.m.push_binder(name, ty, Some(val), BI::Default, nondep);
             if let Some(ident) = vars.first() { self.add_local_var_info(ident, x); }
@@ -407,6 +420,335 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(lctx);
         r
+    }
+
+    /// Elaborate the type and value of a `letIdDecl` in `do` notation.
+    fn elab_do_let_id_tv(&mut self, d: &Syntax, nondep: bool) -> R<(Expr, Expr)> {
+        let binders: Vec<Syntax> = d.arg(1).args().to_vec();
+        let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.do_hole() };
+        let val_stx = d.arg(4);
+        let lctx = self.m.lctx();
+        let tv = self.elab_binders_then(&binders, |me, xs| {
+            let ty = me.with_synthesize_as(super::super::Postpone::Partial, |me| me.elab_type(&ty_stx))?;
+            me.register_level_error(ty, &ty_stx, if nondep { crate::meta::LevelErrorSite::Have } else { crate::meta::LevelErrorSite::Let });
+            me.register_let_type_error(ty, &ty_stx, nondep);
+            let original = me.m.lctx();
+            let mut replacements = super::super::goal::FVarSubst::default();
+            let mut clean_xs = Vec::with_capacity(xs.len());
+            me.m.set_lctx(lctx);
+            for &x in &xs {
+                let id = me.m.fvar_id(x);
+                let d = me.m.fdecl(id);
+                let (domain, nondep) = (d.ty, d.nondep);
+                let domain = me.cleanup_annotations(domain);
+                let local = me.push_do_local_decl(original, id, domain, nondep, &mut replacements);
+                clean_xs.push(crate::meta::binding::Bound::FVar(me.m.fvar_id(local)));
+            }
+            let expected = me.fsub_apply(&replacements, ty);
+            let val = me.elab_ensuring(&val_stx, Some(expected))?;
+            let opts = crate::meta::binding::BindingOpts {
+                lambda: true, used_only: false, used_let_only: false,
+                eta_reduce: false, generalize_nondep: true, mvar_bi: BI::Implicit,
+            };
+            let val = me.m.mk_binding_vars(&clean_xs, val, opts, &[])?;
+            me.m.set_lctx(original);
+            let ty = me.m.mk_forall(&xs, ty)?;
+            Ok((ty, val))
+        });
+        self.m.set_lctx(lctx);
+        tv
+    }
+
+    /// Parsed syntactic shape of a plain, non-final `let` / `let mut` / `have` / reassignment element eligible for
+    /// batched `mk_let_fvars` closure.
+    pub(super) fn batch_do_let_candidate(&mut self, ctx: &DoCtx<C>, stx: &Syntax) -> R<Option<BatchDoLet>> {
+        if crate::tactic_dump::enabled() {
+            return Ok(None);
+        }
+        let k = stx.kind();
+        let (do_let, do_have, do_reassign, let_id_decl_no_binders, let_id_decl, let_decl) = (
+            self.k.do_let,
+            self.k.do_have,
+            self.k.do_reassign,
+            self.k.let_id_decl_no_binders,
+            self.k.let_id_decl,
+            self.k.let_decl,
+        );
+        let is_plain_kind = k == do_let || k == do_have || k == do_reassign;
+        if !is_plain_kind || self.do_elem_overrides_builtin(k)? || self.syntax_is_deprecated(k)? {
+            return Ok(None);
+        }
+        let (kind, raw_decl) = if k == do_let {
+            if stx.arg(2).arg(0).nargs() != 0 {
+                return Ok(None);
+            }
+            let mutable = stx.arg(1).nargs() > 0;
+            (LetKind::Let { mutable, erased: false }, stx.arg(3))
+        } else if k == do_have {
+            if stx.arg(1).arg(0).nargs() != 0 {
+                return Ok(None);
+            }
+            (LetKind::Have, stx.arg(2))
+        } else {
+            let d = stx.arg(0);
+            if d.kind() != let_id_decl_no_binders {
+                return Ok(None);
+            }
+            let id_decl = Syntax::node(let_id_decl, d.args().to_vec());
+            (LetKind::Reassign, Syntax::node(let_decl, vec![id_decl]))
+        };
+        if raw_decl.arg(0).kind() != let_id_decl {
+            return Ok(None);
+        }
+        let vars = self.do_let_decl_vars(&raw_decl)?;
+        if Self::is_erased_binding(ctx, kind, &vars) {
+            return Ok(None);
+        }
+        Ok(Some(BatchDoLet { kind, raw_decl, vars }))
+    }
+
+    /// Elaborate one [`BatchDoLet`] inside an already-entered `with_do_elem_frame`, pushing its binder and the
+    /// following `continueWithUnit` binder into the current local context so consecutive bindings match stock's
+    /// local context while still closing in one `mk_let_fvars` pass when no metavariable or reference depends on
+    /// the synthetic unit binders.
+    pub(super) fn elab_batch_do_let(
+        &mut self,
+        ctx: &DoCtx<C>,
+        stx: &Syntax,
+        candidate: &BatchDoLet,
+        unit: (Name, Expr, Expr),
+        batch_entries: &mut Vec<BatchDoLetEntry>,
+    ) -> R<DoCtx<C>> {
+        let (ty, val, name, nondep) = self.with_deprecation_context_for_syntax(stx, |me| {
+            match candidate.kind {
+                LetKind::Reassign => me.check_mut_declared(ctx, &candidate.vars)?,
+                _ => me.check_mut_shadowing(ctx, &candidate.vars)?,
+            }
+            let decl = if candidate.kind == LetKind::Reassign {
+                me.push_type_into_reassignment(&candidate.raw_decl)?
+            } else {
+                candidate.raw_decl.clone()
+            };
+            let name = candidate.vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| me.macro_scoped("x"));
+            let nondep = candidate.kind == LetKind::Have;
+            let (ty, val) = me.elab_do_let_id_tv(&decl.arg(0), nondep)?;
+            Ok((ty, val, name, nondep))
+        })?;
+        let x = self.m.push_binder(name, ty, Some(val), BI::Default, nondep);
+        if let Some(ident) = candidate.vars.first() {
+            self.add_local_var_info(ident, x);
+        }
+        let next_ctx = self.apply_do_let_ctx(ctx, candidate.kind, &candidate.vars)?;
+        let x_id = self.m.fvar_id(x);
+        let lctx_with_x = self.m.lctx();
+        let r = self.m.push_binder(unit.0, unit.1, Some(unit.2), BI::Default, true);
+        let r_id = self.m.fvar_id(r);
+        let lctx_with_r = self.m.lctx();
+        batch_entries.push(BatchDoLetEntry { x_id, r_id, lctx_with_x, lctx_with_r });
+        Ok(next_ctx)
+    }
+
+    /// Close a batch of [`BatchDoLetEntry`] bindings around `body`.
+    ///
+    /// When neither the instantiated `body` nor any instantiated binder type/value has a metavariable (`has_mvar`) or
+    /// references any synthetic unit binder `r_id`, one `mk_let_fvars` call over all `x_id`s produces the same
+    /// term in linear time. Otherwise we close from innermost to outermost with `replace_fvar_m` + `mk_let_fvars`,
+    /// matching stock's metavariable-dependency elimination on each synthetic unit binder.
+    pub(super) fn close_batch_do_lets(
+        &mut self,
+        batch_entries: &[BatchDoLetEntry],
+        mut body: Expr,
+        punit_unit: Expr,
+    ) -> R<Expr> {
+        if batch_entries.is_empty() {
+            return Ok(body);
+        }
+        let body_chk = self.m.instantiate_mvars(body);
+        let mut any_mvar = self.m.st_ref().ex.has_mvar(body_chk);
+        let mut roots = Vec::new();
+        if !any_mvar {
+            roots.reserve(batch_entries.len() * 2 + 1);
+            roots.push(body_chk);
+            for e in batch_entries {
+                let (ty, val) = {
+                    let d = self.m.fdecl(e.x_id);
+                    (d.ty, d.val)
+                };
+                let ty_i = self.m.instantiate_mvars(ty);
+                if self.m.st_ref().ex.has_mvar(ty_i) {
+                    any_mvar = true;
+                    break;
+                }
+                roots.push(ty_i);
+                if let Some(v) = val {
+                    let v_i = self.m.instantiate_mvars(v);
+                    if self.m.st_ref().ex.has_mvar(v_i) {
+                        any_mvar = true;
+                        break;
+                    }
+                    roots.push(v_i);
+                }
+            }
+        }
+        if !any_mvar {
+            let r_ids: Vec<u32> = batch_entries.iter().map(|e| e.r_id).collect();
+            if !self.exprs_use_any_fvar(&roots, &r_ids) {
+                let x_ids: Vec<u32> = batch_entries.iter().map(|e| e.x_id).collect();
+                return self.m.mk_let_fvars(&x_ids, body_chk, false);
+            }
+        }
+        for e in batch_entries.iter().rev() {
+            self.m.set_lctx(e.lctx_with_r);
+            body = self.replace_fvar_m(e.r_id, punit_unit, body)?;
+            self.m.set_lctx(e.lctx_with_x);
+            body = self.m.mk_let_fvars(&[e.x_id], body, false)?;
+        }
+        Ok(body)
+    }
+
+    /// Parsed syntactic shape of a plain, non-final `let [mut] x [: T] ← e` (`do_id_decl` with a plain
+    /// `do_expr` right-hand side) eligible for batched `Bind.bind` abstraction.
+    pub(super) fn batch_do_bind_candidate(&mut self, ctx: &DoCtx<C>, stx: &Syntax) -> R<Option<BatchDoBindCandidate>> {
+        if crate::tactic_dump::enabled() || ctx.ops.is_some() {
+            return Ok(None);
+        }
+        let (do_let_arrow, do_expr, do_id_decl) = (self.k.do_let_arrow, self.k.do_expr, self.k.do_id_decl);
+        if stx.kind() != do_let_arrow
+            || self.do_elem_overrides_builtin(do_let_arrow)?
+            || self.do_elem_overrides_builtin(do_expr)?
+            || self.syntax_is_deprecated(do_let_arrow)?
+            || stx.arg(2).arg(0).nargs() != 0
+        {
+            return Ok(None);
+        }
+        let decl = stx.arg(3);
+        if decl.kind() != do_id_decl {
+            return Ok(None);
+        }
+        let rhs = decl.arg(3);
+        if rhs.kind() != do_expr
+            || self.match_do_forward(&rhs.arg(0)).is_some()
+            || self.syntax_is_deprecated(do_expr)?
+            || !self.macro_candidates(do_expr).is_empty()
+        {
+            return Ok(None);
+        }
+        let mutable = stx.arg(1).nargs() > 0;
+        let id = decl.arg(0);
+        let ty = (decl.arg(1).nargs() > 0).then(|| decl.arg(1).arg(0).arg(1));
+        Ok(Some(BatchDoBindCandidate { mutable, id, ty, rhs }))
+    }
+
+    /// Elaborate one [`BatchDoBindCandidate`] inside an already-entered `with_do_elem_frame`, pushing its
+    /// bound variable and the following `continueWithUnit` binder into the local context so consecutive binds
+    /// match stock's local context while still abstracting their shared body in one pass when metavariable-free.
+    pub(super) fn elab_batch_do_bind(
+        &mut self,
+        ctx: &DoCtx<C>,
+        stx: &Syntax,
+        candidate: &BatchDoBindCandidate,
+        unit: (Name, Expr, Expr),
+    ) -> R<BatchBindStep<C>> {
+        let (ety, rhs_res) = self.with_deprecation_context_for_syntax(stx, |me| {
+            me.check_mut_shadowing(ctx, std::slice::from_ref(&candidate.id))?;
+            let ty_stx = candidate.ty.clone().unwrap_or_else(|| {
+                Syntax::with_info(Node::Node(me.k.hole, vec![Syntax::atom("_")]), candidate.id.synth_info())
+            });
+            let ety = me.elab_type(&ty_stx)?;
+            let rhs_res = me.with_do_elem_frame(&candidate.rhs, |me| {
+                let rhs_saved = me.save_elab();
+                let ma = me.monad_app(ctx, ety)?;
+                match me.elab_ensuring(&candidate.rhs.arg(0), Some(ma)) {
+                    Ok(e) => Ok(Ok(e)),
+                    Err(ex) if ex.is_postpone() => {
+                        me.restore_elab(&rhs_saved);
+                        Ok(Err(me.command_scope))
+                    }
+                    Err(ex) => Err(ex),
+                }
+            })?;
+            Ok((ety, rhs_res))
+        })?;
+        let e = match rhs_res {
+            Ok(e) => e,
+            Err(rhs_scope) => {
+                return Ok(BatchBindStep::RhsPostponed {
+                    ety,
+                    id: candidate.id.clone(),
+                    mutable: candidate.mutable,
+                    rhs: candidate.rhs.clone(),
+                    rhs_scope,
+                });
+            }
+        };
+        let e1 = self.consume_mdata(e);
+        let head_is_mvar = matches!(self.m.st_ref().get(self.m.st_ref().app_fn(e1)), E::MVar(_));
+        if head_is_mvar || self.is_pure_app(ctx, e1)?.is_some() {
+            return Ok(BatchBindStep::PureFallback {
+                ety,
+                e,
+                id: candidate.id.clone(),
+                mutable: candidate.mutable,
+            });
+        }
+        let x = candidate.id.ident_name().expect("do binder is an identifier");
+        let kty = self.fresh_result_type(ctx, "kResultTy");
+        let xf = self.m.push_binder(x, ety, None, BI::Default, false);
+        let id = self.m.fvar_id(xf);
+        let lctx_with_x = self.m.lctx();
+        self.add_local_var_info(&candidate.id, xf);
+        let next_ctx = if candidate.mutable {
+            self.declare_mut_vars(ctx, std::slice::from_ref(&candidate.id), false)?
+        } else {
+            ctx.clone()
+        };
+        let r = self.m.push_binder(unit.0, unit.1, Some(unit.2), BI::Default, true);
+        let r_id = self.m.fvar_id(r);
+        let lctx_with_r = self.m.lctx();
+        Ok(BatchBindStep::Batched(
+            next_ctx,
+            BatchDoBind { id, r_id, name: x, ety, kty, e, lctx_with_x, lctx_with_r },
+        ))
+    }
+
+    /// Whether any expression in `roots` contains a free variable whose root is in `fvar_ids`.
+    pub(super) fn exprs_use_any_fvar(&self, roots: &[Expr], fvar_ids: &[u32]) -> bool {
+        if fvar_ids.is_empty() {
+            return false;
+        }
+        let st = self.m.st_ref();
+        let mut set = rustc_hash::FxHashSet::default();
+        let mut min_lb = u32::MAX;
+        for &id in fvar_ids {
+            set.insert(st.fvar_root(id));
+            min_lb = min_lb.min(st.fvar_lower_bound(id));
+        }
+        let mut stack: Vec<Expr> = roots.to_vec();
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(e) = stack.pop() {
+            if e.0 < min_lb || !st.ex.has_fvar(e) || !seen.insert(e) {
+                continue;
+            }
+            match st.get(e) {
+                E::FVar(id) => {
+                    if set.contains(&st.fvar_root(id)) {
+                        return true;
+                    }
+                }
+                E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(t);
+                    stack.push(v);
+                    stack.push(b);
+                }
+                E::Proj(_, _, x) | E::MData(_, x) => stack.push(x),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `pushTypeIntoReassignment`: a reassignment's declaration with the type of the variables it assigns.
