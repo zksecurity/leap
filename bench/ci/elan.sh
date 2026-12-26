@@ -41,9 +41,9 @@ if [[ $("$elan" --version 2> /dev/null) != "elan $version "* ]]; then
   trap 'rm -rf "$work"' EXIT
   verify_sha256() {
     if command -v sha256sum > /dev/null 2>&1; then
-      echo "$sum  $1" | sha256sum -c --quiet
+      echo "$sum  $1" | sha256sum -c > /dev/null
     else
-      echo "$sum  $1" | shasum -a 256 -c --quiet
+      echo "$sum  $1" | shasum -a 256 -c > /dev/null
     fi
   }
   fetch() {
