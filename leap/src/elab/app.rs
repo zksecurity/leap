@@ -169,6 +169,66 @@ pub(crate) struct TaskTerm {
     /// The command's asynchronous realizations its frontend linters find (`Elab::linter_realized`): a linter's snapshot
     /// task, which runs after the command, keeps the set of the linters' run that forked it.
     linter_realized: rustc_hash::FxHashSet<Name>,
+    /// The auxiliary declarations, lemmas and matchers of the running declaration as the task has them: those there
+    /// were when it was created, and its own.
+    module_marks: super::ModuleMarks,
+    aux_decls: super::ModuleList<super::decl::AuxDecl>,
+    module_aux_lemmas: super::ModuleCache<super::AuxLemma>,
+    module_matchers: super::ModuleCache<super::matcher::ModuleMatcher>,
+    command_aux_commits: Vec<super::CommandAuxCommit>,
+    /// The names that a declaration in the task and what it makes get.
+    decl_name: Name,
+    decl_short: Name,
+    aux_name_base: Name,
+    aux_name_idx: usize,
+    aux_name_parents: Vec<usize>,
+    scope_level_names: Vec<Name>,
+    extra_level_names: Vec<Name>,
+    section_fvars: Vec<(Name, Expr)>,
+    aux_rec_decls: std::rc::Rc<Vec<(u32, Name)>>,
+    /// The namespace and `open`s that names resolve in, and whether the section is noncomputable.
+    names: (Name, std::sync::Arc<Vec<super::OpenDecl>>, bool),
+}
+
+/// The auxiliary declarations, lemmas and matchers that tasks of the running declaration made and an environment of
+/// Lean's has. Any number of tasks can go on in such an environment, so each takes a copy (`Elab::take_task_made`), and
+/// the first one to publish a declaration does it for all (`Elab::drain_aux_decls`).
+#[derive(Default)]
+pub(crate) struct TaskMade {
+    decls: Vec<super::decl::AuxDecl>,
+    lemmas: Vec<super::AuxLemma>,
+    matchers: Vec<super::matcher::ModuleMatcher>,
+    /// Which installation of its name each of their constants is, none for a realization that no environment of Lean's
+    /// has. A name can be declared again once an environment that had it is gone.
+    installations: rustc_hash::FxHashMap<Name, Option<Installation>>,
+    /// Those of the declarations that are the module's constants now.
+    published: rustc_hash::FxHashSet<Name>,
+}
+
+/// The identity of a constant's installation (`env::installation`).
+pub(crate) type Installation = std::sync::Arc<()>;
+
+impl TaskMade {
+    pub(crate) fn is_empty(&self) -> bool { self.decls.is_empty() && self.lemmas.is_empty() && self.matchers.is_empty() }
+
+    pub(crate) fn clear(&mut self) { *self = Self::default(); }
+
+    pub(crate) fn installations(&self) -> impl Iterator<Item = (Name, &Option<Installation>)> { self.installations.iter().map(|(&n, i)| (n, i)) }
+
+    /// The constants `names` left the module's environment: one of them that comes back is published again.
+    pub(crate) fn unpublish(&mut self, names: &[Name]) {
+        if self.published.is_empty() { return; }
+        for n in names { self.published.remove(n); }
+    }
+
+    /// Drop what the constant `n` is, which left the module.
+    pub(crate) fn forget(&mut self, n: Name) {
+        self.decls.retain(|d| d.name != n);
+        self.lemmas.retain(|l| l.name != n);
+        self.matchers.retain(|m| m.name != n);
+        self.installations.remove(&n);
+        self.published.remove(&n);
+    }
 }
 
 /// What an elaboration added to the environment since a saved state: the state after it and the logs' entries since,
@@ -488,6 +548,7 @@ impl<C: Core> Elab<C> {
         let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
         let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
         self.note_code_left(&left);
+        self.task_made.unpublish(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -815,7 +876,23 @@ impl<C: Core> Elab<C> {
 
     /// The term state of a task that starts now: the running task's, without the messages its calls logged.
     pub(crate) fn new_task_term(&self) -> TaskTerm {
+        let module_marks = super::ModuleMarks::default();
         TaskTerm {
+            aux_decls: self.aux_decls.fork(&module_marks),
+            module_aux_lemmas: self.module_aux_lemmas.fork(&module_marks),
+            module_matchers: self.module_matchers.fork(&module_marks),
+            module_marks,
+            command_aux_commits: Vec::new(),
+            decl_name: self.decl_name,
+            decl_short: self.decl_short,
+            aux_name_base: self.aux_name_base,
+            aux_name_idx: self.aux_name_idx,
+            aux_name_parents: self.aux_name_parents.clone(),
+            scope_level_names: self.scope_level_names.clone(),
+            extra_level_names: self.extra_level_names.clone(),
+            section_fvars: self.section_fvars.clone(),
+            aux_rec_decls: self.aux_rec_decls.clone(),
+            names: (self.command.scope.ns, self.command.scope.opens.clone(), self.command.scope.noncomputable),
             reference: self.reference.clone(),
             messages: Default::default(),
             info: super::info_tree::State { enabled: self.info.enabled, ..Default::default() },
@@ -849,6 +926,71 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// The mark of a task that goes on with the lists of `t`, for one that a task of an earlier declaration holds.
+    pub(in crate::elab) fn mark_in_task(t: &TaskTerm) -> super::TaskEntryMark {
+        t.module_marks.mark([t.aux_decls.len(), t.module_aux_lemmas.len(), t.module_matchers.len()])
+    }
+
+    /// Put what a task made since its mark `mark`, now that an environment of Lean's has all of it, where the native work
+    /// that goes on in such an environment finds it, on whichever fibers that is. `made` are their constants.
+    pub(crate) fn leave_task_made(&mut self, mark: [usize; 3], made: Vec<(Name, Option<Installation>)>) {
+        let [decls, lemmas, matchers] = mark;
+        let mut known = rustc_hash::FxHashSet::default();
+        for (n, installation) in made {
+            let same = self.task_made.installations.get(&n).is_some_and(|i| match (i, &installation) {
+                (Some(i), Some(j)) => std::sync::Arc::ptr_eq(i, j),
+                (i, j) => i.is_none() && j.is_none(),
+            });
+            if same { known.insert(n); continue; }
+            self.task_made.forget(n);
+            self.task_made.installations.insert(n, installation);
+        }
+        self.task_made.decls.extend(self.aux_decls.drain_from(decls).filter(|d| !known.contains(&d.name)));
+        self.task_made.lemmas.extend(self.module_aux_lemmas.extract_from(lemmas, |_| true).filter(|l| !known.contains(&l.name)));
+        self.task_made.matchers.extend(self.module_matchers.extract_from(matchers, |_| true).filter(|m| !known.contains(&m.name)));
+    }
+
+    /// Take a copy of those of the entries that tasks left whose constants `sees` holds for, unless the running task has
+    /// it, or the module.
+    pub(crate) fn take_task_made(&mut self, sees: rustc_hash::FxHashSet<Name>) {
+        let made = &self.task_made;
+        let new = |d: &&super::decl::AuxDecl| sees.contains(&d.name) && !made.published.contains(&d.name)
+            && !self.aux_decls.iter().any(|own| own.name == d.name);
+        let decls: Vec<_> = made.decls.iter().filter(new).cloned().collect();
+        self.aux_decls.extend(decls);
+        // The caches are long. What is new of them is at the end.
+        let made = &self.task_made;
+        let mut lemmas: rustc_hash::FxHashSet<Name> = made.lemmas.iter().map(|l| l.name).filter(|n| sees.contains(n)).collect();
+        for own in self.module_aux_lemmas.iter().rev() {
+            if lemmas.is_empty() { break; }
+            lemmas.remove(&own.name);
+        }
+        let mut matchers: rustc_hash::FxHashSet<Name> = made.matchers.iter().map(|m| m.name).filter(|n| sees.contains(n)).collect();
+        for own in self.module_matchers.iter().rev() {
+            if matchers.is_empty() { break; }
+            matchers.remove(&own.name);
+        }
+        self.module_aux_lemmas.extend(made.lemmas.iter().filter(|l| lemmas.contains(&l.name)).copied());
+        self.module_matchers.extend(made.matchers.iter().filter(|m| matchers.contains(&m.name)).copied());
+    }
+
+    /// The auxiliary declarations from position `from` on, to be made the module's constants, without those of an ended
+    /// task that another one has published.
+    pub(super) fn drain_aux_decls(&mut self, from: usize) -> Vec<super::decl::AuxDecl> {
+        let made = &mut self.task_made;
+        self.aux_decls.drain_from(from)
+            .filter(|d| !made.decls.iter().any(|m| m.name == d.name) || made.published.insert(d.name))
+            .collect()
+    }
+
+    /// Name what a task that starts now adds from a child of the running code's name generator
+    /// (`DeclNameGenerator.mkChild`), which goes on past it: tasks made one after the other have different children.
+    pub(crate) fn name_as_child(&mut self, t: &mut TaskTerm) {
+        t.aux_name_parents.push(t.aux_name_idx);
+        t.aux_name_idx = 1;
+        self.aux_name_idx += 1;
+    }
+
     /// Exchange the running task's term state with `t`.
     pub(crate) fn swap_task_term(&mut self, t: &mut TaskTerm) {
         use std::mem::swap;
@@ -856,8 +998,16 @@ impl<C: Core> Elab<C> {
         fields!(reference, messages, info, traces, pending, level_errors, synth, synth_refs, stuck_tc_mvars, level_names, next_param_idx, mvar_errors,
             may_postpone, err_to_sorry, check_deprecated, tactic_recover, heed_elab_as_elim, depth, discarding_errors,
             term_reader, auto_bound, auto_bound_forbidden, in_pattern, holes_as_synthetic_opaque, ignore_tc_failures,
-            save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized);
+            save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized,
+            module_marks, aux_decls, module_aux_lemmas, module_matchers, command_aux_commits,
+            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents, scope_level_names, extra_level_names,
+            section_fvars, aux_rec_decls);
         swap(&mut self.let_recs_to_lift, &mut t.let_recs);
+        // A scope that others share is copied when it is written.
+        let scope = &self.command.scope;
+        if scope.ns != t.names.0 { swap(&mut self.command.scope.ns, &mut t.names.0); }
+        if !std::sync::Arc::ptr_eq(&self.command.scope.opens, &t.names.1) { swap(&mut self.command.scope.opens, &mut t.names.1); }
+        if self.command.scope.noncomputable != t.names.2 { swap(&mut self.command.scope.noncomputable, &mut t.names.2); }
     }
 
     pub(super) fn elab_branch(&self, base: &ElabSaved<C>) -> ElabBranch<C::Snap> {

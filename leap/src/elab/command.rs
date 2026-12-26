@@ -1035,6 +1035,7 @@ impl<C: Core> Elab<C> {
         self.realized_kernel_group_of.clear();
         self.new_entries.clear();
         self.module_matchers.clear();
+        self.task_made.clear();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
         self.in_imported_realization = false;
@@ -2959,7 +2960,7 @@ impl<C: Core> Elab<C> {
                 return Ok(());
             }
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(start.aux_decls).collect();
+        let made = self.drain_aux_decls(start.aux_decls);
         self.commit_aux_info_since(start.aux_registrations);
         for a in made {
             let (ty, value) = (
@@ -2983,7 +2984,7 @@ impl<C: Core> Elab<C> {
         if self.aux_decls.len() <= before {
             return Ok(());
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         self.commit_aux_info();
         for a in made {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));

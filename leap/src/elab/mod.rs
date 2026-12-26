@@ -750,6 +750,8 @@ pub struct Elab<C: Core> {
     pub auto_bound_forbidden: Vec<Name>,
     /// The auxiliary declarations the current declaration's elaboration added, in order.
     pub aux_decls: ModuleList<decl::AuxDecl>,
+    /// What tasks that ended made, for the environments that have it.
+    pub(crate) task_made: app::TaskMade,
     /// Entries drained by `commit_command_aux` while a Lean command runs, so `restore_env` / `env_forward` can undo
     /// or replay commits that happened inside a speculative checkpoint.
     pub(super) command_aux_commits: Vec<CommandAuxCommit>,
@@ -1163,6 +1165,7 @@ impl<C: Core> Elab<C> {
             auto_bound: None,
             auto_bound_forbidden: Vec::new(),
             aux_decls: ModuleList::new(&module_marks, ListKind::Declarations),
+            task_made: Default::default(),
             command_aux_commits: Vec::new(),
             compile_queue: Vec::new(),
             after_compile: Vec::new(),
@@ -1586,6 +1589,7 @@ impl<C: Core> Elab<C> {
         } else {
             self.m.reset();
             self.reset_generation += 1;
+            self.task_made.clear();
         }
         // A file's declaration elaborates with its scope's options.
         if self.in_file {

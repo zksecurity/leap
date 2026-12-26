@@ -151,6 +151,18 @@ fn a_tasks_metavariables_keep_their_identity_when_restored() {
     check_project(&[("CompPoly", include_str!("../fixtures/task_mvar_restore.lean"))]);
 }
 
+/// A background task that ends while a later definition is elaborated drops none of that definition's helpers.
+#[test]
+fn a_task_that_ends_in_a_later_definition_leaves_its_helpers() {
+    check_project(&[("CompPoly", include_str!("../fixtures/task_ends_in_later_definition.lean"))]);
+}
+
+/// Two that go on in the environment of one ended task at the same time both have its helpers.
+#[test]
+fn tasks_share_the_helpers_of_one_that_ended() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tasks_share_helpers.lean"))]);
+}
+
 /// A section variable's instance of a universe-polymorphic class is closed in the local context Lean code checks a
 /// term in with `Kernel.check`.
 #[test]

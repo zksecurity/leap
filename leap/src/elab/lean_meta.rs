@@ -520,11 +520,13 @@ struct TaskElaboration<C: Core> {
 
 impl<C: Core> TaskElaboration<C> {
     /// The elaboration state of a task that starts now in Lean code of the running one.
-    fn fork(rt: &Rt<MetaHost<C>>) -> Self {
+    fn fork(rt: &mut Rt<MetaHost<C>>) -> Self {
         let h = &rt.host;
         let el = h.elab_ref();
-        TaskElaboration { term: el.new_task_term(), registers: el.m.new_task_registers(), bindings: h.hs.fork_task_bindings(),
-            sync: h.sync.fork(), pending: Default::default() }
+        let mut e = TaskElaboration { term: el.new_task_term(), registers: el.m.new_task_registers(), bindings: h.hs.fork_task_bindings(),
+            sync: h.sync.fork(), pending: Default::default() };
+        rt.elab().name_as_child(&mut e.term);
+        e
     }
 }
 
@@ -586,13 +588,14 @@ impl<C: Core> TaskContext<C> {
     /// The context of a task that starts now, in Lean code of the running task: its settings, synchronized contexts
     /// and the command it runs in, with none of the running task's native calls.
     fn fork(rt: &mut Rt<MetaHost<C>>) -> Self {
+        let elaboration = TaskElaboration::fork(rt);
         let h = &rt.host;
         let el = h.elab_ref();
         let held: Vec<Obj> = h.eval_envs.iter().map(|env| env.clone().into_obj()).collect();
         TaskContext {
             generation: el.reset_generation,
             world: None,
-            elaboration: TaskElaboration::fork(rt),
+            elaboration,
             calls: TaskCalls {
                 tasks: Vec::new(),
                 core_depth: h.core_depth,
@@ -606,7 +609,8 @@ impl<C: Core> TaskContext<C> {
                 realizing: h.realizing.clone(),
                 command: h.command,
                 lean_frames: h.lean_frames,
-                command_aux: h.command_aux,
+                // Those before are the creator's to commit.
+                command_aux: el.aux_decls.len(),
                 branch_view: crate::meta::BranchState { view: h.exts.none_hidden(), aux_revision: 0, found: None },
                 adds_native: h.adds_native.clone(),
                 eval_envs: h.eval_envs.clone(),
@@ -635,6 +639,9 @@ impl<C: Core> TaskContext<C> {
             Some(mut c) => {
                 c.world = None;
                 c.elaboration = TaskElaboration::fork(rt);
+                // It has made nothing in this one.
+                c.calls.command_aux = rt.elab().aux_decls.len();
+                for (mark, ..) in c.calls.tasks.iter_mut().flatten() { *mark = Elab::<C>::mark_in_task(&c.elaboration.term); }
                 c
             }
             None => Box::new(TaskContext::fork(rt)),
@@ -790,9 +797,11 @@ impl<C: Core> Host for MetaHost<C> {
     /// A task runs on its own copy of Lean's state (`Core.wrapAsync`) and names what it adds from a child of the
     /// declaration name generator (`DeclNameGenerator.mkChild`), the parent moving past one index. What it adds for
     /// Lean code is in the environment of the task's final state, which its caller may take up (`par` restores the
-    /// first successful task's state): it stays, and leaves with that environment when the caller keeps another
-    /// (`forget_unseen`). The auxiliary declarations, lemmas and matchers only the native elaborator holds are the
-    /// task's copy's.
+    /// first successful task's state): native work in an environment that has it finds it (`take_task_made`), and it
+    /// leaves with that environment when the caller keeps another (`forget_unseen`). The auxiliary declarations, lemmas
+    /// and matchers only the native elaborator holds are the task's copy's.
+    /// A scheduled task has its child generator from its creation on (`Elab::name_as_child`); one that runs in the
+    /// resolver takes one as it begins.
     /// A task begun with no elaborator (the runtime's initializers, a program's before its `main`) has none of these.
     fn task_begin(rt: &mut Rt<Self>, isolated: bool) {
         if !rt.host.has_elab() {
@@ -802,8 +811,10 @@ impl<C: Core> Host for MetaHost<C> {
         let e = rt.elab();
         let hb = isolated.then(|| e.m.enter_task_heartbeats());
         let mark = (e.mark_task_entries(), e.aux_name_idx, e.aux_name_parents.clone(), hb);
-        e.aux_name_parents.push(e.aux_name_idx);
-        e.aux_name_idx = 1;
+        if !isolated {
+            e.aux_name_parents.push(e.aux_name_idx);
+            e.aux_name_idx = 1;
+        }
         rt.host.tasks.push(Some(mark));
     }
     fn task_end(rt: &mut Rt<Self>) {
@@ -818,7 +829,13 @@ impl<C: Core> Host for MetaHost<C> {
         };
         let lean: rustc_hash::FxHashSet<crate::name::Name> = made.into_iter().filter(|&n| env::bound(rt, n)).collect();
         let e = rt.elab();
-        if let Some(hb) = hb { e.m.leave_task_heartbeats(hb); }
+        match hb {
+            Some(hb) => e.m.leave_task_heartbeats(hb),
+            None => {
+                e.aux_name_idx = idx + 1;
+                e.aux_name_parents = parents;
+            }
+        }
         // A realization is the module's whichever branch made it (`dropped_constants`).
         let realized = std::mem::take(&mut e.command.realized_consts);
         let dropped: Vec<crate::name::Name> = e.aux_decls
@@ -831,8 +848,12 @@ impl<C: Core> Host for MetaHost<C> {
         e.command.realized_consts = realized;
         e.module_aux_lemmas.extract_from(lemmas, |l| !lean.contains(&l.name)).for_each(drop);
         e.module_matchers.extract_from(matchers, |m| !lean.contains(&m.name)).for_each(drop);
-        e.aux_name_idx = idx + 1;
-        e.aux_name_parents = parents;
+        // A matcher is in two of the lists.
+        let left: rustc_hash::FxHashSet<crate::name::Name> = e.aux_decls[decls..].iter().map(|d| d.name)
+            .chain(e.module_aux_lemmas.iter().skip(lemmas).map(|l| l.name))
+            .chain(e.module_matchers.iter().skip(matchers).map(|m| m.name)).collect();
+        let left = left.into_iter().map(|n| (n, env::installation(rt, n))).collect();
+        rt.elab().leave_task_made([decls, lemmas, matchers], left);
     }
     fn missing_extern(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<Option<Trap>> {
         let Some(env) = interpreter_environment(rt, f)? else { return Ok(None) };
@@ -4695,8 +4716,23 @@ fn interpreted_report<C: Core>(rt: &Rt<MetaHost<C>>) {
 /// (`layers`), as with the environment that had them.
 pub(super) fn forget_unseen<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0: usize, env: Ref<'_>) -> Result<bool, String> {
     let rolled_back = forget_unseen_constants(rt, epoch0, env)?;
-    layers::select_environment(rt, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?.epoch(), layers::Selection::After(epoch0))?;
+    let seen = env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?;
+    take_task_made(rt, seen);
+    layers::select_environment(rt, seen.epoch(), layers::Selection::After(epoch0))?;
     Ok(rolled_back)
+}
+
+/// The native work that goes on in the environment `env` takes up the auxiliary declarations, lemmas and matchers of
+/// ended tasks that `env` has: Lean code can go on with the environment of any of them, or with none.
+fn take_task_made<C: Core>(rt: &mut Rt<MetaHost<C>>, env: env::Env<'_>) {
+    if rt.elab().task_made.is_empty() || !env.engine() { return; }
+    let made: Vec<_> = rt.elab().task_made.installations().map(|(n, i)| (n, i.clone())).collect();
+    let sees = made.into_iter().filter(|(n, installation)| match installation {
+        Some(i) => env::installation_in(rt, env.constants(), *n).is_some_and(|j| std::sync::Arc::ptr_eq(i, &j)),
+        // A realization is every environment's that has the constant it is for.
+        None => !env::hidden_at_env(rt, env.constants(), *n),
+    }).map(|(n, _)| n).collect();
+    rt.elab().take_task_made(sees);
 }
 
 /// Native work for Lean code whose Core state reference is `state` (borrowed) begins: the engine sees the module's
@@ -4705,6 +4741,10 @@ pub(super) fn forget_unseen<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0: usize, en
 /// Lean code went back from is found again when Lean code returns to an environment that sees it. The view before,
 /// which `leave_caller` restores.
 pub(super) fn enter_caller<C: Core, S: env::EnvState>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<S>>) -> crate::meta::BranchState {
+    if !rt.elab().task_made.is_empty() {
+        let env = state.with_value(rt, |st| S::env_of(st).to_owned());
+        take_task_made(rt, env::Env::lean(env.borrow()));
+    }
     let (engine, seen) = state.with_value(rt, |st| { let env = env::Env::lean(S::env_of(st)); (env.engine(), env.epoch()) });
     let hidden = if engine { env::hidden_constants(rt, seen) } else { rt.host.exts.none_hidden() };
     rt.elab().m.replace_branch_view(hidden)
@@ -4768,6 +4808,7 @@ fn forget_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, dropped: Vec<Name>) -> Resu
     for n in dropped {
         let e = rt.elab();
         e.effects.consts.retain(|c| c.name != n);
+        e.task_made.forget(n);
         e.aux_decls.extract_from(0, |a| a.name == n).for_each(drop);
         e.module_aux_lemmas.extract_from(0, |a| a.name == n).for_each(drop);
         e.module_matchers.extract_from(0, |a| a.name == n).for_each(drop);
