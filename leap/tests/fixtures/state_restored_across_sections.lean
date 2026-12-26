@@ -86,3 +86,73 @@ Hint: Additional diagnostic information may be available using the `set_option d
 #guard_msgs in
 #synth Mark
 end
+
+/-! The same when the scopes that go back are changed first: the environment tells which section they are. -/
+
+section
+attribute [local instance] one
+/-- info: one -/
+#guard_msgs in
+run_cmd do
+  let s ← get
+  elabCommand (← `(end))
+  set s
+  modifyScope fun sc => { sc with isNoncomputable := true }
+  elabCommand (← `(#synth Mark))
+/-- info: one -/
+#guard_msgs in
+#synth Mark
+end
+
+section
+attribute [local instance] one
+run_cmd do
+  let s ← get
+  elabCommand (← `(end))
+  elabCommand (← `(section))
+  set s
+  modifyScope fun sc => { sc with isNoncomputable := true }
+/-- info: one -/
+#guard_msgs in
+#synth Mark
+end
+
+section
+attribute [local instance] one
+/-- info: one -/
+#guard_msgs in
+run_cmd do
+  let s ← get
+  elabCommand (← `(end))
+  elabCommand (← `(section))
+  elabCommand (← `(attribute [local instance] $(mkIdent `two)))
+  set { s with scopes := s.scopes.map fun sc => { sc with isNoncomputable := true } }
+  elabCommand (← `(#synth Mark))
+/-- info: one -/
+#guard_msgs in
+#synth Mark
+end
+
+section
+attribute [local instance] one
+run_cmd do
+  let s ← get
+  elabCommand (← `(end))
+  set { s with scopes := s.scopes.map fun sc => { sc with isNoncomputable := true } }
+/-- info: one -/
+#guard_msgs in
+#synth Mark
+end
+
+/-! A section that Lean code opens itself keeps its local instances when its scope is changed. -/
+section
+/-- info: two -/
+#guard_msgs in
+run_cmd do
+  withNamespace `Inner do
+    elabCommand (← `(attribute [local instance] $(mkIdent `two)))
+    modifyScope fun sc => { sc with isNoncomputable := true }
+    elabCommand (← `(#synth Mark))
+#guard_msgs (drop error) in
+#synth Mark
+end

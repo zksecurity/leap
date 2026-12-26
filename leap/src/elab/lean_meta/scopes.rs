@@ -8,7 +8,7 @@
 use crate::elab::lean_meta::lend::Lend as _;
 use super::{syntax, MetaHost};
 use crate::core::Core;
-use crate::elab::{Elab, OpenDecl, Scope, command::OuterScope};
+use crate::elab::{Elab, OpenDecl, Scope, command::OuterScope, environment_scopes::Openings};
 use crate::shared::Shared;
 use crate::name::Name;
 use lean_rt::{interp::{R, Rt}, obj::{Obj, Ref}, view::{Array, List, StRef, Str}, views::{self as lean, OpenDeclView}};
@@ -153,10 +153,40 @@ pub(super) struct StateScopes {
 }
 
 impl StateScopes {
-    /// The stack of the state's list `list`, or, for one that Lean code has made since, the last one.
-    fn stack_of(&self, list: Ref<'_, List<lean::CommandScope>>) -> Option<Stack> {
-        self.stacks.iter().rev().find(|(l, _)| l.borrow().same(list)).or(self.stacks.last()).map(|(_, stack)| stack.clone())
+    /// The stack kept for the state's list `list`.
+    fn stack_of(&self, list: Ref<'_, List<lean::CommandScope>>) -> Option<&Stack> {
+        self.stacks.iter().rev().find(|(l, _)| l.borrow().same(list)).map(|(_, stack)| stack)
     }
+
+    /// The stack of a list of `depth` scopes that Lean code has made since (`modifyScope`), for the sections open in the
+    /// state's environment, `openings`: of the stacks that agree with it in the most scopes, the last one of that depth,
+    /// or the last one.
+    fn stack_for(&self, depth: usize, openings: Option<&Openings>) -> Option<&Stack> {
+        let agreeing = openings.and_then(|openings| self.stacks.iter().enumerate()
+            .filter_map(|(i, (_, stack))| {
+                let agreement = openings.agreement(stack.1.iter().map(|o| o.opening))?;
+                Some(((agreement, stack.1.len() + 1 == depth, i), stack))
+            })
+            .max_by_key(|(rank, _)| *rank).map(|(_, stack)| stack));
+        agreeing.or(self.stacks.last().map(|(_, stack)| stack))
+    }
+}
+
+/// The native stack of the scopes `list` in the environment `env`, of the first state that `of` accepts, and whether that
+/// state has scopes of its own.
+fn known_stack<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, list: Ref<'_, List<lean::CommandScope>>, of: impl Fn(&StateScopes) -> bool) -> Option<(Stack, bool)> {
+    let at = rt.host.state_scopes.iter().position(of)?;
+    let state = &rt.host.state_scopes[at];
+    if let Some(stack) = state.stack_of(list) { return Some((stack.clone(), state.separate)); }
+    let open = openings(rt, env);
+    let state = &rt.host.state_scopes[at];
+    Some((state.stack_for(list.iter().count(), open.as_ref())?.clone(), state.separate))
+}
+
+/// The sections open in the environment `env`.
+fn openings<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> Option<Openings> {
+    let seen = super::env::layers_seen_by(rt, env)?;
+    Some(rt.elab().environment_scopes.openings(&|layer| seen.iter().find_map(|&(l, visible)| (l == layer).then_some(visible))))
 }
 
 /// The native scopes around a command that Lean code runs (`enter_state`).
@@ -183,8 +213,7 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
     let on_own_state = scopes.on_own_state;
     scopes.on_own_state |= own;
     let made = state.get_owned();
-    let known = rt.host.state_scopes.iter().find(|s| s.state.borrow().same(state))
-        .and_then(|s| Some((s.stack_of(made.borrow().scopes())?, s.separate)));
+    let known = known_stack(rt, made.borrow().env().erase(), made.borrow().scopes(), |s| s.state.borrow().same(state));
     if let Some((known, separate)) = known {
         let e = rt.elab();
         if separate {
@@ -247,12 +276,11 @@ pub(super) fn drop_ended_states<C: Core>(rt: &mut Rt<H<C>>) {
     });
 }
 
-/// Go over to the native scopes of the state that has Lean's `scopes`, which a Lean command left.
-pub(super) fn enter_final<C: Core>(rt: &mut Rt<H<C>>, scopes: Ref<'_, List<lean::CommandScope>>) {
-    let known = rt.host.state_scopes.iter()
-        .find(|s| !s.separate && s.state.borrow().get_owned().borrow().scopes().same(scopes))
-        .and_then(|s| s.stack_of(scopes));
-    if let Some(stack) = known { install(rt.elab(), stack); }
+/// Go over to the native scopes of the state that has Lean's `scopes`, which a Lean command left with the environment
+/// `env`.
+pub(super) fn enter_final<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, scopes: Ref<'_, List<lean::CommandScope>>) {
+    let known = known_stack(rt, env, scopes, |s| !s.separate && s.state.borrow().get_owned().borrow().scopes().same(scopes));
+    if let Some((stack, _)) = known { install(rt.elab(), stack); }
 }
 
 /// The namespace and `open`s in which names resolve.

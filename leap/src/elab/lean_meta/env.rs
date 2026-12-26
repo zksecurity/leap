@@ -4592,6 +4592,13 @@ pub(super) fn select_record_layers<C: Core>(rt: &mut Rt<H<C>>, seen: usize, scop
     changed
 }
 
+/// Which record layers the environment `env` sees; none for one that is not the engine's.
+pub(super) fn layers_seen_by<C: Core>(rt: &Rt<H<C>>, env: Ref<'_>) -> Option<Vec<(RecordLayer, bool)>> {
+    let env = Env::of(env).ok().filter(|env| env.engine())?;
+    let exts = &rt.host.exts;
+    Some(exts.record_layers.bound.iter().map(|b| (b.layer, exts.epochs.sees(env.epoch(), b.epoch))).collect())
+}
+
 /// Which record layers are visible.
 pub(super) fn record_layer_visibility<C: Core>(rt: &Rt<H<C>>) -> Vec<(RecordLayer, bool)> {
     rt.host.exts.record_layers.bound.iter().map(|b| (b.layer, b.visible)).collect()

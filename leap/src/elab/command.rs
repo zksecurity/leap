@@ -3792,9 +3792,14 @@ impl<C: Core> Elab<C> {
         }
         for d in old..new {
             self.effects.parser.push(ParserEffect::PushScope(layer));
-            self.environment_scopes.push(layer);
             // The command's scope that the environment's scope `d` is, the innermost ones being the new ones.
-            let Some(d) = (d + len).checked_sub(new) else { continue };
+            let at = (d + len).checked_sub(new);
+            let opening = match at {
+                Some(d) => self.command.scopes[d].opening,
+                None => self.alloc_scope_id(),
+            };
+            self.environment_scopes.push(opening, layer);
+            let Some(d) = at else { continue };
             let ns = self.command.scopes.get(d + 1).map_or(self.command.scope.ns, |o| o.saved.ns);
             if ns != self.command.scopes[d].saved.ns {
                 self.effects.parser.push(ParserEffect::Activate(ns, layer));
@@ -3853,7 +3858,10 @@ impl<C: Core> Elab<C> {
         };
         self.lean_meta_scope(op);
         match e {
-            ParserEffect::PushScope(layer) => self.environment_scopes.push(layer),
+            ParserEffect::PushScope(layer) => {
+                let opening = self.command.scopes.last().expect("the scope around the new one").opening;
+                self.environment_scopes.push(opening, layer);
+            }
             ParserEffect::PopScope(layer) => self.environment_scopes.pop(layer),
             _ => {}
         }

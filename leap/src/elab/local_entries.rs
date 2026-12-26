@@ -76,6 +76,11 @@ impl<T: Clone> LocalEntries<T> {
         Arc::make_mut(&mut self.items).push(item);
     }
 
+    /// All entries in insertion order, those of suspended environments too, each with its layer and whether it is visible.
+    pub(super) fn all(&self) -> impl Iterator<Item = (T, RecordLayer, bool)> + '_ {
+        self.entries().map(|e| (e.item, e.layer, e.visible))
+    }
+
     fn entries(&self) -> impl Iterator<Item = LocalEntry<T>> + '_ {
         let visible = self.journal.is_none().then_some(&self.items[..]).unwrap_or_default();
         visible.iter().enumerate()
