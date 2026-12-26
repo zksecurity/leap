@@ -95,6 +95,19 @@ fn caught_kernel_refusal_leaves_the_module_building() {
     ]);
 }
 
+/// A declaration that a partial definition's `all` names is checked as what it is: the kernel refuses a wrong body with
+/// stock's messages, whichever kind it has and in whichever order both are added. The file's `#guard_msgs` hold stock's
+/// messages: the module exporter refuses a block that lacks a member it names, so there is no stock export to compare.
+#[test]
+fn a_partial_definitions_block_leaves_out_other_declarations() {
+    let project = fixture_failing(&[("AeneasMeta", include_str!("../fixtures/partial_block_members.lean"))]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap_or_else(|| panic!("{stderr}"));
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "{row}\n{messages}\n{stderr}");
+}
+
 /// A file that sets `Elab.async` itself runs Lean code outside the native elaborator's frames (its linters' tasks).
 #[test]
 fn file_setting_elab_async_builds() {
@@ -7504,5 +7517,184 @@ def s2 : Nat := nope2
         "build moreLeanArgs -DmaxErrors=2 mismatch\nstock:\n{}\nleap:\n{}",
         String::from_utf8_lossy(&stock_build.stdout),
         String::from_utf8_lossy(&leap_build.stdout),
+    );
+}
+
+#[test]
+fn tactic_lifted_local_entries_after_declaration_match_stock() {
+    let fixture = Project::temporary("tactic_local_entries");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+
+    let src = "\
+import Lean
+open Lean Elab Command
+
+-- 1. def at file top level keeps local instance.
+class M1 where n : Nat
+@[instance_reducible] def one1 : M1 := ⟨1⟩
+def d1 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one1))))
+  exact 1
+#synth M1
+
+-- 2. def inside a section keeps local instance until `end`, then drops it.
+section
+class M2 where n : Nat
+@[instance_reducible] def one2 : M2 := ⟨2⟩
+def d2 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one2))))
+  exact 2
+#synth M2
+end
+#check_failure (inferInstance : M2)
+
+-- 3. theorem with default `Elab.async true` drops body's local instance.
+class M3 where n : Nat
+@[instance_reducible] def one3 : M3 := ⟨3⟩
+theorem t3 : True := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one3))))
+  trivial
+#check_failure (inferInstance : M3)
+
+-- 4. theorem with `Elab.async false` keeps local instance.
+class M4 where n : Nat
+@[instance_reducible] def one4 : M4 := ⟨4⟩
+set_option Elab.async false in
+theorem t4 : True := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one4))))
+  trivial
+#synth M4
+
+-- 5. example drops local instance.
+class M5 where n : Nat
+@[instance_reducible] def one5 : M5 := ⟨5⟩
+example : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one5))))
+  exact 5
+#check_failure (inferInstance : M5)
+
+-- 6. mutual defs and mutual theorems keep local instance.
+class M6 where n : Nat
+@[instance_reducible] def one6 : M6 := ⟨6⟩
+mutual
+def ma : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one6))))
+  exact 1
+def mb : Nat := ma
+end
+#synth M6
+
+class M6t where n : Nat
+@[instance_reducible] def one6t : M6t := ⟨60⟩
+mutual
+theorem mt6a : True := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one6t))))
+  trivial
+theorem mt6b : True := mt6a
+end
+#synth M6t
+
+-- 7. theorem header tactic (before async body fork) keeps local instance.
+class M7 where n : Nat
+@[instance_reducible] def one7 : M7 := ⟨7⟩
+theorem t7 : (by
+    run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one7))))
+    exact True) := trivial
+#synth M7
+
+-- 8. local simp and instance erasure from tactic in def.
+def simpTarget : Nat := 42
+def d8 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local simp] $(mkIdent `simpTarget))))
+  exact 8
+theorem useSimp : simpTarget = 42 := by simp
+
+class M9 where n : Nat
+instance inst9 : M9 := ⟨9⟩
+def d9 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [-instance] $(mkIdent `inst9))))
+  exact 9
+#check_failure (inferInstance : M9)
+
+-- 9. local instance inside `open Nat in` inside tactic is popped when `open .. in` ends.
+class M10 where n : Nat
+@[instance_reducible] def one10 : M10 := ⟨10⟩
+def d10 : Nat := by
+  open Nat in
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one10))))
+  exact 10
+#check_failure (inferInstance : M10)
+
+-- 10. backtracked tactic branch discards its lifted local instance.
+class M11 where n : Nat
+@[instance_reducible] def one11 : M11 := ⟨11⟩
+def d11 : Nat := by
+  first
+    | (run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one11)))); fail)
+    | exact 1
+#check_failure (inferInstance : M11)
+";
+    let file = root.join("TacticLocalEntries.lean");
+    std::fs::write(&file, src).unwrap();
+
+    let err_src = "\
+import Lean
+open Lean Elab Command
+
+-- 11. declaration that fails after the lifted command ran.
+class M12 where n : Nat
+@[instance_reducible] def one12 : M12 := ⟨12⟩
+def d12 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(attribute [local instance] $(mkIdent `one12))))
+  exact \"bad\"
+#synth M12
+";
+    let err_file = root.join("TacticLocalEntriesError.lean");
+    std::fs::write(&err_file, err_src).unwrap();
+
+    let run = |bin: &std::path::Path, args: &[&str], home: Option<&std::path::Path>| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&root)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let stock = run(&stock_lean, &["TacticLocalEntries.lean"], None);
+    let leap_out = run(&leap, &["env", "lean", "TacticLocalEntries.lean"], Some(&leap_home));
+    assert!(stock.status.success(), "stock failed:\n{}", String::from_utf8_lossy(&stock.stdout));
+    assert!(leap_out.status.success(), "leap failed:\n{}", String::from_utf8_lossy(&leap_out.stdout));
+    let stock_stdout = String::from_utf8_lossy(&stock.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    for inst in ["one1", "one2", "one4", "one6", "one6t", "one7"] {
+        assert!(stock_stdout.contains(inst), "stock missing {inst}:\n{stock_stdout}");
+    }
+    assert_eq!(
+        leap_stdout, stock_stdout,
+        "leap tactic-lifted local entries differ from stock\nstock:\n{stock_stdout}\nleap:\n{leap_stdout}"
+    );
+
+    let stock_err = run(&stock_lean, &["TacticLocalEntriesError.lean"], None);
+    let leap_err = run(&leap, &["env", "lean", "TacticLocalEntriesError.lean"], Some(&leap_home));
+    assert_eq!(leap_err.status.code(), stock_err.status.code(), "exit code mismatch");
+    let stock_err_stdout = String::from_utf8_lossy(&stock_err.stdout);
+    let leap_err_stdout = String::from_utf8_lossy(&leap_err.stdout);
+    assert!(stock_err_stdout.contains("one12"), "stock missing one12:\n{stock_err_stdout}");
+    assert_eq!(
+        leap_err_stdout, stock_err_stdout,
+        "leap tactic-lifted local entries on failing declaration differ from stock\nstock:\n{stock_err_stdout}\nleap:\n{leap_err_stdout}"
     );
 }

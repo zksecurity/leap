@@ -48,6 +48,10 @@ mod lend;
 use lend::Lend;
 use std::sync::Arc;
 mod lsp_server;
+mod semantic_tokens;
+pub(crate) use semantic_tokens::{
+    RawSemanticToken, compute_delta_tokens, encode_semantic_tokens_envelope,
+};
 pub(in crate::elab) use kernel_exception::log_refusal as log_kernel_refusal;
 mod meters;
 mod match_message;
@@ -8399,6 +8403,33 @@ impl EditorInput {
     }
 }
 
+/// Reusable Meta-layer session for populating per-command semantic token caches without
+/// re-entering the Meta layer on every snapshot.
+pub(crate) struct SemanticTokenSession<'a, C: Core> {
+    meta: lend::Entered<'a, C>,
+}
+
+impl<'a, C: Core> SemanticTokenSession<'a, C> {
+    pub(crate) fn enter(e: &'a mut Elab<C>) -> Result<Self, String> {
+        let meta = Meta::enter(e).ok_or_else(|| "meta layer unavailable".to_owned())?;
+        Ok(Self { meta })
+    }
+
+    pub(crate) fn collect(
+        &mut self,
+        input: &EditorInput,
+        lean_file_map: Ref<'_>,
+    ) -> Result<Vec<RawSemanticToken>, String> {
+        let trees = input.info.complete();
+        semantic_tokens::collect_command_semantic_tokens(
+            &mut self.meta.rt,
+            lean_file_map,
+            input.info.stx.borrow(),
+            trees.borrow(),
+        )
+    }
+}
+
 impl<C: Core> Elab<C> {
     /// `Term.withoutModifyingElabMetaStateWithInfo`: discard temporary metavariables and term state
     /// on either outcome, keeping core effects such as messages, info trees and auxiliary declarations.
@@ -9214,19 +9245,6 @@ impl<C: Core> Elab<C> {
             return Err("meta layer unavailable".into());
         };
         lsp_server::handle_json_request(&mut meta.rt, fn_name, doc, init_params, params_json)
-    }
-
-    pub(crate) fn lean_meta_lsp_semantic_tokens_full(
-        &mut self,
-        doc: Ref<'_>,
-        init_params: Ref<'_>,
-        params_json: &str,
-        is_complete: bool,
-    ) -> Result<String, String> {
-        let Some(mut meta) = Meta::enter(self) else {
-            return Err("meta layer unavailable".into());
-        };
-        lsp_server::handle_semantic_tokens_full(&mut meta.rt, doc, init_params, params_json, is_complete)
     }
 
     pub(crate) fn lean_meta_lsp_init_inlay_hint_state(&mut self, first_after_edit: bool) -> Result<lean_rt::obj::Obj, String> {

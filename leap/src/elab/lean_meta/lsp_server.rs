@@ -216,19 +216,17 @@ pub(crate) fn handle_json_request<C: Core>(
     Ok(out.borrow().str().to_owned())
 }
 
-pub(crate) fn handle_semantic_tokens_full<C: Core>(
+pub(crate) fn collect_syntax_semantic_tokens<C: Core>(
     rt: &mut Rt<H<C>>,
-    doc: Ref<'_>,
-    init_params: Ref<'_>,
-    params_json: &str,
-    is_complete: bool,
-) -> Result<String, String> {
-    let out = call_io(
+    file_map: Ref<'_>,
+    stx: Ref<'_, lean::Syntax>,
+) -> Result<Obj<Array<Nat>>, String> {
+    call_pure(
         rt,
-        "LeapServer.handleSemanticTokensFull",
-        vec![held(doc), held(init_params), string(params_json), Value::Scalar(is_complete as u64)],
-    )?;
-    Ok(out.borrow().str().to_owned())
+        "LeapServer.collectSyntaxSemanticTokens",
+        vec![held(file_map), held(stx.erase())],
+    )?
+    .downcast::<Array<Nat>>()
 }
 
 pub(crate) fn init_inlay_hint_state<C: Core>(rt: &mut Rt<H<C>>, first_after_edit: bool) -> Result<Obj, String> {
