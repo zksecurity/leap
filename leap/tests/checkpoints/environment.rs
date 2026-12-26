@@ -6680,37 +6680,6 @@ scoped elab_rules : tactic
       Lean.Elab.Tactic.evalCalc (← Lean.getRef)
 end CalcWrapRule
 
-namespace CalcWrapQuotRule
-scoped elab_rules : tactic
-  | `(tactic| calc%$tk $steps) => do
-      Lean.logInfo m!"CALC_QUOT_HIT"
-      Lean.Elab.Tactic.evalCalc (← `(tactic| calc%$tk $steps))
-end CalcWrapQuotRule
-
-namespace CalcWrapPostRule
-scoped elab_rules : tactic
-  | `(tactic| calc $_:calcSteps) => do
-      Lean.Elab.Tactic.evalCalc (← Lean.getRef)
-      Lean.logInfo m!"CALC_POST_HIT"
-end CalcWrapPostRule
-
-namespace CalcWrapCatchRule
-scoped elab_rules : tactic
-  | `(tactic| calc $_:calcSteps) => do
-      try
-        Lean.Elab.Tactic.evalCalc (← Lean.getRef)
-      catch _ =>
-        Lean.logInfo m!"CALC_CAUGHT"
-        Lean.Elab.Tactic.evalTactic (← `(tactic| rfl))
-end CalcWrapCatchRule
-
-namespace CalcWrapOptsRule
-scoped elab_rules : tactic
-  | `(tactic| calc $_:calcSteps) => do
-      Lean.withOptions (fun o => o.setBool `pp.explicit true) do
-        Lean.Elab.Tactic.evalCalc (← Lean.getRef)
-end CalcWrapOptsRule
-
 namespace FallbackElabRule
 scoped elab_rules : tactic
   | `(tactic| assumption) => Lean.Elab.throwUnsupportedSyntax
@@ -6799,69 +6768,6 @@ elab "try_bad_eval_calc" : tactic => do
 
 theorem calcBadSyntaxThrowsUnsupported (n : Nat) : n = n := by
   try_bad_eval_calc
-end
-
--- Quotation tail-call shape (`Mathlib.Tactic.Widget.Calc`), including error propagation.
-section
-open scoped CalcWrapQuotRule
-
-/-- info: CALC_QUOT_HIT -/
-#guard_msgs in
-theorem calcWrapQuot (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
-  calc a = b := h1
-       _ = c := h2
-
-/--
-info: CALC_QUOT_HIT
----
-error: Type mismatch
-  h1
-has type
-  a = b
-but is expected to have type
-  a = c
--/
-#guard_msgs in
-theorem calcWrapQuotErr (a b c : Nat) (h1 : a = b) : a = c := by
-  calc a = c := h1
-end
-
--- Non-tail wrapper: post-work after `evalCalc` must still execute.
-section
-open scoped CalcWrapPostRule
-
-/-- info: CALC_POST_HIT -/
-#guard_msgs in
-theorem calcWrapPost (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
-  calc a = b := h1
-       _ = c := h2
-end
-
--- Wrapped in `try ... catch`: `evalCalc` failure must be caught by the wrapper.
-section
-open scoped CalcWrapCatchRule
-
-/-- info: CALC_CAUGHT -/
-#guard_msgs in
-theorem calcWrapCatch (a : Nat) : a = a := by
-  calc a = a + 1 := rfl
-end
-
--- Tail-called under `withOptions`: option change must apply inside `evalCalc`.
-section
-open scoped CalcWrapOptsRule
-
-/--
-error: Type mismatch
-  h1
-has type
-  @Eq Nat a b
-but is expected to have type
-  @Eq Nat a c
--/
-#guard_msgs in
-theorem calcWrapOpts (a b c : Nat) (h1 : a = b) : a = c := by
-  calc a = c := h1
 end
 
 -- Declining `elab_rules : tactic` (`throwUnsupportedSyntax`) falls back to core `assumption`.

@@ -191,33 +191,6 @@ impl TermStates {
     }
 }
 
-/// Slot installed around `Leap.runTactic` so a tail call to a native tactic override (`Tactic.evalCalc`) can defer
-/// native elaboration until after `frame::finish` instead of serializing its metavariables and info trees through Lean.
-pub(super) struct TailTacticSlot {
-    spec: Obj<lean::FrameSpec>,
-    orig_lean: Obj<lean::Syntax>,
-    orig_stx: crate::syntax::Syntax,
-    tsref: Option<(usize, usize)>,
-    base_frame_len: usize,
-    pub(super) deferred: Option<DeferredTailTactic>,
-}
-
-impl TailTacticSlot {
-    pub(super) fn new(spec: Obj<lean::FrameSpec>, orig_lean: Obj<lean::Syntax>, orig_stx: crate::syntax::Syntax) -> Self {
-        Self { spec, orig_lean, orig_stx, tsref: None, base_frame_len: 0, deferred: None }
-    }
-}
-
-pub(super) enum DeferredTailTactic {
-    Calc {
-        calc_ref: crate::syntax::Syntax,
-        steps: crate::syntax::Syntax,
-        elaborator: crate::name::Name,
-        recover: bool,
-        goals: Obj<List<lean::MVarId>>,
-    },
-}
-
 /// `Leap.termStateRoot r`: `r` is the term state of the `runTerm` or `runTactic` running.
 fn term_state_root_of<C: Core>(rt: &mut Rt<H<C>>, r: Ref<'_, StRef<lean::TermState>>) -> R<Obj<Any>> {
     let owner = rt.host.term_states.current;
@@ -230,10 +203,6 @@ fn term_state_root_of<C: Core>(rt: &mut Rt<H<C>>, r: Ref<'_, StRef<lean::TermSta
     }
     let st = r.get_owned();
     let key = st.borrow().addr();
-    if let Some(slot) = &mut rt.host.tail_tactic && slot.tsref.is_none() {
-        slot.tsref = Some((r.addr(), key));
-        slot.base_frame_len = rt.frames.len() - 1;
-    }
     let captured = NativeTermState::capture(rt.elab());
     rt.host.term_states.own.entry(owner).or_default().record_version(key, st.erase(), captured);
     rt.host.term_states.roots.push((r.to_owned(), owner, key));
@@ -4475,117 +4444,6 @@ lean_rt::prim! {
     }
 }
 
-/// Defer a tail-called `Tactic.evalCalc` inside `Leap.runTactic` when no Lean caller frame sits above it and all
-/// reader contexts and `Term.State` still match the `FrameSpec` that opened the tactic frame. Returning `Ok(true)`
-/// lets `Leap.runTactic` return the preamble's state (`env`, `mctx`, widget `InfoTree`s) so native `eval_calc_stx`
-/// runs immediately after `frame::finish` without round-tripping its metavariables and info trees through Lean.
-fn try_defer_tail_calc<C: Core>(
-    rt: &mut Rt<H<C>>,
-    stx: Ref<'_, lean::Syntax>,
-    tac: Ref<'_, lean::TacticContext>,
-    goals_ref: Ref<'_, StRef<List<lean::MVarId>>>,
-    t: TermRefs<'_>,
-) -> R<bool> {
-    if rt.trace_frames {
-        return Ok(false);
-    }
-    let Some(slot) = rt.host.tail_tactic.as_ref() else { return Ok(false); };
-    let Some((root_tsref, root_ts_key)) = slot.tsref else { return Ok(false); };
-    if slot.deferred.is_some()
-        || t.tsref.addr() != root_tsref
-        || !rt.is_root_tail_prim_from(slot.base_frame_len)
-    {
-        return Ok(false);
-    }
-    if !t.tsref.with_value(rt, |st| st.addr() == root_ts_key) {
-        return Ok(false);
-    }
-    let spec = slot.spec.borrow();
-    if !t.m.sref.with_value(rt, |st| st.mctx().depth().small() == spec.mctx().depth().small()) {
-        return Ok(false);
-    }
-    let cctx = t.m.cctx;
-    let cold = cctx.to_cold();
-    let expected_max_rec = spec.max_rec_depth().get().and_then(|n| n.small())
-        .unwrap_or(rt.host.elab_ref().m.opts().max_rec_depth as usize);
-    if !cold.options().same(spec.opts())
-        || !cold.curr_namespace().same(spec.curr_namespace())
-        || !cold.open_decls().same(spec.open_decls())
-        || !cctx.ref_().same(spec.ref_())
-        || cctx.curr_rec_depth().small() != spec.rec_depth().small()
-        || cold.max_rec_depth().small() != Some(expected_max_rec)
-        || cold.curr_macro_scope().small() != spec.curr_macro_scope().small()
-        || cctx.check_deprecated() != spec.check_deprecated()
-        || cctx.suppress_elab_errors() != rt.host.elab_ref().suppress_elab_errors
-        || cctx.is_recording_deps()
-    {
-        return Ok(false);
-    }
-    let ctx = t.m.ctx;
-    if !ctx.lctx().same(spec.lctx())
-        || !ctx.local_instances().same(spec.local_instances())
-        || ctx.keyed_config().key() != spec.config_key()
-        || ctx.track_zeta_delta()
-        || !ctx.zeta_delta_set().is_scalar()
-        || ctx.def_eq_ctx().get().is_some()
-        || ctx.synth_pending_depth().small() != Some(0)
-        || ctx.custom_can_unfold_predicate().get().is_some()
-        || ctx.univ_approx()
-        || ctx.in_type_class_resolution()
-        || !ctx.cache_infer_type()
-    {
-        return Ok(false);
-    }
-    let tctx = t.tctx;
-    if !tctx.decl_name().same(spec.decl_name())
-        || !tctx.macro_stack().same(spec.macro_stack())
-        || !tctx.fixed_term_elabs().same(spec.fixed_term_elabs())
-        || tctx.may_postpone() != spec.may_postpone()
-        || tctx.err_to_sorry() != spec.err_to_sorry()
-        || tctx.implicit_lambda() != !spec.in_pattern()
-        || tctx.heed_elab_as_elim() != spec.heed_elab_as_elim()
-        || tctx.is_noncomputable_section() != spec.is_noncomputable_section()
-        || tctx.is_meta_section() != spec.is_meta_section()
-        || tctx.ignore_t_c_failures() != spec.ignore_t_c_failures()
-        || tctx.in_pattern() != spec.in_pattern()
-        || tctx.save_rec_app_syntax() != spec.save_rec_app_syntax()
-        || tctx.holes_as_synthetic_opaque() != spec.holes_as_synthetic_opaque()
-        || tctx.tac_snap().get().is_some()
-    {
-        return Ok(false);
-    }
-    let reused = match (stx.view(), slot.orig_lean.borrow().view()) {
-        (lean::SyntaxView::Node(a), lean::SyntaxView::Node(b))
-            if a.args().len() == 2 && b.args().len() == 2
-                && a.args().get(1).is_some_and(|x| b.args().get(1).is_some_and(|y| x.same(y))) =>
-        {
-            let same_tk = a.args().get(0).is_some_and(|x| b.args().get(0).is_some_and(|y| x.same(y)));
-            let tk_lean = (!same_tk).then(|| a.args().get(0).expect("calc token").erase());
-            Some((same_tk.then(|| slot.orig_stx.arg(0)), tk_lean, slot.orig_stx.arg(1)))
-        }
-        _ => None,
-    };
-    let (calc_ref, steps) = match reused {
-        Some((Some(tk), _, steps)) => (tk, steps),
-        Some((None, Some(tk_lean), steps)) => (super::syntax::of_lean(&mut rt.host, tk_lean)?, steps),
-        _ => {
-            let native_stx = super::syntax::of_lean(&mut rt.host, stx.erase())?;
-            (native_stx.arg(0), native_stx.arg(1))
-        }
-    };
-    let elaborator = super::syntax::native_name_ref(&mut rt.host, tac.elaborator());
-    let recover = tac.recover();
-    let goals = goals_ref.get_owned();
-    rt.host.tail_tactic.as_mut().expect("tail tactic slot").deferred = Some(DeferredTailTactic::Calc {
-        calc_ref,
-        steps,
-        elaborator,
-        recover,
-        goals,
-    });
-    Ok(true)
-}
-
 lean_rt::prim! {
     /// Lean's builtin `calc` tactic elaborator (`Tactic.evalCalc (stx)` in `TacticM`, as Lean code calls it
     /// when a custom `calc` tactic elaborator delegates): run the native `calc` elaborator when `stx` is a
@@ -4601,9 +4459,6 @@ lean_rt::prim! {
             _ => false,
         };
         if !is_calc { return rt.fallback_fn((stx, tac, goals, tctx, tsref, ctx, sref, cctx, csref, w)); }
-        if try_defer_tail_calc(rt, stx.borrow(), tac, goals, t)? {
-            return Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0)));
-        }
         let elab_name = super::syntax::native_name_ref(&mut rt.host, tac.elaborator());
         with_term_state(rt, tsref, |rt| eval_tactic_with(rt, stx.borrow(), tac, goals, t, |e, stx, goals| {
             e.eval_calc_stx(stx, Some(elab_name), goals)

@@ -113,11 +113,9 @@ fn apply_selection<C: Core>(rt: &mut Rt<H<C>>, layers: &[(RecordLayer, usize, bo
 /// Mark a non-command Lean frame (`run_term`, `run_tactic`, `messages::run_frame`, `do` handlers, snapshot tasks)
 /// active so reads of saved engine environments select their record layers even outside a Lean command elaborator.
 pub(super) fn in_lean_frame<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<C>>) -> T) -> T {
-    let saved_tail = rt.host.tail_tactic.take();
     rt.host.lean_frames += 1;
     let out = f(rt);
     rt.host.lean_frames -= 1;
-    rt.host.tail_tactic = saved_tail;
     out
 }
 

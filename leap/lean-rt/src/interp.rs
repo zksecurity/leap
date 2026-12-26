@@ -1870,10 +1870,6 @@ pub struct Rt<H: Host> {
     /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
     pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
-    /// `(entry_base, prim_frame_len)` of a primitive invoked directly by a tail call to the root of `Rt::run`.
-    pub(crate) root_tail_frame: Option<(usize, usize)>,
-    /// Inherited `entry_base` when a depth-0 pure `Dec* + Ret` wrapper (`._boxed`) calls its body via `invoke_slow`.
-    root_tail_inherited_base: Option<usize>,
 }
 
 /// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
@@ -1921,7 +1917,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None, root_tail_frame: None, root_tail_inherited_base: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -4014,13 +4010,6 @@ impl<H: Host> Rt<H> {
         *self.frames.last().unwrap()
     }
 
-    /// Whether the active primitive was entered directly by a tail call returning straight to `Rt::run`'s caller
-    /// (allowing at most a pure `Dec* + Ret` wrapper such as Lean's `._boxed` adapter) entered at frame depth `entry_base`.
-    #[inline(always)]
-    pub fn is_root_tail_prim_from(&self, entry_base: usize) -> bool {
-        self.root_tail_frame == Some((entry_base, self.frames.len()))
-    }
-
     /// Run the initializers, as stock Lean does at startup and import: the names of those that fail.
     pub fn run_inits(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
@@ -4604,7 +4593,7 @@ impl<H: Host> Rt<H> {
 
     #[cold]
     #[inline(never)]
-    fn op_wide(&mut self, w: WideOp, fp: *mut u64, args_ptr: *const u32, tables_ptr: *const u32, root_base: Option<usize>) -> R<WideFlow> {
+    fn op_wide(&mut self, w: WideOp, fp: *mut u64, args_ptr: *const u32, tables_ptr: *const u32) -> R<WideFlow> {
         match w {
             WideOp::Ctor { x, cidx, size, scalar, a } => {
                 let v = self.op_ctor(cidx as u8, scalar as usize, fp, rt_sl!(args_ptr, a, size));
@@ -4638,25 +4627,8 @@ impl<H: Host> Rt<H> {
                 let v = self.op_apply_slow(rt_obj_at!(fp, c), fp, rt_sl!(args_ptr, a, n))?;
                 rt_wr!(fp, x, v);
             }
-            WideOp::Tail { f, a, n } => {
-                let target = root_base.filter(|_| self.fns[f as usize].kind.is_prim()).map(|b| (b, self.frames.len() + 1));
-                let prev = std::mem::replace(&mut self.root_tail_frame, target);
-                let v = self.invoke(f, fp, rt_sl!(args_ptr, a, n));
-                self.root_tail_frame = prev;
-                return Ok(WideFlow::Ret(v?));
-            }
-            WideOp::TailAp { c, a, n } => {
-                let co = rt_obj_at!(fp, c);
-                let target = root_base
-                    .filter(|_| co.borrow().closure_info().is_some_and(|(g, arity, fixed)| {
-                        fixed + n as usize == arity && self.fns[g as usize].kind.is_prim()
-                    }))
-                    .map(|b| (b, self.frames.len() + 1));
-                let prev = std::mem::replace(&mut self.root_tail_frame, target);
-                let v = self.op_apply_slow(co, fp, rt_sl!(args_ptr, a, n));
-                self.root_tail_frame = prev;
-                return Ok(WideFlow::Ret(v?));
-            }
+            WideOp::Tail { f, a, n } => return Ok(WideFlow::Ret(self.invoke(f, fp, rt_sl!(args_ptr, a, n))?)),
+            WideOp::TailAp { c, a, n } => return Ok(WideFlow::Ret(self.op_apply_slow(rt_obj_at!(fp, c), fp, rt_sl!(args_ptr, a, n))?)),
             WideOp::Box { x, y, sc } => rt_wr!(fp, x, Self::op_box(sc, rt_fval!(fp, y))),
             WideOp::Unbox { x, y, sc } => rt_wr!(fp, x, Self::op_unbox(sc, rt_ref_at!(fp, y))),
             WideOp::Val { x, v } => rt_wr!(fp, x, v),
@@ -4718,39 +4690,11 @@ impl<H: Host> Rt<H> {
         Ok(WideFlow::Next)
     }
 
-    /// Whether `p.ops[idx..]` performs only `Dec*`/`Del` operations (following unconditional `Jump`/`MoveJump`
-    /// join points) and immediately returns `ret_var` — the shape of Lean's `._boxed` wrappers and calls inlined
-    /// into them.
-    fn is_dec_ret_continuation(p: &Prog, mut idx: usize, mut ret_var: u32) -> bool {
-        for _ in 0..32 {
-            let Some(op) = p.ops.get(idx) else { return false };
-            idx += 1;
-            match *op {
-                Op::Dec { .. } | Op::Dec2 { .. } | Op::Dec3 { .. } | Op::Decs { .. } | Op::Del { .. } => continue,
-                Op::Ret { y } => return y as u32 == ret_var,
-                Op::Jump { to } => idx = to as usize,
-                Op::MoveJump { to, x, y } if y as u32 == ret_var => {
-                    ret_var = x as u32;
-                    idx = to as usize;
-                }
-                Op::Wide { idx: wi } => match p.wide[wi as usize] {
-                    WideOp::Dec { .. } | WideOp::Decs { .. } | WideOp::Del { .. } => continue,
-                    WideOp::Ret { y } => return y == ret_var,
-                    _ => return false,
-                },
-                _ => return false,
-            }
-        }
-        false
-    }
-
     /// Run body `p` in the frame at `fp`. Calls to functions that run from IR continue in this loop: the
     /// callee's frame follows the words of its return ([`RET`]: the caller's body, its frame, the operation after
     /// the call, and the result variable), and `depth` counts the calls the loop is in.
     fn run<'a>(&mut self, mut p: &'a Prog, mut fp: *mut u64) -> R<u64> {
-        let entry_base = self.root_tail_inherited_base.take().unwrap_or_else(|| self.frames.len().saturating_sub(1));
         let mut depth = 0usize;
-        let mut root_depth = 0usize;
         let (mut ops, mut args, mut tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
         // Sampling charges inline primitives to their caller, as it does inlined IR bodies.
         let inline = !self.trace;
@@ -4778,7 +4722,6 @@ impl<H: Host> Rt<H> {
                 let v = $value;
                 if depth == 0 { return Ok(v); }
                 depth -= 1;
-                if depth < root_depth { root_depth = 0; }
                 // SAFETY: every non-root frame in this loop has `RET` saved return words immediately below `fp`.
                 let (r, q, cfp, next, x) = unsafe {
                     let r = fp.sub(RET as usize);
@@ -4822,11 +4765,8 @@ impl<H: Host> Rt<H> {
                             continue;
                         }
                         Entry::Prim(pf, owned) => {
-                            let target = (depth <= root_depth).then_some((entry_base, self.frames.len() + 1));
-                            let prev = std::mem::replace(&mut self.root_tail_frame, target);
-                            let v = self.invoke_prim(g, pf, owned, fp, sl_a);
-                            self.root_tail_frame = prev;
-                            return_value!(v?);
+                            let v = self.invoke_prim(g, pf, owned, fp, sl_a)?;
+                            return_value!(v);
                             continue;
                         }
                         Entry::Native(nf) => {
@@ -4836,11 +4776,8 @@ impl<H: Host> Rt<H> {
                         }
                         _ => {}
                     }
-                    let target = (depth <= root_depth && self.fns[g as usize].kind.is_prim()).then_some((entry_base, self.frames.len() + 1));
-                    let prev = std::mem::replace(&mut self.root_tail_frame, target);
-                    let v = self.invoke_slow(g, fp, sl_a);
-                    self.root_tail_frame = prev;
-                    return_value!(v?);
+                    let v = self.invoke_slow(g, fp, sl_a)?;
+                    return_value!(v);
                 }
                 Op::Fap { x, f: g, a, .. } | Op::IncFap { x, f: g, a, .. } => {
                     let n = match *op {
@@ -4870,40 +4807,25 @@ impl<H: Host> Rt<H> {
                             *r.add(3) = x as u64;
                         }
                         depth += 1;
-                        if depth == 1 && Self::is_dec_ret_continuation(p, (pc as usize - ops as usize) / std::mem::size_of::<Op>(), x as u32) {
-                            root_depth = 1;
-                        }
                         (p, fp) = (q, nfp);
                         (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
                         pc = ops;
                         continue;
                     }
-                    let pc_idx = (pc as usize - ops as usize) / std::mem::size_of::<Op>();
-                    let dec_ret = depth <= root_depth && Self::is_dec_ret_continuation(p, pc_idx, x as u32);
-                    let inherit = dec_ret && depth == 0 && matches!(self.fns[g as usize].kind, Kind::Ir);
-                    let prev_inherit = if inherit { self.root_tail_inherited_base.replace(entry_base) } else { None };
-                    let tail_prim = dec_ret && self.fns[g as usize].kind.is_prim();
-                    let prev_tail = if tail_prim {
-                        std::mem::replace(&mut self.root_tail_frame, Some((entry_base, self.frames.len() + 1)))
-                    } else {
-                        None
-                    };
                     let v = match ent {
-                        Entry::Const(v) => Ok(v),
+                        Entry::Const(v) => v,
                         Entry::ConstShared(v) => {
                             // SAFETY: `v` is a permanent shared constant object.
                             unsafe { Ref::from_word(v) }.retain_n(1);
-                            Ok(v)
+                            v
                         }
                         #[cfg(not(feature = "rc-check"))]
-                        Entry::Prim(pf, owned) => self.invoke_prim(g, pf, owned, fp, sl!(a, n)),
+                        Entry::Prim(pf, owned) => self.invoke_prim(g, pf, owned, fp, sl!(a, n))?,
                         #[cfg(not(feature = "rc-check"))]
-                        Entry::Native(nf) => self.invoke_native(nf, g, fp, sl!(a, n)),
-                        _ => self.invoke_slow(g, fp, sl!(a, n)),
+                        Entry::Native(nf) => self.invoke_native(nf, g, fp, sl!(a, n))?,
+                        _ => self.invoke_slow(g, fp, sl!(a, n))?,
                     };
-                    if tail_prim { self.root_tail_frame = prev_tail; }
-                    if inherit { self.root_tail_inherited_base = prev_inherit; }
-                    wr!(x, v?);
+                    wr!(x, v);
                 }
                 Op::Constant { x, f: g } => {
                     let value = match entry_of!(g) {
@@ -5227,18 +5149,7 @@ impl<H: Host> Rt<H> {
                         pc = ops;
                         continue;
                     }
-                    let co = obj_at!(c);
-                    let v = if tail && depth <= root_depth {
-                        let target = co.borrow().closure_info()
-                            .is_some_and(|(g, arity, fixed)| fixed + n as usize == arity && self.fns[g as usize].kind.is_prim())
-                            .then_some((entry_base, self.frames.len() + 1));
-                        let prev = std::mem::replace(&mut self.root_tail_frame, target);
-                        let v = self.op_apply_slow(co, fp, sl!(a, n));
-                        self.root_tail_frame = prev;
-                        v?
-                    } else {
-                        self.op_apply_slow(co, fp, sl!(a, n))?
-                    };
+                    let v = self.op_apply_slow(obj_at!(c), fp, sl!(a, n))?;
                     if tail { return_value!(v); } else { wr!(x, v); }
                 }
                 Op::RefRead { x, reference, take, a, n, f: g } => {
@@ -5275,7 +5186,7 @@ impl<H: Host> Rt<H> {
                 Op::USet { x, i, y } => Self::op_uset(obj_at!(x), i as usize, fval!(y)),
                 Op::SSet { x, n, off, y, sc } => Self::op_sset(obj_at!(x), n as usize, off as usize, fval!(y), sc),
                 Op::Del { x } => obj_at!(x).del(),
-                Op::Wide { idx } => match self.op_wide(p.wide[idx as usize], fp, args, tables, (depth <= root_depth).then_some(entry_base))? {
+                Op::Wide { idx } => match self.op_wide(p.wide[idx as usize], fp, args, tables)? {
                     WideFlow::Next => {}
                     WideFlow::Jump(to) => jump!(to),
                     WideFlow::Ret(v) => return_value!(v),
@@ -9164,55 +9075,6 @@ mod tests {
         assert_eq!(rt.call(f_red, &[arg3.borrow().addr() as u64]).unwrap(), bx(0) as u64);
         assert_eq!(arg3.borrow().ref_count(), 1, "expand must retain borrowed arg for owned full");
         drop(arg3);
-    }
-
-    #[test]
-    fn root_tail_prim_tracks_depth_zero_tail_calls() {
-        let mut rt = Rt::new(TestHost);
-        fn probe_prim(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
-            Ok(Obj::scalar(rt.is_root_tail_prim_from(0) as usize).into_raw() as u64)
-        }
-        fn outer_prim(rt: &mut Rt<TestHost>, args: &[u64]) -> R<u64> {
-            assert!(rt.is_root_tail_prim_from(0), "outer prim must see root tail call");
-            let probe = (args[0] >> 1) as u32;
-            rt.call(probe, &[])
-        }
-        let probe = ir(&mut rt, "Test.probeTail", 0, vec![Op::Ret { y: 0 }], vec![]);
-        rt.fns[probe as usize].kind = Kind::prim(probe_prim, Own::Borrow);
-        rt.entry.set_slow(probe as usize);
-        let outer = ir(&mut rt, "Test.outerTail", 1, vec![Op::Ret { y: 0 }], vec![]);
-        rt.fns[outer as usize].kind = Kind::prim(outer_prim, Own::Borrow);
-        rt.entry.set_slow(outer as usize);
-
-        let direct_tail = ir(&mut rt, "Test.directTail", 1, vec![Op::Tail { f: probe, a: 0, n: 0 }], vec![]);
-        let chain_tail = ir(&mut rt, "Test.chainTail", 1, vec![Op::Tail { f: direct_tail, a: 0, n: 1 }], vec![0]);
-        // Direct `Fap` to a prim followed only by `Dec + Ret` (the shape when a tail-calling body is inlined into `._boxed`).
-        let fap_dec_ret = ir(&mut rt, "Test.fapDecRet", 2, vec![Op::Fap { x: 1, f: probe, a: 0, n: 0 }, Op::Dec { x: 0 }, Op::Ret { y: 1 }], vec![]);
-        // Same via a `MoveJump` join point to `Dec + Ret`.
-        let fap_jmp_dec_ret = ir(&mut rt, "Test.fapJmpDecRet", 3, vec![
-            Op::Fap { x: 1, f: probe, a: 0, n: 0 },
-            Op::MoveJump { to: 2, x: 2, y: 1 },
-            Op::Dec { x: 0 },
-            Op::Ret { y: 2 },
-        ], vec![]);
-        // Wrapper with pure `Dec + Ret` (like Lean's `._boxed` adapter) calling a tail-calling body.
-        let boxed_tail = ir(&mut rt, "Test.boxedTail", 2, vec![Op::Fap { x: 1, f: direct_tail, a: 0, n: 1 }, Op::Dec { x: 0 }, Op::Ret { y: 1 }], vec![0]);
-        // Non-tail call with real post-work (`Val` before `Ret`) must NOT qualify.
-        let non_tail = ir(&mut rt, "Test.nonTail", 2, vec![Op::Fap { x: 1, f: probe, a: 0, n: 0 }, Op::Val { x: 0, v: bx(0) as u64 }, Op::Ret { y: 1 }], vec![]);
-        let post_work = ir(&mut rt, "Test.postWork", 2, vec![Op::Fap { x: 1, f: direct_tail, a: 0, n: 1 }, Op::Val { x: 0, v: bx(0) as u64 }, Op::Ret { y: 1 }], vec![0]);
-        let nested_outer = ir(&mut rt, "Test.nestedOuter", 1, vec![Op::Tail { f: outer, a: 0, n: 1 }], vec![0]);
-
-        // Run twice each to cover both initial Entry::Slow and resolved Entry::Prim dispatch.
-        for _ in 0..2 {
-            assert_eq!(rt.call(direct_tail, &[bx(0) as u64]).unwrap(), bx(1) as u64);
-            assert_eq!(rt.call(chain_tail, &[bx(0) as u64]).unwrap(), bx(1) as u64);
-            assert_eq!(rt.call(fap_dec_ret, &[bx(0) as u64]).unwrap(), bx(1) as u64);
-            assert_eq!(rt.call(fap_jmp_dec_ret, &[bx(0) as u64]).unwrap(), bx(1) as u64);
-            assert_eq!(rt.call(boxed_tail, &[bx(0) as u64]).unwrap(), bx(1) as u64);
-            assert_eq!(rt.call(non_tail, &[bx(0) as u64]).unwrap(), bx(0) as u64);
-            assert_eq!(rt.call(post_work, &[bx(0) as u64]).unwrap(), bx(0) as u64);
-            assert_eq!(rt.call(nested_outer, &[bx(probe as usize) as u64]).unwrap(), bx(0) as u64);
-        }
     }
 
 }

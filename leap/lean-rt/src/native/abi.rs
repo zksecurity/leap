@@ -899,10 +899,9 @@ impl<H: Host> Rt<H> {
         // `State.ctx` is an `Rc<NativeCtx>` with `Cell` fields, so callbacks re-entering `&mut Rt<H>` do not retag it.
         let ctx = std::rc::Rc::as_ptr(&self.native.as_ref().expect("native state").ctx) as *mut NativeCtx;
         let me = self as *mut Rt<H> as *mut ();
-        let prev_root_tail = self.root_tail_frame.take();
         // SAFETY: native code of a loaded library, through the adapter of its arity, on the argument words of its
         // declaration; `ctx` points to `State.ctx`, which outlives the call.
-        let out = unsafe {
+        unsafe {
             let outer = (*ctx).rt.replace(me);
             let outer_context = (*ctx).cell_context.replace(context);
             let r = (n.adapter)(ctx, n.direct, args.as_ptr());
@@ -911,12 +910,9 @@ impl<H: Host> Rt<H> {
             if (*ctx).trapped.get() != 0 {
                 (*ctx).trapped.set(0);
                 let st = self.native.as_mut().expect("native state");
-                Err(st.trap.take().unwrap_or_else(|| Trap("trap in native code".into())))
-            } else {
-                Ok(r)
+                return Err(st.trap.take().unwrap_or_else(|| Trap("trap in native code".into())));
             }
-        };
-        self.root_tail_frame = prev_root_tail;
-        out
+            Ok(r)
+        }
     }
 }
