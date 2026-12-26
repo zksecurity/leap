@@ -50,6 +50,22 @@ impl Message {
     }
 }
 
+/// Default `maxErrors` limit matching `Lean.Language.maxErrors` (`Lean/Language/Basic.lean:403`).
+pub(crate) const DEFAULT_MAX_ERRORS: usize = 100;
+
+/// Parse a CLI `-DmaxErrors=<v>` value as a natural number (saturating to `usize::MAX` on overflow).
+pub(crate) fn parse_max_errors(v: &str) -> Option<usize> {
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(v.parse::<usize>().unwrap_or(usize::MAX))
+}
+
+/// Stock Lean's cutoff diagnostic text (`Lean/Language/Basic.lean:434-436`).
+pub(crate) fn max_errors_message(limit: usize) -> String {
+    format!("maximum number of errors ({limit}; from option `maxErrors`) reached, exiting")
+}
+
 /// One entry in a module's message stream (`M.messages`).
 #[derive(Clone, Debug)]
 pub(super) struct ModuleEntry {
@@ -179,9 +195,7 @@ impl ModuleMessages {
                         let end_str = end.map_or(String::new(), |(el, ec)| format!("-{el}:{ec}"));
                         push_line(
                             &mut out,
-                            format!(
-                                "{l}:{c}{end_str}: error: maximum number of errors ({limit}; from option `maxErrors`) reached, exiting"
-                            ),
+                            format!("{l}:{c}{end_str}: error: {}", max_errors_message(limit)),
                             entry.continues_open,
                         );
                     }
@@ -709,6 +723,10 @@ impl<C: Core> Elab<C> {
 
     pub(crate) fn set_max_errors(&mut self, limit: Option<usize>) {
         self.module_messages.max_errors = limit;
+    }
+
+    pub(crate) fn max_errors_limit(&self) -> usize {
+        self.module_messages.max_errors.unwrap_or(DEFAULT_MAX_ERRORS)
     }
 
     pub(crate) fn max_errors_reached(&self) -> bool {

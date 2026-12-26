@@ -3991,33 +3991,6 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-/// Extract stock Lean's `maxErrors` reporting limit from a module's CLI/Lake `-D` defines (`cliDefines`),
-/// defaulting to 100 (`0` = no limit). Matches `Lean.Language.maxErrors` (`Lean/Language/Basic.lean:403-446`):
-/// only exact-key CLI `-DmaxErrors=<n>` overrides (last one wins) affect the cmdline reporter; `leanOptions`
-/// and in-file `set_option maxErrors` do not.
-fn settings_max_errors(settings: Option<&str>) -> usize {
-    const DEFAULT_MAX_ERRORS: usize = 100;
-    let Some(raw) = settings else { return DEFAULT_MAX_ERRORS };
-    if !raw.contains("\"cliDefines\"") {
-        return DEFAULT_MAX_ERRORS;
-    }
-    #[derive(serde::Deserialize)]
-    struct CliDefinesOnly {
-        #[serde(default, rename = "cliDefines")]
-        cli_defines: Vec<(String, String)>,
-    }
-    let Ok(parsed) = serde_json::from_str::<CliDefinesOnly>(raw) else {
-        return DEFAULT_MAX_ERRORS;
-    };
-    let mut limit = DEFAULT_MAX_ERRORS;
-    for (k, v) in parsed.cli_defines {
-        if k == "maxErrors" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
-            limit = v.parse::<usize>().unwrap_or(usize::MAX);
-        }
-    }
-    limit
-}
-
 fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, defer_program_inits: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
@@ -4054,8 +4027,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let mut fe = Box::new(fe);
     stages.parse += delta(crate::instr::raw(), i0);
     cx.e.new_file(name, header.to_syntax().has_atom("module"));
-    let max_errors = settings_max_errors(settings);
-    cx.e.set_max_errors(Some(max_errors));
+    cx.e.set_max_errors(Some(crate::elab::log::DEFAULT_MAX_ERRORS));
     cx.e.file_text = fe.file.src.clone();
     (*cx.e.file_lines).clone_from(&fe.file.lines);
     let e = &mut cx.e;
@@ -4261,7 +4233,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 command: Some(k),
                 line: Some(line_num),
                 kind: None,
-                reason: format!("maximum number of errors ({max_errors}; from option `maxErrors`) reached, exiting"),
+                reason: crate::elab::log::max_errors_message(e.max_errors_limit()),
             });
             break;
         }
@@ -4752,7 +4724,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 command: Some(k),
                 line: Some(cmd_line),
                 kind,
-                reason: format!("maximum number of errors ({max_errors}; from option `maxErrors`) reached, exiting"),
+                reason: crate::elab::log::max_errors_message(e.max_errors_limit()),
             });
             break;
         }
