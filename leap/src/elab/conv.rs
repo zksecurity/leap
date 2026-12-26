@@ -188,12 +188,26 @@ impl<C: Core> Elab<C> {
     /// `expandEval`'s records for a conv tactic: the handler Lean runs for its kind, a macro before its expansion
     /// runs, a tactic elaborator that is not builtin once it succeeded.
     fn eval_conv_handled(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
-        let handler = self.lean_tactic_handler(stx.kind())?;
-        if let Some((decl, true)) = handler {
+        if let Some(&g) = goals.iter().find(|&&g| !self.m.is_assigned(g)) {
+            self.enter_goal(g);
+        }
+        let k = stx.kind();
+        if !self.module_macros_for(k).is_empty() {
+            if let Some(r) = self.lean_meta_tactic(stx, goals) {
+                return r;
+            }
+        }
+        let handler = self.lean_tactic_handler(k)?;
+        if handler.has_non_core {
+            if let Some(r) = self.lean_meta_tactic(stx, goals) {
+                return r;
+            }
+        }
+        if let Some((decl, true)) = handler.record {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         let r = self.eval_conv_core(stx, goals);
-        if let (Some((decl, false)), Ok(())) = (handler, &r) {
+        if let (Some((decl, false)), Ok(())) = (handler.record, &r) {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         r
@@ -201,9 +215,6 @@ impl<C: Core> Elab<C> {
 
     /// A conv tactic or sequence.
     fn eval_conv_core(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
-        if let Some(&g) = goals.iter().find(|&&g| !self.m.is_assigned(g)) {
-            self.enter_goal(g);
-        }
         let k = stx.kind();
         let kk = &self.k;
         if k == kk.conv_seq {

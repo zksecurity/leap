@@ -948,7 +948,7 @@ impl Meta {
         self.mvars[n_id as usize].num_scope_args = nscope;
         if decl.kind != MKind::SyntheticOpaque {
             let result_fvars = self.apply_reverted_fvars(nm, &applied_fvars, xs, lower_bound);
-            self.set_assignment(m, result_fvars);
+            self.assign(m, result_fvars);
         } else {
             let (pending, nested) = match self.dassign.get(&m) {
                 Some(d) => (d.pending, d.fvars.clone()),
@@ -1290,7 +1290,7 @@ impl Meta {
         let nscope = decl.num_scope_args + self.st.app_nargs(result) as u32;
         self.mvars[n_id as usize].num_scope_args = nscope;
         if decl.kind != MKind::SyntheticOpaque {
-            self.set_assignment(m, result);
+            self.assign(m, result);
         } else {
             let (pending, nested) = match self.dassign.get(&m) {
                 Some(d) => (d.pending, d.fvars.clone()),
@@ -2112,7 +2112,7 @@ struct DelayedPass2<'a> {
     /// Number of active `fvar_subst` entries whose replacement value contains loose bound variables (`lbr > 0`).
     /// When `0`, `lookup_fvar` never lifts, so inner-mode results are independent of `self.depth`.
     open_subst_count: u32,
-    /// Lower bound on `Expr.0` of every FVar currently in `fvar_subst` (valid when `fvar_alias` is empty).
+    /// Lower bound on `Expr.0` of each substituted free variable and all its aliases.
     min_fvar_bound: u32,
     depth: u32,
     result_scope: u32,
@@ -2260,6 +2260,8 @@ impl<'a> DelayedPass2<'a> {
                 pushed_scope = true;
             }
             let cur_scope = self.buf.cache.scope();
+            // The bound covers the root and every alias, even ones older than the parameter.
+            // Both pruning and reuse across scopes compare against this same lower bound.
             let b = self.m.st.fvar_lower_bound(key);
             let b_eff = if b == u32::MAX { 0 } else { b };
             self.min_fvar_bound = self.min_fvar_bound.min(b_eff);
@@ -2307,13 +2309,11 @@ impl<'a> DelayedPass2<'a> {
         if self.in_outer_mode() || !self.m.st.ex.has_fvar(e) {
             return true;
         }
-        if self.m.st.fvar_alias.is_empty() {
-            if e.0 < self.min_fvar_bound {
-                return true;
-            }
-            if let Some(b) = self.m.fvbound.get(e) && b < self.min_fvar_bound {
-                return true;
-            }
+        if e.0 < self.min_fvar_bound {
+            return true;
+        }
+        if let Some(b) = self.m.fvbound.get(e) && b < self.min_fvar_bound {
+            return true;
         }
         false
     }
@@ -2368,7 +2368,7 @@ impl<'a> DelayedPass2<'a> {
             {
                 return self.visit_in::<false>(Expr(v));
             }
-            let can_inherit = !self.m.st.ex.has_mvar(e) && self.m.st.fvar_alias.is_empty();
+            let can_inherit = !self.m.st.ex.has_mvar(e);
             let e_bound = if can_inherit {
                 self.m.fvbound.get(e).map_or(e.0, |b| b.min(e.0))
             } else {

@@ -67,6 +67,7 @@ Leap.auxDeclNGen as LeapAuxDeclNGen
 Leap.setAuxDeclNGen as LeapSetAuxDeclNGen
 Lean.mkAppN as MkAppN
 Lean.Elab.Tactic.evalTactic as TacticEvalTactic
+Lean.Elab.Tactic.evalCalc as TacticEvalCalc
 Lean.Elab.Term.elabTerm as TermElabTerm
 Lean.Elab.Term.elabDo as TermElabDo
 Leap.runFixedTerm as LeapRunFixedTerm

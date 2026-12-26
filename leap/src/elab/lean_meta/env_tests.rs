@@ -631,7 +631,7 @@ fn check_diagnostic_records(outside: bool) {
             crate::record::Record::Tag(crate::record::Tag::AuxRecursor, name)
         };
         let log = |rt: &mut Rt<H<Native>>, r: &crate::record::Record| {
-            let name = rt.elab().m.st_ref().names.display(module).to_string();
+            let name = rt.elab().m.st_ref().names.module_text(module);
             super::super::log_record(|| name, r, crate::record::MODULE_LAYER);
         };
         let holds = |rt: &mut Rt<H<Native>>, env: Ref<'_>, name: &str| {
@@ -684,7 +684,7 @@ fn check_replaced_descriptor() {
         let log = |rt: &mut Rt<H<Native>>, name: &str| {
             let name = rt.elab().m.st().names.of(name);
             let r = crate::record::Record::Tag(crate::record::Tag::AuxRecursor, name);
-            let module = rt.elab().m.st_ref().names.display(module).to_string();
+            let module = rt.elab().m.st_ref().names.module_text(module);
             super::super::log_record(|| module, &r, crate::record::MODULE_LAYER);
         };
         let holds = |rt: &mut Rt<H<Native>>, env: Ref<'_>, name: &str| {

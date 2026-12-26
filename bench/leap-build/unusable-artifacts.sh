@@ -107,6 +107,10 @@ def kernel_in_place(path):
 def cut_in_place(path):
     os.truncate(path, path.stat().st_size // 2)
 
+def cut_to_a_page(path):
+    """What builds prepared from the artifact places its sections past the file's end."""
+    os.truncate(path, 4096)
+
 def leap(*args, cwd=proj, home=None, **env):
     p = subprocess.run(["leap", *args], executable=binary, cwd=cwd, env=dict(os.environ, **({"HOME": str(home)} if home else {}), **env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     assert p.returncode == 0, f"leap {' '.join(args)}: exit {p.returncode}\n{p.stdout[-3000:]}"
@@ -117,6 +121,8 @@ def forget_kernel_images():
     images = list((work / "home/.cache/leap").rglob("kernel.image"))
     assert images, "no kernel image"
     for p in images: p.unlink()
+
+def forget_nothing(): pass
 
 def forget_images():
     """What builds prepared from the artifacts: the next one reads them."""
@@ -179,7 +185,8 @@ use(0)
 leap("build", "--no-cache", cwd=user)
 sets = lambda h: [p for root in ("sets", "ws-sets") for p in (work / "home/.cache/leap" / root).glob(f"*/artifacts/{h}.oleap")]
 for k, (label, spoil, forget) in enumerate([("no permission", unreadable, forget_images), ("cut short", cut_in_place, forget_images),
-        ("cut short, without the kernel's image", cut_in_place, forget_kernel_images), ("another kernel section", kernel_in_place, forget_images)]):
+        ("cut short, without the kernel's image", cut_in_place, forget_kernel_images), ("cut to a page, with all that builds prepared", cut_to_a_page, forget_nothing),
+        ("another kernel section", kernel_in_place, forget_images)]):
     # Sets that link to the cache's files, as a build writes them.
     for root in ("sets", "ws-sets"): shutil.rmtree(work / "home/.cache/leap" / root, ignore_errors=True)
     use(10 * k)
