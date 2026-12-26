@@ -1853,3 +1853,9 @@ fn public_section_deriving_compile_matches_stock() {
         ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
     ]);
 }
+
+/// `elab` compares its category as written, with the macro scopes an identifier in a quotation has.
+#[test]
+fn elab_compares_the_category_with_its_macro_scopes() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elab_category_scopes.lean"))]);
+}

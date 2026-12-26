@@ -379,14 +379,14 @@ pub fn elab_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
     let alts: Vec<Stx> = arg(&arg(stx, 7), 0).args().to_vec();
     let opt_ident = |h: &mut H, s: Stx| if is_none(h, &s) { None } else { ident(&arg(&s, 1)) };
     let cat = opt_ident(h, arg(stx, 5));
-    let expty = opt_ident(h, arg(stx, 6));
+    let expty = (!is_none(h, &arg(stx, 6))).then(|| arg(&arg(stx, 6), 1));
     let groups = kind_groups(h, &arg(stx, 4), alts, "elab_rules")?;
     let explicit_kind = !is_none(h, &arg(stx, 4));
     elab_rule_groups(h, groups, out, |h, i, n, RuleGroup { kind: k, alts, .. }, out| {
         h.take_macro_scopes(if explicit_kind { 0 } else { no_kind_group_scopes(i, n) });
         let deprecated = h.is_deprecated_syntax(k);
         h.with_deprecation_context(deprecated, |h| {
-            elab_aux(h, kind, &arg(stx, 2), k, cat, expty, &arg(stx, 0), &arg(stx, 1), out, |q| {
+            elab_aux(h, kind, &arg(stx, 2), k, cat, expty.as_ref(), &arg(stx, 0), &arg(stx, 1), out, |q| {
                 let mut compiled = Vec::new();
                 for alt in &alts {
                     let pats = rule_patterns(q, alt, k, "elab_rules")?;
@@ -401,15 +401,19 @@ pub fn elab_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
 
 /// `elabElabRulesAux` on the compiled alternatives `alts` of kind `k`: `aux_def elabRules k : ty := value` with the
 /// elaborator type and attribute of category `cat` (`term` when only `expty` is given), after the attributes
-/// `attrs` given, of the attribute kind `attr_kind`.
+/// `attrs` given, of the attribute kind `attr_kind`. The category is compared as it is written: with macro scopes, as an
+/// identifier in a quotation has them, it is none of these.
 #[allow(clippy::too_many_arguments)]
-pub fn elab_aux<H: Host>(h: &mut H, kind: Kind, attr_kind: &Stx, k: Name, cat: Option<Name>, expty: Option<Name>,
+pub fn elab_aux<H: Host>(h: &mut H, kind: Kind, attr_kind: &Stx, k: Name, cat: Option<Name>, expty: Option<&Stx>,
     doc: &Stx, attrs: &Stx, out: &mut Out, alts: impl FnOnce(&mut Q<'_, H>) -> R<Vec<Alternative>>) -> R<()> {
     let cat = match (cat, expty) {
-        (Some(c), _) => h.st_ref().names.display(h.st_ref().names.erase_macro_scopes(c)),
+        (Some(c), _) => crate::pretty::names::to_string(&h.st_ref().names, c),
         (None, Some(_)) => "term".to_string(),
         (None, None) => return Err("invalid elab_rules command, specify category using `elab_rules : <cat> ...`".into()),
     };
+    if let Some(expty) = expty && !matches!(cat.as_str(), "term" | "doElem") {
+        return Err(super::Error::at(expty, format!("syntax category `{cat}` does not support expected type specification")));
+    }
     let (attr, ty) = match cat.as_str() {
         "term" => ("term_elab", "Lean.Elab.Term.TermElab"),
         "command" => ("command_elab", "Lean.Elab.Command.CommandElab"),
@@ -417,9 +421,7 @@ pub fn elab_aux<H: Host>(h: &mut H, kind: Kind, attr_kind: &Stx, k: Name, cat: O
         "doElem" => return Err("elab_rules : doElem: not ported yet".into()),
         c => return Err(format!("unsupported syntax category `{c}`").into()),
     };
-    if expty.is_some() && cat != "term" {
-        return Err(format!("syntax category `{cat}` does not support expected type specification").into());
-    }
+    let expty = expty.and_then(ident);
     let er = h.st().names.of("elabRules");
     let name = aux_def_name(h, &[er, k], matches!(kind, Kind::Local));
     aux_def(h, name, |h| elab_aux_def(h, name, ty, &cat, expty, attrs, out, alts))?;

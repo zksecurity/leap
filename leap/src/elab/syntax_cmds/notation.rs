@@ -536,7 +536,7 @@ pub fn elab_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
     }
     let tail = arg(stx, 8);
     let cat = ident(&arg(&tail, 1)).ok_or("unsupported syntax")?;
-    let expty = if is_none(h, &arg(&tail, 2)) { None } else { ident(&arg(&arg(&tail, 2), 1)) };
+    let expty = (!is_none(h, &arg(&tail, 2))).then(|| arg(&arg(&tail, 2), 1));
     let pat = Stx::node(k, pats);
     let rhs = arg(&tail, 4);
     // The `elab_rules` is a command of its own, whose error is logged.
@@ -547,7 +547,7 @@ pub fn elab_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
         let empty = null(h, vec![]);
         let global = node(h, "Lean.Parser.Term.attrKind", vec![empty]);
         let no_attrs = null(h, vec![]);
-        super::rules::elab_aux(h, Kind::Global, &global, k, Some(cat), expty, &arg(stx, 0), &no_attrs, out, |q| {
+        super::rules::elab_aux(h, Kind::Global, &global, k, Some(cat), expty.as_ref(), &arg(stx, 0), &no_attrs, out, |q| {
             let rhs = q.conv(&rhs)?;
             Ok(vec![Alternative::generated(vec![Pat::Quot(pat)], rhs)])
         })
