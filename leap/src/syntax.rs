@@ -34,8 +34,8 @@ impl Syntax {
             Node::Atom(v) => Stx::Atom(self.1, v.clone()),
             Node::Ident(n, pre) => {
                 let raw = match self.1 {
-                    Info::Orig { pos, end, .. } | Info::Synth { pos, end, .. } => (pos, end),
-                    Info::None => (0, 0),
+                    Info::Orig { pos, end, .. } => (pos, end),
+                    Info::Synth { .. } | Info::None => (0, 0),
                 };
                 Stx::Ident(self.1, raw, *n, pre.clone())
             }
