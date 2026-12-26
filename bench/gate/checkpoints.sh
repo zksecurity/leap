@@ -85,7 +85,9 @@ if [ -z "$bin" ] || [ ! -x "$bin" ]; then
   exit 1
 fi
 
-if ! w=$(mktemp -d /tmp/gate-checkpoints.XXXXXX) || [ -z "$w" ]; then
+# In the home, as the shared data is: a workspace of the tests takes the 2 GB toolchain set by hard links there. The CI's VMs
+# mount /home by itself, and a link does not cross from one mount to another: in /tmp each workspace would copy the set.
+if ! mkdir -p "$HOME/.cache" || ! w=$(mktemp -d "$HOME/.cache/fx.XXXXXX") || [ -z "$w" ]; then
   write_failure "failed to create temporary directory for checkpoints run"
   exit 1
 fi

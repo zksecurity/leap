@@ -1082,7 +1082,6 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         let trace_len = file_len_if_present(&lane_dir.join("trace.jsonl"));
         let oom_at_fork = oom_tracker.snapshot();
         let (done_read, done_write) = std::io::pipe().expect("a lane's pipe");
-        super::memory::collapse_heap();
         crate::elab::lean_meta::report_zygote_profile::<crate::meta::Meta>();
         match fork_child("a lane") {
             Forked::Child => {

@@ -20,19 +20,17 @@ set -euo pipefail
 "$(dirname "$(readlink -f "$0")")/../vm-only.sh" memory-milestone/run.sh || exit 2
 side=$1 shape=$2 out=$(realpath -m "$3")
 case $shape in root|user|slice|cached|bare) ;; *) echo "run.sh leap|stock root|user|slice|cached|bare OUT" >&2; exit 2 ;; esac
-width=${BENCH_WIDTH:-8}
-case $width in 8|16) ;; *) echo "run.sh: unsupported BENCH_WIDTH=$width (expected 8 or 16)" >&2; exit 2 ;; esac
+here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+cpus=${BENCH_CPUS:-0-7}
+width=$(python3 -B "$here/bench/window.py" --width "$cpus")
 timed=${BENCH_TIMED:-}
 case $timed in ''|1) ;; *) echo "run.sh: unsupported BENCH_TIMED=$timed" >&2; exit 2 ;; esac
 lanes=${BENCH_LANES:-}
 case $lanes in ''|[1-9]|[1-9][0-9]) ;; *) echo "run.sh: unsupported BENCH_LANES=$lanes" >&2; exit 2 ;; esac
-[ "$(nproc)" -ge "$width" ] || { echo "run.sh: requested $width cores, VM has $(nproc)" >&2; exit 1; }
-cpus="0-$((width - 1))"
 # The measured build is the checkout it runs in (leap's: its binary, native library and toolchain set); the measurement
 # (samplers, window, startup lists) is this script's own checkout's, so that one harness measures another revision's
 # build alike (a matched reference on the same VM, bench/gate/shard-milestone.sh).
 repo=$(pwd)
-here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 shared=$HOME/code/leap-scratch
 mathlib=$(git -C "$shared/ml-check" rev-parse HEAD)
 rm -rf "$out"
@@ -193,10 +191,10 @@ esac
 
 counters() { grep -E '^(pgsteal_kswapd|pgsteal_direct|workingset_refault_file) ' /proc/vmstat; }
 # The VM's speed around the build (bench/gate/verdict.py scales the wall time by it): calibrate, the seconds a fixed
-# single-core workload takes on core 0 (the best of three), before the build and after it; steal, the build's CPU time
+# single-core workload takes on the build's first core (the best of three), before the build and after it; steal, the build's CPU time
 # the hypervisor gave other guests (/proc/stat's steal, over all cores: steal, then all ticks).
 calibrate() {
-  taskset -c 0 python3 -c '
+  taskset -c "${cpus%%[-,]*}" python3 -c '
 import time
 best = None
 for _ in range(3):
@@ -263,10 +261,12 @@ theorem editN (a b : ℕ) : a + b = b + a := by omega
 #check editN
 LEAN
 fi
-python3 - "$out" "$side" "$shape" "$revision" "$mathlib" "$status" "$wall" "$work/before" "$work/after" "$calibrated" \
+BENCH=$here/bench BUILT=$repo/leap/target/measure/leap-elab python3 -B - "$out" "$side" "$shape" "$revision" "$mathlib" "$status" "$wall" "$work/before" "$work/after" "$calibrated" \
   "$work/steal-before" "$work/steal-after" "$("$here/bench/cpu-id.sh")" "$width" "$cpus" "$lanes" "$effective_lanes" "$startup_list" "$work/phases" <<'RESULT'
 import json, os, sys
 from pathlib import Path
+sys.path.insert(0, os.environ['BENCH'])
+import comparison
 out, side, shape, revision, mathlib, status, wall, before, after, calibrated, steal_before, steal_after, cpu, width, cpus, lanes, effective_lanes, startup_list, phases = sys.argv[1:]
 (s0, t0), (s1, t1) = (map(int, Path(p).read_text().split()) for p in (steal_before, steal_after))
 out = Path(out)
@@ -277,7 +277,8 @@ marks = [float(x) for x in Path(phases).read_text().split()] if shape in ('cache
 (out / 'result.json').write_text(json.dumps({
     'side': side, 'shape': shape, 'width': int(width), 'cpus': cpus,
     'forcedLanes': int(lanes) if lanes else None, 'effectiveLanes': int(effective_lanes or 0), 'startupList': startup_list,
-    'revision': revision, 'mathlib': mathlib, 'exit': int(status), 'wallSeconds': float(wall), 'window': json.loads((out / 'window.json').read_text()),
+    'revision': revision, 'build': comparison.build(os.environ['BUILT']) if side == 'leap' and shape not in ('cached', 'bare') else None,
+    'mathlib': mathlib, 'exit': int(status), 'wallSeconds': float(wall), 'window': json.loads((out / 'window.json').read_text()),
     # Shapes cached and bare: the seconds of the cache's download, bare's with the packages' sources; the rest of wallSeconds is the build.
     'downloadSeconds': marks[1] - marks[0] if len(marks) == 2 else None,
     'peakCgroup': peak[0], 'peakCgroupPrivate': peak[6], 'peakCgroupShmem': peak[7], 'peakCgroupMapped': peak[8],

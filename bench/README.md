@@ -22,6 +22,7 @@ The workloads leap is tested and measured against, and the harnesses that build,
 - [breadth/](breadth): the breadth screen, a candidate's speed over the nightly's Lake projects.
 - [qualified/](qualified): the measured builds of a qualified speed session (`build.py`), stock's and leap's, of the verification projects and Mathlib.
 - `measure-build.sh`, `measured.sh`, `window.py`, `cgroup-anon-peak.py`, `span.py`, `performance.py`, `stock-wall.py`, `cpu-id.sh`: the measured release build, a command's peak memory and wall time in a cgroup of its own, the 8-core span, the regression bounds, stock's wall time, and the processor a measurement ran on.
+- `comparison.py`: whether two measurements compare, which every speed or memory comparison asks first: only leap's sources may differ. `count.py`: two measured builds' instruction counts on one command.
 - `pgo.sh`, `bolt.sh`: the profiles for profile-guided optimisation and BOLT of the measured build.
 
 ## Checks and their inputs

@@ -1,12 +1,10 @@
-//! Reserved memory mappings, copy-on-write snapshot arrays, two-segment slabs, immutable file mappings, and huge-page
-//! collapsing.
+//! Reserved memory mappings, copy-on-write snapshot arrays, two-segment slabs, and immutable file mappings.
 use std::cell::Cell;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
 /// pages read around it, and pages pushed out before their use are read again.
@@ -126,21 +124,27 @@ impl<T: Copy> MapAllocation<T> {
 #[inline]
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
-    static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *PAGE.get_or_init(|| {
-        const AT_PAGESZ: usize = 6;
-        let auxv = std::fs::read("/proc/self/auxv").expect("the auxiliary vector");
-        let word = |b: &[u8]| usize::from_ne_bytes(b.try_into().expect("a word"));
-        auxv.chunks_exact(2 * size_of::<usize>()).map(|pair| pair.split_at(size_of::<usize>()))
-            .find(|(key, _)| word(key) == AT_PAGESZ).map(|(_, value)| word(value))
-            .filter(|page| *page >= 4096 && page.is_power_of_two()).expect("the page size in the auxiliary vector")
-    })
+    static PAGE: OnceLock<usize> = OnceLock::new();
+    *PAGE.get_or_init(aux_page_size)
+}
+
+// The kernel worker cannot open /proc/self/auxv after disabling dumpability.
+// libc has the auxiliary vector in memory from process startup.
+fn aux_page_size() -> usize {
+    // SAFETY: AT_PAGESZ requests an integer value and takes no pointers.
+    let page = unsafe { libc::getauxval(libc::AT_PAGESZ) } as usize;
+    assert!(page >= 4096 && page.is_power_of_two(), "the page size in the auxiliary vector");
+    page
+}
+
+fn map_read_only(file: &File, options: &memmap2::MmapOptions) -> io::Result<memmap2::Mmap> {
+    // SAFETY: callers only pass immutable files replaced atomically by rename, never mutated in place.
+    unsafe { options.map(file) }
 }
 
 /// Map an immutable file read-only: callers only pass files written atomically by rename and never mutated in place.
 pub fn map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
-    // SAFETY: leap's artifacts, snapshots, exports, and caches are replaced only by atomic rename, never written in place.
-    unsafe { memmap2::Mmap::map(file) }
+    map_read_only(file, &memmap2::MmapOptions::new())
 }
 
 /// Map a byte range of an immutable file read-only from the host page it starts in, returning `(mmap, prefix)` where
@@ -148,8 +152,7 @@ pub fn map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
 pub fn map_immutable_range(file: &File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
     let prefix = offset % page_size();
     let aligned = offset - prefix;
-    // SAFETY: callers only pass immutable files replaced atomically by rename, never mutated in place.
-    let mmap = unsafe { memmap2::MmapOptions::new().offset(aligned as u64).len(prefix + len).map(file)? };
+    let mmap = map_read_only(file, memmap2::MmapOptions::new().offset(aligned as u64).len(prefix + len))?;
     Ok((mmap, prefix))
 }
 
@@ -634,64 +637,27 @@ impl PublishedStrTable {
     }
 }
 
-/// Back each 2 MiB range of this process's heap (mimalloc's arenas, `[anon:mimalloc]`) that is nearly all resident with a
-/// huge page, before it forks: the fork copies one entry for it where it copies 512 for small pages, and the forked
-/// process clears one when it exits. A forked process writing into a huge page it shares splits only its own mapping
-/// and copies the 4 KiB page it writes, so it holds no more memory; ranges with absent pages stay as they are, so that
-/// collapsing them does not make their holes resident. On a host with larger pages than 4 KiB, whose huge pages are
-/// larger too, the heap stays as it is.
-pub fn collapse_heap() {
-    if page_size() != 4096 {
-        return;
-    }
-    // Once, before the first fork: a range collapsed later is copied while the children forked before map its old pages.
-    static ONCE: Once = Once::new();
-    if ONCE.is_completed() {
-        return;
-    }
-    ONCE.call_once(|| ());
-    const PAGE: usize = 4096;
-    const HUGE: usize = 2 << 20;
-    const PAGES: usize = HUGE / PAGE;
-    /// The resident pages of a range it takes to collapse it.
-    const FULL: usize = PAGES - PAGES / 16;
-    /// `MADV_COLLAPSE` (Linux 6.1).
-    const MADV_COLLAPSE: libc::c_int = 25;
-    let maps = std::fs::read_to_string("/proc/self/maps").expect("/proc/self/maps");
-    let pagemap = File::open("/proc/self/pagemap").expect("/proc/self/pagemap");
-    let mut entries = vec![0u8; PAGES * 8];
-    for line in maps.lines() {
-        if !line.ends_with("[anon:mimalloc]") {
-            continue;
-        }
-        let range = line.split_whitespace().next().expect("a mapping's range");
-        let (a, b) = range.split_once('-').expect("a mapping's range");
-        let (a, b) = (
-            usize::from_str_radix(a, 16).expect("a mapping's start"),
-            usize::from_str_radix(b, 16).expect("a mapping's end"),
-        );
-        let mut at = a.next_multiple_of(HUGE);
-        while at + HUGE <= b {
-            if pagemap.read_exact_at(&mut entries, (at / PAGE * 8) as u64).is_err() {
-                break;
-            }
-            let resident = entries.chunks_exact(8).filter(|e| u64::from_le_bytes((*e).try_into().unwrap()) >> 63 == 1).count();
-            // A range the kernel cannot collapse now (its pages pinned, or no huge page free) stays as it is.
-            if resident >= FULL {
-                // SAFETY: `at..at + HUGE` is a 2 MiB-aligned anonymous mapping from `/proc/self/maps`;
-                // `MADV_COLLAPSE` only changes page table backing without altering bytes.
-                unsafe {
-                    libc::madvise(at as *mut libc::c_void, HUGE, MADV_COLLAPSE);
-                }
-            }
-            at += HUGE;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_size_in_hardened_kernel_worker() {
+        use crate::process::{exit_now, fork_process, harden_kernel_worker, wait, wait_status};
+        match fork_process().unwrap() {
+            None => {
+                if !harden_kernel_worker(None) { exit_now(1); }
+                // Exercise the uncached query even on x86-64 and after a parent has populated PAGE.
+                // A panic must fail the child process before it can unwind into the test harness.
+                let ok = std::panic::catch_unwind(|| aux_page_size() == page_size()).unwrap_or(false);
+                exit_now(if ok { 0 } else { 2 });
+            }
+            Some(pid) => {
+                let status = wait_status(wait(pid).unwrap());
+                assert!(status.success(), "page size in kernel worker: {status}");
+            }
+        }
+    }
 
     #[test]
     fn reads_ahead_from_4_gib_available() {

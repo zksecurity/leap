@@ -32,25 +32,40 @@ pub struct Exit {
     pub instructions: u64,
 }
 
-/// The process object retains the exit status after the observer has reaped the child.
+/// Monotonic reap counter stamped on each child exit by the observer thread. Synchronous event-loop callbacks
+/// capture the current epoch on entry and ignore reaps stamped later, matching stock Lean where child exit
+/// callbacks run on the event loop thread and cannot observe exits that happen during a callback.
+static REAP_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Current process-wide child reap epoch.
+pub fn reap_epoch() -> u64 { REAP_EPOCH.load(Ordering::Acquire) }
+
+/// The process object retains the exit status and its reap epoch after the observer has reaped the child.
 pub struct Child {
     pub pid: i32,
     setsid: bool,
-    exit: Mutex<Option<Result<Exit, i32>>>,
+    exit: Mutex<Option<(u64, Result<Exit, i32>)>>,
     exited: Condvar,
 }
 
 impl Child {
     pub fn wait(&self) -> Result<Exit, i32> {
-        self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap()
+        self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap().1
     }
 
-    pub fn try_wait(&self) -> Option<Result<Exit, i32>> { *self.exit.lock().unwrap() }
+    pub fn try_wait(&self) -> Option<Result<Exit, i32>> {
+        self.exit.lock().unwrap().map(|(_, exit)| exit)
+    }
+
+    /// Non-blocking exit check restricted to children reaped at or before `max_epoch`.
+    pub fn try_wait_before(&self, max_epoch: u64) -> Option<Result<Exit, i32>> {
+        self.exit.lock().unwrap().filter(|&(at, _)| at <= max_epoch).map(|(_, exit)| exit)
+    }
 
     pub fn kill(&self, force: bool) -> Result<(), i32> {
         let exit = self.exit.lock().unwrap();
         // A group can outlive its leader. A build worker doesn't own the parent's children.
-        if matches!(*exit, Some(Err(_))) || (!self.setsid && exit.is_some()) { return Ok(()); }
+        if matches!(*exit, Some((_, Err(_)))) || (!self.setsid && exit.is_some()) { return Ok(()); }
         let result = kill_force(self.pid, self.setsid, force);
         match result { Err(libc::ESRCH) => Ok(()), r => r }
     }
@@ -149,11 +164,12 @@ fn observe_children(mut rx: io::PipeReader) {
             let mut exit = w.child.exit.lock().unwrap();
             let status = wait(w.child.pid);
             let instructions = w.counter.close();
-            *exit = Some(status.map(|s| Exit {
+            let reaped_at = REAP_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+            *exit = Some((reaped_at, status.map(|s| Exit {
                 code: if libc::WIFEXITED(s) { libc::WEXITSTATUS(s) as u32 } else { 128 + libc::WTERMSIG(s) as u32 },
                 signal: !libc::WIFEXITED(s),
                 instructions,
-            }));
+            })));
             w.child.exited.notify_all();
         }
     }
@@ -541,7 +557,7 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
     drop(_streams_guard);
     if matches!(res, Ok(None)) {
         // Children remain the parent's. The worker must neither reap nor signal them.
-        for mut exit in exits { *exit = Some(Err(libc::ECHILD)); }
+        for mut exit in exits { *exit = Some((0, Err(libc::ECHILD))); }
         list.children.clear();
     } else {
         drop(exits);

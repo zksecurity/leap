@@ -1199,7 +1199,7 @@ private theorem PayloadBlocksRead.registration_directory_indices {cfgAt : Std.Us
       block_publication_registration_trace fits publication fun operands check envEq =>
         (rechecked_registration_rows beforeRows operands check envEq).2.1
     have published := (block_publication_calls publication).2
-    have afterRows := (published.rows_frame beforeRows (by simpa only [decodedAt] using headDistinct)).1
+    obtain ⟨_, _, afterRows, _⟩ := (published.rows_frame beforeRows (by simpa only [decodedAt] using headDistinct)).1
     obtain ⟨tailWrites, tailKeys, tailTrace, tailOffsets⟩ := ih restBound afterRows tailDistinct
     have headLength : headWrites.length = decoded.length := by
       have same := congrArg List.length headKeys
@@ -1999,8 +1999,10 @@ private theorem import_replay_close_views
   obtain ⟨effective, forward, backward⟩ :=
     import_replay_effective_rows inv rep growth realized coverage kept origins
   obtain ⟨fixed, display⟩ := import_replay_fixed_views inv rep growth coverage origins noCopy
-  obtain ⟨_, trace, keyOrder, inserted, shared, registered, _, countGrowth⟩ :=
+  obtain ⟨_, trace, decodedOrder, ⟨actual, aligned, inserted⟩, shared, registered, _, countGrowth⟩ :=
     call.registration_frame rep.packed.envRows
+  have keyOrder : actual.map env.Decl.name = rows.declarations.val :=
+    (ModuleCodec.ReplayRow.names aligned).trans decodedOrder
   obtain ⟨prepared, distinct⟩ := call.payload_prefix_fresh
   have vacant h (mem : h ∈ rows.declarations.val) : g.rows h = none :=
     Result.ok_injective ((rep.packed.envRows.map h).symm.trans (prepared.2 h mem))
@@ -2067,7 +2069,7 @@ private theorem import_replay_close_views
     prepared.1.2.2.2.2.name_keys rep.packed.keys.keys rep.packed.compactNone
   obtain ⟨_, _, payloadBindings⟩ :=
     trace.preserves_name_keys (rep.packed.envRows.kept prepared.1.1) prefixKeys prefixCompact
-      (keyOrder.symm ▸ distinct)
+      (decodedOrder.symm ▸ distinct)
   have spellings : ∀ nm, Spelled opened.env nm → Spelled replayed.env nm := by
     intro nm spelling
     obtain ⟨key, raw, read, denotes, declaration⟩ := spelling
