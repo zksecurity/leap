@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """score.py CPUS OUT PROJECT...: the breadth screen's rows (screen.sh), into OUT/screen.json and
-OUT/screen.md: the width and the CPUs the builds ran on (CPUS), per project the walls in run order (A B B A), each arm's mean user instructions and cycles,
+OUT/screen.md: the width and the CPUs the builds ran on (CPUS), per project the walls in run order (A B B A), each arm's mean user instructions,
 the modules each build rebuilt, and the verdict against the pairs' spread (faster when B's slower build beats A's
 faster one, slower in the reverse, inconclusive otherwise; invalid when a build failed, rebuilt 0 modules, or rebuilt
 different module counts); and the count of projects faster. Stock's once-per-pin time on the same CPUs
@@ -37,8 +37,7 @@ def score_screen(out, projects, cpus, stock_dir=None):
             w = json.loads((d / f'window-{n}.json').read_text()) if (d / f'window-{n}.json').exists() else None
             built = int((d / f'built-{n}').read_text().strip() or 0) if (d / f'built-{n}').exists() else 0
             builds[(arm, n)] = {'wall': w and w['wallSeconds'], 'exit': w and w['exit'], 'built': built,
-                                'instructions': w and w['counters'].get('instructions:u', {}).get('count'),
-                                'cycles': w and w['counters'].get('cycles:u', {}).get('count')}
+                                'instructions': w and w['counters'].get('instructions:u', {}).get('count')}
         walls = {arm: [builds[(arm, n)]['wall'] for n in (1, 2)] for arm in 'ab'}
         valid = (all(b['exit'] == 0 and b['wall'] and b['built'] > 0 for b in builds.values())
                  and len({b['built'] for b in builds.values()}) == 1)
@@ -62,7 +61,7 @@ def score_screen(out, projects, cpus, stock_dir=None):
                 stock_val = sd.get('wall')
         return {'project': p, 'order': ['A1', 'B1', 'B2', 'A2'], 'walls': [builds[k]['wall'] for k in ORDER],
                 'built': builds[('a', 1)]['built'], 'verdict': verdict,
-                'instructions': {arm: mean(arm, 'instructions') for arm in 'ab'}, 'cycles': {arm: mean(arm, 'cycles') for arm in 'ab'},
+                'instructions': {arm: mean(arm, 'instructions') for arm in 'ab'},
                 'stock': stock_val}
 
     rows = [row(p) for p in projects]
@@ -76,11 +75,11 @@ def markdown(result):
     rows = result['rows']
     lines = [f'# Breadth screen ({result["width"]} cores, CPUs {result["cpus"]}): {result["arms"]}', '',
              f'{result["faster"]} of {len(rows)} projects faster.', '',
-             '| project | modules | walls A1 B1 B2 A2 (s) | instructions A / B | cycles A / B | stock (context) | verdict |',
-             '| --- | ---: | --- | --- | --- | ---: | --- |']
+             '| project | modules | walls A1 B1 B2 A2 (s) | instructions A / B | stock (context) | verdict |',
+             '| --- | ---: | --- | --- | ---: | --- |']
     for r in rows:
         lines.append(f'| {r["project"]} | {r["built"]} | {" ".join(f(w, 1) for w in r["walls"])} | {g(r["instructions"]["a"])} / {g(r["instructions"]["b"])} '
-                     f'| {g(r["cycles"]["a"])} / {g(r["cycles"]["b"])} | {f(r["stock"], 1)} | {r["verdict"]} |')
+                     f'| {f(r["stock"], 1)} | {r["verdict"]} |')
     return '\n'.join(lines) + '\n'
 
 

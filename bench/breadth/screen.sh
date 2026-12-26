@@ -7,9 +7,9 @@
 # build (bench/measure-build.sh) prepares, per project, a workspace at those pins and builds it once untimed, which
 # puts the project's dependencies in the arm's cache; then the timed builds, A B B A per project, each after clearing
 # the root package's outputs and UserCache (leaving prepared dependencies cached), rebuild the project alone on W lanes
-# on those cores with profiling off, under bench/window.py inside the sandbox (wall time, user/kernel instructions and
-# cycles). OUT/screen.json and OUT/screen.md: width, cpus, per project the four walls in run order, each arm's mean
-# instructions and cycles, the modules rebuilt (equal and nonzero in every build, or the row is invalid), and the
+# on those cores with profiling off, under bench/window.py inside the sandbox (wall time and user
+# instructions). OUT/screen.json and OUT/screen.md: width, cpus, per project the four walls in run order, each arm's mean
+# instructions, the modules rebuilt (equal and nonzero in every build, or the row is invalid), and the
 # verdict against the pairs' spread: faster when B's slower build beats A's faster one, slower in the reverse,
 # inconclusive otherwise; and the count of projects faster. Stock's time comes from its width-isolated once-per-pin
 # baseline (~/code/leap-scratch/breadth/stock/PROJECT-PIN-wW.json). Runs on an xlarge VM with the shared data synced,
