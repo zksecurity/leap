@@ -3892,6 +3892,39 @@ fn lsp_interactive_requests_answer_promptly() {
     );
 }
 
+/// An elaborator that an edit changes runs its new code from then on, however often it changes and also when an
+/// earlier text comes back.
+#[test]
+fn lsp_edited_elaborators_run_their_current_code() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_edited_elaborators");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let project = root.join("proj");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_edited_elaborators.py"])
+        .arg(&leap)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_edited_elaborators:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A caught `Kernel.Exception` from a refused inductive declaration carries the provisional
 /// constants the kernel installed before refusing (the inductive type and any nested auxiliary
 /// types), while the live environment after catch stays rolled back.
@@ -7702,6 +7735,284 @@ def d12 : Nat := by
     assert_eq!(
         leap_err_stdout, stock_err_stdout,
         "leap tactic-lifted local entries on failing declaration differ from stock\nstock:\n{stock_err_stdout}\nleap:\n{leap_err_stdout}"
+    );
+}
+
+/// Importing definitions from a `module` built with `compiler.postponeCompile = true` (including
+/// private helpers, `meta def`s calling postponed defs, on-demand `#eval`s, shared specializations
+/// between `meta` and runtime defs, mutual blocks, `@[implemented_by]`, later `@[csimp]`
+/// replacements, and `@[inline]` public defs referencing private imports) must compile and evaluate
+/// identically to stock Lean 4.37 under both `--no-olean` and stock-`.olean` builds (#780).
+#[test]
+fn postpone_compile_imported_defs_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("postpone_compile_imported_defs");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+
+    let lakefile = concat!(
+        "name = \"postponed\"\n",
+        "[[lean_lib]]\n",
+        "name = \"PrivDep\"\n",
+        "[[lean_lib]]\n",
+        "name = \"SpecDep\"\n",
+        "[[lean_lib]]\n",
+        "name = \"SpecUser\"\n",
+        "[[lean_lib]]\n",
+        "name = \"Deferred\"\n",
+        "leanOptions = { compiler.postponeCompile = true }\n",
+        "[[lean_lib]]\n",
+        "name = \"Main\"\n",
+    );
+    let priv_dep_src = concat!(
+        "module\n",
+        "public def privAdd (n : Nat) : Nat := n + 3\n",
+    );
+    let spec_dep_src = concat!(
+        "module\n",
+        "@[specialize] public def applyTwice (f : Nat → Nat) (x : Nat) : Nat := f (f x)\n",
+    );
+    let spec_user_src = concat!(
+        "module\n",
+        "import SpecDep\n",
+        "public def specUserMod (x : Nat) : Nat := applyTwice (· + 4) x\n",
+    );
+    let deferred_src = concat!(
+        "module\n",
+        "import PrivDep\n",
+        "import SpecDep\n",
+        "import all SpecUser\n",
+        "public meta import SpecDep\n",
+        "private def helper : Nat := 37\n",
+        "public meta def metaVal : Nat := 5\n",
+        "public def deferred : Nat := helper\n",
+        "@[inline] public def inlinePriv (n : Nat) : Nat := privAdd n\n",
+        "private def implFast (n : Nat) : Nat := n + 100\n",
+        "@[implemented_by implFast]\n",
+        "public def implSpec (n : Nat) : Nat := n + 10\n",
+        "mutual\n",
+        "  public def isEvenP : Nat → Bool | 0 => true | n + 1 => isOddP n\n",
+        "  public def isOddP : Nat → Bool | 0 => false | n + 1 => isEvenP n\n",
+        "end\n",
+        "public def csimpSlow (n : Nat) : Nat := n + 1\n",
+        "public def useCsimp (n : Nat) : Nat := csimpSlow n\n",
+        "public def csimpFast (n : Nat) : Nat := 1 + n\n",
+        "@[csimp] public theorem csimpSlow_eq : @csimpSlow = @csimpFast := funext fun n => Nat.add_comm n 1\n",
+        "public def localCsimpSlow (n : Nat) : Nat := n + 2\n",
+        "public def localCsimpFast (n : Nat) : Nat := 2 + n\n",
+        "theorem localCsimp_eq : @localCsimpSlow = @localCsimpFast := funext fun n => Nat.add_comm n 2\n",
+        "attribute [local csimp] localCsimp_eq\n",
+        "public def useLocalCsimp (n : Nat) : Nat := localCsimpSlow n\n",
+        "public def scopedCsimpSlow (n : Nat) : Nat := n + 3\n",
+        "public def scopedCsimpFast (n : Nat) : Nat := 3 + n\n",
+        "namespace ScopedCsimp\n",
+        "@[scoped csimp] public theorem scopedCsimp_eq : @scopedCsimpSlow = @scopedCsimpFast := funext fun n => Nat.add_comm n 3\n",
+        "end ScopedCsimp\n",
+        "open scoped ScopedCsimp\n",
+        "public def useScopedCsimp (n : Nat) : Nat := scopedCsimpSlow n\n",
+        "public def deferredOwnSpec (x : Nat) : Nat := applyTwice (· + 4) x\n",
+        "public def evaledEarly (n : Nat) : Nat := n + 20\n",
+        "#eval evaledEarly 1\n",
+        "public def postponedForMeta (n : Nat) : Nat := n * 2\n",
+        "set_option compiler.relaxedMetaCheck true in\n",
+        "public meta def metaCallsPostponed (n : Nat) : Nat := postponedForMeta n + 1\n",
+        "public meta def metaSpecUser (x : Nat) : Nat := applyTwice (· + 1) x\n",
+        "public def runtimeSpecUser (x : Nat) : Nat := applyTwice (· + 1) x\n",
+        "public def runtimeSpecFirst (x : Nat) : Nat := applyTwice (· + 2) x\n",
+        "public meta def metaSpecSecond (x : Nat) : Nat := applyTwice (· + 2) x\n",
+        "public def runtimeEvalSecond (x : Nat) : Nat := applyTwice (· + 3) x\n",
+        "public def evaledSecond (x : Nat) : Nat := applyTwice (· + 3) x\n",
+        "#eval evaledSecond 1\n",
+        "@[extern \"lean_nat_add\"] public opaque extAdd (a b : Nat) : Nat\n",
+        "public def callExtAdd (a b : Nat) : Nat := extAdd a b\n",
+    );
+    let main_src = concat!(
+        "import Deferred\n",
+        "import Lean.Compiler.IR.CompilerM\n",
+        "open Lean in\n",
+        "#eval show CoreM Unit from do\n",
+        "  IO.println \"DEFERRED_IR_START\"\n",
+        "  let env ← getEnv\n",
+        "  let some idx := env.getModuleIdx? `Deferred | throwError \"missing Deferred\"\n",
+        "  let irs := Lean.IR.declMapExt.getModuleIREntries env idx\n",
+        "  for d in irs do\n",
+        "    IO.println s!\"DEFERRED_IR_NAME:{d.name}\"\n",
+        "    IO.println s!\"DEFERRED_IR_BODY:{d.name}={(Lean.IR.formatDecl d).pretty 100000 |>.replace \"\\n\" \"\\\\n\"}\"\n",
+        "def main : IO Unit := do\n",
+        "  IO.println deferred\n",
+        "  IO.println (inlinePriv 4)\n",
+        "  IO.println (implSpec 2)\n",
+        "  IO.println (isEvenP 6)\n",
+        "  IO.println (useCsimp 4)\n",
+        "  IO.println (evaledEarly 3)\n",
+        "  IO.println (postponedForMeta 4)\n",
+        "  IO.println (runtimeSpecUser 5)\n",
+        "  IO.println (runtimeSpecFirst 5)\n",
+        "  IO.println (runtimeEvalSecond 5)\n",
+        "  IO.println (callExtAdd 2 3)\n",
+        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}:{evaledEarly 3}:{metaVal}:{metaCallsPostponed 4}:{metaSpecUser 5}:{runtimeSpecUser 5}:{runtimeSpecFirst 5}:{metaSpecSecond 5}:{runtimeEvalSecond 5}:{evaledSecond 5}\"\n",
+    );
+
+    let ws = root.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    for (rel, src) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", lakefile),
+        ("PrivDep.lean", priv_dep_src),
+        ("SpecDep.lean", spec_dep_src),
+        ("SpecUser.lean", spec_user_src),
+        ("Deferred.lean", deferred_src),
+        ("Main.lean", main_src),
+    ] {
+        fs::write(ws.join(rel), src).unwrap();
+    }
+
+    let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7:9:9:11:11";
+    // Tracked in #813: stock `leanir` imports the module's own `.olean.private`, so a `meta` def
+    // compiled during elaboration leaves its old `_lam_0` in `monoExt`'s imported entries and
+    // `leanir` bumps its lifted lambda index to `_lam_1`, while Leap's in-process reset produces
+    // `_lam_0`. Normalize only `_lam_<n>` auxiliary lambda indices while keeping all user
+    // declaration names, specialization owners (`.spec_0`), and IR bodies exact.
+    let norm_lam_idx = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(pos) = rest.find("._lam_") {
+            out.push_str(&rest[..pos + "._lam_".len()]);
+            rest = &rest[pos + "._lam_".len()..];
+            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0 {
+                out.push('N');
+                rest = &rest[digits..];
+            }
+        }
+        out.push_str(rest);
+        out
+    };
+    let ir_lines = |out: &str| -> Vec<String> {
+        let mut lines: Vec<String> = out
+            .lines()
+            .filter(|l| l.starts_with("DEFERRED_IR_NAME:") || l.starts_with("DEFERRED_IR_BODY:"))
+            .map(&norm_lam_idx)
+            .collect();
+        lines.sort();
+        lines
+    };
+
+    // 1. Stock Lake builds `PrivDep`, `SpecDep`, `Deferred`, `Deferred:irArts`, and `Main`.
+    let mut stock_cmd = Command::new(&stock_lake);
+    stock_cmd
+        .current_dir(&ws)
+        .args(["build", "Main"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    let stock_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+    assert!(stock_out.status.success(), "stock lake build Main failed:\n{stock_combined}");
+    assert!(
+        stock_combined.contains(expected),
+        "unexpected stock output:\n{stock_combined}"
+    );
+    let stock_ir = ir_lines(&stock_combined);
+    assert!(
+        stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:runtimeSpecFirst")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeSpecFirst.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeEvalSecond.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.metaSpecUser.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.deferredOwnSpec.spec_0")
+            && stock_ir.iter().any(|l| l.starts_with("DEFERRED_IR_BODY:useLocalCsimp=") && l.contains("localCsimpSlow"))
+            && stock_ir.iter().any(|l| l.starts_with("DEFERRED_IR_BODY:useScopedCsimp=") && l.contains("scopedCsimpSlow"))
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:extAdd")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:callExtAdd"),
+        "expected Deferred IR entries in stock output:\n{stock_combined}"
+    );
+
+    // 2. Leap `--offline --no-olean -j 2 build Main` (pure source build).
+    let mut leap_no_olean = Command::new(&leap);
+    leap_no_olean
+        .current_dir(&ws)
+        .args(["--offline", "--no-olean", "-j", "2", "build", "Main"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let no_olean_out = run_fixture_command(&mut leap_no_olean);
+    let no_olean_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&no_olean_out.stdout),
+        String::from_utf8_lossy(&no_olean_out.stderr)
+    );
+    assert!(
+        no_olean_out.status.success(),
+        "leap --no-olean build Main failed:\n{no_olean_combined}"
+    );
+    assert!(
+        no_olean_combined.contains(expected),
+        "unexpected leap --no-olean output:\n{no_olean_combined}"
+    );
+    assert!(
+        !no_olean_combined.contains("PANIC"),
+        "leap --no-olean printed PANIC:\n{no_olean_combined}"
+    );
+    assert_eq!(
+        ir_lines(&no_olean_combined),
+        stock_ir,
+        "Deferred exported IR from leap --no-olean differs from stock leanir (#783)"
+    );
+
+    // 3. Leap `--offline -j 2 build Main` with stock `.olean`s for `PrivDep`, `SpecDep`, and
+    // `Deferred` on disk, forcing `Main` to build from source so `Deferred`'s IR-less `.trace` is
+    // rejected and rebuilt cleanly instead of loaded without IR.
+    for ext in ["olean", "olean.server", "olean.private", "trace", "ir", "ir.sig", "ir.trace"] {
+        let _ = fs::remove_file(ws.join(".lake/build/lib/lean").join(format!("Main.{ext}")));
+    }
+    let olean_install_root = root.join("olean_install");
+    fs::create_dir_all(&olean_install_root).unwrap();
+    let (leap2, leap_home2, _) = leap_install(&olean_install_root);
+    let mut leap_olean = Command::new(&leap2);
+    leap_olean
+        .current_dir(&ws)
+        .args(["--offline", "-j", "2", "build", "Main"])
+        .env("HOME", &leap_home2)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let olean_out = run_fixture_command(&mut leap_olean);
+    let olean_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&olean_out.stdout),
+        String::from_utf8_lossy(&olean_out.stderr)
+    );
+    assert!(
+        olean_out.status.success(),
+        "leap (with stock .olean) build Main failed:\n{olean_combined}"
+    );
+    assert!(
+        olean_combined.contains(expected),
+        "unexpected leap (with stock .olean) output:\n{olean_combined}"
+    );
+    assert!(
+        !olean_combined.contains("PANIC"),
+        "leap (with stock .olean) printed PANIC:\n{olean_combined}"
+    );
+    assert_eq!(
+        ir_lines(&olean_combined),
+        stock_ir,
+        "Deferred exported IR from leap (with stock .olean) differs from stock leanir (#783)"
     );
 }
 

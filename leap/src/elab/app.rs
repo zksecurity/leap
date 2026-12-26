@@ -530,6 +530,9 @@ impl<C: Core> Elab<C> {
         for &name in &dropped_aux {
             self.branch_decls.remove(&name);
         }
+        let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
+        let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
+        self.note_code_left(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -575,6 +578,7 @@ impl<C: Core> Elab<C> {
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
         self.environment_scopes.clone_from(&s.environment_scopes);
+        self.note_command_left();
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();
