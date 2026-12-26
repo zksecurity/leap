@@ -15,9 +15,10 @@ open Lean Elab Command
 @[command_elab Lean.Parser.Command.eoi] def atEnd : CommandElab := fun _ => do
   let early := (← getEnv).contains `hooked
   elabCommand (← `(theorem $(mkIdent `hooked) : True := trivial))
-  let has := fun n => return if (← getEnv).contains n then 1 else 0
-  logInfo m!"end: early {early}, first {← has `first}, second {← has `second}"
-  if (← has `forbidden) == 1 then logError "forbidden is declared"
+  let env ← getEnv
+  let has (n : Name) : Nat := if env.contains n then 1 else 0
+  logInfo m!"end: early {early}, first {has `first}, second {has `second}"
+  if env.contains `forbidden then logError "forbidden is declared"
 """
 
 FIRST, SECOND = "def first := 1\n", "def second := 2\n"
