@@ -21,7 +21,16 @@ if not (s.get('complete') and s.get('compatibleOnOwnImports') == s.get('expected
     sys.exit(f'LeapMeta not compatible: {s}')
 PY
 # The set holds every artifact its manifest names: LEAN's are linked into its store beside LeapMeta's.
-cp -al --update=none "$lean/artifacts/." "$out/leapmeta/set/artifacts/"
+python3 - "$lean/artifacts" "$out/leapmeta/set/artifacts" <<'PY'
+import os, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+dst.mkdir(parents=True, exist_ok=True)
+for entry in src.iterdir():
+    target = dst / entry.name
+    if not target.exists():
+        os.link(entry, target)
+PY
 python3 -B "$tree/bench/leapmeta-key.py" rev HEAD > "$out/leapmeta/set/leapmeta-key"
 python3 -B "$tree/bench/leapmeta-key.py" core HEAD > "$out/leapmeta/set/core-key"
 git -C "$tree" rev-parse HEAD > "$out/leapmeta/set/leapmeta-revision"

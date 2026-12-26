@@ -24,7 +24,7 @@ export HOME=$work/home
 unset LEAP_BUILD_CACHE
 base=$HOME/.cache/leap/toolchains/$LEAN_ELAN
 mkdir -p "$(dirname "$base")"
-ln -s "$scratch/deps/leap/$name" "$base.$$" && mv -T "$base.$$" "$base"
+ln -sfn "$scratch/deps/leap/$name" "$base"
 cp -r "$here/root" "$here/dep" "$work/"
 cd "$work/root"
 unset LEAN_PATH LEAP_LEAN_PATH

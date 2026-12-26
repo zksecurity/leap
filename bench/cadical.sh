@@ -22,7 +22,7 @@ got=$(git -C "$src/cadical" rev-parse HEAD)
 cd "$src/cadical"
 # src/cadical.mk: every source but the model-based tester's, `-std=c++11 -O3 -DNDEBUG -DNBUILD`, with the toolchain's
 # `-DNCLOSEFROM`.
-ls src/*.cpp | grep -v mobical | xargs -P "$(nproc)" -I{} sh -c \
+ls src/*.cpp | grep -v mobical | xargs -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" -I{} sh -c \
   'c++ -std=c++11 -O3 -DNDEBUG -DNBUILD -DNCLOSEFROM -c "$1" -o "$(basename "$1" .cpp).o"' _ {}
 c++ -o "$set/bin/cadical" *.o
 echo "$commit" > "$set/bin/cadical.commit"
