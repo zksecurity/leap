@@ -8736,7 +8736,8 @@ mod tests {
         let env = Env::new(axioms[..1].to_vec());
         w.submit(&st, &env, &[&axioms[0]]).unwrap();
         assert!(matches!(receive_next(&mut peer).unwrap(), Some(Request::Check(..))));
-        drop(peer);
+        // Also where a process that another test forks has a copy of it.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         let env = Env::new(axioms.to_vec());
         w.submit(&st, &env, &[&axioms[1]]).unwrap();
         assert_eq!(w.pending.len(), 2);
