@@ -31,8 +31,8 @@ class ServeTests(unittest.TestCase):
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text)
-        upstream = self.start(serve.serve(self.tmp / "server", "http://127.0.0.1:9", 0))
-        return self.start(serve.serve(self.tmp / "caches", upstream, 0))
+        upstream = self.start(serve.serve(self.tmp / "server", "http://127.0.0.1:9", 0, "4.37.0"))
+        return self.start(serve.serve(self.tmp / "caches", upstream, 0, "4.37.0"))
 
     def get(self, url: str) -> str:
         with urllib.request.urlopen(url, timeout=10) as answer:

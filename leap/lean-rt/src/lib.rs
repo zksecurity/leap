@@ -24,6 +24,7 @@ pub mod layout;
 pub mod obj;
 pub mod overrides;
 pub mod ownership;
+pub mod patches;
 pub mod prog;
 pub mod prims;
 pub mod region;

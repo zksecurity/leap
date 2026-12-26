@@ -29,6 +29,7 @@ struct Template {
     toolchain: Option<String>,
     src_search_path: Option<String>,
     watchdog: u32,
+    lean_version: String,
 }
 
 impl Template {
@@ -85,6 +86,7 @@ pub(crate) fn ensure(
         toolchain: toolchain_override.map(|p| p.to_string_lossy().into_owned()).or_else(|| std::env::var("LEAP_TOOLCHAIN").ok()),
         src_search_path: src_search_override.map(str::to_owned).or_else(|| std::env::var("LEAN_SRC_PATH").ok()),
         watchdog,
+        lean_version: lean_rt::patches::active().version.to_owned(),
     };
     let name = template.socket();
     if probe(&name) {
@@ -158,6 +160,10 @@ pub fn serve() -> i32 {
         }
     };
     drop(input);
+    if let Err(e) = lean_rt::patches::set_active_version(&template.lean_version) {
+        eprintln!("leap-lsp-template: {e}");
+        return 1;
+    }
     let name = template.socket();
     let Ok(listener) = UnixListener::bind_addr(&address(&name)) else { return 0 };
     let mut base = match LspBase::load(template.spec, &mut |_| {}) {
@@ -293,6 +299,7 @@ mod tests {
             toolchain: None,
             src_search_path: None,
             watchdog: 1,
+            lean_version: lean_rt::patches::base().version.to_owned(),
         };
         assert_eq!(template(1).socket(), template(1).socket());
         assert_ne!(template(1).socket(), template(2).socket());

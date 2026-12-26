@@ -1969,7 +1969,7 @@ struct RegionHeaderCache {
 
 impl RegionHeaderCache {
     fn version_hash() -> [u8; 32] {
-        *blake3::hash(lean_rt::region::lean_version().as_bytes()).as_bytes()
+        *blake3::hash(lean_rt::patches::base().version.as_bytes()).as_bytes()
     }
 
     fn decode_into(raw: &[u8], out: &mut FxHashMap<[u8; 32], CachedSectionMeta>) {
@@ -2363,7 +2363,7 @@ fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, max_packs: usize) 
 fn startup_pack_key<'a>(sections: impl Iterator<Item = (&'a [u8; 32], usize)>) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(REGION_PACK_MAGIC);
-    h.update(lean_rt::region::lean_version().as_bytes());
+    h.update(lean_rt::patches::base().version.as_bytes());
     h.update(&STARTUP_PACK_BASE.to_le_bytes());
     for (hash, len) in sections {
         h.update(hash);
@@ -6044,9 +6044,11 @@ fn trace_messages(log: &serde_json::Value) -> String {
     out
 }
 
-/// The toolchain whose stock files a build takes.
-const STOCK_TOOLCHAIN: lean_rt::verified::Toolchain<'static> =
-    lean_rt::verified::Toolchain { version: env!("LEAN_VERSION"), githash: env!("LEAN_GITHASH") };
+/// The toolchain whose stock files a build takes (the active Lean patch).
+fn stock_toolchain() -> lean_rt::verified::Toolchain<'static> {
+    let p = lean_rt::patches::active();
+    lean_rt::verified::Toolchain { version: p.version, githash: p.githash }
+}
 
 /// A module of stock's build from its files `files`, read as files leap does not trust (`lean_rt::verified`), the
 /// `module`-th of the build: what `LeapExport` exports of it ([`stock::StockModule`]), its extension entries and IR
@@ -6058,9 +6060,10 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     if files.olean.len() > 1 && files.ir.is_empty() {
         return Err(format!("{name}: stock module `.trace` has no `.ir` outputs (`compiler.postponeCompile`)"));
     }
+    let tc = stock_toolchain();
     let read = |files: &[(std::path::PathBuf, u64)]| {
         let files: Vec<(&std::path::Path, u64)> = files.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        Image::read(&files, &STOCK_TOOLCHAIN).map_err(|r| r.0)
+        Image::read(&files, &tc).map_err(|r| r.0)
     };
     // The images live as long as the process, as a mapped image does: their objects are persistent, which the runtime
     // never frees, and caches of persistent objects (names, converted terms) are keyed by their addresses.
@@ -6103,7 +6106,7 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
 pub fn stock_header(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
     let files = StockFiles::of(olean)?;
     let (path, hash) = &files.olean[0];
-    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &STOCK_TOOLCHAIN).map_err(|r| r.0)?;
+    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &stock_toolchain()).map_err(|r| r.0)?;
     let data = image.module_data(0)?;
     let imports = data.imports().iter().map(|i| crate::build::plan::Import {
         module: crate::name::lean_module_text(i.module()), import_all: i.import_all(), is_exported: i.is_exported(), is_meta: i.is_meta() }).collect();
@@ -6122,7 +6125,7 @@ impl StockOlean {
     /// The image of the module whose files are `files`.
     pub fn read(files: &StockFiles) -> Result<StockOlean, String> {
         let paths: Vec<(&std::path::Path, u64)> = files.olean.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        let image = lean_rt::verified::Image::read(&paths, &STOCK_TOOLCHAIN).map_err(|r| r.0)?.into_immortal();
+        let image = lean_rt::verified::Image::read(&paths, &stock_toolchain()).map_err(|r| r.0)?.into_immortal();
         let last = files.olean.len() - 1;
         let root = image.module_data(last).map_err(|e| format!("part {last}: {e}"))?;
         Ok(StockOlean { root })
@@ -6177,7 +6180,7 @@ impl StockCode {
     pub fn read(files: &StockFiles, definer: Name, phase: HelperPhase) -> Result<Self, String> {
         let parts = if phase == HelperPhase::Ir && !files.ir.is_empty() { &files.ir } else { &files.olean };
         let paths: Vec<_> = parts.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        let image = lean_rt::verified::Image::read(&paths, &STOCK_TOOLCHAIN).map_err(|r| r.0)?;
+        let image = lean_rt::verified::Image::read(&paths, &stock_toolchain()).map_err(|r| r.0)?;
         Ok(Self { definer, phase, image })
     }
 

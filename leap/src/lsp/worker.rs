@@ -1126,6 +1126,19 @@ pub fn run(_args: &[String]) -> i32 {
     let file_map = FileMap::new(&init.text);
     let version = init.version;
 
+    // Resolve active Lean patch from the workspace (or file directory), defaulting to the newest listed patch.
+    let patch_dir = if !init.workspace_dir.is_empty() {
+        PathBuf::from(&init.workspace_dir)
+    } else {
+        uri_to_path(&init.uri)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    };
+    if let Err(e) = crate::cli::init_lean_patch_for_dir(&patch_dir) {
+        eprintln!("leap-lsp-worker: {e}");
+        return 1;
+    }
+
     // Resolve workspace setup (and rebuild stale dependencies when requested) inside the worker,
     // streaming progress diagnostics to the editor just like stock `FileWorker.lean:setupImports`.
     crate::build::lsp_env::lsp_phase("worker: start");
