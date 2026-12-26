@@ -9,7 +9,7 @@ Leap is a Lean 4 toolchain written in Rust with an independent type-checking ker
 
 ## Platform and Prerequisites
 
-- **Supported platform:** Linux x86-64 with AVX2 (`x86-64-v3`). macOS and other non-Linux platforms are not supported yet.
+- **Supported platforms:** Linux on x86-64 with AVX2 (`x86-64-v3`) and on aarch64. macOS and other non-Linux platforms are not supported yet.
 - **Required host tools:** `curl`, `tar`, `sha256sum`, `git`, a C compiler (`cc`), `nm`, and `flock`. Lean, `elan`, and Rust do not need to be installed.
 - **Supported Lean versions:** Check [published Lean versions](https://github.com/zksecurity/leap/blob/main/release/versions.txt) and [the release list](https://github.com/zksecurity/leap/releases).
 
