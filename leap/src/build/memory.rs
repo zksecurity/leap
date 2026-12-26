@@ -332,10 +332,13 @@ impl Tracker {
     /// starts at none, with the anonymous memory resident now, so its module's start needs no walk.
     pub fn start_after_fork(out: &Path) -> Self {
         let mut recorder = Recorder::new(out, true);
-        let pid = std::process::id();
-        if let Ok(Ok(c)) = cheap(pid, None) {
-            let rollup = Rollup { file_pss: c.file_rss, private: 0, anon: c.anon };
-            recorder.file_pss.last.insert(pid, (rollup, Instant::now(), FILE_PSS_INTERVAL));
+        #[cfg(target_os = "linux")]
+        {
+            let pid = std::process::id();
+            if let Ok(Ok(c)) = cheap(pid, None) {
+                let rollup = Rollup { file_pss: c.file_rss, private: 0, anon: c.anon };
+                recorder.file_pss.last.insert(pid, (rollup, Instant::now(), FILE_PSS_INTERVAL));
+            }
         }
         Self::spawn(recorder)
     }
