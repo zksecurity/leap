@@ -403,9 +403,13 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
         }
         let kq = libc::kqueue();
         if kq < 0 {
+            let msg = format!("[leap-pdeathsig] kqueue failed: errno={}\n", errno());
+            let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
             return false;
         }
         if libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            let msg = format!("[leap-pdeathsig] fcntl(FD_CLOEXEC) failed: errno={}\n", errno());
+            let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
             libc::close(kq);
             return false;
         }
@@ -418,6 +422,8 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
             udata: std::ptr::null_mut(),
         };
         if libc::kevent(kq, &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) < 0 {
+            let msg = format!("[leap-pdeathsig] kevent register ppid={ppid} failed: errno={}\n", errno());
+            let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
             libc::close(kq);
             return false;
         }
@@ -430,10 +436,33 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
             let mut ev: libc::kevent = std::mem::zeroed();
             loop {
                 let n = libc::kevent(kq_fd.as_raw_fd(), std::ptr::null(), 0, &mut ev, 1, std::ptr::null());
-                if n < 0 && errno() == libc::EINTR {
+                if n < 0 {
+                    let e = errno();
+                    if e == libc::EINTR {
+                        continue;
+                    }
+                    let cur = libc::getppid();
+                    if cur != ppid {
+                        exit_now(1);
+                    }
+                    let msg = format!("[leap-parent-watch] kevent error n={n} errno={e} ppid={ppid} cur={cur}\n");
+                    let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
+                    while libc::getppid() == ppid {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    exit_now(1);
+                }
+                if n == 0 {
                     continue;
                 }
-                exit_now(1);
+                if (ev.fflags & libc::NOTE_EXIT) != 0 || libc::getppid() != ppid {
+                    exit_now(1);
+                }
+                let msg = format!(
+                    "[leap-parent-watch] unexpected event filter={} flags={:#x} fflags={:#x} data={} ppid={ppid} cur={}\n",
+                    ev.filter, ev.flags, ev.fflags, ev.data, libc::getppid()
+                );
+                let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
             }
         });
         spawned.is_ok()
@@ -1402,15 +1431,23 @@ pub fn adopt_inherited_pipe(fd: i32) -> io::Result<std::fs::File> {
 /// Whether any process of this effective user has an open descriptor or file mapping at or beneath `path` on macOS.
 #[cfg(target_os = "macos")]
 pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
-    use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let prefix = canon.as_os_str().as_bytes();
     let euid = effective_uid();
-    let matches_prefix = |raw: &[libc::c_char]| -> bool {
-        // SAFETY: `raw` is a fixed-size NUL-terminated kernel path buffer (`MAXPATHLEN`).
-        let bytes = unsafe { CStr::from_ptr(raw.as_ptr()) }.to_bytes();
-        bytes.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    let matches_prefix = |raw: &[[libc::c_char; 32]; 32]| -> bool {
+        let mut bytes = [0u8; 1024];
+        let mut len = 0usize;
+        'outer: for chunk in raw {
+            for &c in chunk {
+                if c == 0 {
+                    break 'outer;
+                }
+                bytes[len] = c as u8;
+                len += 1;
+            }
+        }
+        bytes[..len].strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
     };
     #[repr(C)]
     struct ProcFileInfo {
@@ -1497,11 +1534,10 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
                             pid, info.proc_fd, PROC_PIDFDVNODEPATHINFO, (&raw mut vinfo).cast(),
                             size_of::<VnodeFdInfoWithPath>() as libc::c_int,
                         );
-                        if vrc >= size_of::<VnodeFdInfoWithPath>() as libc::c_int {
-                            let flat: &[libc::c_char; 1024] = &*(&vinfo.pvip.vip_path as *const [[libc::c_char; 32]; 32] as *const [libc::c_char; 1024]);
-                            if matches_prefix(flat) {
-                                return Ok(true);
-                            }
+                        if vrc >= size_of::<VnodeFdInfoWithPath>() as libc::c_int
+                            && matches_prefix(&vinfo.pvip.vip_path)
+                        {
+                            return Ok(true);
                         }
                     }
                 }
@@ -1517,8 +1553,7 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
                 if rrc < size_of::<ProcRegionWithPathInfo>() as libc::c_int {
                     break;
                 }
-                let flat: &[libc::c_char; 1024] = &*(&rinfo.prp_vip.vip_path as *const [[libc::c_char; 32]; 32] as *const [libc::c_char; 1024]);
-                if matches_prefix(flat) {
+                if matches_prefix(&rinfo.prp_vip.vip_path) {
                     return Ok(true);
                 }
                 let next = rinfo.prp_prinfo.pri_address.saturating_add(rinfo.prp_prinfo.pri_size);
@@ -1532,7 +1567,7 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -1764,10 +1799,13 @@ mod tests {
         let (rx, tx) = UnixDatagram::pair().unwrap();
         let mut buf = [0u8; 12];
         let payload = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        // Without SO_PASSCRED, no SCM_CREDENTIALS arrives, so the datagram is rejected.
-        tx.send(&payload).unwrap();
-        assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
-        // With SO_PASSCRED enabled, a same-UID datagram is accepted intact.
+        // On Linux, without SO_PASSCRED no SCM_CREDENTIALS arrives, so the datagram is rejected.
+        #[cfg(target_os = "linux")]
+        {
+            tx.send(&payload).unwrap();
+            assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
+        }
+        // With SO_PASSCRED enabled (no-op on macOS, where 0700 dirs guard the socket), same-UID datagram is accepted.
         enable_dgram_passcred(&rx).unwrap();
         tx.send(&payload).unwrap();
         assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), Some(12));
@@ -1775,6 +1813,79 @@ mod tests {
         // Oversized (truncated) datagrams are rejected even from the same UID.
         tx.send(&[0x55u8; 16]).unwrap();
         assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
+    }
+
+    #[test]
+    fn set_pdeathsig_kill_keeps_child_alive_while_parent_lives_and_reaps_via_pidfd() {
+        use std::io::{Read, Write};
+        let (mut rx, mut tx) = io::pipe().unwrap();
+        let parent = std::process::id() as libc::pid_t;
+        match fork_process().unwrap() {
+            None => {
+                drop(rx);
+                if !set_pdeathsig_kill(parent) {
+                    exit_now(41);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let _ = tx.write_all(b"ok");
+                drop(tx);
+                exit_now(0);
+            }
+            Some(pid) => {
+                drop(tx);
+                let pidfd = pidfd_open(pid).unwrap();
+                let mut got = Vec::new();
+                rx.read_to_end(&mut got).unwrap();
+                assert_eq!(got, b"ok");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !pidfd_exited(&pidfd) {
+                    assert!(std::time::Instant::now() < deadline, "pidfd_exited timed out for {pid}");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_holds_macos_detects_open_fd_and_mmap() {
+        let dir = std::env::temp_dir().join(format!("leap-sys-holds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("held.bin");
+        std::fs::write(&file_path, vec![0x42u8; 16384]).unwrap();
+        // Open regular file descriptor in a child process and verify detection + release.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exec 3<\"$1\"; echo ready; read _", "sh"])
+            .arg(&file_path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::{BufRead, BufReader};
+            let mut line = String::new();
+            BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
+        assert!(process_holds_macos(&dir).unwrap(), "must detect open fd under dir");
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            let _ = stdin.write_all(b"\n");
+        }
+        assert!(child.wait().unwrap().success());
+        assert!(!process_holds_macos(&dir).unwrap(), "must clear after child exits");
+        // Verify file-backed mmap detection even after closing the file descriptor.
+        {
+            let f = std::fs::File::open(&file_path).unwrap();
+            let map = crate::mmap::map_immutable(&f).unwrap();
+            drop(f);
+            assert!(process_holds_macos(&dir).unwrap(), "must detect mapped file after fd close");
+            drop(map);
+        }
+        assert!(!process_holds_macos(&dir).unwrap(), "must clear after unmap");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
