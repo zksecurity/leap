@@ -2954,13 +2954,18 @@ impl Worker {
             changed.extend(names.copied().filter(|n| previous.and_then(|v| v.get(n)) != branch.and_then(|v| v.get(n))));
         }
         let selected = Declarations::branch(env, branch, self.own_from);
+        // A name the new selection has again is the kernel's as before if it is the same installation. Another one takes
+        // its place.
+        self.absent.retain(|&n| {
+            let absent = selected.index_of(n).is_none();
+            if !absent { changed.push(n); }
+            absent
+        });
         // A selection that hides an in-flight installation must find its tentative
         // layer before recording absence or retracting a suffix.
         if !changed.is_empty() && !self.pending.is_empty() {
             let _ = self.finish();
         }
-        // A name the new selection has again is the kernel's as before.
-        self.absent.retain(|&n| selected.index_of(n).is_none());
         changed.retain(|&n| selected.index_of(n).is_none_or(|i| {
             !self.kept.confirmed.contains(&Confirmed::At(i)) && !self.kept.confirmed.contains(&Confirmed::Held(i))
         }));
@@ -8784,6 +8789,50 @@ mod tests {
             if let Some(&next) = checks.get(i + 1) { assert!(!bk.completed(next)); }
         }
         bk.rollback_module().unwrap();
+        drop(bk);
+        server_thread.join().unwrap();
+    }
+
+    /// A name that left the environment and is declared again is another constant: the kernel gives up the one it has,
+    /// and keeps it when the environment goes back to it.
+    #[test]
+    fn an_absent_name_that_is_declared_again_takes_the_place_of_the_kernels() {
+        let (mut bk, server_thread) = test_command_kernel();
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let (a, x) = (st.names.of("a"), st.names.of("x"));
+        let c_a = Const { name: a, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let first = Const { name: x, ..c_a.clone() };
+        let other = Const { name: x, ty, ..c_a.clone() };
+        let native = NativeModule { index: 0, name: "AbsentMod".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        bk.register_module(0, "AbsentMod").unwrap();
+        bk.begin_module(native).unwrap();
+        let mut env = Env::new(vec![c_a.clone()]);
+        let before = env.revision();
+        env.push(first.clone());
+        let with_first = env.revision();
+        bk.select_branch(&st, &env, None);
+        bk.submit(&st, &env, &[&c_a, &first]).unwrap();
+        assert!(bk.declared(&st, x));
+        // The environment goes back: `x` is not its declaration, but stays in the kernel.
+        env.select(before);
+        bk.select_branch(&st, &env, None);
+        assert!(!bk.declared(&st, x));
+        // The same installation again is the kernel's as before.
+        env.select(with_first);
+        bk.select_branch(&st, &env, None);
+        assert!(bk.declared(&st, x));
+        env.select(before);
+        bk.select_branch(&st, &env, None);
+        env.push(other.clone());
+        bk.select_branch(&st, &env, None);
+        assert!(!bk.declared(&st, x));
+        bk.submit(&st, &env, &[&other]).unwrap();
+        bk.finish().unwrap();
+        assert!(bk.take_refusals().is_empty());
+        assert!(bk.declared(&st, a) && bk.declared(&st, x));
         drop(bk);
         server_thread.join().unwrap();
     }
