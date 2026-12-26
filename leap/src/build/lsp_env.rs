@@ -168,6 +168,9 @@ struct CommandSnapshot {
     prepared_snap: Option<lean_rt::obj::Obj>,
     /// Cached `(Lsp.ModuleRefs × Server.Decls)` extracted from `snap_input` for incremental `step_module_refs`.
     cached_refs: Option<lean_rt::obj::Obj>,
+    /// Cached raw semantic tokens (`LeanSemanticToken`s) extracted from `snap_input` for
+    /// incremental `semanticTokens/full` and `semanticTokens/range`.
+    cached_semantic_tokens: Option<Vec<lean_meta::RawSemanticToken>>,
     /// Cached `Widget.InteractiveDiagnostic` objects for this command (preserves RPC identity across edits below).
     interactive_diags: Vec<lean_rt::obj::Obj>,
 }
@@ -212,6 +215,10 @@ pub(crate) struct LspSession {
     uri: String,
     module_name: String,
     doc_version: i64,
+    /// Rust `FileMap` for `doc_version`, updated at the start of `elaborate`.
+    doc_file_map: FileMap,
+    /// True once `self.snapshots` holds a valid prefix of `doc_version` (post header check & rollback).
+    snapshots_valid_for_version: bool,
     file_path_str: String,
     silent_diagnostic_support: bool,
     has_widgets: bool,
@@ -1445,6 +1452,7 @@ impl LspSession {
             snap_input: header.input,
             prepared_snap: None,
             cached_refs: None,
+            cached_semantic_tokens: None,
             interactive_diags: header.interactive,
         };
 
@@ -1463,6 +1471,8 @@ impl LspSession {
             uri: config.uri,
             module_name: config.module_name,
             doc_version: 0,
+            doc_file_map: file_map.clone(),
+            snapshots_valid_for_version: false,
             file_path_str,
             silent_diagnostic_support: config.silent_diagnostic_support,
             has_widgets: config.has_widgets,
@@ -1586,6 +1596,8 @@ impl LspSession {
     ) -> ElaborateOutcome {
         let new_text = file_map.text();
         self.doc_version = version;
+        self.doc_file_map = file_map.clone();
+        self.snapshots_valid_for_version = false;
         if !is_initial || self.lean_file_map.is_none() {
             self.lean_file_map = self.cx.e.lean_meta_lsp_mk_file_map(new_text).ok();
         }
@@ -1644,6 +1656,7 @@ impl LspSession {
                 snap.diagnostics = header.diagnostics;
                 snap.interactive_diags = header.interactive;
                 snap.cached_refs = None;
+                snap.cached_semantic_tokens = None;
                 0
             } else {
                 // Keep all commands whose trailing whitespace ended strictly before `diff_pos`
@@ -1672,6 +1685,8 @@ impl LspSession {
                 }
             }
         };
+
+        self.snapshots_valid_for_version = true;
 
         // 3. Emit reused prefix diagnostics non-incrementally (`isIncremental: false`).
         let mut prefix_diags = Vec::new();
@@ -1767,6 +1782,7 @@ impl LspSession {
                                 }
                                 self.snapshots[snap_idx].prepared_snap = None;
                                 self.snapshots[snap_idx].cached_refs = None;
+                                self.snapshots[snap_idx].cached_semantic_tokens = None;
                                 self.cached_doc = None;
                             }
                         }
@@ -2574,6 +2590,7 @@ impl LspSession {
                 snap_input,
                 prepared_snap: None,
                 cached_refs: None,
+                cached_semantic_tokens: None,
                 interactive_diags,
             };
             if let Some(t0) = t_cmd_save0 {
@@ -2759,18 +2776,94 @@ impl LspSession {
         self.cx.e.lean_meta_lsp_inlay_hints_cancelled(fm.borrow(), st.borrow())
     }
 
+    fn collect_semantic_tokens(
+        &mut self,
+        begin_pos: u32,
+        end_pos: Option<u32>,
+    ) -> Result<Vec<u32>, String> {
+        let fm = self.lean_file_map.clone().ok_or_else(|| "fileMap unavailable".to_owned())?;
+        let mut selected = Vec::with_capacity(self.snapshots.len());
+        for i in 0..self.snapshots.len() {
+            let snap_end = self.snapshots[i].raw_end as u32;
+            if snap_end > begin_pos {
+                if self.snapshots[i].cached_semantic_tokens.is_none() {
+                    let toks = match self.snapshots[i].snap_input.as_ref() {
+                        Some(si) => si.semantic_tokens(&mut self.cx.e, fm.borrow())?,
+                        None => Vec::new(),
+                    };
+                    self.snapshots[i].cached_semantic_tokens = Some(toks);
+                }
+                selected.push(i);
+            }
+            if let Some(end_p) = end_pos
+                && snap_end >= end_p
+            {
+                break;
+            }
+        }
+        let chunks: Vec<&[lean_meta::RawSemanticToken]> = selected
+            .iter()
+            .filter_map(|&i| self.snapshots[i].cached_semantic_tokens.as_deref())
+            .collect();
+        Ok(lean_meta::compute_delta_tokens(&self.doc_file_map, begin_pos, end_pos, &chunks))
+    }
+
+    pub(crate) fn handle_semantic_tokens_full_cancelled(&mut self, prev_version: i64) -> Result<String, String> {
+        if self.doc_version != prev_version || !self.snapshots_valid_for_version {
+            return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(false)));
+        }
+        let data = self.collect_semantic_tokens(0, None)?;
+        Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(false)))
+    }
+
     fn handle_semantic_tokens_full(&mut self, params_json: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SemanticTokensParams {
+            #[allow(dead_code)]
+            text_document: crate::lsp::protocol::TextDocumentIdentifier,
+        }
         lsp_phase("request: begin");
-        let (doc, init) = self.ensure_document()?;
-        lsp_phase("request: document");
-        let out = self.cx.e.lean_meta_lsp_semantic_tokens_full(
-            doc.borrow(),
-            init.borrow(),
-            params_json,
-            self.doc_complete,
-        );
+        if let Err(e) = serde_json::from_str::<SemanticTokensParams>(params_json) {
+            return Ok(serde_json::json!({
+                "error": { "code": -32602, "message": format!("Invalid params: {e}") }
+            })
+            .to_string());
+        }
+        if !self.snapshots_valid_for_version {
+            return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(self.doc_complete)));
+        }
+        let data = self.collect_semantic_tokens(0, None)?;
         lsp_phase("LeapServer.handleSemanticTokensFull");
-        out
+        Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(self.doc_complete)))
+    }
+
+    fn handle_semantic_tokens_range(&mut self, params_json: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SemanticTokensRangeParams {
+            #[allow(dead_code)]
+            text_document: crate::lsp::protocol::TextDocumentIdentifier,
+            range: crate::lsp::protocol::Range,
+        }
+        lsp_phase("request: begin");
+        let params = match serde_json::from_str::<SemanticTokensRangeParams>(params_json) {
+            Ok(p) => p,
+            Err(e) => {
+                return Ok(serde_json::json!({
+                    "error": { "code": -32602, "message": format!("Invalid params: {e}") }
+                })
+                .to_string());
+            }
+        };
+        if !self.snapshots_valid_for_version {
+            return Ok(lean_meta::encode_semantic_tokens_envelope(&[], None));
+        }
+        let begin_pos = self.doc_file_map.lsp_to_utf8(params.range.start) as u32;
+        let end_pos = self.doc_file_map.lsp_to_utf8(params.range.end) as u32;
+        let data = self.collect_semantic_tokens(begin_pos, Some(end_pos))?;
+        lsp_phase("LeapServer.handleSemanticTokensRange");
+        Ok(lean_meta::encode_semantic_tokens_envelope(&data, None))
     }
 
     fn handle_inlay_hints(&mut self, params_json: &str) -> Result<String, String> {
@@ -2937,7 +3030,7 @@ impl LspSession {
             "textDocument/foldingRange" => self.handle_lean_request("LeapServer.handleFoldingRange", params_json),
             "textDocument/signatureHelp" => self.handle_lean_request("LeapServer.handleSignatureHelp", params_json),
             "textDocument/semanticTokens/full" => self.handle_semantic_tokens_full(params_json),
-            "textDocument/semanticTokens/range" => self.handle_lean_request("LeapServer.handleSemanticTokensRange", params_json),
+            "textDocument/semanticTokens/range" => self.handle_semantic_tokens_range(params_json),
             "textDocument/inlayHint" => self.handle_inlay_hints(params_json),
             "textDocument/codeAction" => self.handle_code_action_request(id, "LeapServer.handleCodeAction", params_json),
             "codeAction/resolve" => self.handle_code_action_request(id, "LeapServer.handleCodeActionResolve", params_json),
