@@ -4827,9 +4827,6 @@ impl Workspace {
         // interrupted runs before starting this build.
         sweep_abandoned_build_dirs_in(&self.state);
         crate::build::cache::sweep_ws_kernel_staging(&crate::elab::lean_meta::cache_dir());
-        // Where the workspace's set will have the modules from; a set of this command's own goes with it.
-        let making = (self.own_set.borrow().is_none() && (update_set || cfg.output == OutputMode::LakeLean))
-            .then(|| crate::build::found::Making::start(&self.dir, &plan.workspace, &plan.modules, *COMMAND_BEGUN));
         // Per-invocation build directory so concurrent CLI and LSP builds never remove or overwrite each other's
         // in-flight `status.jsonl`, `artifacts/`, `lanes/`, `.targets`, or `.log`.
         let run_out = self.state.join(format!("build-{}", unique_suffix()));
@@ -4937,7 +4934,7 @@ impl Workspace {
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let head = base.join("head.jsonl");
             let is_own = set_dir != self.set();
-            let places = making.filter(|_| !is_own).map(|making| (making, crate::build::found::Earlier::read(&set_dir)));
+            let earlier = (!is_own).then(|| crate::build::found::Earlier::read(&set_dir));
             let made: rustc_hash::FxHashSet<String> = if is_own { Default::default() } else { built_raw.iter().map(|(m, _)| m.clone()).collect() };
             if is_own || !crate::build::deps::DependencySet::try_update_incremental(
                 &set_dir,
@@ -4963,11 +4960,9 @@ impl Workspace {
                     );
                 }
             }
-            if let Some((making, earlier)) = places {
-                let making = making.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                let base = load_manifest(&base);
-                let base: rustc_hash::FxHashSet<&str> = base.names().collect();
-                crate::build::found::record(&set_dir, &making, |m| made.contains(m) || base.contains(m), &earlier).unwrap_or_else(|e| fail(&e));
+            if let Some(earlier) = earlier {
+                crate::build::found::record(&set_dir, &earlier, &crate::build::found::Made { dir: &self.dir, workspace: &plan.workspace, modules: &plan.modules,
+                    names: &made, begun: *COMMAND_BEGUN }).unwrap_or_else(|e| fail(&e));
             }
         }
         // The modules converted from stock's `.olean` files, in this build's own output directory.
