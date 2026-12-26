@@ -8203,7 +8203,8 @@ impl Workspace {
         let (found, set) = {
             let _reading = self.read_set();
             let found = self.found_builds(&packages);
-            (found, (!found.is_empty()).then(|| crate::build::deps::DependencySet::load(&self.set())))
+            let set = (!found.is_empty()).then(|| crate::build::deps::DependencySet::load(&self.set()));
+            (found, set)
         };
         if set.as_ref().is_some_and(|set| set.reader_lease.is_none()) { fail(&format!("{}: its readers cannot be locked", self.set().display())); }
         let Chosen { of_leap, mut others, stock, natives, is_undeclared } = self.choose_builds(&imports, &packages, set.as_ref(), &found, cfg)?;
