@@ -28,6 +28,9 @@ class BenchWidth(unittest.TestCase):
         self.assertIn('expected 8 or 16', ask('0').stderr)
         self.assertEqual(ask('0').stdout, '')
 
+    def test_the_counters_leave_room_for_leaps_own_three(self):
+        self.assertLessEqual(len(window.EVENTS) + 3, 6)
+
 
 if __name__ == '__main__':
     unittest.main()

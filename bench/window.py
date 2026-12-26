@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """window.py [--cpus SPEC] OUT.json CMD... | --width SPEC: run CMD (a build, already pinned to its CPUs) and record its build window
-into OUT.json: the wall time from its exec to its exit (wallSeconds), its user and kernel instructions and cycles with
+into OUT.json: the wall time from its exec to its exit (wallSeconds), its user-mode instructions and cycles with
 every process it starts (perf stat's inherited counting: workers, lanes and the kernel process included; each counter's
 running and enabled time, which differ when the PMU was multiplexed) and their CPU time (task-clock: ownSeconds), the
 selected CPUs' (BENCH_CPUS or --cpus, default 0-7) busy, steal (the time the hypervisor gave other guests) and idle
@@ -11,7 +11,9 @@ bytes and milliseconds). Exits with CMD's status. Benchmark setup, cache prepara
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
-EVENTS = ['instructions:u', 'instructions:k', 'cycles:u', 'cycles:k']
+# A processor counts six events at a time, and leap opens three of its own in a file build. More than that take turns, and
+# leap's counts, by which validation has a build's span, are then estimates that it refuses.
+EVENTS = ['instructions:u', 'cycles:u']
 
 
 def parse_cpus(spec):
