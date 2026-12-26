@@ -3522,11 +3522,11 @@ impl<C: Core> Meta<C> {
     }
 
     /// `Macro.Context` for a macro expansion at `stx`.
-    fn macro_context(&mut self, stx: Obj<lean_rt::views::Syntax>, scope: usize) -> Obj<lean_rt::views::MacroContext> {
+    fn macro_context(&mut self, stx: Obj<lean_rt::views::Syntax>, scope: u64) -> Obj<lean_rt::views::MacroContext> {
         let module = self.rt.elab().module;
         let qctx = crate::elab::hygiene::quot_context(module);
         let qctx = syntax::lean_name_owned(&mut self.rt.host, qctx);
-        Obj::<lean_rt::views::MacroContext>::new(self.rt.host.macro_methods.clone(), qctx, Obj::<lean_rt::view::Nat>::small(scope), Obj::<lean_rt::view::Nat>::small(0), Obj::<lean_rt::view::Nat>::small(512), stx)
+        Obj::<lean_rt::views::MacroContext>::new(self.rt.host.macro_methods.clone(), qctx, Obj::<lean_rt::view::Nat>::of_u64(scope), Obj::<lean_rt::view::Nat>::small(0), Obj::<lean_rt::view::Nat>::small(512), stx)
     }
 
     /// The entries of `table` for `kind` whose scope is active, newest first.
@@ -3772,7 +3772,7 @@ impl<C: Core> Meta<C> {
         use lean_rt::views::{MacroExceptionView, StateResultView};
         let (current, next) = scope.current_and_next();
         let ctx = self.macro_context(stx.clone(), current);
-        let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
+        let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::of_u64(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
         let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())])
             .map_err(|t| {
                 let message = if t.is_missing_extern() { t.0 } else { format!("meta layer: {}", t.0) };
@@ -7908,9 +7908,11 @@ fn advance_macro_scope(next: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<
     Ok(())
 }
 
-/// `nextMacroScope` (borrowed).
-fn macro_scope(next: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<u64> {
-    next.to_machine().ok_or_else(|| Trap("macro scope out of range".into()))
+/// The macro scope `scope` (borrowed) of Lean code, which can set any. The native elaborator counts on from it in a `u64`,
+/// so those at its end are refused.
+fn macro_scope(scope: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<u64> {
+    const LAST: u64 = u64::MAX - u32::MAX as u64;
+    scope.to_machine().filter(|&scope| scope <= LAST).ok_or_else(|| Trap("macro scope out of range".into()))
 }
 
 /// Set the native elaborator's macro scopes to the `nextMacroScope` (borrowed) of a state that Lean code left, which may

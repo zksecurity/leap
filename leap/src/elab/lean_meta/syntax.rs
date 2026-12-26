@@ -304,13 +304,7 @@ pub(super) fn native_name_ref<C: Core, T: lean_rt::obj::Erasable>(h: &mut MetaHo
         }
         2 => {
             let pre = native_name_ref(h, o.field(0));
-            let k = o.field(1);
-            let num = if k.is_scalar() {
-                k.unbox() as u64
-            } else {
-                k.downcast::<lean_rt::view::Nat>().expect("a Lean.Name numeric component").to_u64_wrapping()
-            };
-            h.elab_held().m.st().names.num(pre, num)
+            h.elab_held().m.st().names.num(pre, numeric_component(o.field(1)))
         }
         _ => Name::ANON,
     };
@@ -326,6 +320,15 @@ pub(super) fn native_name_ref<C: Core, T: lean_rt::obj::Erasable>(h: &mut MetaHo
     n
 }
 
+/// The number of a `Name.num` (borrowed), as native names have it.
+fn numeric_component(k: Ref<'_>) -> u64 {
+    if k.is_scalar() {
+        k.unbox() as u64
+    } else {
+        k.downcast::<lean_rt::view::Nat>().expect("a Lean.Name numeric component").to_u64_wrapping()
+    }
+}
+
 /// The native name of a Lean name `o` (borrowed) when the native name table has it, without adding it: a name the table
 /// lacks names no constant.
 pub fn known_native_name<C: Core, T: lean_rt::obj::Erasable>(h: &mut MetaHost<C>, o: Ref<'_, T>) -> Option<Name> {
@@ -339,7 +342,7 @@ pub fn known_native_name<C: Core, T: lean_rt::obj::Erasable>(h: &mut MetaHost<C>
     let pre = known_native_name(h, o.field(0))?;
     let names = &h.elab_held().m.st_ref().names;
     let c = o.field(1);
-    if o.tag() == 1 { names.find_str(pre, c.str()) } else { names.find(pre, Part::Num(c.unbox() as u64)) }
+    if o.tag() == 1 { names.find_str(pre, c.str()) } else { names.find(pre, Part::Num(numeric_component(c))) }
 }
 
 /// Whether native name `n` has the components of the Lean name `o` (borrowed), as `native_name_ref` makes them.
@@ -360,8 +363,7 @@ pub(super) fn same_name(names: &crate::name::Names, mut n: Name, mut o: Ref<'_>)
             2 => {
                 if n.is_anon() { return false; }
                 let Part::Num(v) = names.part(n) else { return false };
-                let k = o.field(1);
-                if !k.is_scalar() || k.unbox() as u64 != v { return false; }
+                if numeric_component(o.field(1)) != v { return false; }
                 o = o.field(0);
                 n = names.prefix(n);
             }

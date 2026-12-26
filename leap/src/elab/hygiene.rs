@@ -82,7 +82,7 @@ fn context_index(name: Ref<'_, lean_rt::views::Name>) -> Option<u64> {
     (context.str().as_str() == "_hygCtx").then(|| index.i().to_machine()).flatten()
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Quot {
     module: Option<Name>,
     used: Contexts,
@@ -93,6 +93,12 @@ struct Quot {
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
     handlers: Option<Rc<Cell<u64>>>,
+}
+
+impl Default for Quot {
+    fn default() -> Self {
+        Quot { module: None, used: Contexts::default(), context: None, next: FIRST_SCOPE, handlers: None }
+    }
 }
 
 /// The quotation context, counter and scope a declaration's context was entered from.
@@ -118,7 +124,7 @@ thread_local! {
 /// The command's macro scope counter (Lean's `Command.State.nextMacroScope`, threaded into `Core` and `Term`): the
 /// next fresh scope. The meta layer's Lean code takes its scopes from it too.
 pub(crate) fn next_scope() -> u64 {
-    QUOT.with(|q| q.borrow().next.max(FIRST_SCOPE))
+    QUOT.with(|q| q.borrow().next)
 }
 
 /// The contexts of `module` that are taken and the next fresh scope: what `Command.State` has of them.
@@ -178,11 +184,11 @@ pub(super) enum QuotationScope {
 }
 
 impl QuotationScope {
-    pub(super) fn current_and_next(self) -> (usize, usize) {
-        let next = next_scope() as usize;
+    pub(super) fn current_and_next(self) -> (u64, u64) {
+        let next = next_scope();
         match self {
             Self::Fresh => (next, next + 1),
-            Self::Current(current) => (current as usize, next),
+            Self::Current(current) => (current, next),
         }
     }
 }
@@ -422,7 +428,7 @@ impl<C: Core> Elab<C> {
     pub fn fresh_macro_scope(&mut self) -> u64 {
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
-            let k = q.next.max(FIRST_SCOPE);
+            let k = q.next;
             q.next = k + 1;
             k
         })

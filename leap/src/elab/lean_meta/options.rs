@@ -692,18 +692,16 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
         super::take_up_before_native(rt, csref)?;
     }
     let opts = lean_rt::calls::core_options(rt, ctx)?;
-    let outer = rt.host.replace_core_state(Some(csref.to_owned()));
-    // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
-    let reader = super::boundary::enter_core(rt, ctx, csref)?;
     // In the environment of the caller's Core state.
     let env = super::boundary::state_env(csref);
-    let exporting = {
-        let checked = super::env::Env::of(env.borrow())?;
-        if engine {
-            env::select_constants_epoch(rt, checked);
-        }
-        rt.elab().replace_exporting(checked.exporting())
-    };
+    let checked = super::env::Env::of(env.borrow())?;
+    // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
+    let reader = super::boundary::enter_core(rt, ctx, csref)?;
+    let outer = rt.host.replace_core_state(Some(csref.to_owned()));
+    if engine {
+        env::select_constants_epoch(rt, checked);
+    }
+    let exporting = rt.elab().replace_exporting(checked.exporting());
     // Lean code's exporting environment: in the public scope, where the view follows the flag (a definition whose body
     // is not exposed seen as its axiom while exporting), as for the module's own signatures.
     let public_scope = rt.elab().m.enter_public_view();

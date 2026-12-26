@@ -2147,7 +2147,7 @@ pub(super) fn counters_from_core<C: Core>(h: &mut MetaHost<C>, state: Ref<'_, St
 /// The native elaborator's generator and next macro scope become those of the Core state `state` (an `ST.Ref`, borrowed).
 pub(super) fn counters_to_core<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
     let g = decl_ngen(&mut rt.host);
-    let next = Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize);
+    let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
     state.modify(rt, |st| {
         let mut st = st.into_mut();
         st.set_aux_decl_n_gen(g);
@@ -2162,6 +2162,16 @@ pub(super) fn enter_core<C: Core>(rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreCon
     let context = super::syntax::native_name_ref(&mut rt.host, cctx.to_cold().quot_context());
     let scope = super::macro_scope(cctx.to_cold().curr_macro_scope())?;
     Ok(rt.elab().enter_lean_reader(Some(context), scope))
+}
+/// `f` between `enter_core` and `leave_core`, whatever it returns.
+pub(super) fn in_core<C: Core, T>(
+    rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>, csref: Ref<'_, StRef<lean::CoreState>>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+) -> R<T> {
+    let outer = enter_core(rt, cctx, csref)?;
+    let result = f(rt);
+    let left = leave_core(rt, csref, outer);
+    let result = result?;
+    left.map(|()| result)
 }
 /// Return to the Lean code of `enter_core`: its state gets the counters.
 pub(super) fn leave_core<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_, StRef<lean::CoreState>>, outer: crate::elab::hygiene::NativeReader) -> R<()> {
@@ -3178,7 +3188,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         Err(e) => (Err(e), None),
     };
     let used = super::used_quot_ctxts(rt);
-    let next = Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize);
+    let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
     rt.elab().leave_lean_reader(reader);
     crate::elab::hygiene::leave_command_state(caller);
     let used = used?;
@@ -3808,9 +3818,9 @@ fn set_computed_fields_of<C: Core>(rt: &mut Rt<H<C>>, computed: Ref<'_, Array<Pr
         blocks.push((ind, fields));
     }
     let before = rt.elab().effects.consts.len();
-    let reader = entered_try!(rt, old, enter_core(rt, m.cctx, m.csref));
-    let r = entered_try!(rt, old, for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r));
-    leave_core(rt, m.csref, reader)?;
+    let r = entered_try!(rt, old, in_core(rt, m.cctx, m.csref, |rt| {
+        for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r)
+    }));
     let names: Vec<crate::name::Name> = rt.elab().effects.consts[before..].iter().map(|c| c.name).collect();
     super::env::added_constants(rt, &names, m.csref)?;
     if let Err(e) = r {
@@ -3834,12 +3844,11 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
             rt.elab().m.st_ref().names.display(n).to_string()
         }
     };
-    let reader = entered_try!(rt, old, enter_core(rt, m.cctx, m.csref));
     let exporting = m.csref.with_value(rt, |st| super::env::Env::lean(st.env()).exporting());
     // Marked in the caller's environment, after what it went back from left (`for_core_state`).
     // Enter the caller's message log so `warn_if_uses_sorry` sees errors logged in `m.csref`.
     let saved_msgs = super::messages::enter(rt, super::messages::Caller::Core(m.csref.to_owned()));
-    let aux_res = for_core_state(rt, m.csref, |rt| {
+    let aux_res = in_core(rt, m.cctx, m.csref, |rt| for_core_state(rt, m.csref, |rt| {
         let e = rt.elab();
         let before = e.aux_decls.len();
         // The caller's flag, which `mkAuxLemma` reads (`isExporting`) for its cache key and the lemma's visibility; its
@@ -3849,11 +3858,10 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
         let r = e.mk_aux_theorem_kind(ty, value, zeta, &kind, base, cache);
         e.set_exporting(exporting);
         (r, before)
-    });
+    }));
     let leave_msgs = super::messages::leave(rt, saved_msgs);
     let (r, before) = entered_try!(rt, old, leave_msgs.and(aux_res));
     let names: Vec<crate::name::Name> = rt.elab().aux_decls[before..].iter().map(|d| d.name).collect();
-    leave_core(rt, m.csref, reader)?;
     super::env::added_constants(rt, &names, m.csref)?;
     let r = match r {
         Ok(r) => r,

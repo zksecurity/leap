@@ -182,7 +182,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let postponed = if input.command { Vec::new() } else { rt.elab().m.postponed_levels().to_vec() };
     let postponed = super::postponed::encode(rt, &postponed, None)?;
     let [p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, cu, tc, ho] = flags;
-    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::small(curr), Obj::<Nat>::small(next), prefix,
+    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::of_u64(curr), Obj::<Nat>::of_u64(next), prefix,
         Obj::<Nat>::small(first_name), ref_stx, lctx, insts, mctx, config_key, decl_name, levels, autos, section, var_decls, var_uids,
         macro_stack, fixed, header, includes, omits, outer, Obj::<Nat>::of_u64(depth.current), max_depth, postponed,
         p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, cu, tc, ho)
