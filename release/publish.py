@@ -23,7 +23,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 
 Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
 the same, by the SHA-256 GitHub records; a draft is made again. Run again with the builds of a platform that the public TAGs
-lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and its line to their SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
+lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and their checksums to SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
