@@ -25,3 +25,35 @@ run_cmd do
   elabCommand (← `(def $(mkIdent `both) (a : UInt16) : Nat := $(mkIdent `outer) $(mkIdent `inner) a))
   let both ← unsafe evalConst (UInt16 → Nat) `both (checkMeta := false)
   logInfo m!"{both 10}"
+
+/-! The same once code that ran has left the environment, also for a function that is declared again with other code. -/
+
+def tried : Nat := by
+  first
+  | (run_tac liftCommandElabM do
+      elabCommand (← `(def $(mkIdent `again) (a : UInt32) : Nat := a.toNat + 100))
+      elabCommand (← `(#eval $(mkIdent `again) 1))
+      let _ ← unsafe evalConst (UInt32 → Nat) `again (checkMeta := false)); fail
+  | exact 2
+
+/-- info: 11, 12; false, true -/
+#guard_msgs in
+run_cmd do
+  elabCommand (← `(def $(mkIdent `later) (a : UInt32) : Nat := a.toNat + 10))
+  elabCommand (← `(def $(mkIdent `odd) (a : UInt8) : Bool := a % 2 == 1))
+  let later ← unsafe evalConst (UInt32 → Nat) `later (checkMeta := false)
+  let odd ← unsafe evalConst (UInt8 → Bool) `odd (checkMeta := false)
+  logInfo m!"{later 1}, {later 2}; {odd 2}, {odd 3}"
+
+/-- info: 21, 22 -/
+#guard_msgs in
+run_cmd do
+  elabCommand (← `(def $(mkIdent `again) (a : UInt32) : Nat := a.toNat + 20))
+  let again ← unsafe evalConst (UInt32 → Nat) `again (checkMeta := false)
+  logInfo m!"{again 1}, {again 2}"
+
+/-- info: 21, 23 -/
+#guard_msgs in
+run_cmd do
+  let again ← unsafe evalConst (UInt32 → Nat) `again (checkMeta := false)
+  logInfo m!"{again 1}, {again 3}"
