@@ -29,15 +29,17 @@ jobs:
         with:
           path: ~/.elan
           key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             leap/target
-          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}
+          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
+            cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-
             cargo-macos-arm64-
       - name: Ensure Rust toolchain from rust-toolchain.toml
         run: |
@@ -100,3 +102,12 @@ jobs:
           rm -rf "$WORK/stock/.lake"
           (cd "$WORK/stock" && lake build Demo)
           echo "MACOS END-TO-END BUILD SUCCEEDED!"
+      - if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            leap/target
+          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
