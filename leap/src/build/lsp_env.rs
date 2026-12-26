@@ -2786,15 +2786,12 @@ impl LspSession {
         let fm = self.lean_file_map.clone().ok_or_else(|| "fileMap unavailable".to_owned())?;
         let count = snap_count.min(self.snapshots.len());
         let mut selected = Vec::with_capacity(count);
+        let mut any_missing = false;
         for i in 0..count {
             let snap_end = self.snapshots[i].raw_end as u32;
             if snap_end > begin_pos {
                 if self.snapshots[i].cached_semantic_tokens.is_none() {
-                    let toks = match self.snapshots[i].snap_input.as_ref() {
-                        Some(si) => si.semantic_tokens(&mut self.cx.e, fm.borrow())?,
-                        None => Vec::new(),
-                    };
-                    self.snapshots[i].cached_semantic_tokens = Some(toks);
+                    any_missing = true;
                 }
                 selected.push(i);
             }
@@ -2802,6 +2799,18 @@ impl LspSession {
                 && snap_end >= end_p
             {
                 break;
+            }
+        }
+        if any_missing {
+            let mut sem_sess = lean_meta::SemanticTokenSession::enter(&mut self.cx.e)?;
+            for &i in &selected {
+                if self.snapshots[i].cached_semantic_tokens.is_none() {
+                    let toks = match self.snapshots[i].snap_input.as_ref() {
+                        Some(si) => sem_sess.collect(si, fm.borrow())?,
+                        None => Vec::new(),
+                    };
+                    self.snapshots[i].cached_semantic_tokens = Some(toks);
+                }
             }
         }
         let chunks: Vec<&[lean_meta::RawSemanticToken]> = selected

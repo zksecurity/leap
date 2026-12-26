@@ -8349,21 +8349,6 @@ impl EditorInput {
         }
     }
 
-    pub(crate) fn semantic_tokens<C: Core>(
-        &self,
-        e: &mut Elab<C>,
-        lean_file_map: Ref<'_>,
-    ) -> Result<Vec<RawSemanticToken>, String> {
-        let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
-        let trees = self.info.complete();
-        semantic_tokens::collect_command_semantic_tokens(
-            &mut meta.rt,
-            lean_file_map,
-            self.info.stx.borrow(),
-            trees.borrow(),
-        )
-    }
-
     pub(crate) fn read<C: Core>(&mut self, e: &mut Elab<C>) -> Result<Obj, String> {
         if let Some(input) = &self.ready {
             return Ok(input.clone());
@@ -8384,6 +8369,33 @@ impl EditorInput {
         )?;
         self.ready = Some(input.clone());
         Ok(input)
+    }
+}
+
+/// Reusable Meta-layer session for populating per-command semantic token caches without
+/// re-entering the Meta layer on every snapshot.
+pub(crate) struct SemanticTokenSession<'a, C: Core> {
+    meta: Meta<'a, C>,
+}
+
+impl<'a, C: Core> SemanticTokenSession<'a, C> {
+    pub(crate) fn enter(e: &'a mut Elab<C>) -> Result<Self, String> {
+        let meta = Meta::enter(e).ok_or_else(|| "meta layer unavailable".to_owned())?;
+        Ok(Self { meta })
+    }
+
+    pub(crate) fn collect(
+        &mut self,
+        input: &EditorInput,
+        lean_file_map: Ref<'_>,
+    ) -> Result<Vec<RawSemanticToken>, String> {
+        let trees = input.info.complete();
+        semantic_tokens::collect_command_semantic_tokens(
+            &mut self.meta.rt,
+            lean_file_map,
+            input.info.stx.borrow(),
+            trees.borrow(),
+        )
     }
 }
 
