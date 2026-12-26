@@ -22,9 +22,10 @@ step() {
 }
 cargo_args=(build --profile measure -q --bin leap-elab --bin leap-launch --target-dir "$target")
 flags=-Ctarget-cpu=x86-64-v3
+# Validation also runs this script against revisions predating the training profile: those are untrained.
+[[ -d pgo ]] || training=untrained
 recipe="profile=measure flags=$flags training=$training"
-# Validation also runs this script against revisions predating the training profile.
-if [[ $training = own && -d pgo ]]; then
+if [[ $training = own ]]; then
   source pgo/profile.sh || exit 1
   pgo_kernel || exit 1
   profile=$(pgo_profile "$target") || exit 1
@@ -42,7 +43,7 @@ recipe = dict(x.split('=', 1) for x in recipe.split())
 (measure / 'build.json').write_text(json.dumps({
     'commit': git('rev-parse', 'HEAD'), 'changed': bool(git('status', '--porcelain', '--', 'leap', 'kernel')),
     'recipe': recipe, 'compiler': compiler,
-    'training': training.read_text().split('\n')[2] if recipe['training'] == 'own' and training.is_file() else None,
+    'training': training.read_text().split('\n')[2] if recipe['training'] == 'own' else None,
     'binaries': {b: hashlib.sha256((measure / b).read_bytes()).hexdigest() for b in ('leap-elab', 'leap-launch')},
 }, indent=1) + '\n')
 RECORD
