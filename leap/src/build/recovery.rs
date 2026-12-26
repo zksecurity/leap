@@ -41,11 +41,11 @@ pub(super) enum Cause {
     Panic(String),
     Signal(i32),
     OutOfMemory,
-    /// A check of the module's ended the kernel process: how it is described ([`running::ended_by`]).
+    /// A check of the module's panicked, which ended the kernel process: which, and the panic ([`running::Ended::ByCheck`]).
     KernelCheck(String),
     /// The kernel process checking the module ended, again and again: how often, whether the last one was the module's
-    /// own, and the exit status of that one and the message of its panic.
-    KernelLost { times: u32, own: bool, status: Option<String>, panic: Option<String> },
+    /// own, the exit status of that one and the message of its panic, and the long check it ran ([`running::Ended::During`]).
+    KernelLost { times: u32, own: bool, status: Option<String>, panic: Option<String>, check: Option<String> },
 }
 
 impl Cause {
@@ -59,8 +59,8 @@ impl Cause {
             Self::Panic(message) => message.clone(),
             Self::Signal(sig) => format!("build worker terminated by {}", leap_sys::process::wait_status(*sig)),
             Self::OutOfMemory => "build worker ran out of memory".into(),
-            Self::KernelCheck(how) => how.clone(),
-            Self::KernelLost { times, own, status, panic } => {
+            Self::KernelCheck(check) => format!("the kernel process panicked while it checked {check}"),
+            Self::KernelLost { times, own, status, panic, check } => {
                 let mut reason = if *own {
                     "the kernel process checking this module ended before it was done, and so did one started for this module alone".into()
                 } else {
@@ -74,6 +74,7 @@ impl Cause {
                     Some(s) => reason += &format!(". The last one ended with {s}"),
                     None => {}
                 }
+                if let Some(check) = check { reason += &format!(". It ended while it checked {check}"); }
                 reason
             }
         }
@@ -502,30 +503,33 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     };
     let Position { module, phase } = serde_json::from_slice(&bytes)?;
     let failure = failures.entry(module.clone()).or_default();
-    // A check that ended its kernel process would end the next one, after as much work.
-    let ended_by = if lost == Some(true) { checks.and_then(|dir| running::ended_by(dir, &module)) } else { None };
+    let (panicked, check) = match checks.filter(|_| lost == Some(true)).and_then(|dir| running::ended(dir, &module)) {
+        Some(running::Ended::ByCheck(check)) => (Some(check), None),
+        Some(running::Ended::During(check)) => (None, Some(check)),
+        None => (None, None),
+    };
     if let Some(in_request) = lost
-        && ended_by.is_none()
+        && panicked.is_none()
         && !(in_request && failure.kernel_lost)
         && failure.kernel_losses < KERNEL_LOSSES
     {
         failure.kernel_losses += 1;
         let again = if in_request { "building it again with a kernel process of its own" } else { "building it again" };
         eprintln!("module {module}: {}, {again}", cause.reason());
-        if let Some(dir) = checks { running::note(dir, &format!("{module}: the kernel process ended before it was done, {again}")); }
+        if let Some(dir) = checks { running::note(dir, &format!("{module}: the kernel process ended {}, {again}", check.map_or("before it was done".into(), |check| format!("while it checked {check}")))); }
         failure.kernel_lost |= in_request;
         remove_outputs(out, &module)?;
         return Ok(None);
     }
     let cause = match cause {
-        _ if let Some(how) = ended_by => Cause::KernelCheck(how),
+        _ if let Some(check) = panicked => Cause::KernelCheck(check),
         Cause::Panic(message) if lost.is_some() => {
             let ended = message.split_once(KERNEL_ENDED).map(|(_, ended)| ended);
             let (status, panic) = match ended.and_then(|ended| ended.split_once(KERNEL_PANICKED)) {
                 Some((status, panic)) => (Some(status), Some(panic.trim_end().to_owned())),
                 None => (ended.map(|status| status.lines().next().unwrap_or_default()), None),
             };
-            Cause::KernelLost { times: failure.kernel_losses + 1, own: failure.kernel_lost, status: status.map(str::to_owned), panic }
+            Cause::KernelLost { times: failure.kernel_losses + 1, own: failure.kernel_lost, status: status.map(str::to_owned), panic, check }
         }
         cause => cause,
     };
@@ -2313,21 +2317,28 @@ mod tests {
             done, and so did one started for this module alone. The last one was killed (SIGKILL), as the system does when memory \
             runs out: a check in this module may need more memory than there is"));
 
-        // A check that ended its process isn't repeated. Another module's process starts again, which the terminal tells.
+        // A module's own panic isn't repeated. Whatever else ended the process, the module builds again, once, which the
+        // terminal tells with the check that ran.
         let checks = dir.join("kernel");
-        running::write_ended(&checks, &[("M", 5880)]);
-        for (module, again) in [("M", false), ("N", true)] {
+        let write_module = |module: &str| {
             fs::write(&active_file, serde_json::to_vec(&Position { module: module.into(), phase: Phase::Build }).unwrap()).unwrap();
             fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{LOST_IN_REQUEST}: end of file")).unwrap();
-            let mut ended = Failures::new();
+        };
+        let mut ended = Failures::new();
+        for (module, check, again) in [("M", Some((5880, Some("frame store exhausted"))), false), ("N", Some((5880, None)), true), ("O", None, true), ("N", Some((5880, None)), false)] {
+            if let Some((seconds, panic)) = check { running::write_ended(&checks, module, seconds, panic); }
+            write_module(module);
             assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut ended, &mut outside, &out, Some(&checks)).unwrap(), None);
-            assert_eq!((ended[module].kernel_lost, ended[module].build.is_none()), (again, again));
-            if let Some(cause) = &ended[module].build {
-                assert_eq!(cause.stage(), "crash");
-                assert!(cause.reason().starts_with("the kernel process ended while it checked `M.t`, after 1 h 38 min"), "{}", cause.reason());
-            }
+            assert_eq!(ended[module].build.is_none(), again, "{module}");
         }
-        assert_eq!(running::notes(&checks, &mut 0), ["N: the kernel process ended before it was done, building it again with a kernel process of its own"]);
+        let reason = |module: &str| ended[module].build.as_ref().unwrap().reason();
+        assert_eq!(reason("M"), "the kernel process panicked while it checked `M.t`, for 1 h 38 min and at 1.5 GiB: frame store exhausted");
+        assert_eq!(reason("N"), "the kernel process checking this module ended before it was done, and so did one started for this module alone. \
+            It ended while it checked `N.t`, for 1 h 38 min and at 1.5 GiB");
+        assert_eq!(running::notes(&checks, &mut 0), [
+            "N: the kernel process ended while it checked `N.t`, for 1 h 38 min and at 1.5 GiB, building it again with a kernel process of its own",
+            "O: the kernel process ended before it was done, building it again with a kernel process of its own",
+        ]);
         write_active();
 
         // A process that ends while no request runs is charged after [`KERNEL_LOSSES`], and how it ended may be unknown.

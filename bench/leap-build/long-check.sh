@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# A module whose kernel check takes long: when it ends its kernel process, the module fails at once, naming the declaration,
-# and another module that lost its process with it builds again. A build interrupted during it keeps its log, which names it.
+# A module whose kernel check takes long: when its kernel process is ended from outside, it builds again once, as the
+# module beside it does, and the terminal and the failure name the declaration. A build interrupted during it keeps its
+# log, which names it too.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -48,26 +49,29 @@ def start():
     atexit.register(build.kill)
     return build
 
-def checking(build):
-    """The kernel process that checks `heavy`, by its record, once it has done so for a while."""
+def checking(build, but=None):
+    """The kernel process that checks `heavy`, by its record, once it has done so for a while: another one than `but`."""
     end = time.time() + 120
     while time.time() < end:
         assert build.poll() is None, build.communicate()[0]
         for file in state.glob("build-*/kernel/*.json"):
             try: record = json.loads(file.read_text())
             except FileNotFoundError: continue
-            if [c["module"] for c in record["checks"]] == ["Proj.Heavy"] and record["checks"][0]["declarations"] == "`heavy`": return int(file.stem)
+            pid = int(file.stem.split("-")[0])
+            if pid != but and record["module"] == "Proj.Heavy" and record["declarations"] == "`heavy`": return pid
         time.sleep(0.1)
     raise AssertionError("no record of the check")
 
 build = start()
-os.kill(checking(build), signal.SIGABRT)
+shared = checking(build)
+os.kill(shared, signal.SIGABRT)
+os.kill(checking(build, but=shared), signal.SIGABRT)
 out, _ = build.communicate(timeout=120)
-log = (state / "build.log").read_text()
-assert build.returncode == 1 and "Proj.Heavy: the kernel process ended while it checked `heavy`, after " in out, out
-assert "Proj.Light: the kernel process ended before it was done, building it again" in out and "Built Proj.Light" in out, out
-assert "Proj.Heavy" not in "".join(line for line in out.splitlines() if "building it again" in line) and log.count("building it again") == 1, log
-print("a check that ends its kernel process: its module fails at once, the other builds")
+assert build.returncode == 1 and "Built Proj.Light" in out, out
+assert out.count("Proj.Heavy: the kernel process ended while it checked `heavy`, for ") == 1 and out.count("building it again with a kernel process of its own") == 1, out
+assert "Proj.Light: the kernel process ended before it was done, building it again" in out, out
+assert "and so did one started for this module alone" in out and "It ended while it checked `heavy`, for " in out, out
+print("a kernel process ended from outside: its modules build again once, and the check is named")
 
 def by_timeout(pid, sent):
     os.kill(pid, sent)

@@ -1,18 +1,20 @@
 //! What a build's kernel processes are checking, for those who wait for it: the terminal, the build's log, and the
 //! supervisor of a module whose kernel process ended.
 //!
-//! A kernel process keeps a record of its checks in a file of its own in the build's directory for them ([`DIRECTORY`]),
-//! while one of them has run for [`LONG`]. The record outlives the process, so it tells which check ended it. It says
-//! nothing about what the kernel accepted.
+//! A kernel process keeps a record of each check that has run for [`LONG`], a file in the build's directory for them
+//! ([`DIRECTORY`]), until the check ends. The records of a process that ended tell what it was checking, not what ended
+//! it. Only a panic of the process tells that, where a single check can have panicked: the record of that is written
+//! once and stays ([`panicked`]). None of them says anything about what the kernel accepted.
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The directory of the records of the build's kernel processes, which its supervisor names to all its processes.
 pub(crate) const DIRECTORY: &str = "LEAP_KERNEL_CHECKS";
 /// Notes for the terminal beside the records, a JSON string a line ([`note`]).
 const NOTES: &str = "notes.jsonl";
-/// A check is recorded from here on. Those shorter are most of a build's, and none of them takes much memory.
+/// A check is recorded from here on. Those shorter are most of a build's, and cost little to run again.
 const LONG: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_secs(1);
 /// When a check is first told of; again each time it has taken twice as long.
@@ -27,38 +29,110 @@ struct Running {
     since: Instant,
 }
 
-static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
-/// The file of this process's record, once [`watch`] runs, and whether it is there.
-static RECORD: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
-
-/// One check of a process, as its record has it.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
-pub(crate) struct Check {
-    slot: u32,
-    pub(crate) module: String,
-    /// Its declarations, as they are shown.
-    pub(crate) declarations: String,
-    pub(crate) seconds: u64,
+/// The checks of a process, and its records of them.
+struct Checks {
+    running: Vec<Running>,
+    /// Where the records are, once [`watch`] runs.
+    dir: Option<PathBuf>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default, Debug, PartialEq)]
+static CHECKS: Mutex<Checks> = Mutex::new(Checks { running: Vec::new(), dir: None });
+/// The endpoints that serve a request now, a check or another one.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// One check, as its record has it.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Record {
-    pub(crate) checks: Vec<Check>,
+    slot: u32,
+    module: String,
+    /// Its declarations, as they are shown.
+    declarations: String,
+    seconds: u64,
     /// The process's resident memory, in MiB.
     memory: u64,
-    /// The message of the panic that ends the process.
+    /// The message of its panic, which ended the process.
     panic: Option<String>,
+}
+
+impl Record {
+    fn of(check: &Running, seconds: u64, memory: u64) -> Self {
+        Self { slot: check.slot, module: check.module.clone(), declarations: check.declarations.clone(), seconds, memory, panic: None }
+    }
+
+    fn shown(&self) -> String { format!("{}, for {} and at {}", self.declarations, duration(self.seconds), gib(self.memory)) }
+}
+
+impl Checks {
+    /// Record the checks that are long at `now`, and return their records.
+    fn sample(&self, now: Instant, memory: impl FnOnce() -> u64) -> Vec<Record> {
+        let long: Vec<(&Running, Duration)> = self.running.iter().map(|check| (check, now.saturating_duration_since(check.since))).filter(|&(_, time)| time >= LONG).collect();
+        if long.is_empty() { return Vec::new(); }
+        let memory = memory();
+        let records: Vec<Record> = long.into_iter().map(|(check, time)| Record::of(check, time.as_secs(), memory)).collect();
+        if let Some(dir) = &self.dir {
+            for record in &records { write(dir, &name(std::process::id(), record.slot), record); }
+        }
+        records
+    }
+
+    fn end(&mut self, slot: u32, now: Instant) {
+        let Some(at) = self.running.iter().position(|check| check.slot == slot) else { return };
+        let check = self.running.swap_remove(at);
+        if now.saturating_duration_since(check.since) >= LONG && let Some(dir) = &self.dir {
+            let _ = std::fs::remove_file(dir.join(name(std::process::id(), slot)));
+        }
+    }
+
+    /// The long check that panicked in a thread that works for `at`, while `busy` endpoints serve a request: none where
+    /// it can have been another request.
+    fn panicked(&self, at: At, busy: usize, now: Instant) -> Option<(&Running, Duration)> {
+        let check = match at {
+            At::Endpoint(slot) => self.running.iter().find(|check| check.slot == slot)?,
+            At::Checks if busy == 1 => self.running.first()?,
+            At::Checks | At::Process => return None,
+        };
+        let time = now.saturating_duration_since(check.since);
+        (time >= LONG).then_some((check, time))
+    }
+
+    /// Record that check, if there is one, with the panic's `message`.
+    fn record_panic(&self, message: &str, at: At, busy: usize, now: Instant, memory: impl FnOnce() -> u64) {
+        let Some(dir) = &self.dir else { return };
+        let Some((check, time)) = self.panicked(at, busy, now) else { return };
+        let record = Record { panic: Some(message.to_owned()), ..Record::of(check, time.as_secs(), memory()) };
+        write(dir, &verdict(std::process::id()), &record);
+    }
+}
+
+/// The file of the record of the check that the endpoint of `slot` of process `pid` runs.
+fn name(pid: u32, slot: u32) -> String { format!("{pid}-{slot}.json") }
+
+/// The file of the record of the check whose panic ended process `pid`.
+fn verdict(pid: u32) -> String { format!("{pid}-panic.json") }
+
+/// Write a record, which readers see whole. A build doesn't fail for want of it.
+fn write(dir: &Path, name: &str, record: &Record) {
+    let new = dir.join(name).with_extension("new");
+    let _ = std::fs::write(&new, serde_json::to_vec(record).expect("a record of a check")).and_then(|()| std::fs::rename(&new, dir.join(name)));
+}
+
+/// An endpoint serves a request until this is dropped.
+pub(super) struct Busy(());
+
+impl Drop for Busy {
+    fn drop(&mut self) { BUSY.fetch_sub(1, Ordering::SeqCst); }
+}
+
+pub(super) fn busy() -> Busy {
+    BUSY.fetch_add(1, Ordering::SeqCst);
+    Busy(())
 }
 
 /// A check that runs until this is dropped.
 pub(super) struct Guard(u32);
 
 impl Drop for Guard {
-    fn drop(&mut self) {
-        let mut running = RUNNING.lock().unwrap();
-        running.retain(|check| check.slot != self.0);
-        if !running.iter().any(|check| check.since.elapsed() >= LONG) { withdraw(); }
-    }
+    fn drop(&mut self) { CHECKS.lock().unwrap().end(self.0, Instant::now()); }
 }
 
 /// The endpoint of `slot` checks `declarations`, of `module`.
@@ -68,86 +142,56 @@ pub(super) fn begin<'a>(slot: u32, module: &str, declarations: impl ExactSizeIte
     if count > NAMED { shown.push(format!("{} more", count - NAMED)); }
     let last = shown.pop().unwrap_or_else(|| "a term".into());
     let declarations = if shown.is_empty() { last } else { format!("{} and {last}", shown.join(", ")) };
-    RUNNING.lock().unwrap().push(Running { slot, module: module.to_owned(), declarations, since: Instant::now() });
+    CHECKS.lock().unwrap().running.push(Running { slot, module: module.to_owned(), declarations, since: Instant::now() });
     Guard(slot)
 }
 
-fn record(running: &[Running], panic: Option<String>) -> Record {
-    let checks = running.iter().map(|check| Check {
-        slot: check.slot, module: check.module.clone(), declarations: check.declarations.clone(), seconds: check.since.elapsed().as_secs(),
-    }).collect();
-    Record { checks, memory: resident(std::process::id()), panic }
-}
-
-/// The resident memory of process `pid`, in MiB.
-fn resident(pid: u32) -> u64 {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+/// The resident memory of this process, in MiB.
+fn resident() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).unwrap_or(0) / 1024
 }
 
-/// Write the record, which readers see whole. A build doesn't fail for want of it.
-fn publish(record: &Record) {
-    let mut file = RECORD.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((path, there)) = file.as_mut() else { return };
-    let new = path.with_extension("new");
-    *there |= std::fs::write(&new, serde_json::to_vec(record).expect("a record of checks")).and_then(|()| std::fs::rename(&new, &*path)).is_ok();
-}
-
-fn withdraw() {
-    if let Some((path, there)) = RECORD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() && *there {
-        let _ = std::fs::remove_file(path);
-        *there = false;
-    }
-}
-
-/// Keep this process's record in the build's directory for them, if it has one, and tell the build's log of long checks.
+/// Keep this process's records in the build's directory for them, if it has one, and tell the build's log of long checks.
 pub(super) fn watch() -> Result<(), String> {
     let Some(dir) = directory() else { return Ok(()) };
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    *RECORD.lock().unwrap() = Some((dir.join(format!("{}.json", std::process::id())), false));
+    CHECKS.lock().unwrap().dir = Some(dir);
     std::thread::Builder::new().name("kernel-watch".into()).spawn(|| {
         let mut notices = Notices::default();
         loop {
             std::thread::sleep(TICK);
-            let running = RUNNING.lock().unwrap();
-            if !running.iter().any(|check| check.since.elapsed() >= LONG) { continue; }
-            // Under the lock, so that a check that ends now withdraws the record after it is written.
-            let record = record(&running, None);
-            publish(&record);
-            drop(running);
-            for told in notices.of(std::process::id(), &record) { eprintln!("{told}"); }
+            // Under the lock, so that a check that ends now removes its record after it is written.
+            let records = CHECKS.lock().unwrap().sample(Instant::now(), resident);
+            for told in records.iter().filter_map(|record| notices.of(std::process::id(), record)) { eprintln!("{told}"); }
         }
     }).map(drop).map_err(|e| format!("start the kernel's watch thread: {e}"))
 }
 
-/// The process panics with `message` in a thread that works for `at`, which ends it: its record says so, and has the
-/// checks that can be the one that panicked, short ones too.
-pub(super) fn panicked(message: &str, at: At) {
-    // The panic can be that of a thread that holds the lock.
-    let Ok(running) = RUNNING.try_lock() else { return };
-    publish(&at.record(&running, message));
-}
-
 /// What a kernel thread works for.
+#[derive(Clone, Copy)]
 pub(super) enum At {
-    /// The endpoint of a slot: its check, if it has one, or its requests beside one.
+    /// The endpoint of a slot, for the request it serves.
     Endpoint(u32),
-    /// The checks of every endpoint.
+    /// The requests of every endpoint: each waits for its work before it ends.
     Checks,
     /// None of them.
     Process,
 }
 
-impl At {
-    fn record(&self, running: &[Running], message: &str) -> Record {
-        let mut record = record(running, Some(message.to_owned()));
-        record.checks.retain(|check| match self {
-            Self::Endpoint(slot) => check.slot == *slot,
-            Self::Checks => true,
-            Self::Process => false,
-        });
-        record
-    }
+/// The process panics with `message` in a thread that works for `at`, which ends it: record the check that panicked, if
+/// that can only be one.
+pub(super) fn panicked(message: &str, at: At) {
+    // The panicking thread can hold the lock. Without a record the module builds again.
+    let deadline = Instant::now() + TICK;
+    let checks = loop {
+        match CHECKS.try_lock() {
+            Ok(checks) => break checks,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+            Err(_) => return,
+        }
+    };
+    checks.record_panic(message, at, BUSY.load(Ordering::SeqCst), Instant::now(), resident);
 }
 
 /// The directory of the records of a build with the output directory `out`.
@@ -157,20 +201,15 @@ pub(crate) fn directory() -> Option<PathBuf> {
     std::env::var_os(DIRECTORY).map(PathBuf::from)
 }
 
-/// The records in `dir`, with the processes they are of.
-fn records(dir: &Path) -> Vec<(u32, Record)> {
+/// The records in `dir`, with their files and the processes they are of.
+fn records(dir: &Path) -> Vec<(PathBuf, u32, Record)> {
     let Ok(files) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut records: Vec<(u32, Record)> = files.flatten().filter_map(|file| {
-        let pid = file.file_name().to_str()?.strip_suffix(".json")?.parse().ok()?;
-        Some((pid, serde_json::from_slice(&std::fs::read(file.path()).ok()?).ok()?))
+    let mut records: Vec<(PathBuf, u32, Record)> = files.flatten().filter_map(|file| {
+        let pid = file.file_name().to_str()?.strip_suffix(".json")?.split_once('-')?.0.parse().ok()?;
+        Some((file.path(), pid, serde_json::from_slice(&std::fs::read(file.path()).ok()?).ok()?))
     }).collect();
-    records.sort_by_key(|&(pid, _)| pid);
+    records.sort_by(|a, b| a.0.cmp(&b.0));
     records
-}
-
-/// Whether process `pid` runs: one that ended and wasn't waited for yet does not.
-fn runs(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.rsplit_once(") ").is_none_or(|(_, state)| state.starts_with(['Z', 'X'])))
 }
 
 fn duration(seconds: u64) -> String {
@@ -183,23 +222,29 @@ fn duration(seconds: u64) -> String {
 
 fn gib(mib: u64) -> String { format!("{:.1} GiB", mib as f64 / 1024.0) }
 
-/// The check of `module` that ended its kernel process, where a record in `dir` tells that it did: how it is described.
-///
-/// It did when nothing else can have: it is the only check that can have panicked, or the only long one when the process
-/// ran out of its own room, or ended without a panic, as one does that the system ends for its memory. Of several, the
-/// record doesn't tell which it was.
-pub(crate) fn ended_by(dir: &Path, module: &str) -> Option<String> {
-    records(dir).into_iter().filter(|&(pid, _)| !runs(pid)).find_map(|(_, record)| {
-        let long = |check: &&Check| check.seconds >= LONG.as_secs();
-        let full = record.panic.as_ref().is_none_or(|message| message.contains("exhausted"));
-        let mut checks: Vec<&Check> = if full { record.checks.iter().filter(long).collect() } else { record.checks.iter().collect() };
-        let check = checks.pop().filter(|check| checks.is_empty() && check.module == module)?;
-        let how = match &record.panic {
-            Some(message) => format!(": {message}"),
-            None => ". The system ends a process like this when memory runs out".into(),
-        };
-        Some(format!("the kernel process ended while it checked {}, after {} and at {}{how}", check.declarations, duration(check.seconds), gib(record.memory)))
-    })
+/// How a module's kernel process ended.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ended {
+    /// The module's own check panicked, and would again, after as much work: which, and the panic's message.
+    ByCheck(String),
+    /// While it ran this check of the module, which needn't have ended it.
+    During(String),
+}
+
+/// How the kernel process ended that was lost during a request of `module`, by the records in `dir`, which are used up:
+/// none if it was no long check.
+pub(crate) fn ended(dir: &Path, module: &str) -> Option<Ended> {
+    let mut ended = None;
+    for (file, _, record) in records(dir) {
+        if record.module != module { continue; }
+        let _ = std::fs::remove_file(file);
+        let shown = record.shown();
+        match record.panic {
+            Some(message) => ended = Some(Ended::ByCheck(format!("{shown}: {message}"))),
+            None => { ended.get_or_insert(Ended::During(shown)); }
+        }
+    }
+    ended
 }
 
 /// Which long checks were told of, and when each is next.
@@ -207,30 +252,26 @@ pub(crate) fn ended_by(dir: &Path, module: &str) -> Option<String> {
 pub(crate) struct Notices(rustc_hash::FxHashMap<(u32, u32, String, String), u64>);
 
 impl Notices {
-    /// What to tell now of the checks in `record`, of process `pid`.
-    fn of(&mut self, pid: u32, record: &Record) -> Vec<String> {
-        record.checks.iter().filter_map(|check| {
-            let next = self.0.entry((pid, check.slot, check.module.clone(), check.declarations.clone())).or_insert(NOTICE);
-            // The same declarations checked again start over.
-            if check.seconds < *next / 2 { *next = NOTICE; }
-            if check.seconds < *next { return None; }
-            while *next <= check.seconds { *next *= 2; }
-            Some(format!("{}: the kernel has been checking {} for {} ({})", check.module, check.declarations, duration(check.seconds), gib(record.memory)))
-        }).collect()
+    /// What to tell now of the check in `record`, of process `pid`.
+    fn of(&mut self, pid: u32, record: &Record) -> Option<String> {
+        let next = self.0.entry((pid, record.slot, record.module.clone(), record.declarations.clone())).or_insert(NOTICE);
+        // The same declarations checked again start over.
+        if record.seconds < *next / 2 { *next = NOTICE; }
+        if record.seconds < *next { return None; }
+        while *next <= record.seconds { *next *= 2; }
+        Some(format!("{}: the kernel has been checking {} for {} ({})", record.module, record.declarations, duration(record.seconds), gib(record.memory)))
     }
 
-    /// What to tell now of the processes that have a record in `dir`.
+    /// What to tell now of the checks that have a record in `dir`.
     pub(crate) fn now(&mut self, dir: &Path) -> Vec<String> {
-        records(dir).into_iter().filter(|&(pid, _)| runs(pid)).flat_map(|(pid, record)| self.of(pid, &record)).collect()
+        records(dir).into_iter().filter(|(_, _, record)| record.panic.is_none()).filter_map(|(_, pid, record)| self.of(pid, &record)).collect()
     }
 }
 
-/// Every long check that has a record in `dir`, for the log of a build that is interrupted.
+/// Every check that has a record in `dir`, for the log of a build that is interrupted.
 pub(crate) fn unfinished(dir: &Path) -> Vec<String> {
-    records(dir).into_iter().flat_map(|(_, record)| {
-        let memory = gib(record.memory);
-        record.checks.into_iter().map(move |check| format!("{}: the kernel was checking {}, for {} ({memory})", check.module, check.declarations, duration(check.seconds)))
-    }).collect()
+    records(dir).into_iter().filter(|(_, _, record)| record.panic.is_none())
+        .map(|(_, _, record)| format!("{}: the kernel was checking {}", record.module, record.shown())).collect()
 }
 
 /// Have the terminal say `text`.
@@ -249,60 +290,100 @@ pub(crate) fn notes(dir: &Path, seen: &mut usize) -> Vec<String> {
     new[..end].split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
 }
 
-/// The record in `dir` of a process that ended without a panic, with the checks `checks`, each of a module for so many seconds.
+/// Leave the record in `dir` of a check of `module`, as the process leaves it that `panic` ended, or something else.
 #[cfg(test)]
-pub(crate) fn write_ended(dir: &Path, checks: &[(&str, u64)]) {
-    let checks = checks.iter().map(|&(module, seconds)| Check { slot: 1, module: module.into(), declarations: format!("`{module}.t`"), seconds }).collect();
+pub(crate) fn write_ended(dir: &Path, module: &str, seconds: u64, panic: Option<&str>) {
     std::fs::create_dir_all(dir).unwrap();
-    // No process has this number: `/proc/sys/kernel/pid_max` is at most 2^22.
-    std::fs::write(dir.join(format!("{}.json", u32::MAX)), serde_json::to_vec(&Record { checks, memory: 1536, panic: None }).unwrap()).unwrap();
+    let record = Record { slot: 1, module: module.into(), declarations: format!("`{module}.t`"), seconds, memory: 1536, panic: None };
+    write(dir, &name(7, 1), &record);
+    if let Some(message) = panic { write(dir, &verdict(7), &Record { panic: Some(message.into()), ..record }); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn check(slot: u32, module: &str, seconds: u64) -> Check {
-        Check { slot, module: module.into(), declarations: format!("`{module}.t`"), seconds }
+    /// Checks of the slots 1, 2, … that began so many tenths of a second before `now`, in a directory of the test's.
+    fn checks(test: &str, now: Instant, running: &[(&str, u64)]) -> Checks {
+        let dir = std::env::temp_dir().join(format!("leap-kernel-checks-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let running = (1..).zip(running).map(|(slot, &(module, tenths))| Running {
+            slot, module: module.into(), declarations: format!("`{module}.t`"), since: now - Duration::from_millis(100 * tenths),
+        }).collect();
+        Checks { running, dir: Some(dir) }
+    }
+
+    fn recorded(checks: &Checks) -> Vec<(String, u64)> {
+        records(checks.dir.as_ref().unwrap()).into_iter().map(|(_, _, record)| (record.module, record.seconds)).collect()
     }
 
     #[test]
-    fn only_a_check_that_nothing_else_ran_beside_ended_its_process() {
-        let dir = std::env::temp_dir().join(format!("leap-kernel-checks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // No process has this number: `/proc/sys/kernel/pid_max` is at most 2^22.
-        const ENDED: u32 = u32::MAX;
-        let write = |pid: u32, checks: &[Check], panic: Option<&str>| {
-            let record = Record { checks: checks.to_vec(), memory: 1536, panic: panic.map(Into::into) };
-            std::fs::write(dir.join(format!("{pid}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
+    fn a_panic_is_a_checks_only_where_no_other_request_can_have_panicked() {
+        let now = Instant::now();
+        let blamed = |running: &[(&str, u64)], at: At, busy: usize| {
+            let checks = checks("panic", now, running);
+            checks.panicked(at, busy, now).map(|(check, _)| check.module.clone())
         };
-        assert_eq!(ended_by(&dir, "A"), None);
-        let (long, short) = (check(1, "A", 5880), check(2, "B", 1));
-        write(ENDED, &[long.clone()], None);
-        assert_eq!(ended_by(&dir, "A").unwrap(), "the kernel process ended while it checked `A.t`, after 1 h 38 min and at 1.5 GiB. The system ends a process like this when memory runs out");
-        assert_eq!(ended_by(&dir, "B"), None);
-        // Beside a short check, the long one ended a process that ran full, and either can have panicked.
-        write(ENDED, &[long.clone(), short.clone()], Some("frame store exhausted (nbe.rs:1)"));
-        assert_eq!(ended_by(&dir, "A").unwrap(), "the kernel process ended while it checked `A.t`, after 1 h 38 min and at 1.5 GiB: frame store exhausted (nbe.rs:1)");
-        assert_eq!(ended_by(&dir, "B"), None);
-        write(ENDED, &[long.clone(), short.clone()], Some("index out of bounds"));
-        assert_eq!([ended_by(&dir, "A"), ended_by(&dir, "B")], [None, None]);
-        write(ENDED, &[short.clone()], Some("index out of bounds"));
-        assert!(ended_by(&dir, "B").unwrap().ends_with(": index out of bounds"));
-        // Of two long ones either can have, whatever ended it.
-        for panic in [None, Some("frame store exhausted")] {
-            write(ENDED, &[long.clone(), check(3, "C", 7)], panic);
-            assert_eq!([ended_by(&dir, "A"), ended_by(&dir, "C")], [None, None]);
-        }
-        write(ENDED, &[], Some("index out of bounds"));
-        assert_eq!(ended_by(&dir, "A"), None);
-        // A process that runs ended by none.
-        std::fs::remove_file(dir.join(format!("{ENDED}.json"))).unwrap();
-        write(std::process::id(), &[long.clone()], None);
-        assert_eq!(ended_by(&dir, "A"), None);
+        let a = Some("A".to_owned());
+        assert_eq!(blamed(&[("A", 60)], At::Checks, 1), a);
+        // Another endpoint's request, with a check however short or with none.
+        assert_eq!(blamed(&[("A", 60), ("B", 10)], At::Checks, 2), None);
+        assert_eq!(blamed(&[("A", 60)], At::Checks, 2), None);
+        // An endpoint's own thread panics for its own request.
+        assert_eq!(blamed(&[("A", 60), ("B", 60)], At::Endpoint(1), 2), a);
+        assert_eq!(blamed(&[("A", 60)], At::Endpoint(2), 2), None);
+        assert_eq!(blamed(&[("A", 60)], At::Process, 1), None);
+        // A short check runs again.
+        assert_eq!(blamed(&[("A", 49)], At::Checks, 1), None);
+        assert_eq!(blamed(&[], At::Checks, 1), None);
+    }
+
+    #[test]
+    fn a_check_that_ended_has_no_record() {
+        let now = Instant::now();
+        let mut checks = checks("ends", now, &[("A", 60), ("B", 49)]);
+        assert_eq!(checks.sample(now, || 1536).len(), 1);
+        assert_eq!(recorded(&checks), [("A".to_owned(), 6)]);
+        // `B` is long by the time `A` ends, before the next sample. `A` then makes another request.
+        let later = now + Duration::from_millis(200);
+        checks.end(1, later);
+        assert_eq!(recorded(&checks), []);
+        checks.running.push(Running { slot: 1, module: "A".into(), declarations: "`A.u`".into(), since: later });
+        let dir = checks.dir.clone().unwrap();
+        assert_eq!([ended(&dir, "A"), ended(&dir, "B")], [None, None]);
+        checks.sample(later, || 1536);
+        assert_eq!(recorded(&checks), [("B".to_owned(), 5)]);
+        // One that turned long since the last sample has none to remove.
+        checks.end(1, later + LONG);
+        checks.end(2, later + LONG);
+        assert_eq!(recorded(&checks), []);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_record_of_a_panic_stays() {
+        let now = Instant::now();
+        let mut checks = checks("stays", now, &[("A", 60)]);
+        let dir = checks.dir.clone().unwrap();
+        checks.sample(now, || 1536);
+        checks.record_panic("frame store exhausted (nbe.rs:1)", At::Checks, 1, now, || 1536);
+        // The threads that still run while the process ends.
+        checks.sample(now, || 1536);
+        checks.end(1, now);
+        assert_eq!(ended(&dir, "A"), Some(Ended::ByCheck("`A.t`, for 6 s and at 1.5 GiB: frame store exhausted (nbe.rs:1)".into())));
+        // It is of one process, not of the module's next.
+        assert_eq!(ended(&dir, "A"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_process_that_ended_tells_what_it_checked() {
+        let dir = checks("tells", Instant::now(), &[]).dir.unwrap();
+        write_ended(&dir, "A", 5880, None);
         assert_eq!(Notices::default().now(&dir), ["A: the kernel has been checking `A.t` for 1 h 38 min (1.5 GiB)"]);
-        assert_eq!(unfinished(&dir), ["A: the kernel was checking `A.t`, for 1 h 38 min (1.5 GiB)"]);
+        assert_eq!(unfinished(&dir), ["A: the kernel was checking `A.t`, for 1 h 38 min and at 1.5 GiB"]);
+        assert_eq!([ended(&dir, "B"), ended(&dir, "A"), ended(&dir, "A")], [None, Some(Ended::During("`A.t`, for 1 h 38 min and at 1.5 GiB".into())), None]);
         let mut seen = 0;
         assert!(notes(&dir, &mut seen).is_empty());
         note(&dir, "one\nline");
@@ -313,21 +394,12 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_is_that_of_the_checks_its_thread_works_for() {
-        let running = |slot, module: &str| Running { slot, module: module.into(), declarations: String::new(), since: Instant::now() };
-        let running = [running(1, "A"), running(2, "B")];
-        let modules = |at: At| at.record(&running, "no").checks.into_iter().map(|check| check.module).collect::<Vec<_>>();
-        assert_eq!([At::Endpoint(2), At::Endpoint(3), At::Checks, At::Process].map(modules), [vec!["B"], vec![], vec!["A", "B"], vec![]]);
-    }
-
-    #[test]
     fn a_long_check_is_told_of_at_growing_intervals() {
         let mut notices = Notices::default();
-        let mut told = |seconds| notices.of(7, &Record { checks: vec![check(1, "A", seconds)], memory: 0, panic: None }).len();
-        let times: Vec<u64> = (5..1000).filter(|&seconds| told(seconds) == 1).collect();
-        assert_eq!(times, [60, 120, 240, 480, 960]);
+        let mut told = |seconds| notices.of(7, &Record { slot: 1, module: "A".into(), declarations: "`A.t`".into(), seconds, memory: 0, panic: None }).is_some();
+        assert_eq!((5..1000).filter(|&seconds| told(seconds)).collect::<Vec<_>>(), [60, 120, 240, 480, 960]);
         // Checked again, from the start.
-        assert_eq!((5..130).filter(|&seconds| told(seconds) == 1).collect::<Vec<_>>(), [60, 120]);
+        assert_eq!((5..130).filter(|&seconds| told(seconds)).collect::<Vec<_>>(), [60, 120]);
     }
 
     #[test]
@@ -340,9 +412,9 @@ mod tests {
         let shown = |n: usize| {
             let slot = u32::MAX - 1 - n as u32;
             let _running = begin(slot, "M", constants[..n].iter(), &names);
-            RUNNING.lock().unwrap().iter().find(|check| check.slot == slot).unwrap().declarations.clone()
+            CHECKS.lock().unwrap().running.iter().find(|check| check.slot == slot).unwrap().declarations.clone()
         };
         assert_eq!([1, 2, 3, 5].map(shown), ["`c0`", "`c0` and `c1`", "`c0`, `c1` and `c2`", "`c0`, `c1`, `c2` and 2 more"]);
-        assert!(!RUNNING.lock().unwrap().iter().any(|check| check.module == "M"));
+        assert!(!CHECKS.lock().unwrap().running.iter().any(|check| check.module == "M"));
     }
 }

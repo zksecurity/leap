@@ -5334,6 +5334,7 @@ fn requests(
         let Some(request) = receive_next(input)? else {
             return Ok(Stop::Closed);
         };
+        let _busy = super::running::busy();
         // A cancellation is its check's: one signalled after the check ended is the next request's to forget.
         cancel_flag().store(false, std::sync::atomic::Ordering::Relaxed);
         // Whatever input an earlier request installed checks on the slot's own threads.
@@ -5917,19 +5918,17 @@ impl Fallback {
 /// refuses the request.
 fn check_recovering(kernel: &mut Kernel, st: &mut Store, cs: &[&Const], budgets: &[CheckLimit]) -> Result<Vec<Refusal>, String> {
     assert!(budgets.is_empty() || budgets.len() == cs.len());
+    // The refusal of a batch of one is its own: with the same limits it would be checked, and refused, as before.
     let mut verdict = None;
     if budgets.is_empty() || budgets.iter().all(|&budget| budget == budgets[0]) {
         let budget = budgets.first().copied().unwrap_or_default();
         match attempt(kernel, st, cs, budget)? {
             Ok(()) => return Ok(Vec::new()),
-            Err(refusal) => verdict = Some(refusal),
+            Err(refusal) => verdict = Some(refusal).filter(|_| cs.len() == 1),
         }
     }
-    let units = units(st, cs);
-    // The refusal of the only one is its own: with the same limits it would be checked, and refused, as before.
-    if units.len() > 1 { verdict = None; }
     let mut refused = Vec::new();
-    for unit in units {
+    for unit in units(st, cs) {
         let budget = CheckLimit::unit(&unit, budgets);
         let unit: Vec<&Const> = unit.into_iter().map(|(_, c)| c).collect();
         let result = match verdict.take() {
