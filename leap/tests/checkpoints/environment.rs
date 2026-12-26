@@ -95,6 +95,19 @@ fn caught_kernel_refusal_leaves_the_module_building() {
     ]);
 }
 
+/// A declaration that a partial definition's `all` names is checked as what it is: the kernel refuses a wrong body with
+/// stock's messages, whichever kind it has and in whichever order both are added. The file's `#guard_msgs` hold stock's
+/// messages: the module exporter refuses a block that lacks a member it names, so there is no stock export to compare.
+#[test]
+fn a_partial_definitions_block_leaves_out_other_declarations() {
+    let project = fixture_failing(&[("AeneasMeta", include_str!("../fixtures/partial_block_members.lean"))]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap_or_else(|| panic!("{stderr}"));
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "{row}\n{messages}\n{stderr}");
+}
+
 /// A file that sets `Elab.async` itself runs Lean code outside the native elaborator's frames (its linters' tasks).
 #[test]
 fn file_setting_elab_async_builds() {
@@ -7518,6 +7531,18 @@ fn quotation_and_syntax_match_macro_scopes_match_stock() {
 
     let source = r#"import Lean
 open Lean Elab Command
+
+open Lean.Parser.Term in
+set_option trace.extraModUses true in
+def namedDynQuot : Syntax → Option Syntax
+  | alt@`(matchAltExpr| | $_,* => $_) => some alt
+  | _ => none
+
+open Lean.Parser.Term in
+set_option trace.extraModUses true in
+def directDynQuot : Syntax → Bool
+  | `(matchAltExpr| | $_,* => $_) => true
+  | _ => false
 
 def quoted : Nat → MacroM Term := fun _ => `(a)
 
