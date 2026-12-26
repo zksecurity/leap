@@ -10,7 +10,7 @@
 //! - all this holds for each module that it imports, outside the toolchain ([`super::deps::DependencySet::closure_over`]).
 //!
 //! `lean` goes on to stock's build else. One that leap has built the module after is not what `lean` would find, though, when the set has
-//! lost leap's, as it does once an import of the module is built again ([`FoundBuilds::is_superseded`]).
+//! lost leap's, as it does once an import of the module, or another package's module of its name, is built ([`FoundBuilds::is_superseded`]).
 //!
 //! What a build was made in is recorded beside the set that has it ([`Places`]), and [`FoundBuilds`] alone decides by it.
 #![forbid(unsafe_code)]
@@ -66,7 +66,7 @@ struct Places {
     packages: Vec<Package>,
     /// Of each module of the set, in its order.
     rows: Vec<Option<Row>>,
-    /// Modules that the set had once and has no more, where stock had files of them.
+    /// Modules that the set had once and has no more as the package's, where stock had files of them.
     lost: Vec<(String, Row)>,
 }
 
@@ -216,13 +216,19 @@ pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(
             rows[row] = index[k].zip(files).map(|(package, files)| Row { package, files });
         }
     }
-    let mut lost: Vec<(String, Row)> = earlier.places.lost.clone();
-    if manifest != earlier.manifest {
-        lost.extend(modules_of(&earlier.manifest).zip(&earlier.places.rows).filter_map(|((m, _), row)| Some((m.to_owned(), row.filter(|row| row.files != Files::default())?))));
-        if !lost.is_empty() {
-            let has: rustc_hash::FxHashSet<&str> = modules_of(&manifest).map(|(m, _)| m).collect();
-            lost.retain(|(m, _)| !has.contains(m.as_str()));
-        }
+    // A build that the set has no more, or has of another package's module of the name. Most are where they were.
+    let of = |row: &Option<Row>| row.map(|row| row.package);
+    let mut now = modules_of(&manifest).map(|(m, _)| m).zip(&rows);
+    let mut lost: Vec<(String, Row)> = modules_of(&earlier.manifest).map(|(m, _)| m).zip(&earlier.places.rows).filter_map(|(module, row)| {
+        if now.next().is_some_and(|(m, now)| m == module && of(now) == of(row)) { return None; }
+        Some((module.to_owned(), row.filter(|row| row.files != Files::default())?))
+    }).collect();
+    if !lost.is_empty() || !earlier.places.lost.is_empty() {
+        let mut has: rustc_hash::FxHashSet<(&str, u32)> = modules_of(&manifest).zip(&rows).filter_map(|((m, _), row)| Some((m, of(row)?))).collect();
+        lost.retain(|(m, row)| !has.contains(&(m.as_str(), row.package)));
+        let before = lost.clone();
+        has.extend(before.iter().map(|(m, row)| (m.as_str(), row.package)));
+        lost.extend(earlier.places.lost.iter().filter(|(m, row)| !has.contains(&(m.as_str(), row.package))).cloned());
     }
     let is_used = |k: usize| rows.iter().flatten().chain(lost.iter().map(|(_, row)| row)).any(|row| row.package as usize == k);
     let used: Vec<Package> = packages.iter().enumerate().filter(|(k, _)| is_used(*k)).map(|(_, p)| p.clone()).collect();
@@ -242,8 +248,8 @@ pub(crate) struct FoundBuilds {
     builds: FxHashMap<String, String>,
     /// Those directories, of each module root.
     roots: FxHashMap<String, Vec<String>>,
-    /// Where stock has a build of a module that leap has made one after, which the set has lost.
-    superseded: FxHashMap<String, PathBuf>,
+    /// The modules that leap has built after stock did and whose build the set has lost, each with stock's directory.
+    superseded: rustc_hash::FxHashSet<(String, PathBuf)>,
     search_path: Vec<String>,
 }
 
@@ -292,7 +298,7 @@ impl FoundBuilds {
 
     /// Whether leap has built `module` since stock made its build `olean` ([`Self::stock`]), and the set has that one no more.
     pub fn is_superseded(&self, module: &str, olean: &Path) -> bool {
-        self.superseded.get(module).is_some_and(|lib| olean.starts_with(lib))
+        self.superseded.iter().any(|(m, lib)| m == module && olean.starts_with(lib))
     }
 
     /// The directories of the search path that have builds of the set of the root of `module`.
@@ -506,9 +512,17 @@ mod tests {
         assert!(superseded());
         lose(3);
         assert!(superseded(), "a later build of others leaves it so");
+        // Another package's module of the name, of the same artifact, is not that one.
+        let both = f.layout(&[("ws", &["Lib", "Other"]), ("a", &["Lib"])]);
+        f.build(&ws, &["Lib"], 4);
+        assert!(!superseded());
+        f.build_plan(&both, vec![("Lib", &f.dir.join("a/Lib.lean"))], 4, SystemTime::now() + Duration::from_secs(1));
+        assert!(superseded());
+        f.build(&ws, &["Other"], 5);
+        assert!(superseded());
         f.stock("ws", "Lib.olean", "stock's next");
         assert!(!superseded());
-        f.build(&ws, &["Lib"], 4);
+        f.build(&ws, &["Lib"], 6);
         assert!(!superseded());
     }
 

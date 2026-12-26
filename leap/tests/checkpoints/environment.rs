@@ -1738,7 +1738,7 @@ fn lean_runs_over_the_builds_that_are_there() {
         builds(&leap, "Word");
         run(&leap, &["env", "lean", "--run", "OfWord.lean"])
     };
-    assert!(code == Some(1) && out.starts_with("OfWord.lean:1:0: error: Lake's build of Says is older than leap's, which is gone since an import of it was built again\n"),
+    assert!(code == Some(1) && out.starts_with("OfWord.lean:1:0: error: Lake's build of Says is older than leap's, which leap no longer has\n"),
         "{code:?}\n{out}\n{err}");
     builds(&leap, "Says");
     assert_eq!(run(&leap, &["env", "lean", "--run", "OfWord.lean"]), (Some(0), "(2, 2)\n".to_owned(), String::new()));
@@ -1756,6 +1756,20 @@ fn lean_runs_over_the_builds_that_are_there() {
     assert_eq!(run(&stock, &["update"]).0, Some(0));
     let (code, out, err) = run(&leap, &["env", "lean", "OfSame.lean"]);
     assert!(code == Some(1) && out.starts_with("OfSame.lean:1:0: error: unknown module prefix 'Same'\n"), "{code:?}\n{out}\n{err}");
+    // Nor is Lake's older build of one package's found when leap's later one went for the other package's.
+    write("p/Same.lean", "def same := 0\n");
+    builds(&stock, "Same");
+    write("p/Same.lean", "def same := 13\n");
+    builds(&leap, "Same");
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n");
+    write("dep/Same.lean", "def same := 42\n");
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    builds(&leap, "@dep/Same");
+    for file in ["p/Same.lean", "dep/Same.lean"] { fs::remove_file(root.join(file)).unwrap(); }
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n");
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    let (code, out, err) = run(&leap, &["env", "lean", "OfSame.lean"]);
+    assert!(code == Some(1) && out.starts_with("OfSame.lean:1:0: error: Lake's build of Same is older than leap's, which leap no longer has\n"), "{code:?}\n{out}\n{err}");
 }
 
 /// The set that a file is checked over is a new one, also where a killed command that had the same process ID left its own.

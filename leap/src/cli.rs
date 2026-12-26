@@ -3012,7 +3012,7 @@ enum NoBuilds {
     Missing(Box<MissingImport>),
     /// It finds this module's of leap over another one's of stock, which that was not built over. Leap has no such builds together.
     Apart(String),
-    /// It finds stock's of this module, which leap has built since: that build went when an import of the module was built again.
+    /// It finds stock's of this module, which leap has built since, and leap has that build no more.
     Lost(String),
     /// Taking in stock's failed, with messages.
     Failed,
@@ -8345,7 +8345,7 @@ impl Workspace {
             NoBuilds::Apart(_) | NoBuilds::Lost(_) => {
                 let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
                 let what = match error {
-                    NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which is gone since an import of it was built again"),
+                    NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which leap no longer has"),
                     NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
                     _ => unreachable!(),
                 };
