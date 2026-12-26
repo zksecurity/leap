@@ -2328,8 +2328,16 @@ impl<'a> DelayedPass2<'a> {
                     return self.visit_delayed(&d.fvars, d.pending, &args);
                 }
                 // Non-resolvable delayed MVar (outer mode): normalize pending value with write-back.
+                // Normalizing can eliminate metavariables from unused arguments of nested delayed
+                // applications that `is_resolvable_expr_core` conservatively rejected; when that
+                // makes `d.pending` metavariable-free, resolve this application in the same pass.
                 debug_assert!(self.in_outer_mode());
-                let _ = self.get_assignment(d.pending);
+                if let Some(v) = self.get_assignment(d.pending)
+                    && !self.m.st.ex.has_mvar(v)
+                {
+                    self.buf.resolvable_pending.insert(d.pending, 1);
+                    return self.visit_delayed(&d.fvars, d.pending, &args);
+                }
             }
         }
         let new_f = self.visit_in::<true>(f);
