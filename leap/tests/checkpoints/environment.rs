@@ -1576,6 +1576,42 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
     }
 }
 
+/// A file is checked and run over the last build of its imports, whether leap or stock made it, also when a source is gone.
+#[test]
+fn lean_checks_a_file_over_the_last_build() {
+    use std::fs;
+    let fixture = Project::temporary("lean-last-build");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let dir = root.join("p");
+    fs::create_dir(&dir).unwrap();
+    for (path, text) in [("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")), ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n"),
+        ("Lib.lean", "import Lib.Sub\ndef value := sub\n"), ("Script.lean", "import Lib\n#eval value\ndef main : IO Unit := IO.println s!\"main {value}\"\n")] {
+        fs::write(dir.join(path), text).unwrap();
+    }
+    fs::create_dir(dir.join("Lib")).unwrap();
+    let run = |bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(&dir).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    for (value, last) in [(1, &leap), (2, &stock), (3, &leap), (3, &stock), (2, &leap)] {
+        let source = dir.join("Lib/Sub.lean");
+        fs::write(&source, format!("def sub := {value}\n")).unwrap();
+        let (code, out, err) = run(last, &["build"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        for gone in [false, true] {
+            if gone { fs::remove_file(&source).unwrap(); }
+            for (args, text) in [(&["env", "lean", "Script.lean"][..], format!("{value}\n")), (&["env", "lean", "--run", "Script.lean"], format!("{value}\nmain {value}\n"))] {
+                assert_eq!(run(&leap, args), (Some(0), text, String::new()), "{value} by {}, gone {gone}: {args:?}", last.display());
+            }
+        }
+    }
+}
+
 /// The set that a file is checked over is a new one, also where a killed command that had the same process ID left its own.
 #[test]
 fn lean_checks_a_file_over_no_set_of_a_killed_command() {

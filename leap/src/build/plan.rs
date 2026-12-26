@@ -78,60 +78,6 @@ impl WorkspaceLayout {
     }
 }
 
-/// Where Lake would have the `.olean` files of the modules of a workspace's set: the packages the set was built of.
-#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
-pub struct SetPlaces {
-    /// The workspace's directory and its packages when the set was last updated.
-    dir: PathBuf,
-    workspace: WorkspaceLayout,
-    /// The places of the modules that it has from before, which these packages have elsewhere or not at all.
-    earlier: std::collections::BTreeMap<String, PathBuf>,
-}
-
-impl SetPlaces {
-    /// The places of what the workspace `dir` with the packages `workspace` builds.
-    pub fn new(dir: &Path, workspace: &WorkspaceLayout) -> SetPlaces {
-        SetPlaces { dir: dir.to_path_buf(), workspace: workspace.clone(), earlier: Default::default() }
-    }
-
-    /// Whether these are the places of what the workspace of `now` builds, and any from before.
-    pub fn is_of(&self, now: &SetPlaces) -> bool {
-        self.dir == now.dir && self.workspace == now.workspace
-    }
-
-    /// Whether the set has modules from before that these packages have elsewhere or not at all.
-    pub fn has_earlier(&self) -> bool {
-        !self.earlier.is_empty()
-    }
-
-    /// The `leanLibDir` `dir` relative to the workspace, when it is in there: the workspace may move.
-    fn relative<'a>(&self, dir: &'a str) -> &'a Path {
-        let dir = Path::new(dir);
-        dir.strip_prefix(&self.dir).unwrap_or(dir)
-    }
-
-    /// The `leanLibDir` in which Lake would have the `.olean` of the set's module `module`, relative to the workspace when it is in there.
-    fn place(&self, module: &str) -> Option<&Path> {
-        self.earlier.get(module).map(PathBuf::as_path).or_else(|| self.workspace.module_lean_lib_dir(module).map(|dir| self.relative(dir)))
-    }
-
-    /// The `leanLibDir` of a package of `now` in which `lean` would find the `.olean` of the set's module `module`: none when the
-    /// workspace has the package it was built of no more, whichever other one has a module of that name.
-    pub fn found_in<'a>(&self, now: &'a SetPlaces, module: &str) -> Option<&'a str> {
-        let place = self.place(module)?;
-        now.workspace.packages.iter().map(|p| p.lean_lib_dir.as_str()).find(|dir| now.relative(dir) == place)
-    }
-
-    /// The places after an update that has built `built` in the workspace of `now` and has the modules `kept` from before.
-    pub fn updated<'a>(&self, now: SetPlaces, built: impl Fn(&str) -> bool, kept: impl IntoIterator<Item = &'a str>) -> SetPlaces {
-        let earlier = kept.into_iter().filter(|m| !built(m)).filter_map(|m| {
-            let place = self.place(m)?;
-            (now.place(m) != Some(place)).then(|| (m.to_owned(), place.to_path_buf()))
-        }).collect();
-        SetPlaces { earlier, ..now }
-    }
-}
-
 /// A workspace package in `ws.packages` order, carrying its unique `keyName`, directory, `leanLibDir`, and `irDir`.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -2080,21 +2026,23 @@ impl WorkspaceLayout {
     /// The workspace package that owns `module` (searching each package's libraries then
     /// executable roots in `Workspace.findTargetModule?` order).
     pub fn module_pkg(&self, module: &str) -> Option<&WorkspacePkg> {
-        let parts = split_lean_name(module);
-        for pkg in &self.packages {
-            let owned = self
-                .libraries
-                .iter()
-                .any(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts))
-                || self
-                    .exe_roots
-                    .iter()
-                    .any(|e| e.pkg_key_name == pkg.key_name && e.root == module);
-            if owned {
-                return Some(pkg);
-            }
-        }
-        None
+        self.owners([module])[0].map(|k| &self.packages[k])
+    }
+
+    /// The index of the package that owns each of `modules`, as [`WorkspaceLayout::module_pkg`] finds it.
+    pub fn owners<'a>(&self, modules: impl IntoIterator<Item = &'a str>) -> Vec<Option<usize>> {
+        let packages: Vec<_> = self.packages.iter().map(|pkg| {
+            let libraries: Vec<(Vec<Vec<&str>>, Vec<(GlobKind, Vec<&str>)>)> = self.libraries.iter().filter(|l| l.pkg_key_name == pkg.key_name)
+                .map(|l| (l.roots.iter().map(|r| split_lean_name(r)).collect(), parse_glob_metas(&l.globs))).collect();
+            let roots: Vec<&str> = self.exe_roots.iter().filter(|e| e.pkg_key_name == pkg.key_name).map(|e| e.root.as_str()).collect();
+            (libraries, roots)
+        }).collect();
+        modules.into_iter().map(|module| {
+            let parts = split_lean_name(module);
+            packages.iter().position(|(libraries, exe_roots)| {
+                libraries.iter().any(|(roots, globs)| is_buildable_module_parts(roots, globs, &parts)) || exe_roots.contains(&module)
+            })
+        }).collect()
     }
 
     /// The Lake `leanLibDir` (`LEAN_PATH` entry) of the package that owns `module`.
@@ -5286,33 +5234,5 @@ mod tests {
                 should_precompile_imports: false,
             })
         );
-    }
-
-    #[test]
-    fn a_build_is_found_where_its_package_was() {
-        let library = |package: &str, root: &str| super::WorkspaceLib {
-            pkg_key_name: package.into(), src_dir: "/".into(), roots: vec![root.into()], globs: vec![super::GlobMeta { name: root.into(), kind: "one".into() }],
-            should_precompile_imports: false,
-        };
-        let package = |name: &str, dir: &str| super::WorkspacePkg { key_name: name.into(), dir: dir.into(), lean_lib_dir: format!("{dir}/.lake/build/lib/lean"), ir_dir: format!("{dir}/.lake/build/ir") };
-        let places = |ws: &str, dep: &str, libraries: &[(&str, &str)]| super::SetPlaces::new(std::path::Path::new(ws), &super::WorkspaceLayout {
-            packages: vec![package("p", ws), package("dep", dep)], libraries: libraries.iter().map(|(p, l)| library(p, l)).collect(), exe_roots: Vec::new(),
-        });
-        let all = [("p", "Lib"), ("dep", "Dep")];
-        let built = places("/ws", "/dep", &all);
-        let found = |set: &super::SetPlaces, now: &super::SetPlaces| ["Lib", "Dep", "None"].map(|m| set.found_in(now, m).is_some());
-        assert_eq!(found(&built, &built), [true, true, false]);
-        assert_eq!(found(&built, &places("/ws", "/other", &all)), [true, false, false], "another package of the same name");
-        assert_eq!(found(&built, &places("/moved", "/dep", &all)), [true, true, false], "a workspace moved");
-        let without = places("/ws", "/dep", &[("dep", "Dep")]);
-        assert_eq!(found(&built, &without), [true, true, false], "a library that its package has no more");
-        // The next update has the library's module from before.
-        let updated = built.updated(without.clone(), |m| m == "Dep", ["Lib", "Dep"]);
-        assert!(updated.is_of(&without) && updated.has_earlier());
-        assert_eq!(found(&updated, &without), [true, true, false]);
-        assert_eq!(found(&updated, &built), [true, true, false]);
-        // Once another package's module of the name is built, it is that one's.
-        let taken = updated.updated(places("/ws", "/dep", &[("dep", "Dep"), ("dep", "Lib")]), |_| true, ["Lib", "Dep"]);
-        assert!(!taken.has_earlier());
     }
 }
