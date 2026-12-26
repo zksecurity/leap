@@ -166,23 +166,33 @@ def cpu_settings(out):
 
 def conditions(out, part):
     """What two runs must have in common for their PART to compare (bench/comparison.py): how the run's one build was made
-    (OUT/build.json), the scripts that measure (the performance suite, cpus.txt), the part's CPU model and VM size, the
-    number of lanes, on which each module's work and the peak memory depend, and the modules."""
+    (OUT/build.json), the scripts that measure (the performance suite, cpus.txt), the part's CPU model and VM size, and
+    the number of lanes, on which each module's work and the peak memory depend."""
     settings, record = cpu_settings(out), out / 'build.json'
     machine = settings.get(part, ',')
     kind, project = part.split('-', 1)
-    directory = out if kind == 'files' else out / 'performance'
-    status = directory / 'files' / project / 'status.jsonl'
-    modules = sorted(json.loads(line)['module'] for line in status.read_text().splitlines()) if status.is_file() else []
     return {'build': comparison.recipe(json.loads(record.read_text())) if record.is_file() else None,
             'performance suite': settings.get('performance-suite'), 'CPU model and VM size': None if machine.startswith(',') else machine,
-            'lanes': lanes(directory, project),
-            'modules': f'{len(modules)} ({hashlib.sha256(" ".join(modules).encode()).hexdigest()[:12]})' if modules else None}
+            'lanes': lanes(measured(out, kind), project)}
+
+
+def measured(out, kind):
+    """Where OUT keeps the results of its parts of KIND: files (full builds) or perf (guard closures)."""
+    return out if kind == 'files' else out / 'performance'
+
+
+def modules(out, part):
+    """The modules that PART of OUT built, as a condition."""
+    kind, project = part.split('-', 1)
+    status = measured(out, kind) / 'files' / project / 'status.jsonl'
+    names = sorted(json.loads(line)['module'] for line in status.read_text().splitlines()) if status.is_file() else []
+    return {'modules': f'{len(names)} ({hashlib.sha256(" ".join(names).encode()).hexdigest()[:12]})' if names else None}
 
 
 def unlike(before, after, part):
     """Why PART of the runs BEFORE and AFTER does not compare, or None when it does."""
-    return comparison.unlike(conditions(before, part), conditions(after, part))
+    return comparison.unlike(conditions(before, part), conditions(after, part)) or \
+        comparison.unlike(modules(before, part), modules(after, part))
 
 
 def comparable_projects(before, after):
