@@ -2219,13 +2219,20 @@ impl BuildKernel {
     fn select_root_image<'a>(
         sources: &'a KernelSources,
         imported: &[(NativeModule, SectionAt, bool)],
-        extra_recheck: Option<u32>,
+        extra_register: Option<(u32, &str)>,
         built_dep_image: &'a mut Option<DepImageRef>,
     ) -> Result<(&'a std::path::PathBuf, &'a [(u32, crate::artifact::Hash)]), String> {
         let mut use_dep_image = false;
         if let Some((_, img_secs)) = &sources.image {
-            if let Some(target_idx) = extra_recheck
-                && img_secs.iter().any(|&(k, _)| k == target_idx)
+            let img_ids: FxHashSet<u32> = img_secs.iter().map(|&(k, _)| k).collect();
+            let img_names: FxHashSet<&str> = sources
+                .registered
+                .iter()
+                .filter(|(k, _)| img_ids.contains(k))
+                .map(|(_, n)| n.as_str())
+                .collect();
+            if let Some((target_idx, target_name)) = extra_register
+                && (img_ids.contains(&target_idx) || img_names.contains(target_name))
             {
                 use_dep_image = true;
             }
@@ -2233,7 +2240,9 @@ impl BuildKernel {
                 for (module, at, _) in imported {
                     let mapped_idx = sources.image_index(module.index);
                     let rechecked = sources.on_demand_recheck.contains_key(&module.index);
-                    if img_secs.iter().any(|&(k, h)| k == mapped_idx && (rechecked || h != at.hash)) {
+                    if img_secs.iter().any(|&(k, h)| k == mapped_idx && (rechecked || h != at.hash))
+                        || (!img_ids.contains(&mapped_idx) && img_names.contains(module.name.as_str()))
+                    {
                         use_dep_image = true;
                         break;
                     }
@@ -2309,9 +2318,51 @@ impl BuildKernel {
             w.request(&Request::RegisterUnexposedDefs(img_unexposed));
             w.done()?;
         }
-        let mut to_register = sources.registered.clone();
-        let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
         let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
+        let mut needed: FxHashMap<&str, u32> = FxHashMap::default();
+        for (module, _, _) in imported {
+            let mapped_idx = sources.image_index(module.index);
+            if let Some(prev) = needed.insert(module.name.as_str(), mapped_idx)
+                && prev != mapped_idx
+            {
+                return Err(format!(
+                    "root replay imported two distinct indices ({prev} and {mapped_idx}) for module `{}`",
+                    module.name
+                ));
+            }
+        }
+        if let Some((target_idx, target_name)) = extra_register
+            && let Some(prev) = needed.insert(target_name, target_idx)
+            && prev != target_idx
+        {
+            return Err(format!(
+                "root replay target `{target_name}` ({target_idx}) collides with imported index {prev}"
+            ));
+        }
+        // Only modules in `sections` (the base image), `imported`, or `extra_register` participate in this root
+        // pass. `select_root_image` already falls back to the dependencies-only image whenever the workspace image
+        // contains any module whose index or name matches `imported` or `extra_register`, so no module in `sections`
+        // shares a name with a differently indexed entry in `needed`. Any skipped `(k, n)` from `sources.registered`
+        // (including the current module's own live registration when a side module is its own previous build) is
+        // absent from `sections`, `imported`, and `extra_register`, so no declaration in this pass can reference `k`.
+        let mut to_register: Vec<(u32, String)> = Vec::with_capacity(sources.registered.len());
+        let mut registered_ids: FxHashSet<u32> = FxHashSet::default();
+        let mut registered_names: FxHashSet<&str> = FxHashSet::default();
+        for (k, n) in &sources.registered {
+            if needed.get(n.as_str()).is_some_and(|&want| want != *k) {
+                debug_assert!(
+                    !in_image.contains_key(k),
+                    "skipped registration ({k}, `{n}`) must not be present in the loaded root image"
+                );
+                continue;
+            }
+            if !registered_names.insert(n.as_str()) {
+                continue;
+            }
+            if registered_ids.insert(*k) {
+                to_register.push((*k, n.clone()));
+            }
+        }
         for (module, _, _) in imported {
             let mapped_idx = sources.image_index(module.index);
             if !in_image.contains_key(&mapped_idx) && registered_ids.insert(mapped_idx) {
@@ -2407,7 +2458,7 @@ impl BuildKernel {
         let (path, sections) = Self::select_root_image(
             sources,
             imported,
-            extra_register.map(|(idx, _)| idx),
+            extra_register,
             &mut built_dep_image,
         )?;
         let mut rechecked_hashes: FxHashMap<u32, crate::artifact::Hash> = FxHashMap::default();
@@ -12034,6 +12085,8 @@ mod tests {
 
         // 3. `AllowPreexisting` is refused in root mode, and `ImportRootChecked` refuses changed metadata.
         let mut raw = BuildKernel::start_bin(&bin).unwrap();
+        let trust_log_path = raw.trust_log_path().expect("background kernel trust log").to_path_buf();
+        assert!(trust_log_path.is_file(), "trust log must exist at {}", trust_log_path.display());
         let BuildKernel::Background(w) = &mut raw else { unreachable!() };
         w.request(&Request::LoadRootCheckImage(img.clone(), snap.clone()));
         w.done().unwrap();
@@ -12051,6 +12104,11 @@ mod tests {
             &FxHashMap::default(),
         )
         .unwrap();
+        let trust_log_after = std::fs::read_to_string(&trust_log_path).expect("read trust log");
+        assert!(
+            trust_log_after.is_empty(),
+            "LoadRootCheckImage + check_module_in_root must not write to the build-wide trust log, got:\n{trust_log_after}"
+        );
         w.request(&Request::LoadRootImage(img.clone(), snap.clone()));
         w.done().unwrap();
         w.request(&Request::RegisterModules(vec![(1, "ModA".into())]));

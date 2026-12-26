@@ -1253,8 +1253,9 @@ impl Meta {
         // sets its own.
         self.clear_local_instance_suffix();
         let modules = self.modules.as_ref().expect("modules");
-        self.import_all_modules = modules.view(&visible).into_iter()
-            .filter_map(|(n, _)| (n != module && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
+        self.import_all_modules = (0..modules.len() as u32)
+            .filter_map(|i| (i != m && visible.contains(i) && visible.private(i)).then(|| modules.name(i)))
+            .collect();
         self.info.module_view_with_rank(&self.st.names, modules, &visible, Some(&self.import_rank), true);
         self.xcache.red_version = self.info.red.version();
         self.environment_generation += 1;
@@ -1311,16 +1312,17 @@ impl Meta {
         if !self.restore_view_only {
             return;
         }
-        let Some((m, module, visible)) = self.modules.as_ref().and_then(|modules| {
+        let Some((m, visible)) = self.modules.as_ref().and_then(|modules| {
             let m = modules.current?;
             let visible = self.visible.clone().unwrap_or_else(|| modules.visible(m));
-            Some((m, modules.name(m), visible))
+            Some((m, visible))
         }) else { return };
         self.restore_view_only = false;
         self.clear_local_instance_suffix();
         let modules = self.modules.as_ref().expect("modules");
-        self.import_all_modules = modules.view(&visible).into_iter()
-            .filter_map(|(n, _)| (n != module && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
+        self.import_all_modules = (0..modules.len() as u32)
+            .filter_map(|i| (i != m && visible.contains(i) && visible.private(i)).then(|| modules.name(i)))
+            .collect();
         self.info.module_view_with_rank(&self.st.names, modules, &visible, Some(&self.import_rank), true);
         self.xcache.red_version = self.info.red.version();
         self.environment_generation += 1;

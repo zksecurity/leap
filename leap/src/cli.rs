@@ -4897,7 +4897,7 @@ impl Workspace {
             ) {
                 let base_set = load_set(&base);
                 let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
-                let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
+                let built: Vec<_> = built_raw.iter().filter(|(m, _)| !in_base.contains(m.as_str())).cloned().collect();
                 let made = self.with_earlier(&base_set, built);
                 crate::build::deps::DependencySet::update(
                     &set_dir,
@@ -4907,6 +4907,7 @@ impl Workspace {
                     &head,
                 );
             }
+            self.update_last_built(&base, &built_raw);
         }
         // The modules converted from stock's `.olean` files, in this build's own output directory.
         let from_oleans: usize = std::fs::read_to_string(run_out.join("status.jsonl"))
@@ -8133,6 +8134,53 @@ impl Workspace {
         self.state.join("set")
     }
 
+    /// Record the latest built artifact hash of each workspace module under `.lake/leap/last-built.json`,
+    /// keyed by the toolchain base set hash so `Lean.importModules` can still load previously built modules
+    /// after later source edits or separate upstream rebuilds.
+    fn update_last_built(&self, base_dir: &Path, built_raw: &[(String, crate::artifact::Hash)]) {
+        if built_raw.is_empty() {
+            return;
+        }
+        let base_hex = crate::artifact::hex(&crate::build::deps::DependencySet::read_key(&self.base));
+        let in_base: rustc_hash::FxHashSet<String> = std::fs::read_to_string(base_dir.join("modules.txt"))
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| line.split_once(' ').map(|(m, _)| m.to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let path = self.state.join("last-built.json");
+        let mut modules: std::collections::BTreeMap<String, String> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|v| v.get("base").and_then(|b| b.as_str()) == Some(base_hex.as_str()))
+            .and_then(|v| v.get("modules").and_then(|m| m.as_object()).cloned())
+            .map(|obj| {
+                obj.into_iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut changed = false;
+        for (m, h) in built_raw {
+            if in_base.contains(m) {
+                continue;
+            }
+            let hex = crate::artifact::hex(h);
+            if modules.get(m).map(String::as_str) != Some(hex.as_str()) {
+                modules.insert(m.clone(), hex);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let payload = serde_json::json!({ "base": base_hex, "modules": modules });
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            write_output(&path, bytes);
+        }
+    }
+
     /// The set that takes in what the command builds: the workspace's, or its own over stock's build.
     fn built_set(&self) -> PathBuf {
         self.over_stock.borrow().as_ref().map_or_else(|| self.set(), |(own, _)| own.path().to_path_buf())
@@ -8229,7 +8277,6 @@ impl Workspace {
         dirs.dedup();
         dirs
     }
-
     /// Where Lake places the executable for `exe` (typically `.lake/build/bin/<name>`), relative to the workspace.
     fn exe_path(&self, exe: &crate::build::plan::Exe) -> PathBuf {
         exe_output_path(&self.dir, &exe.file)

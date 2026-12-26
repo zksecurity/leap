@@ -1113,6 +1113,7 @@ fn build_with(
                 cx.artifacts.dir.clone(),
                 run_workspace_catalog,
                 run_kept_dir.clone(),
+                true,
             ),
         ));
     } else {
@@ -4000,9 +4001,11 @@ fn sync_on_demand_workspace_imports(cx: &mut Cx) {
         if !s.unexposed_defs.is_empty() {
             cx.artifacts.record_unexposed_defs_hidden(u, s.unexposed_defs.clone());
         }
-        cx.export.add(s.name.clone(), s.parser_module);
-        if !s.has_parser_entries {
-            cx.export.mark_empty_built(&s.name);
+        if !s.is_prior_side {
+            cx.export.add(s.name.clone(), s.parser_module);
+            if !s.has_parser_entries {
+                cx.export.mark_empty_built(&s.name);
+            }
         }
     }
     cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();

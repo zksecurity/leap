@@ -494,7 +494,7 @@ impl Artifacts {
         if self.partial_axioms.is_empty() {
             return Vec::new();
         }
-        let current = modules.index(modules.name(k)).expect("known module");
+        let current = modules.resolve_module_index(k);
         if !modules.is_module(current) {
             return Vec::new();
         }
@@ -693,7 +693,7 @@ impl PartialAxiomIndex {
         let mut targets: Vec<u32> = Vec::new();
         let mut runs: Vec<(u32, u32, u32)> = Vec::new();
         for (i, &(owner, _)) in all.iter().enumerate() {
-            let resolved = modules.index(modules.name(owner)).expect("known partial axiom owner");
+            let resolved = modules.resolve_module_index(owner);
             let slot = *owner_to_slot.entry(resolved).or_insert_with(|| {
                 let s = u32::try_from(targets.len()).expect("partial axiom owner count");
                 targets.push(resolved);
@@ -711,7 +711,7 @@ impl PartialAxiomIndex {
     }
 
     pub(crate) fn seen_indices(&self, modules: &crate::modules::Modules, k: u32) -> Vec<u32> {
-        let current = modules.index(modules.name(k)).expect("known module");
+        let current = modules.resolve_module_index(k);
         let mask = self.vis.mask(current);
         if mask.is_empty() || mask.iter().all(|&w| w == 0) {
             return Vec::new();
@@ -726,7 +726,7 @@ impl PartialAxiomIndex {
     }
 
     pub(crate) fn seen_axioms(&self, all: &[(u32, WireName)], modules: &crate::modules::Modules, k: u32) -> Vec<(u32, WireName)> {
-        let current = modules.index(modules.name(k)).expect("known module");
+        let current = modules.resolve_module_index(k);
         let mask = self.vis.mask(current);
         if mask.is_empty() || mask.iter().all(|&w| w == 0) {
             return Vec::new();
@@ -749,7 +749,7 @@ pub(crate) fn module_partial_axioms(all: &[(u32, WireName)], modules: &crate::mo
 /// The indices in `all` of the exported partial axioms the build's module `k` sees as axioms.
 fn seen_by_module(all: &[(u32, WireName)], modules: &crate::modules::Modules, k: u32) -> Vec<usize> {
     if all.is_empty() { return Vec::new(); }
-    let current = modules.index(modules.name(k)).expect("known module");
+    let current = modules.resolve_module_index(k);
     // Legacy (`!is_module`) files see every transitive import with `ImportAccess::Legacy` (private bodies visible),
     // so `view.contains(m) && !view.private(m)` is always false.
     if !modules.is_module(current) { return Vec::new(); }
@@ -769,7 +769,7 @@ fn seen<'a>(all: &'a [(u32, WireName)], modules: &'a crate::modules::Modules, vi
         if let Some((prev, vis)) = last && prev == owner {
             return vis;
         }
-        let m = modules.index(modules.name(owner)).expect("known partial axiom owner");
+        let m = modules.resolve_module_index(owner);
         let vis = view.contains(m) && !view.private(m);
         last = Some((owner, vis));
         vis
@@ -976,7 +976,7 @@ mod tests {
         // Querying non-stand-in importers crosses threshold at the new `graph_gen`, rebuilds, and agrees with `seen_as_axioms`.
         for _ in 0..4 {
             for k in [m0, m1, m2, m3, m4] {
-                let current = modules.index(modules.name(k)).expect("known module");
+                let current = modules.resolve_module_index(k);
                 let reference = seen_as_axioms(&artifacts.partial_axioms, &modules, &modules.visible(current));
                 assert_eq!(artifacts.partial_axioms_for(k, &modules), reference, "after stand_in(m0) mismatch for {k}");
             }
@@ -987,7 +987,7 @@ mod tests {
         modules.rollback_stand_in(s0, m0, 0);
         for _ in 0..4 {
             for k in [m0, m1, m2, m3, m4] {
-                let current = modules.index(modules.name(k)).expect("known module");
+                let current = modules.resolve_module_index(k);
                 let reference = seen_as_axioms(&artifacts.partial_axioms, &modules, &modules.visible(current));
                 assert_eq!(artifacts.partial_axioms_for(k, &modules), reference, "after rollback_stand_in mismatch for {k}");
             }
@@ -1004,7 +1004,7 @@ mod tests {
         // Querying all modules (including M3 which imports M1 -> s1) invalidates via `graph_gen` and matches.
         for _ in 0..4 {
             for k in [m0, m1, m2, m3, m4] {
-                let current = modules.index(modules.name(k)).expect("known module");
+                let current = modules.resolve_module_index(k);
                 let reference = seen_as_axioms(&artifacts.partial_axioms, &modules, &modules.visible(current));
                 assert_eq!(artifacts.partial_axioms_for(k, &modules), reference, "after stand_in(m1) mismatch for {k}");
             }

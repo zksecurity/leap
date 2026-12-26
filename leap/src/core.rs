@@ -107,7 +107,7 @@ pub trait Core: 'static {
     /// program's `importModules`: the native environment of its view, the view (as `Meta::module_view` gives it) and
     /// its import order (`Meta::module_import_order`). An import not among the modules, or imports that reach the
     /// build's current module, are refused. A `module` root imports at the server level when `server` holds.
-    fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError>;
+    fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], resolved_roots: Option<&[(u32, bool, bool, bool)]>, is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError>;
     /// The engine itself.
     fn engine(&mut self) -> &mut Meta;
     /// An engine of `of`'s names and known constants holding nothing else, to hold another engine's data while that
@@ -885,12 +885,18 @@ pub trait Core: 'static {
     /// The names of module `module`'s constants as its `.olean` part of level `private` holds them, without decoding
     /// any constant ([`crate::modules::Modules::part_form`]).
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name>;
+    /// Same as [`Self::module_part_constant_names`] for an explicit module index (including side modules).
+    fn module_part_constant_names_at(&self, m: u32, private: bool) -> Vec<Name>;
     /// Module `module`'s constants as its `.olean` part of level `private` holds them, whatever the current module sees,
     /// without decoding any: each one's index and whether the part holds its axiom form
     /// ([`crate::modules::Modules::part_form`]).
     fn module_part_forms(&self, module: Name, private: bool) -> Vec<(usize, bool)>;
+    /// Same as [`Self::module_part_forms`] for an explicit module index (including side modules).
+    fn module_part_forms_at(&self, m: u32, private: bool) -> Vec<(usize, bool)>;
     /// Whether `module` uses the module system (`isModule`), without cloning its imports list.
     fn module_is_module(&self, module: Name) -> Option<bool>;
+    /// Module index for `module` in the current module graph.
+    fn module_index(&self, module: Name) -> Option<u32>;
 }
 
 /// Why [`Core::import_root`] refused a program's imports.
@@ -946,18 +952,22 @@ impl Core for Meta {
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment { Meta::realization_environment(self, imported) }
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self { Meta::fork_realization(self, env) }
     fn restore_realization(&mut self, inner: Self) { Meta::restore_realization(self, inner) }
-    fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError> {
+    fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], resolved_roots: Option<&[(u32, bool, bool, bool)]>, is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError> {
         let workspace_start = self.root_kernels.sources.workspace_start;
         let on_demand = &self.on_demand_loaded;
         let mut uses_workspace = false;
         let mut used_on_demand = false;
         let resolved_imports: Vec<(u32, bool, bool, bool)> = {
             let modules = self.installed_modules().expect("an import root without the build's modules");
-            let imports = imports.iter()
-                .map(|&(m, public, all, meta)| modules.index(m).map(|i| (i, public, all, meta)).ok_or(ImportRootError::Unknown(m)))
-                .collect::<Result<Vec<_>, _>>()?;
+            let imports = match resolved_roots {
+                Some(r) => r.to_vec(),
+                None => imports.iter()
+                    .map(|&(m, public, all, meta)| modules.index(m).map(|i| (i, public, all, meta)).ok_or(ImportRootError::Unknown(m)))
+                    .collect::<Result<Vec<_>, _>>()?,
+            };
             let current = modules.current;
-            if let Some(current) = current && imports.iter().any(|&(i, ..)| modules.loaded(i).contains(current)) {
+            let effective = modules.effective_imports_of(&imports, !is_module, !is_module || server);
+            if let Some(current) = current && effective.iter().any(|e| e.module == current) {
                 return Err(ImportRootError::Current(modules.name(current)));
             }
             let current_loaded = current.map(|c| modules.loaded(c));
@@ -980,11 +990,8 @@ impl Core for Meta {
             if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
                 return Err(ImportRootError::NotLoaded(modules.name(i)));
             }
-            for &(i, ..) in &imports {
-                let closure = modules.loaded(i);
-                if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
-                    return Err(ImportRootError::NotLoaded(modules.name(j)));
-                }
+            if let Some(e) = effective.iter().find(|e| !check_loaded(e.module)) {
+                return Err(ImportRootError::NotLoaded(modules.name(e.module)));
             }
             imports
         };
@@ -2622,6 +2629,10 @@ impl Core for Meta {
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name> {
         let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
+        self.module_part_constant_names_at(m, private)
+    }
+    fn module_part_constant_names_at(&self, m: u32, private: bool) -> Vec<Name> {
+        let Some(modules) = self.installed_modules() else { return Vec::new() };
         let limit = self.env.len();
         modules.held_constants(m)
             .filter(|&i| i < limit && modules.part_form(m, i, private).is_some())
@@ -2631,6 +2642,10 @@ impl Core for Meta {
     fn module_part_forms(&self, module: Name, private: bool) -> Vec<(usize, bool)> {
         let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
+        self.module_part_forms_at(m, private)
+    }
+    fn module_part_forms_at(&self, m: u32, private: bool) -> Vec<(usize, bool)> {
+        let Some(modules) = self.installed_modules() else { return Vec::new() };
         let limit = self.env.len();
         modules.held_constants(m)
             .filter(|&i| i < limit)
@@ -2640,6 +2655,9 @@ impl Core for Meta {
     fn module_is_module(&self, module: Name) -> Option<bool> {
         let modules = self.modules.as_ref()?;
         Some(modules.is_module(modules.index(module)?))
+    }
+    fn module_index(&self, module: Name) -> Option<u32> {
+        self.modules.as_ref()?.index(module)
     }
     fn module_constants(&self, module: Name, private: bool) -> Vec<Name> {
         let Some(modules) = self.modules.as_ref() else { return Vec::new() };
@@ -2859,9 +2877,9 @@ mod extra_mod_uses_tests {
         ));
 
         let r1 = m.st.names.of("_root1");
-        assert!(matches!(m.import_root(r1, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
+        assert!(matches!(m.import_root(r1, &[(extra, true, false, false)], None, false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
         let r2 = m.st.names.of("_root2");
-        assert!(matches!(m.import_root(r2, &[(reader, true, false, false)], false, false), Err(ImportRootError::Current(n)) if n == reader));
+        assert!(matches!(m.import_root(r2, &[(reader, true, false, false)], None, false, false), Err(ImportRootError::Current(n)) if n == reader));
 
         // Even if `Extra` was built earlier in the same lane (`sources.imported`), `Reader` does not import it.
         m.root_kernels.sources.imported.push((
@@ -2878,14 +2896,14 @@ mod extra_mod_uses_tests {
             false,
         ));
         let r3 = m.st.names.of("_root3");
-        assert!(matches!(m.import_root(r3, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
+        assert!(matches!(m.import_root(r3, &[(extra, true, false, false)], None, false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
 
         // Empty and dependency-only roots succeed with `uses_workspace = false`; a workspace import sets it `true`.
         let r4 = m.st.names.of("_root4");
-        assert!(!m.import_root(r4, &[], false, false).ok().unwrap().uses_workspace);
+        assert!(!m.import_root(r4, &[], None, false, false).ok().unwrap().uses_workspace);
         let r5 = m.st.names.of("_root5");
-        assert!(!m.import_root(r5, &[(dep, true, false, false)], false, false).ok().unwrap().uses_workspace);
+        assert!(!m.import_root(r5, &[(dep, true, false, false)], None, false, false).ok().unwrap().uses_workspace);
         let r6 = m.st.names.of("_root6");
-        assert!(m.import_root(r6, &[(imported, true, false, false)], false, false).ok().unwrap().uses_workspace);
+        assert!(m.import_root(r6, &[(imported, true, false, false)], None, false, false).ok().unwrap().uses_workspace);
     }
 }
