@@ -68,7 +68,8 @@ guard_inputs() {
     if [ "${want#*/}" = "${have#*/}" ]; then
       ln -s "$scratch/verif-elab/$project-env/meta" "$envdir/meta"
     else
-      LEAN_PATH=$paths LEAN_NUM_THREADS=2 lean --run "$exporter/../TermElab.lean" meta "$envdir/meta" "${roots[@]}" >&2
+      # In the exporter's directory, whose toolchain is the checkout's.
+      (cd "$exporter" && LEAN_PATH=$paths LEAN_NUM_THREADS=2 lean --run ../TermElab.lean meta "$envdir/meta" "${roots[@]}") >&2
       printf '%s\n' "${want#*/}" > "$envdir/meta/export-format"
     fi
     cmp "$envdir/modules/modules.txt" "$envdir/meta/modules.txt" >&2
