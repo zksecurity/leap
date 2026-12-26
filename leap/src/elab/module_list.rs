@@ -4,6 +4,12 @@ use std::rc::Rc;
 
 pub(super) enum ListKind { Declarations, Lemmas, Matchers }
 
+impl ListKind {
+    fn index(&self) -> usize {
+        match self { ListKind::Declarations => 0, ListKind::Lemmas => 1, ListKind::Matchers => 2 }
+    }
+}
+
 #[derive(Default)]
 struct Marks {
     next: usize,
@@ -24,7 +30,7 @@ impl ModuleMarks {
     }
 
     fn update(&self, list: &ListKind, update: impl Fn(usize) -> usize) {
-        let index = match list { ListKind::Declarations => 0, ListKind::Lemmas => 1, ListKind::Matchers => 2 };
+        let index = list.index();
         for positions in self.0.borrow_mut().active.values_mut() {
             positions[index] = update(positions[index]);
         }
@@ -64,7 +70,29 @@ impl<T> std::ops::Deref for ModuleList<T> {
     }
 }
 
+/// The entries of a list while another declaration uses it, with the prefix of each live mark.
+pub(super) struct SuspendedList<T> {
+    entries: Vec<T>,
+    marks: FxHashMap<usize, usize>,
+}
+
 impl<T> ModuleList<T> {
+    /// Set the entries aside: the list is empty until `resume`.
+    pub(super) fn suspend(&mut self) -> SuspendedList<T> {
+        let index = self.kind.index();
+        let marks = self.marks.0.borrow().active.iter().map(|(&id, positions)| (id, positions[index])).collect();
+        SuspendedList { entries: self.take(), marks }
+    }
+
+    /// Go back to the entries set aside, without those added since.
+    pub(super) fn resume(&mut self, suspended: SuspendedList<T>) {
+        let index = self.kind.index();
+        self.entries = suspended.entries;
+        for (id, positions) in &mut self.marks.0.borrow_mut().active {
+            if let Some(&position) = suspended.marks.get(id) { positions[index] = position; }
+        }
+    }
+
     pub(super) fn new(marks: &ModuleMarks, kind: ListKind) -> Self {
         Self { entries: Vec::new(), marks: marks.clone(), kind }
     }
