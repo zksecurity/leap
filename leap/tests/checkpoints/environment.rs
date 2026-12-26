@@ -4413,6 +4413,48 @@ fn lsp_diagnostics_and_nav_match_stock() {
     );
 }
 
+/// Auto-bound implicit inlay hints across `inductive`, `structure`, `class`, `def`, `theorem`,
+/// `abbrev`, `opaque`, `instance`, `example`, `axiom`, `mutual`, and `variable` match stock
+/// Lean 4.37.
+#[test]
+fn lsp_inlay_hints_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_inlay_hints_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join("App")).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        project.join("lakefile.toml"),
+        "name = \"App\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n",
+    ).unwrap();
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_inlay_hints_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_inlay_hints_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Unknown-identifier code actions (`Change to ...`, `Import ... from ...` over unopened `.ilean`
 /// modules, and `Import all unambiguous unknown identifiers` + `codeAction/resolve`) match stock
 /// Lean 4.37.
@@ -7242,6 +7284,226 @@ run_cmd do
     assert_eq!(
         leap_checks, stock_checks,
         "leap metadata-driven local/replay extension behavior differs from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
+    );
+}
+
+#[test]
+fn run_cmd_elab_command_unused_variables_match_stock() {
+    let fixture = Project::temporary("run_cmd_unused_vars");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+
+    let src = "\
+import Lean
+open Lean Elab Command
+
+run_cmd do
+  let some x1 := some 1 | return
+  elabCommand (← `(def b1 := 1))
+
+run_cmd do
+  let some x2 := some 1 | return
+  elabCommand (← `(open Nat))
+
+run_cmd do
+  let _h : 1 = 1 := by
+    let y3 := 2
+    rfl
+  elabCommand (← `(open Nat))
+
+run_cmd do
+  let some x4 := some 1 | return
+  elabCommand (← `(open Nat))
+  elabCommand (← `(def c4 := 2))
+
+run_cmd withReader (fun ctx => { ctx with cmdPos := 0 }) do
+  elabCommand (← `(open Nat))
+
+def d5 (z5 : Nat) : IO Unit := do
+  let some x5 := some 1 | return
+  let _ : Nat := by
+    run_tac liftCommandElabM (elabCommand (← `(open Nat)))
+    exact 1
+  pure ()
+";
+    let file = root.join("RunCmdUnused.lean");
+    std::fs::write(&file, src).unwrap();
+
+    let run = |bin: &std::path::Path, args: &[&str], home: Option<&std::path::Path>| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&root)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let stock = run(&stock_lean, &["RunCmdUnused.lean"], None);
+    let leap_out = run(&leap, &["env", "lean", "RunCmdUnused.lean"], Some(&leap_home));
+    assert!(stock.status.success(), "stock failed:\n{}", String::from_utf8_lossy(&stock.stdout));
+    assert!(leap_out.status.success(), "leap failed:\n{}", String::from_utf8_lossy(&leap_out.stdout));
+    let stock_stdout = String::from_utf8_lossy(&stock.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    for var in ["x1", "x2", "y3", "x4", "z5"] {
+        assert!(stock_stdout.contains(&format!("`{var}`")), "stock missing `{var}`:\n{stock_stdout}");
+    }
+    assert!(!stock_stdout.contains("`ctx`"), "stock unexpectedly warned on `ctx`:\n{stock_stdout}");
+    assert_eq!(
+        leap_stdout, stock_stdout,
+        "leap unused-variable diagnostics after elabCommand differ from stock\nstock:\n{stock_stdout}\nleap:\n{leap_stdout}"
+    );
+}
+
+#[test]
+fn env_lean_and_build_max_errors_match_stock() {
+    let fixture = Project::temporary("env_lean_max_errors");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+
+    let many_defs: String = (1..=105).map(|i| format!("def x{i} : Nat := nope{i}\n")).collect();
+    let few_defs: String = (1..=6).map(|i| format!("def y{i} : Nat := nope{i}\n")).collect();
+    let with_set_option = format!("set_option maxErrors 2\n{few_defs}");
+    let with_warnings = "\
+def w1 (unused1 : Nat) : Nat := 1
+def w2 (unused2 : Nat) : Nat := 2
+def w3 (unused3 : Nat) : Nat := 3
+";
+    let with_silent = "\
+import Lean
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  logMessage { fileName := ← getFileName, pos := ⟨1, 0⟩, data := \"silent\", severity := .error, isSilent := true }
+def s1 : Nat := nope1
+def s2 : Nat := nope2
+";
+
+    let setup_proj = |dir: &std::path::Path, more_args: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            format!(
+                "name = \"maxerr\"\ndefaultTargets = [\"Few\"]\n[[lean_lib]]\nname = \"Few\"\n{more_args}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("Many.lean"), &many_defs).unwrap();
+        std::fs::write(dir.join("Few.lean"), &few_defs).unwrap();
+        std::fs::write(dir.join("SetOpt.lean"), &with_set_option).unwrap();
+        std::fs::write(dir.join("Warn.lean"), with_warnings).unwrap();
+        std::fs::write(dir.join("Silent.lean"), with_silent).unwrap();
+    };
+    let stock_dir = root.join("stock");
+    let leap_dir = root.join("leap");
+    setup_proj(&stock_dir, "");
+    setup_proj(&leap_dir, "");
+
+    let run_cli = |dir: &std::path::Path, bin: &std::path::Path, args: &[&str], home: Option<&std::path::Path>| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        run_fixture_command(&mut cmd)
+    };
+    let diag_lines = |out: &std::process::Output| -> Vec<String> {
+        let mut lines = Vec::new();
+        for text in [String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)] {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("error: ") {
+                    if rest.starts_with("invalid -D parameter") {
+                        lines.push(line.to_owned());
+                    }
+                    continue;
+                }
+                if let Some(pos) = line.find(".lean:") {
+                    let prefix = &line[..pos];
+                    let base = prefix.rsplit('/').next().unwrap_or(prefix);
+                    lines.push(format!("{base}{}", &line[pos..]));
+                }
+            }
+        }
+        lines
+    };
+
+    // `env lean` cases: default 100, explicit N, end-pos formatting, 0 (unlimited), last `-DmaxErrors` wins,
+    // `-DwarningAsError=true` counting as errors, in-file `set_option maxErrors` ignored, silent error counting,
+    // and invalid `-DmaxErrors=abc`.
+    let env_lean_cases: &[(&str, &[&str])] = &[
+        ("default-100", &["env", "lean", "Many.lean"]),
+        ("explicit-5", &["env", "lean", "-DmaxErrors=5", "Many.lean"]),
+        ("end-pos-2", &["env", "lean", "-DmaxErrors=2", "-DprintMessageEndPos=true", "Few.lean"]),
+        ("unlimited-0", &["env", "lean", "-DmaxErrors=0", "Many.lean"]),
+        ("last-wins", &["env", "lean", "-DmaxErrors=5", "-DmaxErrors=2", "Few.lean"]),
+        ("warning-as-error", &["env", "lean", "-DmaxErrors=1", "-DwarningAsError=true", "Warn.lean"]),
+        ("set-option-ignored", &["env", "lean", "SetOpt.lean"]),
+        ("silent-counted", &["env", "lean", "-DmaxErrors=2", "Silent.lean"]),
+        ("invalid-value", &["env", "lean", "-DmaxErrors=abc", "Few.lean"]),
+    ];
+    for &(label, args) in env_lean_cases {
+        let stock = run_cli(&stock_dir, &stock_lake, args, None);
+        let leap_out = run_cli(&leap_dir, &leap, args, Some(&leap_home));
+        assert_eq!(
+            leap_out.status.code(),
+            stock.status.code(),
+            "[{label}] exit code mismatch\nstock stdout:\n{}\nstock stderr:\n{}\nleap stdout:\n{}\nleap stderr:\n{}",
+            String::from_utf8_lossy(&stock.stdout),
+            String::from_utf8_lossy(&stock.stderr),
+            String::from_utf8_lossy(&leap_out.stdout),
+            String::from_utf8_lossy(&leap_out.stderr),
+        );
+        assert_eq!(
+            diag_lines(&leap_out),
+            diag_lines(&stock),
+            "[{label}] diagnostics mismatch\nstock stdout:\n{}\nstock stderr:\n{}\nleap stdout:\n{}\nleap stderr:\n{}",
+            String::from_utf8_lossy(&stock.stdout),
+            String::from_utf8_lossy(&stock.stderr),
+            String::from_utf8_lossy(&leap_out.stdout),
+            String::from_utf8_lossy(&leap_out.stderr),
+        );
+    }
+
+    // `leap lean` with CLI `-DmaxErrors=2` and `leap build` with `moreLeanArgs = ["-DmaxErrors=2"]`.
+    let stock_lean = run_cli(&stock_dir, &stock_lake, &["lean", "Few.lean", "--", "-DmaxErrors=2"], None);
+    let leap_lean = run_cli(&leap_dir, &leap, &["lean", "Few.lean", "--", "-DmaxErrors=2"], Some(&leap_home));
+    assert_eq!(leap_lean.status.code(), stock_lean.status.code());
+    assert_eq!(diag_lines(&leap_lean), diag_lines(&stock_lean));
+
+    let stock_build_dir = root.join("stock-build");
+    let leap_build_dir = root.join("leap-build");
+    setup_proj(&stock_build_dir, "moreLeanArgs = [\"-DmaxErrors=2\"]\n");
+    setup_proj(&leap_build_dir, "moreLeanArgs = [\"-DmaxErrors=2\"]\n");
+    let stock_build = run_cli(&stock_build_dir, &stock_lake, &["build"], None);
+    let leap_build = run_cli(&leap_build_dir, &leap, &["build"], Some(&leap_home));
+    assert!(!stock_build.status.success() && !leap_build.status.success());
+    assert_eq!(
+        diag_lines(&leap_build),
+        diag_lines(&stock_build),
+        "build moreLeanArgs -DmaxErrors=2 mismatch\nstock:\n{}\nleap:\n{}",
+        String::from_utf8_lossy(&stock_build.stdout),
+        String::from_utf8_lossy(&leap_build.stdout),
     );
 }
 
