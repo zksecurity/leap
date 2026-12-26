@@ -380,7 +380,7 @@ impl<C: Core> Elab<C> {
 
     /// Queue the command `cmd` for elaboration after the current one (a handler's `elabCommand`).
     pub(super) fn ds_command(&mut self, cmd: Syntax) {
-        self.queue_handler_command(super::command::HandlerCommand::Elaborate(crate::parse::stx::Stx::of_syntax(&cmd)));
+        self.queue_handler_command(super::command::HandlerCommand::Elaborate(cmd.to_stx()));
     }
 }
 

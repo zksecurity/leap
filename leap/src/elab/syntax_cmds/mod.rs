@@ -108,6 +108,8 @@ pub trait Host {
     fn fresh_name(&mut self, base: &str) -> Name;
     /// `base` as the command's quotation writes it: with the command's current macro scope.
     fn quoted_name(&mut self, base: &str) -> Name;
+    /// Run `f` under a fresh current macro scope (`withFreshMacroScope`).
+    fn with_fresh_macro_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
     /// The macro scopes `n` steps of Lean's elaboration of the command take that the native one does not run as such.
     fn take_macro_scopes(&mut self, n: usize);
     /// The scopes `runTermElabM` takes elaborating the section variables, for a term elaboration of the command that
@@ -119,9 +121,6 @@ pub trait Host {
     /// `declId`, `decl`'s last component): the scopes taken in it are its own.
     fn enter_decl_context(&mut self, decl: Name) -> Self::DeclContext;
     fn leave_decl_context(&mut self, outer: Self::DeclContext);
-    /// The variables a quotation's expansion binds, `info`, `scp` and `quotCtx`: hygienic names in the macro scope
-    /// the expansion runs in, fresh for each expansion.
-    fn quot_vars(&mut self) -> [Name; 3];
     /// The `hygiene` option: off, a quotation's identifiers are quoted as they are.
     fn hygiene(&self) -> bool;
     /// Whether `n` is a syntax node kind (`isValidSyntaxNodeKind`).
@@ -151,8 +150,6 @@ pub trait Host {
     /// The quotation precheck of a notation's right-hand side `qrhs` (section variables allowed for a `local`
     /// notation), its error logged.
     fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()>;
-    /// Whether a `·` in the syntax is available to a surrounding anonymous-function binder.
-    fn has_cdot(&self, stx: &Stx) -> bool;
     /// `Term.expandCDot? e info`: `e`'s `·`s of the hygiene info `info` as a function, `None` when it has none.
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
     /// `checkDeprecatedCore c` at `stx`: the warning when the constant `c` is deprecated.

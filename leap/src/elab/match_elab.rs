@@ -46,10 +46,10 @@ impl<C: Core> Elab<C> {
     /// `match` (Lean's `elabMatch`).
     pub(super) fn elab_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         let alts = self.match_alt_views(&stx.arg(5));
-        // `elabMatchSyntax`: a match with quotation patterns is a syntax match (`match_syntax.expand`).
+        // `elabMatchSyntax`: a match with quotation patterns is a syntax match (`adaptExpander match_syntax.expand`).
         if alts.iter().any(|a| a.patterns.iter().any(|p| self.is_quot(p) || p.kind() == self.k.named_pattern && self.is_quot(&p.arg(3)))) {
             let term = self.expand_syntax_match(stx)?;
-            return self.elab(&term, expected);
+            return self.with_macro_expansion_info(stx, &term, |me| me.elab(&term, expected));
         }
         let discrs: Vec<Syntax> = stx.arg(3).args().iter().filter(|d| d.kind() == self.k.match_discr).cloned().collect();
         let motive = stx.arg(2);
