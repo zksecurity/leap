@@ -190,7 +190,8 @@ pub(crate) struct TaskTerm {
     names: (Name, std::sync::Arc<Vec<super::OpenDecl>>, bool),
 }
 
-/// The auxiliary declarations, lemmas and matchers of a task that Lean's environment has (`Elab::task_made`).
+/// The auxiliary declarations, lemmas and matchers that tasks made and an environment of Lean's has, until native work
+/// goes on in an environment that sees them (`Elab::take_task_made`).
 #[derive(Default)]
 pub(crate) struct TaskMade {
     decls: Vec<super::decl::AuxDecl>,
@@ -199,10 +200,19 @@ pub(crate) struct TaskMade {
 }
 
 impl TaskMade {
-    pub(crate) fn append(&mut self, other: TaskMade) {
-        self.decls.extend(other.decls);
-        self.lemmas.extend(other.lemmas);
-        self.matchers.extend(other.matchers);
+    pub(crate) fn is_empty(&self) -> bool { self.decls.is_empty() && self.lemmas.is_empty() && self.matchers.is_empty() }
+
+    pub(crate) fn clear(&mut self) { *self = Self::default(); }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = Name> + '_ {
+        self.decls.iter().map(|d| d.name).chain(self.lemmas.iter().map(|l| l.name)).chain(self.matchers.iter().map(|m| m.name))
+    }
+
+    /// Drop what the constant `n` is, which left the module.
+    pub(crate) fn forget(&mut self, n: Name) {
+        self.decls.retain(|d| d.name != n);
+        self.lemmas.retain(|l| l.name != n);
+        self.matchers.retain(|m| m.name != n);
     }
 }
 
@@ -901,21 +911,28 @@ impl<C: Core> Elab<C> {
         t.module_marks.mark([t.aux_decls.len(), t.module_aux_lemmas.len(), t.module_matchers.len()])
     }
 
-    /// What a task made since its mark `mark`, which is its own list's now that Lean's environment has all of it.
-    pub(crate) fn task_made(&self, mark: [usize; 3]) -> TaskMade {
+    /// Put what a task made since its mark `mark`, now that an environment of Lean's has all of it, where the native work
+    /// that goes on in such an environment finds it, on whichever fiber that is.
+    pub(crate) fn leave_task_made(&mut self, mark: [usize; 3]) {
         let [decls, lemmas, matchers] = mark;
-        TaskMade {
-            decls: self.aux_decls[decls..].to_vec(),
-            lemmas: self.module_aux_lemmas.iter().skip(lemmas).copied().collect(),
-            matchers: self.module_matchers.iter().skip(matchers).copied().collect(),
-        }
+        self.task_made.decls.extend(self.aux_decls.drain_from(decls));
+        self.task_made.lemmas.extend(self.module_aux_lemmas.extract_from(lemmas, |_| true));
+        self.task_made.matchers.extend(self.module_matchers.extract_from(matchers, |_| true));
     }
 
-    /// Take up what a task made that ended, in the task that runs next.
-    pub(crate) fn take_task_made(&mut self, made: TaskMade) {
-        self.aux_decls.extend(made.decls);
-        self.module_aux_lemmas.extend(made.lemmas);
-        self.module_matchers.extend(made.matchers);
+    /// Take up those of the entries that tasks left whose constants `sees` holds for.
+    pub(crate) fn take_task_made(&mut self, sees: &rustc_hash::FxHashSet<Name>) {
+        self.aux_decls.extend(self.task_made.decls.extract_if(.., |d| sees.contains(&d.name)));
+        self.module_aux_lemmas.extend(self.task_made.lemmas.extract_if(.., |l| sees.contains(&l.name)));
+        self.module_matchers.extend(self.task_made.matchers.extract_if(.., |m| sees.contains(&m.name)));
+    }
+
+    /// Name what a task that starts now adds from a child of the running code's name generator
+    /// (`DeclNameGenerator.mkChild`), which goes on past it: tasks made one after the other have different children.
+    pub(crate) fn name_as_child(&mut self, t: &mut TaskTerm) {
+        t.aux_name_parents.push(t.aux_name_idx);
+        t.aux_name_idx = 1;
+        self.aux_name_idx += 1;
     }
 
     /// Exchange the running task's term state with `t`.

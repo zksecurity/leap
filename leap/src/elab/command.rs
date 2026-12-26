@@ -1035,6 +1035,7 @@ impl<C: Core> Elab<C> {
         self.realized_kernel_group_of.clear();
         self.new_entries.clear();
         self.module_matchers.clear();
+        self.task_made.clear();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
         self.in_imported_realization = false;
