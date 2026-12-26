@@ -87,7 +87,7 @@ impl<C: Core> Elab<C> {
             expr_stx: take(&mut self.expr_stx),
             fixed_elabs: (fixed_base, take(&mut self.fixed_elabs)),
             do_actions: (action_base, take(&mut self.do_actions)),
-            term_reader: self.term_reader.clone(),
+            term_reader: take(&mut self.term_reader),
             auto_bound: take(&mut self.auto_bound),
             auto_bound_forbidden: take(&mut self.auto_bound_forbidden),
             aux_decls: self.aux_decls.suspend(),

@@ -3125,6 +3125,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     rt.elab().info.enabled = enabled;
     let caller_scopes = super::scopes::enter_state(rt, csref);
     let outer_declaration = rt.elab().suspend_declaration();
+    rt.elab().term_reader = super::term_reader::TermReader::of_command(cctx);
     let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry, &outer_info.assignment);
     rt.elab().info = outer_info;
     rt.elab().m.engine().restore_command_settings(outer_meta_settings);

@@ -1294,3 +1294,73 @@ info: @b : {α : Type u_1} → List α → List α × Nat
 #guard_msgs in
 #check @b
 end MoreUniverse
+
+/-! The macro stack of a command that Lean code runs is its context's, not that of the term around it. -/
+
+elab "stackCount" : term => return mkNatLit (← readThe Term.Context).macroStack.length
+elab "makeInner" i:ident : term => do
+  liftCommandElabM (elabCommand (← `(def $i : Nat := stackCount)))
+  return mkNatLit (← readThe Term.Context).macroStack.length
+macro "viaMacro" i:ident : term => `(makeInner $i)
+macro "viaMacros" i:ident : term => `(viaMacro $i)
+macro "cmdMacro" i:ident : command => `(def $i : Nat := stackCount)
+macro "cmdMacros" i:ident : command => `(cmdMacro $i)
+macro "viaTerm" : term => `(stackCount)
+elab "runsMacro" i:ident j:ident : command => do
+  elabCommand (← `(cmdMacro $i))
+  elabCommand (← `(def $j : Nat := viaTerm))
+macro "macroRuns" i:ident j:ident : command => `(runsMacro $i $j)
+elab "makeMacro" i:ident : term => do
+  liftCommandElabM (elabCommand (← `(cmdMacros $i)))
+  return mkNatLit (← readThe Term.Context).macroStack.length
+macro "viaMake" i:ident : term => `(makeMacro $i)
+
+namespace MacroStacks
+def a1 : Nat := viaMacro b1
+/--
+info: (1, 0)
+-/
+#guard_msgs in
+#eval (a1, _root_.b1)
+def a2 : Nat := viaMacros b2
+/--
+info: (2, 0)
+-/
+#guard_msgs in
+#eval (a2, _root_.b2)
+cmdMacro a3
+cmdMacros a4
+/--
+info: (1, 2)
+-/
+#guard_msgs in
+#eval (a3, a4)
+runsMacro a5 a6
+macroRuns a7 a8
+/--
+info: (1, 1, 2, 2)
+-/
+#guard_msgs in
+#eval (a5, a6, a7, a8)
+def a9 : Nat := viaMake b9
+/--
+info: (1, 2)
+-/
+#guard_msgs in
+#eval (a9, _root_.b9)
+def a10 : Nat × Nat := (viaMacros b10, viaTerm)
+/--
+info: ((3, 2), 0)
+-/
+#guard_msgs in
+#eval (a10, _root_.b10)
+def a11 : Nat := by
+  run_tac liftCommandElabM (elabCommand (← `(cmdMacro b11)))
+  exact viaMacro b12
+/--
+info: 1
+-/
+#guard_msgs in
+#eval a11
+run_meta liftCommandElabM (elabCommand (← `(cmdMacros b13)))
+end MacroStacks
