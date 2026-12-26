@@ -848,7 +848,8 @@ impl<C: Core> Host for MetaHost<C> {
         e.command.realized_consts = realized;
         e.module_aux_lemmas.extract_from(lemmas, |l| !lean.contains(&l.name)).for_each(drop);
         e.module_matchers.extract_from(matchers, |m| !lean.contains(&m.name)).for_each(drop);
-        let left: Vec<crate::name::Name> = e.aux_decls[decls..].iter().map(|d| d.name)
+        // A matcher is in two of the lists.
+        let left: rustc_hash::FxHashSet<crate::name::Name> = e.aux_decls[decls..].iter().map(|d| d.name)
             .chain(e.module_aux_lemmas.iter().skip(lemmas).map(|l| l.name))
             .chain(e.module_matchers.iter().skip(matchers).map(|m| m.name)).collect();
         let left = left.into_iter().map(|n| (n, env::installation(rt, n))).collect();
