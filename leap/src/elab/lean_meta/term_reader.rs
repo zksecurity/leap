@@ -35,6 +35,13 @@ impl TermReader {
         let fixed = crate::elab::do_elab::FixedScope::from_lean(fixed.erase());
         Self { macros, fixed, expansions: Default::default() }
     }
+
+    /// The reader of the terms in a command that Lean code runs in the context `ctx`: with the command's macro stack
+    /// (`mkTermContext`), empty for `liftCommandElabM`'s.
+    pub(super) fn of_command(ctx: Ref<'_, lean::CommandContext>) -> Self {
+        let macros = ctx.macro_stack();
+        Self { macros: (!macros.is_scalar()).then(|| Rc::new(macros.to_owned())), ..Default::default() }
+    }
 }
 
 fn decl_name<C: Core>(host: &mut MetaHost<C>, name: Ref<'_, Opt<lean::Name>>) -> Name {
