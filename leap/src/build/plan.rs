@@ -1560,8 +1560,7 @@ pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
 /// naming no source (one `lake exe cache get` fetched records its outputs and dependency hash alone) is left to Lake's
 /// check.
 pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
-    let source = TracedSource::of(name, olean);
-    matches!(source, TracedSource::Unnamed) || source.is(file, olean, &[])
+    traced_source_is(name, file, olean).unwrap_or(true)
 }
 
 /// Whether stock's build `olean` of module `name` is one of its source `file` as it is, for a command that takes the build as it is.
@@ -1575,11 +1574,11 @@ pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
 /// (#915). Taking no build without a recorded source as one of the source there is would make leap convert all of a fetched Mathlib,
 /// which takes minutes, though it has the same modules cached.
 pub fn built_from(name: &str, file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
-    TracedSource::of(name, olean).is(file, olean, pinned)
+    traced_source_is(name, file, olean).unwrap_or_else(|| is_pinned_build(file, olean, pinned))
 }
 
 /// Whether the build `olean`, which names no source, counts as one of `file` ([`built_from`]).
-fn is_pinned_build(file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
+pub fn is_pinned_build(file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     // Where the file really is: a path into a checkout may lead out of it again.
     std::fs::canonicalize(file).is_ok_and(|file| pinned.iter().any(|checkout| file.starts_with(checkout)))
@@ -1591,45 +1590,35 @@ pub fn pinned_dirs(checkouts: &[(String, PathBuf)], dir: &Path) -> Vec<PathBuf> 
     checkouts.iter().filter_map(|(_, checkout)| std::fs::canonicalize(dir.join(checkout)).ok()).collect()
 }
 
-/// What the trace beside a build of stock's says of the module's source.
-pub enum TracedSource {
-    /// There is no trace to read.
-    Unknown,
-    /// It names no source, as a fetched build's.
-    Unnamed,
-    /// Lake's hash of it.
-    Hash(String),
+/// The hash that the trace beside `olean` records for the source of module `name`: none when it names no source, `Err` without a trace.
+fn traced_source(name: &str, olean: &Path) -> Result<Option<String>, ()> {
+    let text = std::fs::read_to_string(olean.with_extension("trace")).map_err(|_| ())?;
+    let trace: serde_json::Value = serde_json::from_str(&text).map_err(|_| ())?;
+    let relative = crate::name::module_file(name, "lean");
+    fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
+        let serde_json::Value::Array(items) = v else { return None };
+        if let [serde_json::Value::String(input), serde_json::Value::String(hash)] = items.as_slice()
+            && Path::new(input).ends_with(relative)
+        {
+            return Some(hash);
+        }
+        items.iter().find_map(|item| recorded(item, relative))
+    }
+    Ok(recorded(&trace["inputs"], &relative).map(str::to_owned))
 }
 
-impl TracedSource {
-    /// Of module `name`, whose build is `olean`.
-    pub fn of(name: &str, olean: &Path) -> TracedSource {
-        let trace = std::fs::read_to_string(olean.with_extension("trace")).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-        let Some(trace) = trace else { return TracedSource::Unknown };
-        let relative = crate::name::module_file(name, "lean");
-        fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
-            let serde_json::Value::Array(items) = v else { return None };
-            if let [serde_json::Value::String(input), serde_json::Value::String(hash)] = items.as_slice()
-                && Path::new(input).ends_with(relative)
-            {
-                return Some(hash);
-            }
-            items.iter().find_map(|item| recorded(item, relative))
-        }
-        recorded(&trace["inputs"], &relative).map_or(TracedSource::Unnamed, |hash| TracedSource::Hash(hash.to_owned()))
-    }
+/// Whether the trace beside `olean`, the build of module `name`, names no source, as a fetched build's.
+pub fn names_no_source(name: &str, olean: &Path) -> bool {
+    traced_source(name, olean) == Ok(None)
+}
 
-    /// Whether the build `olean` counts as one of `file` as it is ([`built_from`]).
-    pub fn is(&self, file: &Path, olean: &Path, pinned: &[PathBuf]) -> bool {
-        match self {
-            TracedSource::Unknown => false,
-            TracedSource::Unnamed => is_pinned_build(file, olean, pinned),
-            TracedSource::Hash(hash) => std::fs::read(file).is_ok_and(|source| {
-                let source = String::from_utf8_lossy(&source).replace("\r\n", "\n");
-                *hash == format!("{:016x}", lean_rt::verified::lake_hash(source.as_bytes()))
-            }),
-        }
-    }
+/// Whether the source that the trace beside `olean` records for module `name` is `file` as it is: none when it names no source.
+fn traced_source_is(name: &str, file: &Path, olean: &Path) -> Option<bool> {
+    let Ok(hash) = traced_source(name, olean) else { return Some(false) };
+    let hash = hash?;
+    let Ok(source) = std::fs::read(file) else { return Some(false) };
+    let source = String::from_utf8_lossy(&source).replace("\r\n", "\n");
+    Some(hash == format!("{:016x}", lean_rt::verified::lake_hash(source.as_bytes())))
 }
 
 /// Where a plan has a module's imports from. One that looks at stock's builds is made anew by each command: it depends on much
