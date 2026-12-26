@@ -231,21 +231,35 @@ pub(crate) fn handle_semantic_tokens_full<C: Core>(
     Ok(out.borrow().str().to_owned())
 }
 
-pub(crate) fn init_inlay_hint_state<C: Core>(rt: &mut Rt<H<C>>) -> Result<Obj, String> {
-    call_io(rt, "LeapServer.initInlayHintState", vec![])
+pub(crate) fn init_inlay_hint_state<C: Core>(rt: &mut Rt<H<C>>, first_after_edit: bool) -> Result<Obj, String> {
+    call_io(rt, "LeapServer.initInlayHintState", vec![Value::Scalar(first_after_edit as u64)])
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_inlay_hints_did_change<C: Core>(
     rt: &mut Rt<H<C>>,
-    doc: Ref<'_>,
+    uri: &str,
+    mod_name: &str,
+    version: i64,
+    file_map: Ref<'_>,
     init_params: Ref<'_>,
     state: Ref<'_>,
     params_json: &str,
 ) -> Result<(Obj, bool), String> {
+    let module = Value::Obj(Obj::<lean::Name>::of_str(mod_name).erase());
+    let version = version.max(0) as usize;
     let out = call_io(
         rt,
         "LeapServer.handleInlayHintsDidChange",
-        vec![held(doc), held(init_params), held(state), string(params_json)],
+        vec![
+            string(uri),
+            module,
+            nat(version),
+            held(file_map),
+            held(init_params),
+            held(state),
+            string(params_json),
+        ],
     )?;
     let new_state = out.borrow().field(0).to_owned();
     let is_insertion = out.borrow().field(1).unbox() != 0;
@@ -254,10 +268,10 @@ pub(crate) fn handle_inlay_hints_did_change<C: Core>(
 
 pub(crate) fn handle_inlay_hints_cancelled<C: Core>(
     rt: &mut Rt<H<C>>,
-    doc: Ref<'_>,
+    file_map: Ref<'_>,
     state: Ref<'_>,
 ) -> Result<String, String> {
-    let out = call_io(rt, "LeapServer.handleInlayHintsCancelled", vec![held(doc), held(state)])?;
+    let out = call_io(rt, "LeapServer.handleInlayHintsCancelled", vec![held(file_map), held(state)])?;
     Ok(out.borrow().str().to_owned())
 }
 

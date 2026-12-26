@@ -223,6 +223,9 @@ pub(crate) struct LspSession {
     doc_complete: bool,
     /// Persistent `Lean.Server.FileWorker.InlayHintState` carried across requests and edits.
     inlay_hint_state: Option<lean_rt::obj::Obj>,
+    /// True when an edit arrived while `inlay_hint_state` was `None` (no inlay hints served yet),
+    /// so lazy initialization starts with `isFirstRequestAfterEdit := true`.
+    inlay_hint_pending_first_after_edit: bool,
     /// Pre-edit `EditableDocument` snapshots keyed by client request id, saved when phase 1 of a
     /// `codeAction` / `codeAction/resolve` returns `__leapQueryModule`, taken on finish, and
     /// dropped on cancellation (matching stock `Lean/Server/Requests.lean:179-182`).
@@ -1469,6 +1472,7 @@ impl LspSession {
             cached_doc: None,
             doc_complete: false,
             inlay_hint_state: None,
+            inlay_hint_pending_first_after_edit: false,
             code_action_docs: FxHashMap::default(),
             work_dir,
             learned_dir,
@@ -2687,42 +2691,72 @@ impl LspSession {
         Ok((doc, init))
     }
 
+    fn file_map_for_text(&mut self, text: &str) -> Result<lean_rt::obj::Obj, String> {
+        if text == self.last_text
+            && let Some(fm) = &self.lean_file_map
+        {
+            return Ok(fm.clone());
+        }
+        self.cx.e.lean_meta_lsp_mk_file_map(text)
+    }
+
     fn ensure_inlay_hint_state(&mut self) -> Result<lean_rt::obj::Obj, String> {
         if let Some(st) = &self.inlay_hint_state {
             return Ok(st.clone());
         }
-        let st = self.cx.e.lean_meta_lsp_init_inlay_hint_state()?;
+        let st = self.cx.e.lean_meta_lsp_init_inlay_hint_state(self.inlay_hint_pending_first_after_edit)?;
+        self.inlay_hint_pending_first_after_edit = false;
         self.inlay_hint_state = Some(st.clone());
         Ok(st)
     }
 
-    pub(crate) fn on_inlay_hints_did_change(&mut self, params_json: &str) -> bool {
-        let Ok((doc, init)) = self.ensure_document() else {
+    pub(crate) fn on_inlay_hints_did_change(&mut self, pre_edit_text: &str, params_json: &str) -> bool {
+        let Some(st) = self.inlay_hint_state.clone() else {
+            // No inlay hints have been served yet: avoid calling into Lean on edits and mark
+            // lazy initialization with `isFirstRequestAfterEdit := true`.
+            self.inlay_hint_pending_first_after_edit = true;
             return false;
         };
-        let Ok(st) = self.ensure_inlay_hint_state() else {
+        let Ok(fm) = self.file_map_for_text(pre_edit_text) else {
+            self.inlay_hint_state = None;
+            self.inlay_hint_pending_first_after_edit = true;
+            return false;
+        };
+        let Some(init) = self.init_params_obj.clone() else {
+            self.inlay_hint_state = None;
+            self.inlay_hint_pending_first_after_edit = true;
             return false;
         };
         match self.cx.e.lean_meta_lsp_inlay_hints_did_change(
-            doc.borrow(),
+            &self.uri,
+            &self.module_name,
+            self.doc_version,
+            fm.borrow(),
             init.borrow(),
             st.borrow(),
             params_json,
         ) {
             Ok((new_st, is_insertion)) => {
                 self.inlay_hint_state = Some(new_st);
+                self.inlay_hint_pending_first_after_edit = false;
                 is_insertion
             }
-            Err(_) => false,
+            Err(_) => {
+                // Drop to init so a failed shift never leaves stale `oldFinishedSnaps` or
+                // unshifted hints for the next `handleInlayHints` call.
+                self.inlay_hint_state = None;
+                self.inlay_hint_pending_first_after_edit = true;
+                false
+            }
         }
     }
 
-    pub(crate) fn handle_inlay_hints_cancelled(&mut self) -> Result<String, String> {
+    pub(crate) fn handle_inlay_hints_cancelled(&mut self, pre_edit_text: &str) -> Result<String, String> {
         let Some(st) = self.inlay_hint_state.clone() else {
             return Ok(r#"{"ok":[],"isComplete":false}"#.to_owned());
         };
-        let (doc, _) = self.ensure_document()?;
-        self.cx.e.lean_meta_lsp_inlay_hints_cancelled(doc.borrow(), st.borrow())
+        let fm = self.file_map_for_text(pre_edit_text)?;
+        self.cx.e.lean_meta_lsp_inlay_hints_cancelled(fm.borrow(), st.borrow())
     }
 
     fn handle_semantic_tokens_full(&mut self, params_json: &str) -> Result<String, String> {

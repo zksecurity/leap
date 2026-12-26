@@ -1373,8 +1373,8 @@ trait SessionBackend {
     fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String>;
     fn rpc_release(&mut self, params_json: &str) -> Result<(), String>;
     fn drop_code_action_doc(&mut self, _id: &RequestId) {}
-    fn on_inlay_hints_did_change(&mut self, _params_json: &str) -> bool { false }
-    fn handle_inlay_hints_cancelled(&mut self) -> Result<String, String> {
+    fn on_inlay_hints_did_change(&mut self, _pre_edit_text: &str, _params_json: &str) -> bool { false }
+    fn handle_inlay_hints_cancelled(&mut self, _pre_edit_text: &str) -> Result<String, String> {
         Ok(r#"{"ok":[],"isComplete":false}"#.to_owned())
     }
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
@@ -1436,12 +1436,12 @@ impl SessionBackend for LspSession {
         LspSession::drop_code_action_doc(self, id)
     }
 
-    fn on_inlay_hints_did_change(&mut self, params_json: &str) -> bool {
-        LspSession::on_inlay_hints_did_change(self, params_json)
+    fn on_inlay_hints_did_change(&mut self, pre_edit_text: &str, params_json: &str) -> bool {
+        LspSession::on_inlay_hints_did_change(self, pre_edit_text, params_json)
     }
 
-    fn handle_inlay_hints_cancelled(&mut self) -> Result<String, String> {
-        LspSession::handle_inlay_hints_cancelled(self)
+    fn handle_inlay_hints_cancelled(&mut self, pre_edit_text: &str) -> Result<String, String> {
+        LspSession::handle_inlay_hints_cancelled(self, pre_edit_text)
     }
 
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String> {
@@ -1805,11 +1805,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     S::finish_run();
                     return 0;
                 }
-                ElaborateOutcome::Cancelled { valid_end, interrupted_request } => {
+                ElaborateOutcome::Cancelled { valid_end, .. } => {
                     elaborated_end_for_version = (version, valid_end);
-                    if let Some(req) = interrupted_request {
-                        pending_requests.push(req, Instant::now());
-                    }
                     pending_refs_version = None;
                     pending_memory_release = false;
                 }
@@ -1940,7 +1937,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 // and arms `workspace/inlayHint/refresh` when interrupted by an
                                 // edit rather than returning `ContentModified`.
                                 let raw = match session.as_mut() {
-                                    Some(sess) => sess.handle_inlay_hints_cancelled(),
+                                    Some(sess) => sess.handle_inlay_hints_cancelled(file_map.text()),
                                     None => Ok(r#"{"ok":[],"isComplete":false}"#.to_owned()),
                                 };
                                 let _ = send_server_envelope(&io_out, req.id, raw);
@@ -1958,7 +1955,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         if let Some(sess) = session.as_mut()
                             && let Ok(change_json) = serde_json::to_string(&change)
                         {
-                            let is_insertion = sess.on_inlay_hints_did_change(&change_json);
+                            let is_insertion = sess.on_inlay_hints_did_change(file_map.text(), &change_json);
                             *inlay_schedule.borrow_mut() = InlayHintSchedule {
                                 first_after_edit: true,
                                 delay_until: (!is_insertion).then(|| now + INLAY_HINT_EDIT_DELAY),

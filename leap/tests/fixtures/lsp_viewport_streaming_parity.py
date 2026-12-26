@@ -80,6 +80,12 @@ def wait_server_request(client: LspClient, method: str, start_idx: int, timeout:
     return False
 
 
+def count_server_requests(client: LspClient, method: str, start_idx: int) -> int:
+    with client._lock:
+        reqs = list(client.server_requests)[start_idx:]
+    return sum(1 for msg in reqs if msg.get("method") == method)
+
+
 def has_progress_done(client: LspClient, uri: str, version: int) -> bool:
     with client._lock:
         events = list(client.progress_events)
@@ -150,7 +156,32 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
         )
         assert "error" not in inlay_v2_first, (label, inlay_v2_first)
         saw_inlay_refresh = wait_server_request(client, "workspace/inlayHint/refresh", srv_mark_v2, timeout=5.0)
+        # Immediately issue the refreshed inlayHint request during the 3000ms post-edit delay:
+        # while it is in flight (~2.5s, >4x the 500ms interval), no additional
+        # `workspace/inlayHint/refresh` may fire.
+        in_flight_mark = len(client.server_requests)
+        inlay_v2_second = client.request(
+            "textDocument/inlayHint",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": v2_src.count("\n"), "character": 0}},
+            },
+        )
+        in_flight_inlay_refreshes = count_server_requests(client, "workspace/inlayHint/refresh", in_flight_mark)
+        assert "error" not in inlay_v2_second, (label, inlay_v2_second)
         client.wait_for_diagnostics(main_uri, 2)
+        # After v2 finishes, a complete inlayHint response (`isComplete = true`) disarms refresh.
+        inlay_v2_complete = client.request(
+            "textDocument/inlayHint",
+            {
+                "textDocument": {"uri": main_uri},
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": v2_src.count("\n"), "character": 0}},
+            },
+        )
+        assert "error" not in inlay_v2_complete, (label, inlay_v2_complete)
+        post_complete_mark = len(client.server_requests)
+        time.sleep(0.8)
+        post_complete_inlay_refreshes = count_server_requests(client, "workspace/inlayHint/refresh", post_complete_mark)
 
         # 3. Replace `SLOW_TAIL` with another slow tail (`SLOW_TAIL_3`, v3) and immediately send
         #    viewport/cursor requests on the reused prefix: documentHighlight, semanticTokens/range,
@@ -241,7 +272,10 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
             "inlay_v1": inlay_v1_res,
             "inlay_scroll": inlay_scroll.get("result"),
             "inlay_v2_first": inlay_v2_first.get("result"),
+            "inlay_v2_second": inlay_v2_second.get("result"),
             "saw_inlay_refresh": saw_inlay_refresh,
+            "in_flight_inlay_refreshes": in_flight_inlay_refreshes,
+            "post_complete_inlay_refreshes": post_complete_inlay_refreshes,
             "hl": r_hl.get("result"),
             "sr": r_sr.get("result"),
             "ca_titles": [a.get("title") for a in (r_ca.get("result") or [])],
@@ -260,13 +294,19 @@ stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect("stock", [stock_lake, "serve", "--", str(project_dir)], extra_env=stock_env)
 leap_res = collect("leap", [leap_bin, "serve"])
 
-for key in ("inlay_v1", "inlay_scroll", "inlay_v2_first", "hl", "sr", "ca_titles", "cr_detail"):
+for key in ("inlay_v1", "inlay_scroll", "inlay_v2_first", "inlay_v2_second", "hl", "sr", "ca_titles", "cr_detail"):
     assert leap_res[key] == stock_res[key], (
         f"{key} mismatch:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
 
 assert leap_res["saw_inlay_refresh"] and stock_res["saw_inlay_refresh"], (
     f"expected workspace/inlayHint/refresh: stock={stock_res['saw_inlay_refresh']} leap={leap_res['saw_inlay_refresh']}"
+)
+assert leap_res["in_flight_inlay_refreshes"] == 0 and stock_res["in_flight_inlay_refreshes"] == 0, (
+    f"unexpected refresh while inlayHint in flight: stock={stock_res['in_flight_inlay_refreshes']} leap={leap_res['in_flight_inlay_refreshes']}"
+)
+assert leap_res["post_complete_inlay_refreshes"] == 0 and stock_res["post_complete_inlay_refreshes"] == 0, (
+    f"unexpected refresh after complete inlayHint: stock={stock_res['post_complete_inlay_refreshes']} leap={leap_res['post_complete_inlay_refreshes']}"
 )
 assert leap_res["saw_sem_refresh"] and stock_res["saw_sem_refresh"], (
     f"expected workspace/semanticTokens/refresh: stock={stock_res['saw_sem_refresh']} leap={leap_res['saw_sem_refresh']}"

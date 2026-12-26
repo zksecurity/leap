@@ -9158,16 +9158,19 @@ impl<C: Core> Elab<C> {
         lsp_server::handle_semantic_tokens_full(&mut meta.rt, doc, init_params, params_json, is_complete)
     }
 
-    pub(crate) fn lean_meta_lsp_init_inlay_hint_state(&mut self) -> Result<lean_rt::obj::Obj, String> {
+    pub(crate) fn lean_meta_lsp_init_inlay_hint_state(&mut self, first_after_edit: bool) -> Result<lean_rt::obj::Obj, String> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
         };
-        lsp_server::init_inlay_hint_state(&mut meta.rt)
+        lsp_server::init_inlay_hint_state(&mut meta.rt, first_after_edit)
     }
 
     pub(crate) fn lean_meta_lsp_inlay_hints_did_change(
         &mut self,
-        doc: Ref<'_>,
+        uri: &str,
+        mod_name: &str,
+        version: i64,
+        file_map: Ref<'_>,
         init_params: Ref<'_>,
         state: Ref<'_>,
         params_json: &str,
@@ -9175,18 +9178,27 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
         };
-        lsp_server::handle_inlay_hints_did_change(&mut meta.rt, doc, init_params, state, params_json)
+        lsp_server::handle_inlay_hints_did_change(
+            &mut meta.rt,
+            uri,
+            mod_name,
+            version,
+            file_map,
+            init_params,
+            state,
+            params_json,
+        )
     }
 
     pub(crate) fn lean_meta_lsp_inlay_hints_cancelled(
         &mut self,
-        doc: Ref<'_>,
+        file_map: Ref<'_>,
         state: Ref<'_>,
     ) -> Result<String, String> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
         };
-        lsp_server::handle_inlay_hints_cancelled(&mut meta.rt, doc, state)
+        lsp_server::handle_inlay_hints_cancelled(&mut meta.rt, file_map, state)
     }
 
     pub(crate) fn lean_meta_lsp_inlay_hints(

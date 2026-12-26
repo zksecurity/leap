@@ -282,6 +282,44 @@ def buildDocument
     reporter := .pure ()
   }
 
+/-- Minimal metadata-only `EditableDocument` (no header or command snapshots) for handlers that
+only read `doc.meta` (such as `FileWorker.handleInlayHintsDidChange`). -/
+private def buildMetaDocument
+    (uri : String) (mod : Name) (version : Nat) (text : FileMap) : IO EditableDocument := do
+  let docMeta : DocumentMeta := { uri, mod, version, text, dependencyBuildMode := .never }
+  let emptyLeaf : Language.SnapshotLeaf := { desc := "", diagnostics := .empty, infoTree? := none }
+  let headerProcessed : Language.Lean.HeaderProcessedSnapshot := {
+    desc := "header processed"
+    diagnostics := .empty
+    metaSnap := .finished none emptyLeaf
+    result? := none
+  }
+  let initSnap : Language.Lean.InitialSnapshot := {
+    desc := "header parsed"
+    diagnostics := .empty
+    metaSnap := .finished none emptyLeaf
+    ictx := docMeta.mkInputContext
+    stx := .missing
+    result? := some {
+      parserState := { pos := ⟨0⟩, recovering := false }
+      processedSnap := .finished none headerProcessed
+    }
+  }
+  let stickyDiagsRef ← IO.mkRef PersistentArray.empty
+  let diagnosticsMutex ← Std.Mutex.new {
+    stickyDiagsRef
+    diags := PersistentArray.empty
+    isIncremental := false
+    publishedDiagsAmount := 0
+  }
+  return {
+    «meta» := docMeta
+    initSnap
+    cmdSnaps := .nil
+    diagnosticsMutex
+    reporter := .pure ()
+  }
+
 private def expireRpcSessions : IO Unit := do
   let sessions ← rpcSessionsRef.get
   let mut alive := sessions
@@ -872,23 +910,25 @@ def handleSemanticTokensRange (doc : EditableDocument) (initParams : InitializeP
   | .error e => return encodeErr e.code e.message
   | .ok p => runRequestJson doc initParams (FileWorker.handleSemanticTokensRange p)
 
-def initInlayHintState : IO FileWorker.InlayHintState :=
-  pure FileWorker.InlayHintState.init
+def initInlayHintState (firstAfterEdit : Bool) : IO FileWorker.InlayHintState :=
+  pure { FileWorker.InlayHintState.init with isFirstRequestAfterEdit := firstAfterEdit }
 
-def handleInlayHintsDidChange (doc : EditableDocument) (initParams : InitializeParams)
+def handleInlayHintsDidChange (uri : String) (mod : Name) (version : Nat)
+    (text : FileMap) (initParams : InitializeParams)
     (state : FileWorker.InlayHintState) (paramsJson : String) :
     IO (FileWorker.InlayHintState × Bool) := do
   match parseJsonParam (α := DidChangeTextDocumentParams) paramsJson with
-  | .error _ => return (state, false)
+  | .error _ => return ({ FileWorker.InlayHintState.init with isFirstRequestAfterEdit := true }, false)
   | .ok p =>
+    let doc ← buildMetaDocument uri mod version text
     let rc ← mkRequestContext doc initParams
     match ← ((FileWorker.handleInlayHintsDidChange p).run state |>.run rc).toBaseIO with
-    | .error _ => return (state, false)
+    | .error _ => return ({ FileWorker.InlayHintState.init with isFirstRequestAfterEdit := true }, false)
     | .ok ((), state') => return (state', state'.lastEditTimestamp?.isNone)
 
-def handleInlayHintsCancelled (doc : EditableDocument)
+def handleInlayHintsCancelled (text : FileMap)
     (state : FileWorker.InlayHintState) : IO String := do
-  let lspInlayHints ← state.oldInlayHints.mapM (·.toLspInlayHint doc.meta.text)
+  let lspInlayHints ← state.oldInlayHints.mapM (·.toLspInlayHint text)
   return encodeOkPartial (toJson lspInlayHints) false
 
 def handleInlayHints (doc : EditableDocument) (initParams : InitializeParams)
