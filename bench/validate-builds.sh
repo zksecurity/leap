@@ -1,7 +1,6 @@
 # validate-builds.sh, sourced by validate-part.sh: how validation measures the projects' full builds and their
-# performance builds (the files-P and perf-P parts). It is the measurement that validate.sh's performance-suite hash
-# covers (with the memory sampler, the guard modules and the lane count): runs measured by another version of it do not
-# compare, while changes to validate-part.sh's other parts leave the history of peak memory and span comparable.
+# performance builds (the files-P and perf-P parts). Runs measured by another version of the two do not compare
+# (comparison.py's SCRIPTS).
 # It reads validate-part.sh's tree, s, image, bin and out.
 
 declare -A checkout=([comppoly]=$s/projects/CompPoly [compstark]=$s/projects/CompStark [aeneas]=$s/aeneas-lib/backends/lean
@@ -65,6 +64,11 @@ file_build() {
   rm -f "$d.peak"
 }
 
+# conditions DIR: DIR/conditions.json, what another build has to have in common with the one in DIR to compare with it.
+conditions() {
+  [ ! -d "$1" ] || python3 -B "$(dirname "$0")/comparison.py" part "$bin" "$(readlink -f "$tree/leap/lean-meta/../..")" "$1"
+}
+
 # files_part P [MODULE...]: the files-P part.
 files_part() {
   local p=$1
@@ -107,6 +111,7 @@ json.dump({'wall': cold['wallSeconds'], 'warm': warm and warm['wallSeconds'], 'l
 PY
   fi
   rm -f "$dest.window.json" "$dest.startup-list"
+  conditions "$dest"
   [ "${STOCK_WALL:-}" != 1 ] || python3 -B "$(dirname "$0")/stock-wall.py" "$p" "$out/files/$p.stock-wall.json" > "$out/files/$p.stock-wall.log" 2>&1 || true
 }
 
@@ -128,6 +133,7 @@ perf_part() {
   fi
   rm -rf "$warm/$p"
   file_build "$bin" "$p" "$dest" "$@"
+  conditions "$dest"
   grep -q '^file build: ' "$dest.log"
   ! grep -q '^build failed: ' "$dest.log"
 }

@@ -1,7 +1,6 @@
 """Compare the 8-core span (span.py) and peak memory (the build cgroup's peak anonymous memory) of guard closures and full
 projects, as validation and its bisector do. Per-module instructions and peak memory are diagnostics."""
 from dataclasses import dataclass
-import hashlib
 import json
 import subprocess, sys
 from pathlib import Path
@@ -120,33 +119,35 @@ def peak_module(directory):
     return module
 
 
-def project_changes(before_dir, after_dir, projects):
+def unlike(before_dir, after_dir, project):
+    """Why PROJECT's file builds in two measurement directories do not compare, by the conditions that each was made
+    under (bench/comparison.py), or None when they do."""
+    return comparison.unlike(*(comparison.conditions(d / 'files' / project) for d in (before_dir, after_dir)))
+
+
+def differences(before_dir, after_dir, projects):
+    """The span and peak memory, before and after, of each of PROJECTS that both directories have and whose builds compare."""
     before, after = files(before_dir), files(after_dir)
     for project in sorted(projects & before.keys() & after.keys()):
-        a, b = before[project], after[project]
-        if not a or a.keys() != b.keys() or not all(own(a[m]) and own(b[m]) for m in a):
+        if unlike(before_dir, after_dir, project):
             continue
-        old, new = build_span(before_dir / 'files' / project), build_span(after_dir / 'files' / project)
-        if old is not None and new is not None:
-            yield Change('span', project, None, old, new)
-        old, new = peak(before_dir / 'files' / project), peak(after_dir / 'files' / project)
-        if old is not None and new is not None:
-            yield Change('memory', project, None, old, new)
+        for metric, value in (('span', build_span), ('memory', peak)):
+            old, new = value(before_dir / 'files' / project), value(after_dir / 'files' / project)
+            if old is not None and new is not None:
+                yield metric, project, old, new, (before[project], after[project])
+
+
+def project_changes(before_dir, after_dir, projects):
+    """Compare guard closures, all of whose modules are our own and compatible on both sides."""
+    for metric, project, old, new, sides in differences(before_dir, after_dir, projects):
+        if all(own(row) for side in sides for row in side.values()):
+            yield Change(metric, project, None, old, new)
 
 
 def full_changes(before_dir, after_dir, projects):
-    """Compare complete builds of the same modules, including projects with incompatible modules: their span and peak
-    memory."""
-    before, after = files(before_dir), files(after_dir)
-    for project in sorted(projects & before.keys() & after.keys()):
-        if not before[project] or before[project].keys() != after[project].keys():
-            continue
-        old, new = build_span(before_dir / 'files' / project), build_span(after_dir / 'files' / project)
-        if old is not None and new is not None:
-            yield Change(PROJECT_SPAN, project, None, old, new)
-        old, new = peak(before_dir / 'files' / project), peak(after_dir / 'files' / project)
-        if old is not None and new is not None:
-            yield Change(PROJECT_MEMORY, project, None, old, new)
+    """Compare complete builds, including projects with incompatible modules."""
+    for metric, project, old, new, _ in differences(before_dir, after_dir, projects):
+        yield Change({'span': PROJECT_SPAN, 'memory': PROJECT_MEMORY}[metric], project, None, old, new)
 
 
 def regression(change):
@@ -154,60 +155,8 @@ def regression(change):
     return change.increase > floor and 100 * change.increase > change.before * percent
 
 
-def lanes(directory, project):
-    """How many lanes built a project in a measurement directory: 0 for a one-lane build."""
-    return sum(p.is_dir() for p in (directory / 'files' / project / 'lanes').glob('[0-9]*'))
-
-
-def cpu_settings(out):
-    path = out / 'cpus.txt'
-    return dict(line.split(' ', 1) for line in path.read_text().splitlines() if ' ' in line) if path.exists() else {}
-
-
-def conditions(out, part):
-    """What two runs must have in common for their PART to compare (bench/comparison.py): how the run's one build was made
-    (OUT/build.json), the scripts that measure (the performance suite, cpus.txt), the part's CPU model and VM size, and
-    the number of lanes, on which each module's work and the peak memory depend."""
-    settings, record = cpu_settings(out), out / 'build.json'
-    machine = settings.get(part, ',')
-    kind, project = part.split('-', 1)
-    return {'build': comparison.recipe(json.loads(record.read_text())) if record.is_file() else None,
-            'performance suite': settings.get('performance-suite'), 'CPU model and VM size': None if machine.startswith(',') else machine,
-            'lanes': lanes(measured(out, kind), project)}
-
-
-def measured(out, kind):
-    """Where OUT keeps the results of its parts of KIND: files (full builds) or perf (guard closures)."""
-    return out if kind == 'files' else out / 'performance'
-
-
-def modules(out, part):
-    """The modules that PART of OUT built, as a condition."""
-    kind, project = part.split('-', 1)
-    status = measured(out, kind) / 'files' / project / 'status.jsonl'
-    names = sorted(json.loads(line)['module'] for line in status.read_text().splitlines()) if status.is_file() else []
-    return {'modules': f'{len(names)} ({hashlib.sha256(" ".join(names).encode()).hexdigest()[:12]})' if names else None}
-
-
-def unlike(before, after, part):
-    """Why PART of the runs BEFORE and AFTER does not compare, or None when it does."""
-    return comparison.unlike(conditions(before, part), conditions(after, part)) or \
-        comparison.unlike(modules(before, part), modules(after, part))
-
-
-def comparable_projects(before, after):
-    """The projects whose guard closures (perf-P) compare between two runs."""
-    return {part.removeprefix('perf-') for part in cpu_settings(after)
-            if part.startswith('perf-') and not unlike(before, after, part)}
-
-
-def full_projects(before, after):
-    """The projects whose full builds (files-P) completed in two runs and compare."""
-    return {project for project in completed(before) & completed(after) if not unlike(before, after, f'files-{project}')}
-
-
 def completed(out):
-    """The projects whose full builds (files-P) completed in OUT."""
+    """The projects whose full builds (files-P) completed in the validation OUT."""
     path = out / 'complete.txt'
     return {part.removeprefix('files-') for part in path.read_text().split() if part.startswith('files-')} if path.is_file() else set()
 
@@ -215,7 +164,7 @@ def completed(out):
 # A full project build's peak memory varies from run to run with the build's timing, which modules' processes overlap at
 # the peak: three builds of one commit spanned 6% on CompPoly and Aeneas and 1.5% on CompStark, and a single run can land
 # far higher (CompPoly +29% at 95d8ff9c4b, not reproduced). Validation compares it with the median of the project's last
-# MEMORY_HISTORY runs that compare (full_projects), whether or not the previous run is one of them (fewer than
+# MEMORY_HISTORY runs that compare (unlike), whether or not the previous run is one of them (fewer than
 # MEMORY_MIN of them are no baseline: a peak varies by several percent between runs of one commit), and builds a
 # project again whose peak is above that median by more than the memory limit, keeping the lower peak (validate.sh,
 # memory_repeat).
@@ -225,14 +174,14 @@ MEMORY_MIN = 3
 
 def memory_baseline(out, project):
     """The median of PROJECT's full-build peak memory over the last MEMORY_HISTORY runs beside OUT before it (by name)
-    that compare with OUT (full_projects), or None when fewer than MEMORY_MIN such runs have the peak."""
+    that compare with OUT (unlike), or None when fewer than MEMORY_MIN such runs have the peak."""
     peaks = []
     runs = sorted((d for d in out.parent.iterdir() if d.is_dir() and d.name < out.name and (d / 'revision').is_file()),
                   reverse=True)
     for run in runs:
         if len(peaks) == MEMORY_HISTORY:
             break
-        if project in full_projects(run, out):
+        if project in completed(run) and not unlike(run, out, project):
             value = peak(run / 'files' / project)
             if value is not None:
                 peaks.append(value)

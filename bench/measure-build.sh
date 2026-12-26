@@ -49,6 +49,8 @@ recipe = dict(x.split('=', 1) for x in recipe.split())
 RECORD
 }
 rm -f "$target/measure/build.json"
+# Cargo reads these before RUSTFLAGS and the profile in Cargo.toml: the build would not be the recipe's.
+unset CARGO_ENCODED_RUSTFLAGS $(compgen -e CARGO_PROFILE_)
 step cargo env RUSTFLAGS="$flags" cargo "${cargo_args[@]}" &&
   step lean-meta bash -c 'cd lean-meta && lake build -q' &&
   step native ./native.sh "$target/measure/leap-elab" &&

@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -29,8 +30,24 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(comparison.unlike(a, a | {'CPU': None}), 'CPU unknown after')
         self.assertEqual(comparison.unlike(a | {'build': None}, a | {'build': None}), 'build unknown on both sides')
         self.assertEqual(comparison.unlike(a, {k: v for k, v in a.items() if k != 'CPU'}), 'CPU unknown after')
+        self.assertEqual(comparison.unlike({}, a), 'no record of how it was measured before')
+        self.assertEqual(comparison.unlike({}, {}), 'no record of how it was measured on both sides')
         release = comparison.recipe({'recipe': RECIPE | {'profile': 'release'}})
         self.assertIn('build differs', comparison.unlike(a, a | {'build': release}))
+
+    def test_a_part_knows_its_build_only_when_it_is_its_trees(self):
+        here = Path(__file__).resolve().parent
+        head = subprocess.run(['git', '-C', here, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            binary, results = Path(tmp) / 'leap-elab', Path(tmp) / 'results'
+            binary.write_bytes(b'one')
+            results.mkdir()
+            (results / 'status.jsonl').write_text('{"module": "M"}\n')
+            for commit, known in ((head, True), ('0' * 40, False)):
+                (Path(tmp) / 'build.json').write_text(json.dumps({'commit': commit, 'recipe': RECIPE, 'binaries': {'leap-elab': hashlib.sha256(b'one').hexdigest()}}))
+                made = comparison.part(binary, here, results)
+                self.assertEqual(made.pop('build') is not None, known)
+                self.assertNotIn(None, made.values())
 
     def test_a_difference_comes_with_the_noise_of_one_binary(self):
         self.assertEqual(count.judged({'base': [1000, 1000], 'candidate': [1010, 1010]}), (1.0, 0.0))

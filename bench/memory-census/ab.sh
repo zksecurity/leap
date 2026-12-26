@@ -8,7 +8,7 @@ set -euo pipefail
 p=$1 rounds=$2 base=$3
 s=$HOME/code/leap-scratch
 tree=$(git rev-parse --show-toplevel)
-python3 -B "$tree/bench/comparison.py" "$base/leap/target/measure/leap-elab" "$tree/leap/target/measure/leap-elab"
+python3 -B "$tree/bench/comparison.py" check "$base/leap/target/measure/leap-elab" "$tree/leap/target/measure/leap-elab"
 declare -A checkout=([comppoly]=$s/projects/CompPoly [compstark]=$s/projects/CompStark [aeneas]=$s/aeneas-lib/backends/lean)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 dest=$s/memory-census/ab-$p-$(git -C "$tree" rev-parse --short=9 HEAD); mkdir -p "$dest"

@@ -76,7 +76,7 @@ git clone -q --shared --no-checkout "$tree" "$work/base-src"
 git -C "$work/base-src" checkout -q --detach "$base"
 "$tree/bench/measure-build.sh" "$tree" "$work/cand-target" > "$out/build-cand.log" 2>&1
 "$tree/bench/measure-build.sh" "$work/base-src" "$work/base-target" > "$out/build-base.log" 2>&1
-python3 -B "$tree/bench/comparison.py" "$work/base-target/measure/leap-elab" "$work/cand-target/measure/leap-elab"
+python3 -B "$tree/bench/comparison.py" check "$work/base-target/measure/leap-elab" "$work/cand-target/measure/leap-elab"
 for side in base cand; do cp "$work/$side-target/measure/leap-elab" "$work/bin/$side"; done
 rm -rf "$work/base-src" "$work/base-target" "$work/cand-target"
 sha256sum "$work/bin/base" "$work/bin/cand" > "$out/binaries.sha256"
