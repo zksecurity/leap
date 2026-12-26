@@ -106,7 +106,7 @@ impl Sanitizer {
                     Info::Orig { pos, end, .. } | Info::Synth { pos, end, .. } => Info::Synth { pos, end, canonical: false },
                     Info::None => Info::None,
                 };
-                Stx::Ident(info, (0, 0), n, Vec::new())
+                Stx::Ident(info, crate::parse::stx::IdentRaw::EMPTY, n, Vec::new())
             }
             Stx::Node(i, k, a) => {
                 let a: Vec<Stx> = a.iter().map(|x| self.sanitize_syntax(names, x)).collect();

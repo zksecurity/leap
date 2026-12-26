@@ -1,6 +1,6 @@
 //! Lean syntax in expression metadata. Its source substrings and names outlive the parser and module that made it.
 use crate::name::{Name, Names, Part};
-use crate::syntax::{Info, Node, Pre, Syntax};
+use crate::syntax::{IdentMeta, Info, Node, Pre, Syntax};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -110,7 +110,7 @@ impl SyntaxValue {
     }
 
     pub fn to_syntax(&self, names: &mut Names) -> Syntax {
-        self.tree.to_syntax(names)
+        self.tree.to_syntax(names, &self.sources)
     }
 
     pub fn equiv(&self, rhs: &Self) -> bool {
@@ -148,18 +148,25 @@ impl Tree {
         match &*stx.0 {
             Node::Missing => Self::Missing,
             Node::Atom(s) => Self::Atom(info, s.clone()),
-            Node::Ident(n, ps) => {
-                let raw = if let Info::Orig { pos, end, .. } = stx.1 {
+            Node::Ident(n, meta) => {
+                let raw = if let Some(text) = meta.raw_arc() {
+                    Substring {
+                        start: 0,
+                        end: text.len(),
+                        source: intern_source(sources, &text),
+                    }
+                } else if let Info::Orig { pos, end, .. } = stx.1 {
                     span(pos, end)
                 } else {
-                    let source: Arc<str> = names.display(*n).into();
+                    let source: Arc<str> = crate::syntax::default_ident_raw(names, *n).into();
                     Substring {
                         start: 0,
                         end: source.len(),
                         source: intern_source(sources, &source),
                     }
                 };
-                let ps = ps
+                let ps = meta
+                    .pre()
                     .iter()
                     .map(|p| match p {
                         Pre::Namespace(ns) => Resolved::Namespace(name(*ns)),
@@ -178,11 +185,11 @@ impl Tree {
         }
     }
 
-    pub fn to_syntax(&self, names: &mut Names) -> Syntax {
+    pub fn to_syntax(&self, names: &mut Names, sources: &[Arc<str>]) -> Syntax {
         let (source, node) = match self {
             Self::Missing => return Syntax::missing(),
             Self::Atom(info, a) => (info, Node::Atom(a.clone())),
-            Self::Ident(info, _, n, ps) => {
+            Self::Ident(info, raw, n, ps) => {
                 let n = n.intern(names);
                 let ps = ps
                     .iter()
@@ -191,11 +198,19 @@ impl Tree {
                         Resolved::Decl(n, fs) => Pre::Decl(n.intern(names), fs.clone()),
                     })
                     .collect();
-                (info, Node::Ident(n, ps))
+                let raw_text = match info {
+                    Source::Original(_, pos, _, end) if raw.start == *pos && raw.end == *end => None,
+                    Source::Original(..) => Some(Arc::from(raw.text(sources))),
+                    _ => {
+                        let text = raw.text(sources);
+                        (!crate::syntax::is_default_ident_raw(names, n, text)).then(|| Arc::from(text))
+                    }
+                };
+                (info, Node::Ident(n, IdentMeta::new(ps, raw_text)))
             }
             Self::Node(info, n, xs) => {
                 let n = n.intern(names);
-                let args = xs.iter().map(|x| x.to_syntax(names)).collect();
+                let args = xs.iter().map(|x| x.to_syntax(names, sources)).collect();
                 (info, Node::Node(n, args))
             }
         };
@@ -245,7 +260,7 @@ mod tests {
         let kind = names.of("pair");
         let capture = |source: &str, start: u32, end: u32| {
             let ident = Syntax::with_info(
-                Node::Ident(name, Vec::new()),
+                Node::Ident(name, IdentMeta::EMPTY),
                 Info::Orig {
                     lead: start,
                     pos: start,

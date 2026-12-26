@@ -1329,7 +1329,7 @@ impl<C: Core> Elab<C> {
         let sub_lead = if off_s == 0 { lead } else { sub_pos };
         let sub_trail = if off_e == raw.len() { trail } else { sub_end };
         let info = crate::syntax::Info::Orig { lead: sub_lead, pos: sub_pos, end: sub_end, trail: sub_trail };
-        Syntax::with_info(crate::syntax::Node::Ident(sub_name, Vec::new()), info)
+        Syntax::with_info(crate::syntax::Node::Ident(sub_name, crate::syntax::IdentMeta::EMPTY), info)
     }
 
     /// `addProjTermInfo`: the projection's field `stx`, as an `identProj` node, elaborated to `e`.

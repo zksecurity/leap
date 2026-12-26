@@ -8179,3 +8179,100 @@ run_cmd do
         "quotation/syntax-match macro scopes differ from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
     );
 }
+
+#[test]
+fn synthetic_ident_raw_val_matches_stock() {
+    let fixture = Project::temporary("synthetic_ident_raw_val");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let source = r#"import Lean
+open Lean Elab Command
+
+run_cmd do
+  let cmd ← `(
+    def nestedQuot : MacroM Term := `(a)
+    def nestedGuillemet : MacroM Term := `(«a b»)
+  )
+  elabCommand cmd
+
+run_cmd do
+  let custom : Ident := ⟨Syntax.ident .none "customRaw".toRawSubstring' `foo []⟩
+  let cmd ← `(
+    def customRawQuot : MacroM Term := `($custom)
+  )
+  elabCommand cmd
+
+-- Native macro expansion carrying a nested quotation (`native_macro.rs`).
+macro "mkNested" : command => `(def nestedMacroQuot : MacroM Term := `(a))
+mkNested
+
+-- Native notation expansion carrying a nested quotation (`stx_tmpl.rs`).
+set_option quotPrecheck false in
+notation "notatQuot" => `(a)
+def nestedNotationQuot : MacroM Term := notatQuot
+
+-- `mkIdent` of a scoped name keeps its macro scopes in `rawVal` in stock Lean.
+run_cmd do
+  let sc ← liftMacroM (MonadQuotation.addMacroScope `scopedMk)
+  let id := mkIdent sc
+  let cmd ← `(def mkIdentScopedQuot : MacroM Term := `($id))
+  elabCommand cmd
+
+run_cmd do
+  let rec findStrs : Expr → List String
+    | .lit (.strVal s) => [s]
+    | .app f a => findStrs f ++ findStrs a
+    | .lam _ t b _ => findStrs t ++ findStrs b
+    | .forallE _ t b _ => findStrs t ++ findStrs b
+    | .letE _ t v b _ => findStrs t ++ findStrs v ++ findStrs b
+    | .mdata _ e => findStrs e
+    | .proj _ _ e => findStrs e
+    | _ => []
+  let env ← getEnv
+  for target in [`nestedQuot, `nestedGuillemet, `customRawQuot, `nestedMacroQuot, `nestedNotationQuot, `mkIdentScopedQuot] do
+    let found := env.constants.map₂.toList.filterMap fun (n, ci) =>
+      if n.eraseMacroScopes == target then some (findStrs ci.value!) else none
+    logInfo m!"CHECK:{target}={found}"
+  let stx ← liftMacroM (do
+    let id : Ident := ⟨Syntax.ident .none "roundTripRaw".toRawSubstring' `bar []⟩
+    let q ← `($id)
+    match q.raw with
+    | .ident _ raw val _ => pure (raw.toString, val)
+    | _ => pure ("not-ident", .anonymous))
+  logInfo m!"CHECK:roundTrip={stx}"
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("RawVal.lean");
+        std::fs::write(&file, source).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["env", "lean", "RawVal.lean"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "lean failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
+    assert_eq!(stock_out.matches("CHECK:").count(), 7, "expected 7 CHECK outputs from stock:\n{stock_out}");
+    assert_eq!(
+        leap_out, stock_out,
+        "synthetic identifier rawVal differs from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
+    );
+}

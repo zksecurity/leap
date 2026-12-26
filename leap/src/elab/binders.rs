@@ -348,7 +348,7 @@ impl<C: Core> Elab<C> {
                 } else {
                     let h = self.m.n("h");
                     let name = self.fresh_binder_name_for_tactic(h);
-                    Syntax::with_info(Node::Ident(name, vec![]), binder.synth_info())
+                    Syntax::with_info(Node::Ident(name, crate::syntax::IdentMeta::EMPTY), binder.synth_info())
                 });
                 continue;
             }
@@ -804,7 +804,7 @@ impl<C: Core> Elab<C> {
             Ok(t)
         })?;
         let null = self.k.null;
-        let this = Syntax::with_info(crate::syntax::Node::Ident(self.m.n("this"), Vec::new()), stx.synth_info());
+        let this = Syntax::with_info(crate::syntax::Node::Ident(self.m.n("this"), crate::syntax::IdentMeta::EMPTY), stx.synth_info());
         let ty = self.expr_to_syntax(ty)?;
         let ty = Syntax::node(null, vec![Syntax::node(null, vec![Syntax::atom(":"), ty])]);
         let decl = Syntax::node(self.k.let_id_decl, vec![Syntax::node(null, vec![this.clone()]), Syntax::node(null, vec![]), ty, Syntax::atom(":="), val]);

@@ -2328,7 +2328,7 @@ impl<'a> Engine<'a> {
                 }
                 match s.back() {
                     Stx::Atom(_, v) if &*v == sym => {}
-                    Stx::Ident(info, (a, b), _, _) if &self.src[a as usize..b as usize] == sym => {
+                    Stx::Ident(info, raw, _, _) if raw.slice(self.src) == sym => {
                         s.pop();
                         s.stack.push(Stx::Atom(info, sym.into()));
                     }
@@ -2355,8 +2355,8 @@ impl<'a> Engine<'a> {
                 self.expect_token(self.k.ident, "identifier", c, s);
                 if !c.forbidden.is_empty()
                     && !s.has_error()
-                    && let Stx::Ident(_, (a, b), _, _) = s.back()
-                    && c.forbidden.iter().any(|f| **f == self.src[a as usize..b as usize])
+                    && let Stx::Ident(_, raw, _, _) = s.back()
+                    && c.forbidden.iter().any(|f| &**f == raw.slice(self.src))
                 {
                     s.mk_error_at("forbidden token", pos, Some(ini));
                 }
@@ -2414,7 +2414,7 @@ impl<'a> Engine<'a> {
                 } else {
                     (s.pos, s.pos)
                 };
-                let id = Stx::Ident(Info::Orig { lead: pos, pos, trail: trailing_stop, end: pos }, (pos, pos), Name::ANON, Vec::new());
+                let id = Stx::Ident(Info::Orig { lead: pos, pos, trail: trailing_stop, end: pos }, crate::parse::stx::IdentRaw::Span(pos, pos), Name::ANON, Vec::new());
                 s.stack.push(Stx::node(self.k.hygiene_info, vec![id]));
             }
             PView::FieldIdxFn => {
@@ -3478,7 +3478,7 @@ impl<'a> Engine<'a> {
         for &(a, b) in parts {
             n = self.rt.names_mut().str(n, &self.src[a..b]);
         }
-        Stx::Ident(orig(t), (t.start as u32, t.stop as u32), n, Vec::new())
+        Stx::Ident(orig(t), crate::parse::stx::IdentRaw::Span(t.start as u32, t.stop as u32), n, Vec::new())
     }
 }
 

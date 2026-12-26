@@ -1505,7 +1505,7 @@ impl<'a> VersoParser<'a> {
                     end: stop as u32,
                 };
                 self.pos = stop as u32;
-                self.push(Stx::Ident(info, (start as u32, stop as u32), n, Vec::new()));
+                self.push(Stx::Ident(info, crate::parse::stx::IdentRaw::Span(start as u32, stop as u32), n, Vec::new()));
             }
             Err(err) => {
                 self.pos = err.pos as u32;

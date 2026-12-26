@@ -486,13 +486,19 @@ pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::
     match &*s.0 {
         Node::Missing => Obj::<lean::Syntax>::missing(),
         Node::Atom(a) => Obj::<lean::Syntax>::atom(info_to_lean(h, s.1), Obj::string_of(a)),
-        Node::Ident(n, pre) => {
+        Node::Ident(n, meta) => {
             let val = lean_name_owned(h, *n);
-            let raw = match s.1 {
-                Info::Orig { pos, end, .. } => super::parser::substring(h.source.borrow(), pos, end),
-                _ => ident_raw(h, *n),
+            let raw = if let Some(text) = meta.raw_val() {
+                let len = text.len();
+                Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(len))
+            } else {
+                match s.1 {
+                    Info::Orig { pos, end, .. } => super::parser::substring(h.source.borrow(), pos, end),
+                    _ => ident_raw(h, *n),
+                }
             };
-            let pres: Vec<Obj<lean::Preresolved>> = pre
+            let pres: Vec<Obj<lean::Preresolved>> = meta
+                .pre()
                 .iter()
                 .map(|p| match p {
                     Pre::Namespace(ns) => Obj::<lean::Preresolved>::namespace(lean_name_owned(h, *ns)),
@@ -513,18 +519,19 @@ pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::
     }
 }
 
-/// The `rawVal` of an identifier of name `n` without source text (the name's text as a substring), memoized by name
-/// in a direct-mapped table: the identifiers Lean code receives repeat a few names many times.
-fn ident_raw<C: Core>(h: &mut MetaHost<C>, n: Name) -> Obj<lean::SubstringRaw> {
-    let slot = (n.0.wrapping_mul(0x9E37_79B9) >> (u32::BITS - NAME_MEMO_BITS)) as usize;
-    if let (memo, Some(raw)) = &h.ident_raws[slot] && *memo == n.0 {
+/// The `rawVal` of an identifier of name `n` without source text (`default_ident_raw`), memoized by
+/// unscoped base name in a direct-mapped table.
+pub(super) fn ident_raw<C: Core>(h: &mut MetaHost<C>, n: Name) -> Obj<lean::SubstringRaw> {
+    let base = h.elab_held().m.st_ref().names.erase_macro_scopes(n);
+    let slot = (base.0.wrapping_mul(0x9E37_79B9) >> (u32::BITS - NAME_MEMO_BITS)) as usize;
+    if let (memo, Some(raw)) = &h.ident_raws[slot] && *memo == base.0 {
         return raw.clone();
     }
-    let text = h.elab_held().m.st_ref().names.display(n);
+    let text = crate::syntax::default_ident_raw(&h.elab_held().m.st_ref().names, base);
     let len = text.len();
     let raw = super::handles::uncounted(|| Obj::<lean::SubstringRaw>::new(Obj::string_of(&text), Obj::small(0), Obj::small(len)));
-    if h.elab_held().m.st_ref().names.is_stable(n) {
-        h.ident_raws[slot] = (n.0, Some(raw.clone()));
+    if h.elab_held().m.st_ref().names.is_stable(base) {
+        h.ident_raws[slot] = (base.0, Some(raw.clone()));
     }
     raw
 }
@@ -532,6 +539,32 @@ fn ident_raw<C: Core>(h: &mut MetaHost<C>, n: Name) -> Obj<lean::SubstringRaw> {
 /// A Lean `Syntax` (borrowed) as a native syntax tree.
 pub fn of_lean<C: Core>(h: &mut MetaHost<C>, o: Ref<'_>) -> R<Stx> {
     of(h, o.downcast::<lean::Syntax>().map_err(Trap)?)
+}
+
+/// Decode an identifier's `rawVal` substring: returns `None` when it matches the default recovered text (`Info::Orig`
+/// span into `source_addr`, or `default_ident_raw` for synthetic identifiers), else the explicit slice.
+pub(super) fn decode_ident_raw<C: Core>(
+    h: &mut MetaHost<C>,
+    info: Info,
+    raw: Ref<'_, lean::SubstringRaw>,
+    n: Name,
+    source_addr: usize,
+) -> R<Option<std::sync::Arc<str>>> {
+    let start: u32 = raw.start_pos().to_machine().ok_or_else(|| Trap("syntax position out of range".into()))?;
+    let stop: u32 = raw.stop_pos().to_machine().ok_or_else(|| Trap("syntax position out of range".into()))?;
+    if matches!(info, Info::Orig { pos, end, .. } if pos == start && end == stop) && raw.str().addr() == source_addr {
+        return Ok(None);
+    }
+    let s = raw.str().as_str();
+    let a = (start as usize).min(s.len());
+    let b = (stop as usize).min(s.len());
+    let slice = if a <= b && s.is_char_boundary(a) && s.is_char_boundary(b) { &s[a..b] } else { "" };
+    if !matches!(info, Info::Orig { .. })
+        && crate::syntax::is_default_ident_raw(&h.elab_held().m.st_ref().names, n, slice)
+    {
+        return Ok(None);
+    }
+    Ok(Some(std::sync::Arc::from(slice)))
 }
 
 fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
@@ -544,12 +577,14 @@ fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
         }
         SyntaxView::Atom(x) => Stx::with_info(Node::Atom(x.val().as_str().into()), info_in(h, x.info())?),
         SyntaxView::Ident(x) => {
+            let info = info_in(h, x.info())?;
             let n = native_name_ref(h, x.val());
             let pre = x.preresolved().iter().map(|p| match p.view() {
                 PreresolvedView::Namespace(ns) => Pre::Namespace(native_name_ref(h, ns.ns())),
                 PreresolvedView::Decl(d) => Pre::Decl(native_name_ref(h, d.n()), d.fields().iter().map(|f| f.as_str().into()).collect()),
             }).collect();
-            Stx::with_info(Node::Ident(n, pre), info_in(h, x.info())?)
+            let raw = decode_ident_raw(h, info, x.raw_val(), n, h.source.borrow().addr())?;
+            Stx::with_info(Node::Ident(n, crate::syntax::IdentMeta::new(pre, raw)), info)
         }
     })
 }

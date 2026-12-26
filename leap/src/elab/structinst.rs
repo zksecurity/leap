@@ -172,7 +172,7 @@ impl<C: Core> Elab<C> {
         let info = stx.synth_info();
         let quoted_ident = |me: &mut Self, text| {
             let name = me.m.n(text);
-            Syntax::with_info(Node::Ident(me.add_scope(name, scope), Vec::new()), info)
+            Syntax::with_info(Node::Ident(me.add_scope(name, scope), crate::syntax::IdentMeta::EMPTY), info)
         };
         let s = quoted_ident(self, "s");
         let val = if rest.nargs() == 0 {
@@ -191,7 +191,7 @@ impl<C: Core> Elab<C> {
         };
         let modify_op = quoted_ident(self, "modifyOp");
         let idx_name = quoted_ident(self, "idx");
-        let hygiene = Syntax::with_info(Node::Ident(self.add_scope(Name::ANON, scope), Vec::new()), info);
+        let hygiene = Syntax::with_info(Node::Ident(self.add_scope(Name::ANON, scope), crate::syntax::IdentMeta::EMPTY), info);
         let app = self.stx_with_info(info, r#"(Lean.Parser.Term.app
             (Lean.Parser.Term.proj $source "." $modify)
             (null (Lean.Parser.Term.namedArgument "(" $idxName ":=" $idx ")")
@@ -683,7 +683,7 @@ impl<C: Core> Elab<C> {
                     continue;
                 }
             }
-            let name = Syntax::with_info(Node::Ident(self.macro_scoped("__src"), Vec::new()), info);
+            let name = Syntax::with_info(Node::Ident(self.macro_scoped("__src"), crate::syntax::IdentMeta::EMPTY), info);
             new_sources.push(name.clone());
             bindings.push((name, source));
         }

@@ -711,7 +711,7 @@ impl<C: Core> Elab<C> {
             (Some(pos), Some(end)) => crate::syntax::Info::Synth { pos, end, canonical: true },
             _ => crate::syntax::Info::None,
         };
-        Syntax::with_info(crate::syntax::Node::Ident(self.cdot_var(s, scope), vec![]), info)
+        Syntax::with_info(crate::syntax::Node::Ident(self.cdot_var(s, scope), crate::syntax::IdentMeta::EMPTY), info)
     }
 
     /// `expandCDot?.go`: the `·`s replaced by fresh variables, collected in `binders`.

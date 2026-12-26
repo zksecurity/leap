@@ -174,7 +174,7 @@ fn synth_ident(start: &Stx, end: &Stx, name: Name, canonical: bool) -> Stx {
         },
         _ => Info::None,
     };
-    Stx::Ident(info, (0, 0), name, Vec::new())
+    Stx::Ident(info, crate::parse::stx::IdentRaw::EMPTY, name, Vec::new())
 }
 
 /// `elabSyntax` on a `syntax` command.
@@ -417,7 +417,7 @@ pub fn elab_declare_syntax_cat<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> 
         let value = mk.app("Lean.ParserDescr.node", &[qk, mp, node]);
         let (c, exported) = def(h, decl, "Lean.ParserDescr", value, &Stx::Missing);
         out.add_meta_def(h, c, exported);
-        out.binder_infos.push((decl, Stx::Ident(crate::parse::stx::Info::None, (0, 0), name, Vec::new())));
+        out.binder_infos.push((decl, Stx::Ident(crate::parse::stx::Info::None, crate::parse::stx::IdentRaw::EMPTY, name, Vec::new())));
         let term = h.st().names.str(Name::ANON, "term");
         out.parser.push((Entry::Parser { cat: term, decl, prio: 1000 }, Kind::Global));
     }

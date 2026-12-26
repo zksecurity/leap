@@ -371,8 +371,9 @@ fn run_go<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, input: &str, file: &str, ctx: 
     let opts = super::options::caller(rt)?;
     let ns = rt.elab().command.scope.ns;
     let ns = super::syntax::lean_name_owned(&mut rt.host, ns);
+    let inp_addr = inp.borrow().addr();
     let r = lean_rt::calls::run_parser_fn(rt, f, inp, file_obj, env, opts, ns, tokens, cc, s)?;
-    decode_state(rt, r.borrow(), st)
+    decode_state(rt, r.borrow(), st, inp_addr)
 }
 
 /// Share the interpreted trie across parser invocations until the token scope changes.
@@ -418,28 +419,28 @@ fn encode_state<C: Core>(rt: &mut Rt<H<C>>, inp: Ref<'_, Str>, st: &St) -> R<Obj
 }
 
 /// A stack's syntax and how many of it is dropped.
-fn decode_stack<C: Core>(h: &mut H<C>, s: Ref<'_, lean::SyntaxStack>) -> R<(Vec<Stx>, usize)> {
-    Ok((s.raw_().iter().map(|x| stx_of(h, x)).collect::<R<_>>()?, small(s.drop())?))
+fn decode_stack<C: Core>(h: &mut H<C>, s: Ref<'_, lean::SyntaxStack>, inp_addr: usize) -> R<(Vec<Stx>, usize)> {
+    Ok((s.raw_().iter().map(|x| stx_of(h, x, inp_addr)).collect::<R<_>>()?, small(s.drop())?))
 }
 
 /// Read `ParserState` `s` into `st`: its stack, precedence, position and errors.
-fn decode_state<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_>, st: &mut St) -> R<()> {
+fn decode_state<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_>, st: &mut St, inp_addr: usize) -> R<()> {
     let parts = lean_rt::calls::parser_state_parts(rt, s)?;
     let p = parts.borrow();
     let (stack, rest) = (p.fst(), p.snd());
     let (lhs, rest) = (rest.fst(), rest.snd());
     let (pos, rest) = (rest.fst(), rest.snd());
     let (err, recovered) = (rest.fst(), rest.snd());
-    (st.stack, st.drop) = decode_stack(&mut rt.host, stack)?;
+    (st.stack, st.drop) = decode_stack(&mut rt.host, stack, inp_addr)?;
     st.lhs_prec = small(lhs)?;
     st.pos = small(pos)?;
-    st.err = err.get().map(|e| decode_error(&mut rt.host, e)).transpose()?;
+    st.err = err.get().map(|e| decode_error(&mut rt.host, e, inp_addr)).transpose()?;
     st.recovered = recovered.iter()
         .map(|r| {
             // The stack's `lastTrailing`, which is all `mkErrorMessage` reads of it.
             let mut at = St::new(0, 0);
-            (at.stack, at.drop) = decode_stack(&mut rt.host, r.snd().fst())?;
-            Ok((small(r.fst())?, at.last_trailing(), decode_error(&mut rt.host, r.snd().snd())?))
+            (at.stack, at.drop) = decode_stack(&mut rt.host, r.snd().fst(), inp_addr)?;
+            Ok((small(r.fst())?, at.last_trailing(), decode_error(&mut rt.host, r.snd().snd(), inp_addr)?))
         })
         .collect::<R<_>>()?;
     Ok(())
@@ -450,6 +451,7 @@ fn native_parser_fn_in<C: Core>(rt: &mut Rt<H<C>>, id: Ref<'_, Nat>, c: Ref<'_>,
     let id = small(id)?;
     let parts = lean_rt::calls::parser_context_parts(rt, c)?;
     let p = parts.borrow();
+    let inp_addr = p.fst().addr();
     let (input, file) = (p.fst().as_str().to_string(), p.snd().fst().as_str().to_string());
     let (cc, tokens) = (p.snd().snd().fst(), p.snd().snd().snd());
     let Some((_, ctx)) = rt.host.parsing.ctxs.iter().rev().find(|(trie, _)| trie.borrow().addr() == tokens.addr()) else {
@@ -466,7 +468,7 @@ fn native_parser_fn_in<C: Core>(rt: &mut Rt<H<C>>, id: Ref<'_, Nat>, c: Ref<'_>,
     ctx.forbidden = Rc::new(r3.snd().iter().map(|t| Arc::from(t.as_str())).collect());
     drop(parts);
     let mut st = St::new(input.len(), 0);
-    decode_state(rt, s, &mut st)?;
+    decode_state(rt, s, &mut st, inp_addr)?;
     // The native parser runs in the elaborator this primitive lends: Lean parsers it runs in turn enter the layer
     // through the lend.
     let slot = rt.host.parsing.native.clone();
@@ -493,8 +495,8 @@ fn error<C: Core>(h: &mut H<C>, inp: Ref<'_, Str>, e: &Error) -> Obj<lean::Parse
     Obj::<lean::ParserError>::new(encode_stx(h, inp, &e.unexpected_tk), Obj::string_of(&e.unexpected), expected)
 }
 /// `Parser.Error { unexpectedTk, unexpected, expected }` `o`.
-fn decode_error<C: Core>(h: &mut H<C>, o: Ref<'_, lean::ParserError>) -> R<Error> {
-    let unexpected_tk = stx_of(h, o.unexpected_tk())?;
+fn decode_error<C: Core>(h: &mut H<C>, o: Ref<'_, lean::ParserError>, inp_addr: usize) -> R<Error> {
+    let unexpected_tk = stx_of(h, o.unexpected_tk(), inp_addr)?;
     let expected = o.expected().iter().map(|t| Arc::from(t.as_str())).collect();
     Ok(Error { unexpected_tk, unexpected: Arc::from(o.unexpected().as_str()), expected })
 }
@@ -522,9 +524,15 @@ pub(super) fn encode_stx<C: Core>(h: &mut H<C>, inp: Ref<'_, Str>, s: &Stx) -> O
             Obj::<lean::Syntax>::node(encode_info(inp, *i), super::syntax::lean_name_owned(h, *k), Obj::array_of(xs.into_iter()))
         }
         Stx::Atom(i, v) => Obj::<lean::Syntax>::atom(encode_info(inp, *i), Obj::string_of(v)),
-        Stx::Ident(i, (a, b), n, pre) => {
+        Stx::Ident(i, raw, n, pre) => {
             let val = super::syntax::lean_name_owned(h, *n);
-            Obj::<lean::Syntax>::ident(encode_info(inp, *i), substring(inp, *a, *b), val, encode_preresolved(h, pre))
+            let sub = match raw {
+                crate::parse::stx::IdentRaw::Span(a, b) => substring(inp, *a, *b),
+                crate::parse::stx::IdentRaw::Text(t) => {
+                    Obj::<lean::SubstringRaw>::new(Obj::string_of(t), Obj::small(0), Obj::small(t.len()))
+                }
+            };
+            Obj::<lean::Syntax>::ident(encode_info(inp, *i), sub, val, encode_preresolved(h, pre))
         }
     }
 }
@@ -539,14 +547,15 @@ pub(super) fn encode_preresolved<C: Core>(h: &mut H<C>, pre: &[crate::syntax::Pr
     }).collect();
     Obj::list_of(xs.into_iter())
 }
-pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
-    use super::syntax::info_of;
+pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>, inp_addr: usize) -> R<Stx> {
+    use super::syntax::{decode_ident_raw, info_of};
+    use crate::parse::stx::IdentRaw;
     use lean::{PreresolvedView, SyntaxView};
     Ok(match s.view() {
         SyntaxView::Missing => Stx::Missing,
         SyntaxView::Node(n) => {
             let info = info_of(n.info())?;
-            let xs = n.args().iter().map(|x| stx_of(h, x)).collect::<R<Vec<_>>>()?;
+            let xs = n.args().iter().map(|x| stx_of(h, x, inp_addr)).collect::<R<Vec<_>>>()?;
             Stx::Node(info, native_name_ref(h, n.kind()), xs.into())
         }
         SyntaxView::Atom(a) => Stx::Atom(info_of(a.info())?, Arc::from(a.val().as_str())),
@@ -556,8 +565,16 @@ pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> 
                 PreresolvedView::Namespace(ns) => crate::syntax::Pre::Namespace(native_name_ref(h, ns.ns())),
                 PreresolvedView::Decl(d) => crate::syntax::Pre::Decl(native_name_ref(h, d.n()), d.fields().iter().map(|f| Arc::from(f.as_str())).collect()),
             }).collect();
+            let val = native_name_ref(h, x.val());
             let raw = x.raw_val();
-            Stx::Ident(info, (small(raw.start_pos())?, small(raw.stop_pos())?), native_name_ref(h, x.val()), pre)
+            let ident_raw = if let Some(text) = decode_ident_raw(h, info, raw, val, inp_addr)? {
+                IdentRaw::Text(text)
+            } else if raw.str().addr() == inp_addr {
+                IdentRaw::Span(small(raw.start_pos())?, small(raw.stop_pos())?)
+            } else {
+                IdentRaw::EMPTY
+            };
+            Stx::Ident(info, ident_raw, val, pre)
         }
     })
 }

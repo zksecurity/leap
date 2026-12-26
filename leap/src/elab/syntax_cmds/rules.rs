@@ -462,7 +462,7 @@ fn with_attribute<H: Host>(h: &mut H, attrs: &Stx, attr_kind: &Stx, attr: &str, 
         let n = h.st().names.of(kind);
         Stx::node(n, args)
     };
-    let id = |n: Name| Stx::Ident(crate::parse::stx::Info::None, (0, 0), n, Vec::new());
+    let id = |n: Name| Stx::Ident(crate::parse::stx::Info::None, crate::parse::stx::IdentRaw::EMPTY, n, Vec::new());
     let a = h.st().names.of(attr);
     let k_arg = node(h, "null", vec![id(k)]);
     let simple = node(h, "Lean.Parser.Attr.simple", vec![id(a), k_arg]);

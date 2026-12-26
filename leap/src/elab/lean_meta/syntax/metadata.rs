@@ -187,7 +187,7 @@ mod tests {
             };
             current(&mut el, "A.lean", &first);
             let g = el.m.n("g");
-            let ident = Syntax::with_info(Node::Ident(g, Vec::new()), Info::Orig { lead: 9, pos: 9, trail: 10, end: 10 });
+            let ident = Syntax::with_info(Node::Ident(g, crate::syntax::IdentMeta::EMPTY), Info::Orig { lead: 9, pos: 9, trail: 10, end: 10 });
             let value = SyntaxValue::capture(&ident, &el.m.st_ref().names, &first);
             // The identifier's `rawVal`: its substring's text and positions.
             let raw = |o: &Obj| {
@@ -214,7 +214,7 @@ mod tests {
             assert_eq!(&*back.sources[0], &*first);
             assert!(back.equiv(&value));
             // Syntax over the new current text shares it.
-            let ident = Syntax::with_info(Node::Ident(g, Vec::new()), Info::Orig { lead: 9, pos: 9, trail: 10, end: 10 });
+            let ident = Syntax::with_info(Node::Ident(g, crate::syntax::IdentMeta::EMPTY), Info::Orig { lead: 9, pos: 9, trail: 10, end: 10 });
             let now = SyntaxValue::capture(&ident, &meta.rt.host.elab_held().m.st_ref().names, &second);
             let h = &mut meta.rt.host;
             let lean = lean_metadata_syntax(h, &now);

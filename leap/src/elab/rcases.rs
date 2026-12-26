@@ -450,7 +450,7 @@ impl<C: Core> Elab<C> {
                         let h = self.m.n("h");
                         let name = self.inaccessible(h);
                         let ident = Syntax::with_info(
-                            crate::syntax::Node::Ident(name, Vec::new()),
+                            crate::syntax::Node::Ident(name, crate::syntax::IdentMeta::EMPTY),
                             hs.synth_info_canonical(),
                         );
                         (Some(ident), name)

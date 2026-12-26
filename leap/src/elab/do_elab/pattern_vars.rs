@@ -50,7 +50,7 @@ impl<C: Core> Elab<C> {
                     Info::Synth { pos, end, .. } => Info::Synth { pos, end, canonical: true },
                     info => info,
                 };
-                return Ok(vec![Syntax::with_info(Node::Ident(name, vec![]), info)]);
+                return Ok(vec![Syntax::with_info(Node::Ident(name, crate::syntax::IdentMeta::EMPTY), info)]);
             }
         }
         err(format!("Not a letId: {}", let_id.text(&self.m.st_ref().names)))
@@ -115,7 +115,7 @@ mod tests {
         let x = el.m.n("x");
         let y = el.m.n("y");
         let span = Info::Synth { pos: 8, end: 9, canonical: true };
-        let id = Syntax::with_info(Node::Ident(x, vec![]), span);
+        let id = Syntax::with_info(Node::Ident(x, crate::syntax::IdentMeta::EMPTY), span);
         let anti = el.m.n("ident.antiquot");
         let ordinary = |el: &Elab<Meta>, id| Syntax::node(anti, vec![Syntax::atom("$"), el.null(vec![]), id]);
         let choice = Syntax::node(el.k.choice, vec![ordinary(&el, id.clone()), ordinary(&el, Syntax::ident(y))]);
@@ -132,7 +132,7 @@ mod tests {
         let mut el = elab();
         let scoped = el.add_scope(Name::ANON, 42);
         let span = Info::Orig { lead: 1, pos: 2, end: 5, trail: 5 };
-        let token = Syntax::with_info(Node::Ident(scoped, vec![]), span);
+        let token = Syntax::with_info(Node::Ident(scoped, crate::syntax::IdentMeta::EMPTY), span);
         let id = Syntax::node(el.k.let_id, vec![Syntax::node(el.k.hygiene_info, vec![token])]);
         let vars = el.do_let_id_vars(&id).unwrap();
         let this = el.m.n("this");
