@@ -187,34 +187,6 @@ fn propagate(ws: &Workspace, plan: &Plan, reasons: &mut FxHashMap<String, String
     }
 }
 
-// Setup options override exact -D keys. Keep weak keys distinct until Lean
-// reparses them, and decline native compilation if either requests postponement.
-fn postponed(row: &str) -> bool {
-    if !row.contains("postponeCompile") {
-        return false;
-    }
-    let opts: serde_json::Value = serde_json::from_str(row).expect("module settings");
-    ["compiler.postponeCompile", "weak.compiler.postponeCompile"]
-        .iter()
-        .any(|&key| {
-            let setup = opts["settings"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|e| e["name"] == key)
-                .map(|e| &e["value"]);
-            let value = setup.or_else(|| {
-                opts["cliDefines"]
-                    .as_array()?
-                    .iter()
-                    .rev()
-                    .find(|d| d[0] == key)
-                    .map(|d| &d[1])
-            });
-            value.is_some_and(|v| v == true || v == "true")
-        })
-}
-
 pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
@@ -263,13 +235,6 @@ impl Programs {
                 format!("imports {name}, which may load modules at run time"),
             );
         }
-        let candidates = transitive_module_closure(plan, roots);
-        let settings = plan.settings_for(&candidates);
-        for m in &plan.modules {
-            if m.module && settings.get(&m.name).is_some_and(|row| postponed(row.get())) {
-                reasons.insert(m.name.clone(), format!("{} requests compiler.postponeCompile", m.name));
-            }
-        }
         propagate(ws, plan, &mut reasons);
         let mut eligible = Vec::new();
         for root in roots {
@@ -316,6 +281,7 @@ impl Programs {
             names.sort_unstable();
             this.closures.insert(root, names);
         }
+        let settings = plan.settings_for(&selected);
         for m in plan.modules.iter().filter(|m| selected.contains(m.name.as_str())) {
             let path = ws.dir.join(&m.file);
             let source = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
@@ -485,19 +451,6 @@ fn identical(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn postpone_before_requesting_c() {
-        assert!(postponed(
-            r#"{"settings":[{"name":"compiler.postponeCompile","value":true}]}"#
-        ));
-        assert!(postponed(
-            r#"{"settings":[],"cliDefines":[["compiler.postponeCompile","true"]]}"#
-        ));
-        assert!(!postponed(
-            r#"{"settings":[{"name":"compiler.postponeCompile","value":false}],"cliDefines":[["compiler.postponeCompile","true"]]}"#
-        ));
-    }
-
     #[test]
     fn undefined_symbols_in_archives_and_initializers() {
         let bad = BTreeMap::from([("l_Lib_f".into(), "signature".into())]);

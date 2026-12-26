@@ -6020,6 +6020,9 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
 {
     use lean_rt::verified::Image;
     let tc = stock_toolchain();
+    if files.olean.len() > 1 && files.ir.is_empty() {
+        return Err(format!("{name}: stock module `.trace` has no `.ir` outputs (`compiler.postponeCompile`)"));
+    }
     let read = |files: &[(std::path::PathBuf, u64)]| {
         let files: Vec<(&std::path::Path, u64)> = files.iter().map(|(p, h)| (p.as_path(), *h)).collect();
         Image::read(&files, &tc).map_err(|r| r.0)
@@ -8601,6 +8604,62 @@ impl<C: Core> Elab<C> {
                 status.finish(self)
             }
             Ok(None) => err("compileDecls: unsupported syntax"),
+            Err(m) => err(m),
+        }
+    }
+
+    /// Whether `Lean.Compiler.LCNF.postponedCompileDeclsExt` was modified in the current module.
+    pub(crate) fn has_postponed_compile_decls(&mut self) -> R<bool> {
+        if !self.module_file || !self.meta_loaded() {
+            return Ok(false);
+        }
+        let Some(mut meta) = Meta::enter(self) else { return Ok(false) };
+        let r = env::has_modified_persistent_ext(&mut meta.rt, "Lean.Compiler.LCNF.postponedCompileDeclsExt");
+        drop(meta);
+        r.map_err(|Trap(t)| crate::meta::Ex::error(format!("postponedCompileDeclsExt: {t}")))
+    }
+
+    /// Compile any declarations postponed by `compiler.postponeCompile` in the current module
+    /// (`Leap.resumePostponedCommand`), matching `leanir`'s compilation loop before exporting IR.
+    pub(crate) fn lean_meta_resume_postponed_compile(&mut self) -> R<()> {
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let base_opts = options::lean_ir(&mut meta.rt)
+            .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?;
+        let f = fun(&mut meta.rt, "Leap.resumePostponedCommand");
+        let cmd = partial(&mut meta.rt, f, vec![base_opts.clone().erase()])
+            .map_err(|Trap(t)| crate::meta::Ex::error(format!("resumePostponedCommand: {t}")))?;
+        let mut threw = false;
+        let r = meta.run_lean_command_impl(
+            |rt| {
+                let mut spec = frame::spec(rt, frame::FrameIn {
+                    lctx: crate::meta::Ctx(0),
+                    roots: &[],
+                    ref_stx: Obj::<lean_rt::views::Syntax>::missing(),
+                    command: true,
+                })?.into_mut();
+                spec.set_opts(base_opts.clone());
+                Ok(spec.into_obj())
+            },
+            |rt, spec| {
+                let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+                let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
+                threw = pair.fst().unbox() != 0;
+                Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
+            },
+            |rt, before, after, parser| take_up_environment(rt, before, after, Some(parser)),
+        );
+        drop(meta);
+        match r {
+            Ok(Some(recs)) => {
+                self.take_records(recs)?;
+                if threw {
+                    self.publish_command_entries();
+                    self.retain_meta_traces()?;
+                    return Err(crate::meta::Ex::abort());
+                }
+                Ok(())
+            }
+            Ok(None) => err("resumePostponedCommand: unsupported syntax"),
             Err(m) => err(m),
         }
     }

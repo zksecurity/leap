@@ -14856,6 +14856,36 @@ fn single_module_server_entries<C: Core>(
     Ok(SingleModule::Entries(es.filter(|&a| non_empty_array(a)).map(State::of)))
 }
 
+/// Whether persistent extension `ext_name` may hold local modifications in the current module.
+pub(super) fn has_modified_persistent_ext<C: Core>(rt: &mut Rt<H<C>>, ext_name: &str) -> R<bool> {
+    let module = rt.elab().module;
+    let env_root = environment(rt, module)?;
+    let env = env_root.ref_handle();
+    let exts = Env::of(env)?.exts();
+    let exts_ver = if !lean_states(exts) { Some(exts_version(exts)?) } else { None };
+    let pexts_ref = lean_rt::calls::pexts_ref(rt)?;
+    let pexts = pexts_ref.borrow().get_owned();
+    for p in pexts.borrow().iter() {
+        let ext = p.to_env_extension().erase();
+        let i = ext_idx(ext);
+        let name: std::rc::Rc<str> = match persistent_ext_name(rt, i)? {
+            Some(n) => n,
+            None => std::rc::Rc::from(name_text(p.name().erase())),
+        };
+        if name.as_ref() != ext_name {
+            continue;
+        }
+        if rt.host.exts.carried.contains(&i) {
+            return Ok(true);
+        }
+        return match exts_ver {
+            Some(v) => may_have_modified_ext_state(rt, ext, v),
+            None => Ok(true),
+        };
+    }
+    Ok(false)
+}
+
 /// Whether `version` may hold local modifications for extension `ext` beyond the empty imported local map.
 /// Like [`may_have_local_ext_state`], but ignores read-only `base` entries so unmodified extensions that
 /// were merely read (never written via `carry` / records / version state) still count as unmodified.

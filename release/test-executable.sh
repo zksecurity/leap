@@ -72,29 +72,6 @@ test ! -e .lake/leap/executables
 run one | grep -Fx 'hello one'
 launcher
 test ! -e "$HOME/.cache/leap/executable-kits"
-# No kit or C output for a root importing a module compiled by leanir.
-mkdir "$work/postponed"
-cp lean-toolchain "$work/postponed/"
-(
-  cd "$work/postponed"
-  cat >lakefile.toml <<'TOML'
-name = "postponed"
-[[lean_lib]]
-name = "Deferred"
-leanOptions = { compiler.postponeCompile = true }
-[[lean_exe]]
-name = "delayed"
-root = "Main"
-TOML
-  printf '%s\n' 'module' 'public def deferred : Nat := 37' >Deferred.lean
-  printf '%s\n' 'import Deferred' 'def main : IO Unit := IO.println 37' >Main.lean
-  "$leap" -j 2 build delayed >postponed.log 2>&1 || { cat postponed.log; exit 1; }
-  grep -F 'Deferred requests compiler.postponeCompile' postponed.log
-  file=.lake/build/bin/delayed
-  launcher
-  test ! -e .lake/leap/executables/sources
-  test ! -e "$HOME/.cache/leap/executable-kits"
-)
 if LEAP_TEST_KIT=Main.lean "$leap" -j 2 build >bad.log 2>&1; then
   echo 'damaged kit accepted' >&2
   exit 1
@@ -119,33 +96,49 @@ echo 'def greeting := syntaxError' > Greetings.lean
 if build; then echo 'invalid input succeeded' >&2; exit 1; fi
 test "$("$file" seven)" = 'hi seven'
 
-# A declaration postponed inside the file is absent from the local C input.
-# The same module can also resume compilation before the end of the file.
+# Both package options and scoped options can postpone compilation. The
+# emitter needs the resumed declarations, including the private helper.
+mkdir "$work/postponed"
+cp lean-toolchain "$work/postponed/"
 (
   cd "$work/postponed"
-  sed -i '/^leanOptions =/d' lakefile.toml
+  cat >lakefile.toml <<'TOML'
+name = "postponed"
+[[lean_lib]]
+name = "Deferred"
+leanOptions = { compiler.postponeCompile = true }
+[[lean_exe]]
+name = "delayed"
+root = "Main"
+TOML
   file=.lake/build/bin/delayed
+  cat > Main.lean <<'LEAN'
+import Deferred
+def main : IO Unit := IO.println (deferred 5)
+LEAN
+  cat > Deferred.lean <<'LEAN'
+module
+private def helper (n : Nat) := n + 32
+@[noinline] public def deferred (n : Nat) := helper n
+LEAN
+  check_resumed() {
+    build delayed
+    if launcher; then echo 'expected native code after resuming compilation' >&2; exit 1; fi
+    test "$("$file")" = "$1"
+  }
+  check_resumed 37
+  id=$(stat -c%i "$file")
+  check_resumed 37
+  test "$(stat -c%i "$file")" = "$id"
+  sed -i '/^leanOptions =/d' lakefile.toml
   cat > Deferred.lean <<'LEAN'
 module
 set_option compiler.postponeCompile true in
-public def deferred : Nat := 37
+@[noinline] public def deferred (n : Nat) := n + 33
 LEAN
-  check_deferred() {
-    build delayed >scoped.log 2>&1 || { cat scoped.log; exit 1; }
-    grep -F 'Deferred has declarations deferred by compiler.postponeCompile' scoped.log
-    launcher
-    test "$("$file")" = 37
-    test "$(find .lake/leap/executables/sources -name module.c | wc -l)" = 1
-  }
-  check_deferred
-  check_deferred
-  grep -F '2 modules cached' scoped.log
-  echo 'public def forceCompile : Nat := deferred + 1' >>Deferred.lean
-  build delayed
-  if launcher; then echo 'expected native code after resuming compilation' >&2; exit 1; fi
-  test "$("$file")" = 37
-  sed -i '/forceCompile/d' Deferred.lean
-  check_deferred
+  check_resumed 38
+  echo 'public def forceCompile : Nat := deferred 1' >>Deferred.lean
+  check_resumed 38
 )
 
 # A library in a mixed build still requests its pinned dependency archive.
