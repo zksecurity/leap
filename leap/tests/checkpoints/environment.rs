@@ -8179,3 +8179,181 @@ run_cmd do
         "quotation/syntax-match macro scopes differ from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
     );
 }
+
+#[test]
+fn import_modules_private_change_rebuilds_and_ignores_baselines() {
+    use std::fs;
+
+    let fixture = Project::temporary("import_modules_private_change");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shared_cache = root.join("shared-cache");
+
+    let write_proj = |dir: &std::path::Path, hidden_val: &str, proof_val: &str, flag_val: &str| {
+        fs::create_dir_all(dir.join("Proj")).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\nglobs = [\"Proj.+\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/Base.lean"),
+            format!("module\nprivate def hidden : Bool := {hidden_val}\nprivate theorem hiddenProof : True := {proof_val}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/Read.lean"),
+            "\
+module
+import Lean
+import Proj.Base
+open Lean
+run_cmd do
+  let env ← importModules #[{ module := `Proj.Base }] {}
+  let some (.defnInfo d) := env.find? (mkPrivateNameCore `Proj.Base `hidden) | throwError \"missing\"
+  unless d.value.isConstOf ``Bool.true do throwError \"hidden is false\"
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/Mid.lean"),
+            "module\nimport Proj.Base\npublic def midVal : Nat := 1\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/ReadMid.lean"),
+            "\
+module
+import Lean
+import Proj.Mid
+open Lean
+run_cmd do
+  let env ← importModules #[{ module := `Proj.Base }] {}
+  let some (.thmInfo t) := env.find? (mkPrivateNameCore `Proj.Base `hiddenProof) | throwError \"missing proof\"
+  unless t.value.isConstOf ``True.intro do throwError \"proof changed\"
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/PubLeaf.lean"),
+            format!("module\n@[expose] public def flag : Bool := {flag_val}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/PrivWrap.lean"),
+            "module\nimport Proj.PubLeaf\npublic def wrapVal : Nat := 2\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Proj/ReadExported.lean"),
+            "\
+module
+import Lean
+import Proj.PrivWrap
+open Lean
+run_cmd do
+  let env ← importModules #[{ module := `Proj.PubLeaf }] {} (level := .exported)
+  let some (.defnInfo d) := env.find? `flag | throwError \"missing flag\"
+  unless d.value.isConstOf ``Bool.true do throwError \"flag is false\"
+",
+        )
+        .unwrap();
+    };
+
+    let run_leap = |dir: &std::path::Path, args: &[&str]| {
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(dir)
+            .args(args)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_CACHE", &shared_cache)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "2")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        run_fixture_command(&mut cmd)
+    };
+    let output_text = |out: &std::process::Output| {
+        format!(
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        )
+    };
+
+    // 1. Initial build succeeds with `hidden = true`, `hiddenProof = True.intro`, `flag = true`.
+    let ws1 = root.join("ws1");
+    write_proj(&ws1, "true", "True.intro", "true");
+    let out1 = run_leap(&ws1, &["--no-olean", "build", "Proj.Read", "Proj.ReadMid", "Proj.ReadExported"]);
+    assert!(out1.status.success(), "initial build failed:\n{}", output_text(&out1));
+
+    // 2. Direct private edit (#787): incremental build in the same workspace must fail.
+    fs::write(
+        ws1.join("Proj/Base.lean"),
+        "module\nprivate def hidden : Bool := false\nprivate theorem hiddenProof : True := True.intro\n",
+    )
+    .unwrap();
+    let out2 = run_leap(&ws1, &["--no-olean", "build", "Proj.Read"]);
+    assert!(!out2.status.success(), "direct incremental build should fail after private edit:\n{}", output_text(&out2));
+    assert!(
+        output_text(&out2).contains("hidden is false"),
+        "expected 'hidden is false' in direct incremental build:\n{}",
+        output_text(&out2),
+    );
+
+    // 3. Clean checkout sharing the same UserCache with `hidden = false` must fail too (no iface_key reuse).
+    let ws_false = root.join("ws_false");
+    write_proj(&ws_false, "false", "True.intro", "true");
+    let out3 = run_leap(&ws_false, &["--no-olean", "build", "Proj.Read"]);
+    assert!(!out3.status.success(), "clean checkout with false should fail:\n{}", output_text(&out3));
+    assert!(
+        output_text(&out3).contains("hidden is false"),
+        "expected 'hidden is false' in clean checkout:\n{}",
+        output_text(&out3),
+    );
+
+    // 4. Clean checkout sharing the same UserCache with `hidden = true` still succeeds via exact key.
+    let ws_true = root.join("ws_true");
+    write_proj(&ws_true, "true", "True.intro", "true");
+    let out4 = run_leap(&ws_true, &["--no-olean", "-v", "build", "Proj.Read"]);
+    assert!(out4.status.success(), "clean checkout with true should succeed:\n{}", output_text(&out4));
+    assert!(
+        output_text(&out4).contains("2 modules cached") && !output_text(&out4).contains("Built Proj.Read"),
+        "expected Proj.Read exact cache hit in clean checkout:\n{}",
+        output_text(&out4),
+    );
+
+    // 5. Transitive private proof-only edit (`pub_hash`, `meta_hash`, and `kernel_pub_hash` unchanged!) with prebuilt
+    //    `Proj.Base` (`B2` exact hit, `Proj.Mid` iface hit over `B1`): `resolve_kernel_baseline` initially substitutes
+    //    `B1` for `Proj.Base`, and `importModules` must restart without baselines so `Proj.ReadMid` observes `B2` and fails.
+    let ws_base = root.join("ws_transitive");
+    write_proj(&ws_base, "true", "id trivial", "true");
+    let out5a = run_leap(&ws_base, &["--no-olean", "build", "Proj.Base"]);
+    assert!(out5a.status.success(), "building Proj.Base failed:\n{}", output_text(&out5a));
+    let out5b = run_leap(&ws_base, &["--no-olean", "build", "Proj.ReadMid"]);
+    assert!(!out5b.status.success(), "transitive build over baseline candidate should fail:\n{}", output_text(&out5b));
+    assert!(
+        output_text(&out5b).contains("building again over the present artifacts"),
+        "expected baseline restart in transitive build:\n{}",
+        output_text(&out5b),
+    );
+    assert!(
+        output_text(&out5b).contains("proof changed"),
+        "expected 'proof changed' in transitive baseline restart build:\n{}",
+        output_text(&out5b),
+    );
+
+    // 6. Privately-imported public def read at `level := .exported`: editing `Proj.PubLeaf` leaves `Proj.PrivWrap`'s
+    //    public interface unchanged, yet `Proj.ReadExported` must rebuild and fail.
+    fs::write(ws1.join("Proj/PubLeaf.lean"), "module\n@[expose] public def flag : Bool := false\n").unwrap();
+    let out6 = run_leap(&ws1, &["--no-olean", "build", "Proj.ReadExported"]);
+    assert!(!out6.status.success(), "exported-level dynamic import of private dep should fail:\n{}", output_text(&out6));
+    assert!(
+        output_text(&out6).contains("flag is false"),
+        "expected 'flag is false' in exported-level build:\n{}",
+        output_text(&out6),
+    );
+}

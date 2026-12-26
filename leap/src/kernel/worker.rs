@@ -285,6 +285,9 @@ pub struct KernelSources {
     pub(crate) unexposed_defs: HiddenByModule,
     /// Append-only kernel-written trust journal shared across kernel restarts and isolated workers in this build.
     pub trust_log: Option<std::path::PathBuf>,
+    /// Modules currently restored in this process from a kernel-equivalent baseline substitute (`V_0` for `V_1`):
+    /// a dynamic `Lean.importModules` reaching any of them cannot observe `V_0` and restarts without baselines.
+    pub(crate) baseline_overridden: rustc_hash::FxHashSet<u32>,
 }
 
 impl KernelSources {
@@ -10585,6 +10588,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            baseline_overridden: Default::default(),
         };
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
@@ -11122,6 +11126,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            baseline_overridden: Default::default(),
         };
 
         // 1. Restarting from sources with `from_user_cache = true` on M2 must succeed via ImportCachedSection.

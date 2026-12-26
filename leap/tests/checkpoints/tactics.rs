@@ -848,3 +848,9 @@ fn fun_induction_imported_realize_matches_stock() {
 fn simp_fvar_order() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_fvar_order.lean"))]);
 }
+
+/// Inferred E-matching parameters keep their first pattern. Visible suggestions include the patterns in search order.
+#[test]
+fn grind_param_suggestions() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/grind_param_suggestions.lean"))]);
+}

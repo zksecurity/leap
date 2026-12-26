@@ -2175,6 +2175,9 @@ impl<'a> Zygote<'a> {
                     for (k, k_hash, art_hash, from_user_cache) in preinstalled {
                         self.cx.artifacts.set_kernel(k, k_hash);
                         self.cx.e.m.ws_kernel_preinstalled.insert(k as u32);
+                        if self.baseline_overrides[k].is_some() {
+                            self.cx.e.m.root_kernels.sources.baseline_overridden.insert(k as u32);
+                        }
                         preinstalled_order.push((k, art_hash, from_user_cache));
                     }
                     let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
@@ -3763,6 +3766,7 @@ impl<'a> Zygote<'a> {
                 }
                 if install == Install::Installed && self.baseline_overrides[k].is_some() {
                     self.cx.artifacts.set_baseline_override(k);
+                    self.cx.e.m.root_kernels.sources.baseline_overridden.insert(k as u32);
                 }
                 if let (Some(old_hash), Some(new_hash)) = (item.hash, repacked) {
                     let _ = self.on_repacked(k, old_hash, new_hash, &item.row);
@@ -7920,7 +7924,7 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
+                path_dependent: false, has_external_abs: false, stand_in: None, no_interface: false, self_digests: Some(self_d) },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8092,6 +8096,7 @@ mod tests {
                     path_dependent: false,
                     has_external_abs: false,
                     stand_in: None,
+                    no_interface: false,
                     self_digests: Some(self_d),
                 },
                 from_iface,
@@ -8285,6 +8290,7 @@ mod tests {
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            no_interface: false,
             self_digests: None,
         };
         let mk_hit = |art| PrecomputedHit {

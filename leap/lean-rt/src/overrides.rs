@@ -6531,3 +6531,22 @@ impl Signature for LinterGetDeclsByBody {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 
+/// `_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save : Lean.Syntax → Lean.Meta.Grind.EMatchTheorem → Bool → Bool → Lean.Meta.Grind.SelectM✝ Unit`
+pub enum GrindSave {}
+
+impl ParamAt<0> for GrindSave { type T = Syntax; }
+impl ParamAt<1> for GrindSave { type T = GrindEMatchTheorem; }
+impl ParamAt<4> for GrindSave { type T = GrindSelectState; }
+impl ParamAt<5> for GrindSave { type T = MetaContext; }
+impl ParamAt<6> for GrindSave { type T = StRef<MetaState>; }
+impl ParamAt<7> for GrindSave { type T = CoreContext; }
+impl ParamAt<8> for GrindSave { type T = StRef<CoreState>; }
+impl Signature for GrindSave {
+    const NAME: &'static str = "_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Syntax> as Param>::PASS, <Obj<GrindEMatchTheorem> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS, <Obj<GrindSelectState> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Prod<Any, GrindSelectState>>> as Give>::PASS };
+    type Params<'a> = (Obj<Syntax>, Obj<GrindEMatchTheorem>, bool, bool, Obj<GrindSelectState>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Prod<Any, GrindSelectState>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), ) }
+}
+
