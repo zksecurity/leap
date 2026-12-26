@@ -9170,11 +9170,11 @@ mod tests {
     fn root_tail_prim_tracks_depth_zero_tail_calls() {
         let mut rt = Rt::new(TestHost);
         fn probe_prim(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
-            Ok(bx(rt.is_root_tail_prim_from(0) as usize) as u64)
+            Ok(Obj::scalar(rt.is_root_tail_prim_from(0) as usize).into_raw() as u64)
         }
         fn outer_prim(rt: &mut Rt<TestHost>, args: &[u64]) -> R<u64> {
             assert!(rt.is_root_tail_prim_from(0), "outer prim must see root tail call");
-            let probe = unbx(args[0] as O) as u32;
+            let probe = (args[0] >> 1) as u32;
             rt.call(probe, &[])
         }
         let probe = ir(&mut rt, "Test.probeTail", 0, vec![Op::Ret { y: 0 }], vec![]);
