@@ -1951,10 +1951,10 @@ run_meta do
 
 def canSplitConst (declName : Name) : TermElabM Bool := do
   let some _ := (← getEnv).find? declName | return false
-  let optNat := mkApp (mkConst ``Option [levelZero]) (mkConst ``Nat)
+  let optNat := mkApp (mkConst ``Option [Level.zero]) (mkConst ``Nat)
   let goalTy ← withLocalDeclD `x optNat fun x => do
     let lhs := mkApp (mkConst declName) x
-    mkForallFVars #[x] (← mkEq lhs lhs)
+    mkForallFVars #[x] (← mkEq lhs (mkNatLit 0))
   let m ← mkFreshExprMVar goalTy
   try
     let rem ← Tactic.run m.mvarId! do
@@ -1966,7 +1966,9 @@ def canSplitConst (declName : Name) : TermElabM Bool := do
     return false
 
 def elabCmdInMeta (stx : TSyntax `command) : MetaM Unit := do
-  let ctx : Command.Context := { fileName := "<test>", fileMap := FileMap.ofString "" }
+  let ctx : Command.Context := {
+    fileName := "<test>", fileMap := FileMap.ofString "", snap? := none, cancelTk? := none
+  }
   let st := Command.mkState (← getEnv) {} (← getOptions)
   let ((), st') ← ((Elab.Command.elabCommand stx).run ctx).run st
   setEnv st'.env
@@ -1976,7 +1978,7 @@ elab "test_aux_matcher_outer" : command => do
   let envBefore ← getEnv
   Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
   Elab.Command.elabCommand (← `(command|
-    def auxM1 (x : Option Nat) : Nat := match x with | some n => n + 1 | none => 0))
+    def $(mkIdent `auxM1) (x : Option Nat) : Nat := match x with | some n => n + 1 | none => 0))
   let envWithM1 ← getEnv
   liftTermElabM do
     let s0 ← canSplitConst `OuterLayerTest.auxM1
@@ -2021,7 +2023,7 @@ elab "test_aux_outlives_overlay" : command => do
       pre := fun e => do
         if e.isAppOf ``f then
           elabCmdInMeta (← `(command|
-            def auxOutlive (x : Option Nat) : Nat := match x with | some n => n + 2 | none => 1))
+            def $(mkIdent `auxOutlive) (x : Option Nat) : Nat := match x with | some n => n + 2 | none => 1))
           return .done { expr := e }
         return .continue
     }
@@ -2044,7 +2046,7 @@ test_aux_outlives_overlay
 elab "test_aux_reg_only" : command => do
   let envBefore ← getEnv
   Elab.Command.elabCommand (← `(command|
-    def auxRegOnly (x : Option Nat) : Nat := match x with | some n => n + 3 | none => 2))
+    def $(mkIdent `auxRegOnly) (x : Option Nat) : Nat := match x with | some n => n + 3 | none => 2))
   let envWithM ← getEnv
   liftTermElabM do
     let s0 ← canSplitConst `OuterLayerTest.auxRegOnly
