@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.Failure
 import Layered.Nbe.Physical.RegionCells
 import Layered.Nbe.Physical.RegionRollback
 import Layered.Nbe.Physical.RegionInstall
@@ -187,4 +188,12 @@ theorem substitution (state : CursorOK W Δ old start G xs en H vs es ss)
     exact subst
 
 end CursorOK
+def InstallFailed (W : World) (Δ : Ctx) (start : nbe.Engine) (G : Ghost) (exit : InstallExit) : Prop :=
+  ∃ J f, exit.1 = .Err f ∧ EnginePost W G Δ start exit.2 J ∧ FailureIn W J Δ exit.2 f
+
+abbrev CursorStep (W : World) (Δ : Ctx) (old start : nbe.Engine) (G : Ghost)
+    (xs : List Source) (iter : Cursor) (action : InstallAction) : Prop :=
+  InstallStep (fun e vs es ss => ∃ H, CursorOK W Δ old start G xs e H vs es ss)
+    (InstallFailed W Δ start G) iter action
+
 end Layered.Nbe.Physical.Region

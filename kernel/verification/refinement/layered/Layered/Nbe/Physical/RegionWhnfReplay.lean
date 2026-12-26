@@ -108,8 +108,12 @@ theorem whnf_walk_loop0_stepP {W : World} {cl : PureClosures} {own : Option Inpu
       obtain ⟨call, -⟩ := MBody.evalWith_lift_ok call
       cases Result.ok_injective call
       exact done
-    obtain ⟨⟨mid, nodes, x, y⟩, reset, call⟩ := bind_lift_ok call
-    obtain ⟨H, now, prior'⟩ := resume_whnf state read live prior reset
+    obtain ⟨action, reset, call⟩ := bind_lift_ok call
+    rcases resume_whnf state read live prior reset with
+      ⟨J, dst, f, kept, rfl, walk, grows, fail⟩ | ⟨H, mid, nodes, x, y, rfl, now, prior'⟩
+    · obtain ⟨call, -⟩ := MBody.evalWith_lift_ok call
+      cases Result.ok_injective call
+      exact ⟨J, walk, grows, fail⟩
     apply WalkResult.copy (next := x) (H := H) _ now.grows now.left.1
     have current := now.left.read read
     have tag : a.IsNeutral := read.isNeutral_of_slot (head := hd) (spine := sp)
