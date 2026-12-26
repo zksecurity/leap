@@ -2072,8 +2072,7 @@ impl<C: Core> Elab<C> {
         if kind == DeclKind::Instance {
             ty = self.cleanup_of_nat(ty);
         }
-        let inlay_pos = decl_id.tail_end_canonical()
-            .or_else(|| (kind == DeclKind::Instance).then(|| decl.arg(1).tail_end_canonical()).flatten());
+        let inlay_pos = Self::decl_auto_implicit_inlay_hint_pos(kind, decl, decl_id);
         let bound = self.collect_auto_bound(autos, bfvars, inlay_pos)?;
         let header = self.mk_forall_bound(&bound, ty, true)?;
         let mut header = self.m.instantiate_mvars(header);
@@ -2782,6 +2781,18 @@ impl<C: Core> Elab<C> {
         }
         let autos = std::mem::replace(&mut self.auto_bound, outer).unwrap();
         Ok((r?, autos))
+    }
+
+    /// Position where stock Lean places the auto-bound implicit inlay hint for a definition-like
+    /// declaration (`def`/`theorem`/`abbrev`/`opaque`/`instance`/`example`): the canonical tail of
+    /// `decl_id`, or for an anonymous `instance` (where stock synthesizes `declId` via
+    /// `mkIdentFrom stx[1] id (canonical := true)`), the tail of the `instance` keyword token.
+    pub(super) fn decl_auto_implicit_inlay_hint_pos(kind: DeclKind, decl: &Syntax, decl_id: &Syntax) -> Option<u32> {
+        if kind == DeclKind::Instance && decl_id.is_missing() {
+            decl.arg(1).tail_end()
+        } else {
+            decl_id.tail_end_canonical()
+        }
     }
 
     /// Record a `Lean.Elab.InlayHint` leaf for auto-bound implicit parameters (`Term.addAutoBoundImplicitsInlayHint`).

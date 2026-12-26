@@ -81,6 +81,15 @@ inductive NoBinders : β → Prop where
 
 macro "mk_auto_def" : command => `(def macroAutoDef (x : α) : α := x)
 mk_auto_def
+
+macro "mk_auto_anon_inst" : command => `(instance : MyClass x where val := x)
+mk_auto_anon_inst
+
+macro "mk_auto_named_inst" : command => `(instance macroNamedInst : MyClass x where val := x)
+mk_auto_named_inst
+
+macro "mk_auto_example" : command => `(example : α → α := id)
+mk_auto_example
 """
 
 

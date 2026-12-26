@@ -330,49 +330,11 @@ fn auto_bound_inlay_hint_info<C: Core>(
     lctx: Obj<lean::LocalContext>,
 ) -> R<Obj<lean::Info>> {
     use lean_rt::typed::Value;
-    let default_meta_ctx = super::fun(rt, "Lean.Meta.instInhabitedContext");
-    let meta_ctx: Obj<lean::MetaContext> = rt
-        .call_values(default_meta_ctx, vec![])?
-        .downcast()
-        .map_err(Trap)?;
-    let mut meta_ctx = meta_ctx.into_mut();
+    let mut meta_ctx = lean_rt::calls::meta_context_default(rt)?.into_mut();
     meta_ctx.set_lctx(lctx);
     let meta_ctx = meta_ctx.into_obj();
-    let empty_phm = || {
-        Obj::<lean::PhmNode<lean::Name, Prod<List<lean::Level>, lean::Expr>>>::entries(
-            Obj::array_of((0..32).map(|_| {
-                Obj::<lean::PhmEntry<lean::Name, Prod<List<lean::Level>, lean::Expr>, lean::PhmNode<lean::Name, Prod<List<lean::Level>, lean::Expr>>>>::null()
-            })),
-        )
-    };
-    let caches = Obj::<lean::CoreCache>::new(empty_phm(), empty_phm());
-    let messages = lean_rt::calls::message_log_empty(rt)?;
-    let info_state = lean_rt::calls::info_state_default(rt)?;
-    let empty_opts = Obj::<lean::Options>::new(Obj::<lean::TreeImpl<lean::Name, lean::DataValue>>::leaf(), false).erase();
-    let recorded_deps = Obj::ctor(
-        0,
-        [
-            Obj::<Array<Any>>::array_of(std::iter::empty()).erase(),
-            empty_opts,
-            Obj::<Array<Any>>::array_of(std::iter::empty()).erase(),
-            Obj::<lean_rt::view::Nat>::small(0).erase(),
-            Obj::<lean_rt::view::Nat>::small(0).erase(),
-            Obj::<lean_rt::view::Nat>::small(0).erase(),
-        ],
-        0,
-    );
-    let core_state = rt.new_ref(Obj::<lean::CoreState>::new(
-        env,
-        Obj::<lean_rt::view::Nat>::small(0),
-        Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::<lean_rt::view::Nat>::small(1)),
-        Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::<lean_rt::view::Nat>::small(1), Obj::list_of(std::iter::empty())),
-        Obj::scalar(0),
-        caches,
-        recorded_deps,
-        messages,
-        info_state,
-        Obj::array_of(std::iter::empty()),
-    ));
+    let core_ctx = super::metam::core_context(rt, 512);
+    let core_state = super::metam::core_state(rt, env);
     let f = super::fun(rt, "Lean.Elab.Term.addAutoBoundImplicitsInlayHint");
     let z = || Value::Obj(Obj::scalar(0));
     let out = rt.call_values(
@@ -384,7 +346,7 @@ fn auto_bound_inlay_hint_info<C: Core>(
             z(),
             Value::Obj(meta_ctx.erase()),
             z(),
-            z(),
+            Value::Obj(core_ctx.erase()),
             Value::Obj(core_state.clone().erase()),
             z(),
         ],
