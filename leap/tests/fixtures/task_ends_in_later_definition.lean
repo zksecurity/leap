@@ -64,9 +64,9 @@ def detached (x : TermElabM Expr) : TermElabM (Unit → EIO Exception (Expr × E
 
 /-- `a`, `b` and `c` in tasks of their own; goes on with the environment of number `n`. -/
 elab "oneOf " n:num a:term:max b:term:max c:term:max : term <= ty => do
-  let tasks ← #[a, b, c].mapM fun t => do EIO.asTask ((← detached (elabWhole t ty)) ())
-  let results ← tasks.mapM fun t => do ofExcept t.get
-  let (e, env) := results[n.getNat]!
+  let tasks ← #[a, b, c].mapM fun (t : TSyntax `term) => do EIO.asTask ((← detached (elabWhole t ty)) ())
+  let results ← tasks.mapM fun (t : Task (Except Exception (Expr × Environment))) => MonadExcept.ofExcept t.get
+  let some (e, env) := results[n.getNat]? | throwError "no such task"
   setEnv env
   return e
 
@@ -77,9 +77,9 @@ elab "continued " which:ident a:term:max b:term:max c:term:max : term <= ty => d
   let first ← EIO.asTask ((← detached (do IO.sleep 50; elabWhole a ty)) ())
   let next ← EIO.mapTask (sync := true) (fun _ => runB ()) first
   let other ← EIO.asTask ((← detached (elabWhole c ty)) ())
-  let (e, env) ← ofExcept (if which.getId == `next then next.get else first.get)
-  let _ ← ofExcept other.get
-  let _ ← ofExcept next.get
+  let (e, env) ← MonadExcept.ofExcept (if which.getId == `next then next.get else first.get)
+  let _ ← MonadExcept.ofExcept other.get
+  let _ ← MonadExcept.ofExcept next.get
   setEnv env
   return e
 
@@ -105,6 +105,6 @@ def around (k : Nat) (h : 0 < k) : Fin (k + 9) × Nat :=
 #guard_msgs in
 #eval (around 3 (by decide), around 6 (by decide) |>.1.val, around 6 (by decide) |>.2 |> (· - 6))
 theorem about (k : Nat) : first k + 0 = first k := by simp
-/-- info: 'about' does not depend on any axioms -/
+/-- info: 'about' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms about
