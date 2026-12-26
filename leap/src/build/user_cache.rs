@@ -234,6 +234,14 @@ pub(crate) struct UserCache {
     staged: Option<PathBuf>,
     /// The file `lean` checks ([`UserCache::for_lean_file`]).
     lean_file: Option<PathBuf>,
+    /// The dependency set the lookups are over ([`UserCache::over`]).
+    set: Mutex<Option<LookupSet>>,
+}
+
+/// A dependency set that modules are looked up over: its directory, and its modules' artifacts once an entry asks.
+struct LookupSet {
+    dir: PathBuf,
+    artifacts: Option<FxHashMap<String, String>>,
 }
 
 impl Drop for UserCache {
@@ -673,6 +681,9 @@ struct RawIndexEntry {
     untracked: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     no_interface: Option<bool>,
+    /// The dependency modules outside its imports that its elaboration imported, with their artifacts' hashes.
+    #[serde(default)]
+    imported: Vec<(String, String)>,
     #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
     self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -759,7 +770,29 @@ impl UserCache {
             file_stamps: RwLock::new(None),
             staged: None,
             lean_file: None,
+            set: Mutex::new(None),
         }
+    }
+
+    /// Look modules up over the dependency set in `dir` from here on: an entry whose elaboration imported dependency
+    /// modules by `Lean.importModules` is found only over a set with the same artifacts of them, and never without a set.
+    pub(crate) fn over(&self, dir: &Path) {
+        let mut set = self.set.lock().expect("lookup set lock");
+        if set.as_ref().is_none_or(|s| s.dir != dir) {
+            *set = Some(LookupSet { dir: dir.to_owned(), artifacts: None });
+        }
+    }
+
+    /// Whether the set the lookups are over has each of `imported`, a module and its artifact's hash.
+    fn set_has(&self, imported: &[(String, String)]) -> bool {
+        if imported.is_empty() { return true; }
+        let mut set = self.set.lock().expect("lookup set lock");
+        let Some(LookupSet { dir, artifacts }) = set.as_mut() else { return false };
+        let artifacts = artifacts.get_or_insert_with(|| {
+            std::fs::read_to_string(dir.join("modules.txt")).unwrap_or_default().lines()
+                .filter_map(|line| line.rsplit_once(' ')).map(|(m, hash)| (m.to_owned(), hash.to_owned())).collect()
+        });
+        imported.iter().all(|(m, hash)| artifacts.get(m) == Some(hash))
     }
 
     /// The cache for a command by which `lean` checks the source `file`: that file's result is one of the cache only when its
@@ -1176,6 +1209,9 @@ impl UserCache {
         {
             return None;
         }
+        if !self.set_has(&entry.imported) {
+            return None;
+        }
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
@@ -1369,7 +1405,7 @@ impl UserCache {
     pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
         artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path, scope: Scope) -> bool
     {
-        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, false, source, workspace, module_name, build, scope)
+        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, None, source, workspace, module_name, build, scope)
     }
 
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
@@ -1402,8 +1438,10 @@ impl UserCache {
     /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
     /// entries of two checkouts are the same only when both read the same file of the package.
     /// With `untracked`, its elaboration touched what the cache does not check ([`UserCache::for_lean_file`]).
-    /// With `no_interface`, elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`, so
-    /// neither this call nor a later [`UserCache::record_verified`] publishes the entry under `iface_key`.
+    /// With `imported`, elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`, so
+    /// neither this call nor a later [`UserCache::record_verified`] publishes the entry under `iface_key`; it holds the
+    /// dependency modules among them that are not in the module's own import closure, with their artifacts, over which
+    /// alone the entry is found ([`UserCache::over`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_module(
         &self,
@@ -1415,7 +1453,7 @@ impl UserCache {
         messages: &str,
         reads: &[ObservedRead],
         untracked: bool,
-        no_interface: bool,
+        imported: Option<&[(String, Hash)]>,
         source: &Path,
         workspace: &Path,
         module_name: Option<&str>,
@@ -1503,8 +1541,8 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        let iface_key = (!no_interface).then_some(iface_key).flatten();
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, no_interface, &site, scope, self_digests);
+        let iface_key = imported.is_none().then_some(iface_key).flatten();
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, imported, &site, scope, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
     }
@@ -1518,14 +1556,19 @@ impl UserCache {
         messages: &str,
         recorded_reads: &[serde_json::Value],
         untracked: bool,
-        no_interface: bool,
+        imported: Option<&[(String, Hash)]>,
         site: &Site<'_>,
         scope: Scope,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
         if untracked { entry["untracked"] = serde_json::Value::Bool(true); }
-        if no_interface { entry["no_interface"] = serde_json::Value::Bool(true); }
+        if let Some(imported) = imported {
+            entry["no_interface"] = serde_json::Value::Bool(true);
+            if !imported.is_empty() {
+                entry["imported"] = imported.iter().map(|(m, hash)| serde_json::json!([m, crate::artifact::hex(hash)])).collect();
+            }
+        }
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
             entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
         }
@@ -1884,6 +1927,7 @@ fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     a.get("artifact") == b.get("artifact")
         && a.get("messages") == b.get("messages")
         && a.get("no_interface") == b.get("no_interface")
+        && a.get("imported") == b.get("imported")
         && a.get("reads").is_some()
         && reads(a) == reads(b)
 }
@@ -2939,6 +2983,7 @@ mod tests {
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
                 lean_file: None,
+                set: std::sync::Mutex::new(None),
             };
             uc.preload_stamps(&ws);
             assert!(uc.file_stamps.read().unwrap().is_some());
@@ -3003,6 +3048,7 @@ mod tests {
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             lean_file: None,
+            set: std::sync::Mutex::new(None),
         };
         let build = root.join("build");
         let ws = root.join("ws");
@@ -3076,6 +3122,7 @@ mod tests {
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             lean_file: None,
+            set: std::sync::Mutex::new(None),
         };
         for d in [&ws.join("Pkg"), &build, &cache.store, &cache.index, &cache.modules] {
             std::fs::create_dir_all(d).unwrap();
@@ -3735,13 +3782,28 @@ mod tests {
             "",
             &[],
             false,
-            true,
+            Some(&[("Dep.Foo".to_owned(), [55u8; 32])]),
             &src1,
             &ws1,
             Some("Proj.Read"),
             &build,
             super::Scope::Conditional { prefix, named: true },
         ));
+        // The entry is found only over a set with the artifact of the dependency module that was imported.
+        assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_none(), "no set");
+        let set = |name: &str, rows: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("modules.txt"), rows).unwrap();
+            dir
+        };
+        let foo = |hash: [u8; 32]| format!("Init {}\nDep.Foo {}\n", crate::artifact::hex(&[1u8; 32]), crate::artifact::hex(&hash));
+        for (name, rows) in [("changed", foo([56u8; 32])), ("without", format!("Init {}\n", crate::artifact::hex(&[1u8; 32])))] {
+            cache.over(&set(name, &rows));
+            assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_none(), "{name}");
+            assert!(cache.lookup_unverified(&exact_key, &src2, &ws2, false).is_none(), "{name}, unverified");
+        }
+        cache.over(&set("same", &foo([55u8; 32])));
         let hit1 = cache.lookup_in(&exact_key, &src1, &ws1, false).expect("exact key hits");
         assert!(hit1.no_interface, "exact entry carries no_interface");
         assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "iface key must not be written");

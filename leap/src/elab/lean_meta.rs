@@ -200,7 +200,7 @@ pub struct MetaHost<C: Core> {
     /// Whether this module's elaboration called `Lean.importModules` on a non-empty import list:
     /// dynamic imports can read private/server/IR or privately-imported data outside `import_trace`,
     /// so the module cannot be reused through an interface cache key.
-    dynamic_imports: bool,
+    dynamic_imports: Option<DynamicImports>,
     proofs: proof_worker::Owners,
     /// While the reference cells Lean code sets are recorded to be set back ([`begin_prefix_refs`]), the cell invocation
     /// before.
@@ -2948,7 +2948,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         pkg_root: None,
         file_name_log: FileNameLog::default(),
         paths_not_named: false,
-        dynamic_imports: false,
+        dynamic_imports: None,
         proofs: proof_worker::Owners::default(),
         prefix_refs: None,
         diagnostic_file: None,
@@ -5663,7 +5663,7 @@ pub fn begin_stand_in_module<C: Core>(
 pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
     if let Some(mut meta) = Meta::enter(e) {
         meta.rt.io.start_observing(None);
-        meta.rt.host.dynamic_imports = false;
+        meta.rt.host.dynamic_imports = None;
     }
 }
 
@@ -5671,7 +5671,8 @@ pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
 /// lexical paths and builtin static-relative `include_str` provenance, which ends the recording. Returns `None`
 /// (declining cache publication) if the meta runtime or observation state is unavailable, or if elaboration observed
 /// `symlinkMetadata` (`lstat`), `readDir` (`listed`), or a `metadata` (`stat`) call on a non-regular file (such as a
-/// directory) or non-`NotFound` error that `UserCache` cannot content-hash. A read of the current directory or a resolved
+/// directory) or non-`NotFound` error that `UserCache` cannot content-hash, or an `importModules` that failed
+/// ([`DynamicImports::refused`]). A read of the current directory or a resolved
 /// path, which are the checkout's own path, marks `fileName` observed, so it precedes [`take_file_name_verdict`].
 pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     let mut meta = Meta::enter(e)?;
@@ -5679,6 +5680,8 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     if !observed.lstat.is_empty() || !observed.listed.is_empty() || observed.stat_untracked {
         return None;
     }
+    let imports = meta.rt.host.dynamic_imports.take();
+    if imports.as_ref().is_some_and(|i| i.refused) { return None; }
     // The current directory and resolved paths are the checkout's own path, as `fileName` is.
     if observed.cwd || !observed.real.is_empty() {
         meta.rt.set_file_name_observed(true);
@@ -5688,7 +5691,7 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     meta.rt.host.paths_not_named = observed.cwd || !observed.real.is_empty() || !observed.env.is_empty() || !observed.spawned.is_empty();
     Some(FileReads {
         untracked: !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp,
-        dynamic_imports: std::mem::take(&mut meta.rt.host.dynamic_imports),
+        dynamic_imports: imports.map(|i| i.outside.into_iter().collect()),
         files: observed
             .read_details
             .iter()
@@ -5696,6 +5699,24 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
             .cloned()
             .collect(),
     })
+}
+
+/// What a module's elaboration imported with `Lean.importModules`.
+#[derive(Default)]
+struct DynamicImports {
+    /// The modules it reached outside the module's own import closure (`Core::imported_outside`): those are in no cache
+    /// key at all.
+    outside: std::collections::BTreeSet<String>,
+    /// Whether one of the imports failed, which Lean code can catch. It may succeed once the dependencies have the
+    /// module or the build loads more of them, and neither is in a cache key.
+    refused: bool,
+}
+
+impl DynamicImports {
+    fn merge(&mut self, other: Self) {
+        self.outside.extend(other.outside);
+        self.refused |= other.refused;
+    }
 }
 
 /// What a module's elaboration had to do with the outside of its process ([`take_file_reads`]).
@@ -5706,7 +5727,8 @@ pub struct FileReads {
     pub untracked: bool,
     /// Whether elaboration called `Lean.importModules` with at least one module, which can read beyond the module's
     /// header interface level and disables interface-key reuse in [`crate::build::user_cache::UserCache`].
-    pub dynamic_imports: bool,
+    /// The modules it reached that way outside the module's own import closure.
+    pub dynamic_imports: Option<Vec<String>>,
 }
 
 /// Record the reference cells Lean code sets from here on, to set them back ([`undo_prefix_refs`]): the first commands
