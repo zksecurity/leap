@@ -124,9 +124,31 @@ fn write_stderr(bytes: &[u8]) {
 
 extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     use std::fmt::Write as _;
-    let (code, addr) = unsafe { ((*info).si_code, (*info).si_addr() as usize) };
+    let (code, addr, is_kernel_fault) = unsafe {
+        let (code, addr) = ((*info).si_code, (*info).si_addr() as usize);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let is_kernel_fault = if code > 0 {
+            // Darwin arm64 `ucontext_t.uc_mcontext` is at +48; `__darwin_mcontext64.__es` holds
+            // `__far` at +0 (u64) and `__esr` at +8 (u32). XNU maps `kill(..., SIGSEGV)` (`code == 0`)
+            // to `SEGV_ACCERR` (2), so verify the hardware exception syndrome is a lower-EL memory
+            // or alignment abort at `addr`.
+            let mctx = *(context as *const u8).add(48).cast::<*const u8>();
+            if mctx.is_null() {
+                false
+            } else {
+                let far = *mctx.cast::<u64>() as usize;
+                let esr = *mctx.add(8).cast::<u32>();
+                matches!(esr >> 26, 0x20 | 0x22 | 0x24 | 0x26) && far == addr
+            }
+        } else {
+            false
+        };
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let is_kernel_fault = code > 0;
+        (code, addr, is_kernel_fault)
+    };
     // A positive code is a fault the kernel raised; a signal another process sent has none.
-    if code > 0 {
+    if is_kernel_fault {
         let (low, high) = GUARD.get();
         let overflow = low <= addr && addr < high;
         if overflow { write_stderr(b"\nStack overflow detected. Aborting.\n"); }
