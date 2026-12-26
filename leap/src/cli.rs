@@ -241,9 +241,9 @@ Remove .lake/leap and .lake/build."
 fn print_env_help() {
     println!(
         "\
-Usage: lake env [OPTIONS] <cmd> [args...]
+Usage: lake env [OPTIONS] [<cmd> [args...]]
 
-Run a command in the workspace environment (with leap's toolchain on PATH).
+Run a command in the workspace environment, or print the environment when no command is given.
 `lake env lean FILE` checks FILE with leap; its imports must be built (`leap lean FILE` builds them)."
     );
 }
@@ -257,6 +257,7 @@ Leap Lean toolchain shim (Lean {LEAN_VERSION_TAG}).
 
 Options:
   -v, --version         Print version information
+  -g, --githash         Print the Lean git commit hash
   -h, --help            Print this help message
   --print-prefix        Print the toolchain prefix directory
   --print-libdir        Print the toolchain Lean library directory
@@ -1370,17 +1371,31 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             if rest.first().is_some_and(|a| a == "--") {
                 rest = &rest[1..];
             }
-            let Some((prog, prog_args)) = rest.split_first() else {
-                fail_usage("expected a command after `env` (run `lake env --help` for usage)");
-            };
             let (workspace, workspace_explicit) = opts.workspace_dir();
             let workspace = std::path::absolute(&workspace).expect("the workspace's directory");
             validate_workspace_dir(&workspace);
+            let Some((prog, prog_args)) = rest.split_first() else {
+                let env_vars = resolve_lake_env(&workspace, &opts);
+                for (var, val) in env_vars {
+                    println!("{var}={}", val.as_deref().unwrap_or(""));
+                }
+                return 0;
+            };
             if prog == "lean" {
                 let is_shim_flag = prog_args.first().is_some_and(|a| {
                     matches!(
                         a.as_str(),
-                        "--version" | "-v" | "--help" | "-h" | "--print-prefix" | "--print-libdir" | "--server" | "--worker" | "--run"
+                        "--version"
+                            | "-v"
+                            | "--githash"
+                            | "-g"
+                            | "--help"
+                            | "-h"
+                            | "--print-prefix"
+                            | "--print-libdir"
+                            | "--server"
+                            | "--worker"
+                            | "--run"
                     )
                 });
                 // A file or script, which may read a dependency's deferred part, runs past the cache's failures.
@@ -1405,25 +1420,18 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                     Err(e) => fail_usage(&e),
                 }
             }
-            let mut path_entries: Vec<PathBuf> = Vec::new();
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(dir) = exe.parent()
-            {
-                path_entries.push(dir.to_path_buf());
-            }
-            let bin_dir = workspace.join(".lake/build/bin");
-            if bin_dir.is_dir() {
-                path_entries.push(bin_dir);
-            }
-            if let Some(existing) = std::env::var_os("PATH") {
-                path_entries.extend(std::env::split_paths(&existing));
-            }
-            let joined_path = std::env::join_paths(path_entries).unwrap_or_default();
+            let env_vars = resolve_lake_env(&workspace, &opts);
             let mut command = std::process::Command::new(prog);
-            command.args(prog_args).env("PATH", joined_path);
-            // Lake's `lake env` names the toolchain as `lean --print-prefix` does; a verifier's runner puts its `bin` on PATH.
-            if let Some(root) = exe_root() {
-                command.env("LEAN_SYSROOT", root);
+            command.args(prog_args);
+            for (var, val) in &env_vars {
+                match val {
+                    Some(v) => {
+                        command.env(var, v);
+                    }
+                    None => {
+                        command.env_remove(var);
+                    }
+                }
             }
             let status = command
                 .status()
@@ -12374,7 +12382,13 @@ pub fn lean_main(args: &[String]) -> i32 {
     }
     // A file or script, which may read a dependency's deferred part, runs past the cache's failures; a query does not.
     let runs = matches!(args, [run, ..] if run == "--run");
-    let query = args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v" | "--print-prefix" | "--print-libdir"));
+    let query = args.is_empty()
+        || args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--help" | "-h" | "--version" | "-v" | "--githash" | "-g" | "--print-prefix" | "--print-libdir"
+            )
+        });
     if (runs || !query) && std::env::var_os(crate::build::partial::EVICT_VAR).is_none() {
         return rerun_past_cache_misses();
     }
@@ -12389,6 +12403,10 @@ pub fn lean_main(args: &[String]) -> i32 {
     }
     if args.iter().any(|a| a == "--version" || a == "-v") {
         println!("Lean (version {LEAN_VERSION_TAG}, {}, commit {LEAP_COMMIT}, leap)", lean_rt::TARGET_TRIPLE);
+        return 0;
+    }
+    if args.iter().any(|a| a == "--githash" || a == "-g") {
+        println!("{STOCK_GITHASH}");
         return 0;
     }
     if args.iter().any(|a| a == "--print-prefix") {
@@ -12411,7 +12429,149 @@ pub fn lean_main(args: &[String]) -> i32 {
         Ok(None) => {}
         Err(e) => fail_usage(&e),
     }
-    fail("expected `--server`, `--version`, `--help`, `--print-prefix`, `--print-libdir`, `--run FILE [ARG…]`, or `[-D name=value]... FILE`")
+    fail("expected `--server`, `--version`, `--githash`, `--help`, `--print-prefix`, `--print-libdir`, `--run FILE [ARG…]`, or `[-D name=value]... FILE`")
+}
+
+fn caller_lean_githash() -> String {
+    std::env::var("LEAN_GITHASH")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| STOCK_GITHASH.to_owned())
+}
+
+/// Replace the first `:`-separated path equal to `old` with `new`, optionally prepending `new` if absent.
+fn replace_search_path_entry(val: &str, old: &Path, new: &Path, prepend_if_missing: bool) -> String {
+    let old_s = old.to_string_lossy();
+    let new_s = new.to_string_lossy();
+    let mut entries: Vec<String> = if val.is_empty() {
+        Vec::new()
+    } else {
+        val.split(':').map(str::to_owned).collect()
+    };
+    if let Some(slot) = entries.iter_mut().find(|e| e.as_str() == old_s.as_ref()) {
+        *slot = new_s.into_owned();
+    } else if prepend_if_missing {
+        entries.insert(0, new_s.into_owned());
+    }
+    entries.join(":")
+}
+
+/// Adjust Lake's environment variables (`ws.augmentedEnvVars` or `Lake.Env.vars`) so `LEAN`, `LAKE`,
+/// `LEAN_SYSROOT`, `LAKE_HOME`, `PATH`, and `LEAN_GITHASH` name this leap binary and Lean's githash
+/// rather than the resolver's internal prefix or `leap-*` githash override.
+fn normalize_lake_env_for_leap(
+    vars: &mut [(String, Option<String>)],
+    prefix: &Path,
+    no_cache: bool,
+    exe: Option<&Path>,
+    root: Option<&Path>,
+    caller_githash: &str,
+    caller_toolchain: &str,
+) {
+    let bin_dir = exe.and_then(Path::parent);
+    let prefix_bin = prefix.join("bin");
+    let prefix_lib_lean = prefix.join("lib/lean");
+    let prefix_lake_src = prefix.join("src/lean/lake");
+    let use_root_lib_lean = root.filter(|_| !prefix_lib_lean.is_dir()).map(|r| r.join("lib/lean"));
+    let use_root_lake_src = root
+        .filter(|r| !prefix_lake_src.is_dir() && r.join("src/lean/lake").is_dir())
+        .map(|r| r.join("src/lean/lake"));
+
+    for (var, val) in vars.iter_mut() {
+        match var.as_str() {
+            "LEAN_GITHASH" => {
+                if val.is_some() {
+                    *val = Some(caller_githash.to_owned());
+                }
+            }
+            "ELAN_TOOLCHAIN" => {
+                if val.is_none() && !caller_toolchain.is_empty() {
+                    *val = Some(caller_toolchain.to_owned());
+                }
+            }
+            "LAKE_NO_CACHE" => {
+                if no_cache {
+                    *val = Some(String::from("true"));
+                }
+            }
+            "LEAN_SYSROOT" | "LAKE_HOME" => {
+                if let Some(r) = root {
+                    *val = Some(r.to_string_lossy().into_owned());
+                }
+            }
+            "LEAN" => {
+                if let Some(b) = bin_dir {
+                    let lean = b.join("lean");
+                    let target = if lean.is_file() { lean.as_path() } else { exe.unwrap() };
+                    *val = Some(target.to_string_lossy().into_owned());
+                }
+            }
+            "LAKE" => {
+                if let Some(b) = bin_dir {
+                    let lake = b.join("lake");
+                    let target = if lake.is_file() { lake.as_path() } else { exe.unwrap() };
+                    *val = Some(target.to_string_lossy().into_owned());
+                }
+            }
+            "PATH" => {
+                if let (Some(b), Some(cur)) = (bin_dir, val.as_mut()) {
+                    *cur = replace_search_path_entry(cur, &prefix_bin, b, true);
+                }
+            }
+            "LEAN_PATH" => {
+                if let (Some(new_lib), Some(cur)) = (&use_root_lib_lean, val.as_mut()) {
+                    *cur = replace_search_path_entry(cur, &prefix_lib_lean, new_lib, false);
+                }
+            }
+            "LEAN_SRC_PATH" => {
+                if let (Some(new_src), Some(cur)) = (&use_root_lake_src, val.as_mut()) {
+                    *cur = replace_search_path_entry(cur, &prefix_lake_src, new_src, false);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Resolve `lake env`'s environment variables matching stock `Lake/CLI/Main.lean:1361-1367`:
+/// inside a Lake workspace, loads the workspace (fetching missing dependencies and creating a missing
+/// manifest as needed) and returns `ws.augmentedEnvVars`; outside, returns `Lake.Env.vars`.
+fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<String>)> {
+    let exe = std::env::current_exe().ok();
+    let root = exe_root();
+    let caller_githash = caller_lean_githash();
+    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or_else(|_| TOOLCHAIN.to_owned());
+    let (mut vars, prefix) = if has_lakefile(workspace) {
+        check_lean_toolchain(workspace);
+        let ws = Workspace::new(workspace.to_path_buf());
+        ws.allow(ProjectWork::None);
+        let mut cfg = BuildCfg::new(LogStream::Other, opts);
+        cfg.output = OutputMode::LakeLean;
+        let plan = ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
+        (plan.env, ws.prefix)
+    } else {
+        let prefix = try_toolchain_prefix()
+            .unwrap_or_else(|_| root.clone().unwrap_or_else(|| workspace.to_path_buf()));
+        let no_cache_override = opts.no_cache.then_some(true);
+        let vars = crate::build::toml_workspace::base_lake_env(
+            &prefix,
+            &caller_githash,
+            no_cache_override,
+            TOOLCHAIN,
+        )
+        .unwrap_or_else(|e| fail(&e));
+        (vars, prefix)
+    };
+    normalize_lake_env_for_leap(
+        &mut vars,
+        &prefix,
+        opts.no_cache,
+        exe.as_deref(),
+        root.as_deref(),
+        &caller_githash,
+        &caller_toolchain,
+    );
+    vars
 }
 
 /// The program's exit status and its output (`--run-main`'s OUT/ROOT.run-exit and OUT/ROOT.run).
@@ -15137,10 +15297,69 @@ mod tests {
         assert_eq!(super::lean_main(&s(&["--help"])), 0);
         assert_eq!(super::lean_main(&s(&["-h"])), 0);
         assert_eq!(super::lean_main(&s(&["--version"])), 0);
+        assert_eq!(super::lean_main(&s(&["--githash"])), 0);
+        assert_eq!(super::lean_main(&s(&["-g"])), 0);
         assert_eq!(super::lake_main(&s(&["env", "--help"])), 0);
         assert_eq!(super::lake_main(&s(&["env", "lean", "--help"])), 0);
         assert_eq!(super::lake_main(&s(&["env", "lean", "--version"])), 0);
+        assert_eq!(super::lake_main(&s(&["env", "lean", "--githash"])), 0);
+        assert_eq!(super::lake_main(&s(&["env", "lean", "-g"])), 0);
         assert_eq!(super::lake_main(&s(&["env", "true"])), 0);
+        assert_eq!(super::lake_main(&s(&["env"])), 0);
+    }
+
+    #[test]
+    fn normalize_lake_env_replaces_resolver_prefix_and_githash() {
+        let tmp = super::TempDir::new("leap-norm-env");
+        let root = tmp.path().join("release");
+        let bin = root.join("bin");
+        let lake_src = root.join("src/lean/lake");
+        let prefix = root.join("elan/toolchains/leanprover--lean4---v4.37.0");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lake_src).unwrap();
+        std::fs::create_dir_all(&prefix).unwrap();
+        let exe = bin.join("leap-elab");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(bin.join("lean"), b"").unwrap();
+        std::fs::write(bin.join("lake"), b"").unwrap();
+
+        let mut vars = vec![
+            ("ELAN_TOOLCHAIN".into(), None),
+            ("LAKE".into(), Some(prefix.join("bin/lake").display().to_string())),
+            ("LAKE_HOME".into(), Some(prefix.display().to_string())),
+            ("LAKE_NO_CACHE".into(), Some("false".into())),
+            ("LEAN".into(), Some(prefix.join("bin/lean").display().to_string())),
+            ("LEAN_SYSROOT".into(), Some(prefix.display().to_string())),
+            ("LEAN_PATH".into(), Some(format!("/ws/.lake/build/lib/lean:{}", prefix.join("lib/lean").display()))),
+            ("LEAN_SRC_PATH".into(), Some(format!("/ws:{}", prefix.join("src/lean/lake").display()))),
+            ("LEAN_GITHASH".into(), Some("leap-deadbeef".into())),
+            ("PATH".into(), Some(format!("/ws/.lake/build/bin:{}:/usr/bin", prefix.join("bin").display()))),
+        ];
+        super::normalize_lake_env_for_leap(
+            &mut vars,
+            &prefix,
+            true,
+            Some(&exe),
+            Some(&root),
+            "abc1234",
+            "leanprover/lean4:v4.37.0",
+        );
+        let get = |k: &str| vars.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.as_deref());
+        assert_eq!(get("ELAN_TOOLCHAIN"), Some("leanprover/lean4:v4.37.0"));
+        assert_eq!(get("LAKE"), Some(bin.join("lake").to_str().unwrap()));
+        assert_eq!(get("LEAN"), Some(bin.join("lean").to_str().unwrap()));
+        assert_eq!(get("LAKE_HOME"), Some(root.to_str().unwrap()));
+        assert_eq!(get("LEAN_SYSROOT"), Some(root.to_str().unwrap()));
+        assert_eq!(get("LAKE_NO_CACHE"), Some("true"));
+        assert_eq!(get("LEAN_GITHASH"), Some("abc1234"));
+        assert_eq!(get("LEAN_PATH"), Some(format!("/ws/.lake/build/lib/lean:{}", root.join("lib/lean").display()).as_str()));
+        assert_eq!(get("LEAN_SRC_PATH"), Some(format!("/ws:{}", lake_src.display()).as_str()));
+        assert_eq!(get("PATH"), Some(format!("/ws/.lake/build/bin:{}:/usr/bin", bin.display()).as_str()));
+
+        // Bootstrap workspace (`LEAN_GITHASH = None`) stays unset.
+        let mut boot = vec![("LEAN_GITHASH".into(), None)];
+        super::normalize_lake_env_for_leap(&mut boot, &prefix, false, Some(&exe), Some(&root), "abc1234", "");
+        assert_eq!(boot[0].1, None);
     }
 
     #[test]

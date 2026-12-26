@@ -17,8 +17,8 @@ theorem stamps {P : nbe.Engine → Prop}
     (whnf : ∀ e v w out, nbe.region.Engine.set_whnf e v w = ok out → P e → P out)
     (domain : ∀ e v w out, nbe.region.Engine.set_domain e v w = ok out → P e → P out)
     (vs : alloc.vec.Vec nbe.V) :
-    ∀ iter e out, nbe.region.Engine.reinstall_plan_loop1 iter e vs = ok out → P e → P out := by
-  partial_induct nbe.region.Engine.reinstall_plan_loop1
+    ∀ iter e out, nbe.region.Engine.reinstall_plan_loop0_loop0 iter e vs = ok out → P e → P out := by
+  partial_induct nbe.region.Engine.reinstall_plan_loop0_loop0
   intro loop ih iter e out call kept
   dsimp only at call
   obtain ⟨⟨item, next⟩, _, call⟩ := bind_eq_ok call

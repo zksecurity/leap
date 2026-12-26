@@ -770,7 +770,7 @@ impl Engine<'_> {
     }
 
     /// Rebuild the live graph in scratch at a checkpoint or in the base on exit.
-    fn reinstall_plan(&mut self, plan: EvacPlan) -> Vec<V> {
+    fn reinstall_plan(&mut self, plan: EvacPlan) -> Result<Vec<V>> {
         let mut new_vals: Vec<V> = vec![UNUSED; plan.items.len()];
         let mut new_envs: Vec<EnvId> = vec![ROOT; plan.items.len()];
         let mut new_substs: Vec<u32> = vec![NONE; plan.items.len()];
@@ -846,7 +846,7 @@ impl Engine<'_> {
                         SubstRef::Pre(k) => k,
                         SubstRef::Plan(j) => new_substs[j],
                     };
-                    let start = frame_id(self.s.frame_values.len());
+                    let start = self.frame_start()?;
                     for vr in values {
                         let v = match vr {
                             ValRef::Pre(vv) => vv,
@@ -885,13 +885,13 @@ impl Engine<'_> {
                     };
                     let resolved = resolve_values(values, &new_vals);
                     new_envs[idx] = if indexed {
-                        self.intern_frame(sb, presence, &resolved)
+                        self.intern_frame(sb, presence, &resolved)?
                     } else {
                         // Preserve the width and parent of a sparse chain chunk.
                         let (start, inline_v) = if presence.is_power_of_two() {
                             (0, resolved[0])
                         } else {
-                            let st = frame_id(self.s.frame_values.len());
+                            let st = self.frame_start()?;
                             self.s.frame_values.extend_from_slice(&resolved);
                             (st, V(0))
                         };
@@ -1037,13 +1037,13 @@ impl Engine<'_> {
             }
         }
 
-        resolve_values(plan.root_refs, &new_vals)
+        Ok(resolve_values(plan.root_refs, &new_vals))
     }
 
     /// The loop and retained redo roots keep one hop of stamps. Side-table
     /// targets already represent that hop. Remap all roots together so a
     /// shared result is rebuilt once, even when it has several owners.
-    fn transfer_region(&mut self, mut frame: Box<RegionFrame>, live: &[V], resume: bool) -> Vec<V> {
+    fn transfer_region(&mut self, mut frame: Box<RegionFrame>, live: &[V], resume: bool) -> Result<Vec<V>> {
         let mut roots = live.to_vec();
         let pinned = redo_roots(&mut self.dropped_whnf_fps, &frame, &mut roots);
         let stamped = roots.len();
@@ -1071,7 +1071,7 @@ impl Engine<'_> {
             frame.next_ckpt = REGION_INNER_TRIGGER.max(plan.evacuated_vals.saturating_mul(4));
             self.region = Some(frame);
         }
-        let remapped = self.reinstall_plan(plan);
+        let remapped = self.reinstall_plan(plan)?;
         if let Some(active) = &mut self.region {
             // Interning can coalesce copies, so use the actual length.
             let removed = before.saturating_sub(self.s.vals.len());
@@ -1098,11 +1098,11 @@ impl Engine<'_> {
         }
         #[cfg(any(debug_assertions, test))]
         self.assert_region_roots();
-        remapped[..live.len()].to_vec()
+        Ok(remapped[..live.len()].to_vec())
     }
 
     #[cold]
-    pub(super) fn checkpoint_region(&mut self, live: &[V]) -> Vec<V> {
+    pub(super) fn checkpoint_region(&mut self, live: &[V]) -> Result<Vec<V>> {
         let frame = self.region.take().unwrap();
         self.transfer_region(frame, live, true)
     }
@@ -1119,7 +1119,7 @@ impl Engine<'_> {
             return Ok(out);
         }
         let mark = frame.vals_mark;
-        let remapped = self.transfer_region(frame, &[out], false)[0];
+        let remapped = self.transfer_region(frame, &[out], false)?[0];
         for &node in trail {
             if (node.0 as usize) < mark {
                 self.stamp_region_whnf_on_exit(node, remapped);

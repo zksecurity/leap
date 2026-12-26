@@ -682,6 +682,7 @@ theorem Kernel.nbe.region.Engine.set_domain.names_kept : Kernel.nbe.region.Engin
 derive_names_frame Kernel.nbe.Engine.view
 derive_names_frame Kernel.nbe.Engine.fresh
 derive_names_frame Kernel.nbe.Engine.fail_str
+derive_names_frame Kernel.nbe.Engine.frame_start
 derive_names_frame Kernel.nbe.Engine.heartbeat
 derive_names_frame Kernel.nbe.Engine.fail_depth_limit
 derive_names_frame Kernel.nbe.Engine.charge_probe

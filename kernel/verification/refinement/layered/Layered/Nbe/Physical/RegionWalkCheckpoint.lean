@@ -52,18 +52,22 @@ theorem two_roots {x y a b : nbe.V} {moved : alloc.vec.Vec nbe.V}
 end Region
 
 theorem WalkState.checkpoint {W : World} {Δ : Ctx} {start en out : nbe.Engine}
-    {initial G : Ghost} {x y a b : nbe.V} {moved : alloc.vec.Vec nbe.V} {limit : U32}
+    {initial G : Ghost} {x y : nbe.V} {result : core.result.Result (alloc.vec.Vec nbe.V) nbe.Fail} {limit : U32}
     (state : WalkState W Δ start initial true en G)
     (ready : nbe.region.Engine.region_should_checkpoint en = ok true)
     (markCall : nbe.region.Engine.active_vals_mark en = ok limit)
     (call : nbe.region.Engine.checkpoint_region en (Array.to_slice (Array.make 2#usize [x, y])) =
-      ok (moved, out))
-    (left : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice nbe.V) moved 0#usize = ok a)
-    (right : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice nbe.V) moved 1#usize = ok b) :
+      ok (result, out)) :
     ∃ H, WalkState W Δ start initial true out H ∧ LocalTable.Grows G.locals H.locals ∧
-      out.d = en.d ∧ CopiedVal (EngineRd en) (EngineRd out) G H x a ∧
-      CopiedVal (EngineRd en) (EngineRd out) G H y b ∧
-      ∀ v : nbe.V, v.val < limit.val → CopiedVal (EngineRd en) (EngineRd out) G H v v := by
+      out.d = en.d ∧
+      match (generalizing := false) result with
+      | .Err f => FailureIn W H Δ out f
+      | .Ok moved => ∀ {a b},
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice nbe.V) moved 0#usize = ok a →
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice nbe.V) moved 1#usize = ok b →
+        CopiedVal (EngineRd en) (EngineRd out) G H x a ∧
+        CopiedVal (EngineRd en) (EngineRd out) G H y b ∧
+        ∀ v : nbe.V, v.val < limit.val → CopiedVal (EngineRd en) (EngineRd out) G H v v := by
   obtain ⟨mark, saved, first, frame, before, entry, idle, trial, init, marks, active, _, post⟩ := state
   obtain ⟨_, hit, same⟩ := Region.checkpoint_locals ready
   cases Option.some.inj (hit.symm.trans active)
@@ -75,12 +79,16 @@ theorem WalkState.checkpoint {W : World} {Δ : Ctx} {start en out : nbe.Engine}
   have found : ok frame = ok rf := taken
   cases Result.ok_injective found
   obtain ⟨H, after, grows, copies⟩ := owner.transfer (resume := true)
-    (live := Array.to_slice (Array.make 2#usize [x, y])) (moved := moved) (out := out) call
-  have both := Region.two_roots (x := x) (y := y) copies left right
+    (live := Array.to_slice (Array.make 2#usize [x, y])) (result := result) (out := out) call
   obtain ⟨next, now, _, sameMark, pre, _⟩ :=
     after.effect.active mark.s first rfl trial init (.refl _)
-  exact ⟨H, ⟨mark, saved, first, next, before, entry, idle, trial, init, sameMark, now, pre,
-    after⟩, grows, after.sameD.trans post.sameD.symm, both.1, both.2,
-    fun v lt => owner.kept after v (lt.trans_le (Region.mark_le active markCall))⟩
+  refine ⟨H, ⟨mark, saved, first, next, before, entry, idle, trial, init, sameMark, now, pre,
+    after⟩, grows, after.sameD.trans post.sameD.symm, ?_⟩
+  cases result with
+  | Err => exact copies
+  | Ok moved =>
+    intro a b left right
+    have both := Region.two_roots (x := x) (y := y) copies left right
+    exact ⟨both.1, both.2, fun v lt => owner.kept after v (lt.trans_le (Region.mark_le active markCall))⟩
 
 end Layered.Nbe.Physical

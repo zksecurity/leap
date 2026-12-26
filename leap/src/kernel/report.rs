@@ -99,7 +99,7 @@ pub struct Report {
 
 impl Report {
     pub(crate) fn exhausted(&self) -> bool {
-        matches!(self.exception, Exception::DeterministicTimeout)
+        matches!(self.exception, Exception::DeterministicTimeout | Exception::ExcessiveMemory)
     }
 
     pub fn without_terms(exception: Exception) -> Self {
