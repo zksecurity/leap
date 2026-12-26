@@ -1189,13 +1189,15 @@ impl<C: Core> Elab<C> {
         self.decl_name = name;
         self.set_exporting(!private);
         let vars = self.command.scope.vars.clone();
-        let scope = self.command.scope.clone();
+        let mut scope = self.command.scope.clone();
         scope.sync(&mut self.m);
         // `runTermElabM`'s `withSaveInfoContext` and `Command.liftCoreM`'s fresh Core message scope.
         let result = self.with_save_info_context(|me| {
             me.with_core_messages(|me| {
                 let r = me.elab_declaration(c, source, &vars);
+                scope.take_local_entries(&me.command.scope);
                 me.command.scope = scope;
+                me.command.scope.sync(&mut me.m);
                 me.file_single_declaration_add(c, name, source, r)
             })
         });
@@ -1324,12 +1326,14 @@ impl<C: Core> Elab<C> {
             let public = cmds.iter().zip(examples).any(|(d, &example)| !example || d.arg(0).arg(2).has_atom("public"));
             me.set_exporting(public && privates.iter().any(|p| !p));
             let vars = me.command.scope.vars.clone();
-            let scope = me.command.scope.clone();
+            let mut scope = me.command.scope.clone();
             scope.sync(&mut me.m);
             me.with_command_aux_names(|me| {
                 me.with_core_messages(|me| {
                     let r = me.elab_mutual_defs(&mut views, &vars);
+                    scope.take_local_entries(&me.command.scope);
                     me.command.scope = scope;
+                    me.command.scope.sync(&mut me.m);
                     me.file_declaration_add(&cmds, &names, &sources, r)?;
                     for (i, d) in cmds.iter().enumerate() {
                         me.def_deriving(d, names[i])?;
