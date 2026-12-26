@@ -138,8 +138,6 @@ impl<C: Core> Elab<C> {
                 }
                 let alts = Syntax::node(stx.arg(6).kind(), vec![me.null(new_alts)]);
                 let term = Syntax::node(me.k.match_, vec![Syntax::atom("match"), stx.arg(2), stx.arg(3), stx.arg(4), Syntax::atom("with"), alts]);
-                // A syntax match compiles its quotation patterns; a dependent match is a plain term match.
-                let term = if dependent { term } else { me.expand_syntax_match(&term)? };
                 let mg = me.monad_app(ctx, ctx.block_ty)?;
                 me.elab(&term, Some(mg))
             })
