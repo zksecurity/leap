@@ -12085,6 +12085,8 @@ mod tests {
 
         // 3. `AllowPreexisting` is refused in root mode, and `ImportRootChecked` refuses changed metadata.
         let mut raw = BuildKernel::start_bin(&bin).unwrap();
+        let trust_log_path = raw.trust_log_path().expect("background kernel trust log").to_path_buf();
+        assert!(trust_log_path.is_file(), "trust log must exist at {}", trust_log_path.display());
         let BuildKernel::Background(w) = &mut raw else { unreachable!() };
         w.request(&Request::LoadRootCheckImage(img.clone(), snap.clone()));
         w.done().unwrap();
@@ -12102,6 +12104,11 @@ mod tests {
             &FxHashMap::default(),
         )
         .unwrap();
+        let trust_log_after = std::fs::read_to_string(&trust_log_path).expect("read trust log");
+        assert!(
+            trust_log_after.is_empty(),
+            "LoadRootCheckImage + check_module_in_root must not write to the build-wide trust log, got:\n{trust_log_after}"
+        );
         w.request(&Request::LoadRootImage(img.clone(), snap.clone()));
         w.done().unwrap();
         w.request(&Request::RegisterModules(vec![(1, "ModA".into())]));

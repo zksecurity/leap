@@ -2607,12 +2607,44 @@ fn import_modules_prior_diamond_and_corruption_guards() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    // Verify build-wide trust log has no entry for prior `Extra`.
-    let trust_log = std::fs::read_to_string(ws.join(".lake/leap/build/trust.jsonl")).unwrap_or_default();
+    // Verify `status.jsonl` built `ExtraBase` and `Reader` (not `Extra`) and marked `Reader`'s
+    // `UserCache` entry `on_demand_imports: true` so the prior load stays out of published binary caches.
+    let status_text = std::fs::read_to_string(ws.join(".lake/leap/build/status.jsonl"))
+        .expect("status.jsonl present after diamond build");
+    let built_mods: Vec<String> = status_text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["status"] == "built")
+        .filter_map(|v| v["module"].as_str().map(str::to_owned))
+        .collect();
     assert!(
-        !trust_log.contains("\"Extra\""),
-        "prior Extra must not be written to build-wide trust.jsonl:\n{trust_log}"
+        built_mods.contains(&"ExtraBase".to_string()) && built_mods.contains(&"Reader".to_string()),
+        "expected ExtraBase and Reader built in status.jsonl, got: {status_text}"
     );
+    assert!(
+        !built_mods.contains(&"Extra".to_string()),
+        "prior Extra must not appear as built in status.jsonl: {status_text}"
+    );
+    let reader_art = status_text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["module"] == "Reader")
+        .and_then(|v| v["artifact"].as_str().map(str::to_owned))
+        .expect("Reader artifact in status.jsonl");
+    let mut found_on_demand = false;
+    for entry in std::fs::read_dir(home.join(".cache/leap/index")).unwrap().flatten() {
+        let Ok(txt) = std::fs::read_to_string(entry.path()) else { continue };
+        if txt.contains(&reader_art) {
+            let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+            assert_eq!(
+                v.get("on_demand_imports"),
+                Some(&serde_json::Value::Bool(true)),
+                "diamond Reader cache entry must be marked on_demand_imports, got: {txt}"
+            );
+            found_on_demand = true;
+        }
+    }
+    assert!(found_on_demand, "expected UserCache entry for diamond Reader artifact {reader_art}");
     let lb_after_diamond: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&last_built_path).unwrap()).unwrap();
     let extra_base_v2_hex = lb_after_diamond["modules"]["ExtraBase"]
