@@ -543,14 +543,14 @@ pub fn of_lean<C: Core>(h: &mut MetaHost<C>, o: Ref<'_>) -> R<Stx> {
 /// Decode an identifier's `rawVal` substring: returns `None` when it matches the default recovered text (`Info::Orig`
 /// span into `source_addr`, or plain un-scoped display matching `pretty::names::to_string`), else the explicit slice.
 pub(super) fn decode_ident_raw<C: Core>(
-    h: &MetaHost<C>,
+    h: &mut MetaHost<C>,
     info: Info,
     raw: Ref<'_, lean::SubstringRaw>,
     n: Name,
     source_addr: usize,
 ) -> R<Option<std::sync::Arc<str>>> {
-    let start = small(raw.start_pos())?;
-    let stop = small(raw.stop_pos())?;
+    let start: u32 = raw.start_pos().to_machine().ok_or_else(|| Trap("syntax position out of range".into()))?;
+    let stop: u32 = raw.stop_pos().to_machine().ok_or_else(|| Trap("syntax position out of range".into()))?;
     if matches!(info, Info::Orig { pos, end, .. } if pos == start && end == stop) && raw.str().addr() == source_addr {
         return Ok(None);
     }

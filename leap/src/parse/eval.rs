@@ -891,11 +891,11 @@ impl<'a, 'b> Eval<'a, 'b> {
                 }
                 let sub = match raw {
                     crate::parse::stx::IdentRaw::Span(a, b) => substr(self, *a, *b),
-                    crate::parse::stx::IdentRaw::Text(t) => ctor(
-                        self,
-                        "Substring.Raw.mk",
-                        vec![V::Str(t.clone()), pos(self, 0), pos(self, t.len() as u32)],
-                    ),
+                    crate::parse::stx::IdentRaw::Text(t) => {
+                        let a = pos(self, 0);
+                        let b = pos(self, t.len() as u32);
+                        ctor(self, "Substring.Raw.mk", vec![V::Str(t.clone()), a, b])
+                    }
                 };
                 ("Lean.Syntax.ident", vec![info(self, *i), sub, V::Name(*v), l])
             }

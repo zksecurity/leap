@@ -2356,7 +2356,7 @@ impl<'a> Engine<'a> {
                 if !c.forbidden.is_empty()
                     && !s.has_error()
                     && let Stx::Ident(_, raw, _, _) = s.back()
-                    && c.forbidden.iter().any(|f| **f == raw.slice(self.src))
+                    && c.forbidden.iter().any(|f| &**f == raw.slice(self.src))
                 {
                     s.mk_error_at("forbidden token", pos, Some(ini));
                 }
