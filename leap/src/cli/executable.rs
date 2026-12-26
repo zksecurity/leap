@@ -530,6 +530,21 @@ pub(super) fn program_dir(ws: &Workspace, file: &Path) -> PathBuf {
         .join(id)
 }
 
+fn objects_dir(ws: &Workspace) -> PathBuf {
+    ws.state
+        .join("executables")
+        .join(lean_rt::patches::active().version)
+        .join("objects")
+}
+
+/// Shared library objects live under `objects_dir` so multi-executable workspaces compile
+/// each library module once; the executable's own root stays under its private `ir_dir`
+/// so executable-specific `moreLeancArgs` never collide with libraries or other executables.
+fn module_o_path(ir_dir: &Path, objects_dir: &Path, exe_root: &str, name: &str) -> PathBuf {
+    let base = if name == exe_root { ir_dir } else { objects_dir };
+    base.join(module_rel_o_path(name))
+}
+
 impl Programs {
     pub fn prepare(
         ws: &Workspace,
@@ -858,8 +873,11 @@ impl Programs {
 
         // Compile dirty C modules to `.c.o.export` in parallel and verify their undefined symbols.
         let ir_dir = dir.join("ir");
-        if let Err(e) = std::fs::create_dir_all(&ir_dir) {
-            fail(&format!("{}: {e}", ir_dir.display()));
+        let obj_dir = objects_dir(ws);
+        for d in [&ir_dir, &obj_dir] {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                fail(&format!("{}: {e}", d.display()));
+            }
         }
         let jobs = cfg
             .jobs
@@ -870,7 +888,7 @@ impl Programs {
             .iter()
             .zip(&specs)
             .map(|((name, c_path, c_hash), (_, spec))| {
-                let o_path = ir_dir.join(module_rel_o_path(name));
+                let o_path = module_o_path(&ir_dir, &obj_dir, &exe.root, name);
                 let meta_path = o_path.with_extension("export.meta");
                 let cflags = c_compile_args(kit, custom_cc, spec);
                 let mut oh = blake3::Hasher::new();
@@ -1355,5 +1373,28 @@ mod tests {
         let with_lake = core_static_linker_flags(CORE_LAKE, true);
         assert!(with_lake.iter().any(|s| s == "-lLake"));
         assert_eq!(with_lake, core_static_linker_flags(0, false));
+    }
+
+    #[test]
+    fn shared_object_path_separates_root_from_library() {
+        let ir_a = Path::new("/ws/.lake/leap/executables/4.37.0/aaa/ir");
+        let ir_b = Path::new("/ws/.lake/leap/executables/4.37.0/bbb/ir");
+        let shared = Path::new("/ws/.lake/leap/executables/4.37.0/objects");
+        assert_eq!(
+            module_o_path(ir_a, shared, "MainA", "Lib.Sub"),
+            module_o_path(ir_b, shared, "MainB", "Lib.Sub")
+        );
+        assert_eq!(
+            module_o_path(ir_a, shared, "MainA", "Lib.Sub"),
+            shared.join("Lib/Sub.c.o.export")
+        );
+        assert_eq!(
+            module_o_path(ir_a, shared, "MainA", "MainA"),
+            ir_a.join("MainA.c.o.export")
+        );
+        assert_ne!(
+            module_o_path(ir_a, shared, "Main", "Main"),
+            module_o_path(ir_b, shared, "Main", "Main")
+        );
     }
 }

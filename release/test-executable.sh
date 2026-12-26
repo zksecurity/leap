@@ -275,6 +275,49 @@ LEAN
   test "$("$file")" = meta-loader-ok
 )
 
+# Multiple executables in one workspace share compiled library `.c.o.export` objects.
+mkdir "$work/multi_exe"
+cp lean-toolchain "$work/multi_exe/"
+(
+  cd "$work/multi_exe"
+  cat >lakefile.toml <<'TOML'
+name = "multi_exe"
+[[lean_lib]]
+name = "Shared"
+[[lean_exe]]
+name = "exe_a"
+root = "MainA"
+[[lean_exe]]
+name = "exe_b"
+root = "MainB"
+TOML
+  echo 'def msg := "shared-v1"' > Shared.lean
+  printf '%s\n' 'import Shared' 'def main : IO Unit := IO.println ("A:" ++ msg)' > MainA.lean
+  printf '%s\n' 'import Shared' 'def main : IO Unit := IO.println ("B:" ++ msg)' > MainB.lean
+  build exe_a
+  file=.lake/build/bin/exe_a
+  if launcher; then echo 'expected native exe_a' >&2; exit 1; fi
+  test "$("$file")" = 'A:shared-v1'
+  shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.c.o.export"
+  test -f "$shared_o"
+  stamp1=$(stat -c'%i %Y %y' "$shared_o")
+  build exe_b
+  file=.lake/build/bin/exe_b
+  if launcher; then echo 'expected native exe_b' >&2; exit 1; fi
+  test "$("$file")" = 'B:shared-v1'
+  test "$(stat -c'%i %Y %y' "$shared_o")" = "$stamp1"
+  echo 'def msg := "shared-v2"' > Shared.lean
+  build exe_a
+  file=.lake/build/bin/exe_a
+  test "$("$file")" = 'A:shared-v2'
+  stamp2=$(stat -c'%i %Y %y' "$shared_o")
+  test "$stamp2" != "$stamp1"
+  build exe_b
+  file=.lake/build/bin/exe_b
+  test "$("$file")" = 'B:shared-v2'
+  test "$(stat -c'%i %Y %y' "$shared_o")" = "$stamp2"
+)
+
 # A module file with `meta import Lean` compiles natively without runtime Lean imports.
 printf '%s\n' 'module' 'public meta import Lean' 'elab "mk_str" : term => return Lean.mkStrLit "meta-ok"' 'public def main : IO Unit := IO.println mk_str' > Main.lean
 build
