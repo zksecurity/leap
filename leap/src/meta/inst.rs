@@ -2643,6 +2643,9 @@ impl<'a> DelayedPass2<'a> {
                     return r;
                 }
                 // Non-resolvable delayed MVar (outer mode): normalize pending value with write-back.
+                // Normalizing can eliminate metavariables from unused arguments of nested delayed
+                // applications that `is_resolvable_expr_core` conservatively rejected; when that
+                // makes `d.pending` metavariable-free, resolve this application in the same pass.
                 debug_assert!(self.in_outer_mode());
                 let pb = if !self.m.pending_norm.is_empty()
                     && let Some(pb) = self.m.pending_norm_valid(d.pending)
@@ -2651,6 +2654,19 @@ impl<'a> DelayedPass2<'a> {
                 } else {
                     self.normalize_pending_outer(d.pending)
                 };
+                if let Some(v) = self.m.assignment(d.pending)
+                    && !self.m.st.ex.has_mvar(v)
+                {
+                    self.buf.resolvable_pending.insert(d.pending, 1);
+                    let r = self.visit_delayed(&d.fvars, d.pending, &args);
+                    if self.track_bounds && self.in_outer_mode() {
+                        self.cur_bounds.has_lmvar |= self.m.st.ex.has_lmvar(r);
+                        if self.m.st.ex.has_mvar(r) {
+                            self.cur_bounds.recordable = false;
+                        }
+                    }
+                    return r;
+                }
                 if self.track_bounds {
                     self.cur_bounds.include_mvar(mid);
                     self.cur_bounds.include_mvar(d.pending);

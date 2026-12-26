@@ -943,3 +943,69 @@ fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
     let expected = m.st.pi(Name::ANON, BI::Default, prop, result);
     assert_eq!(m.instantiate_mvars(input), expected);
 }
+
+#[test]
+fn pass2_resolves_delayed_mvar_when_pending_normalization_drops_unused_mvar_arg() {
+    fn delayed(m: &mut Meta, param: Expr, body: Expr) -> (Expr, u32) {
+        let prop = m.st.prop();
+        let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let d = m.new_mvar(ty, MKind::SyntheticOpaque);
+        let p = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(id) = m.st.get(d) else { unreachable!() };
+        let E::MVar(pending) = m.st.get(p) else { unreachable!() };
+        m.assign_delayed(id, vec![m.fvar_id(param)], pending);
+        m.assign(pending, body);
+        (d, pending)
+    }
+
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let f = m.push_local_raw(Name::ANON, unary, None, BI::Default);
+    let a = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let u = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let hole = m.new_mvar(prop, MKind::Natural);
+
+    // 1. Single-level: `inner` drops `u` (applied to unassigned `hole`), so normalizing
+    //    `outer`'s pending eliminates `hole` and makes `outer` resolvable in the same pass.
+    let fx = m.st.app(f, x);
+    let (inner, _) = delayed(&mut m, u, fx);
+    let inner_hole = m.st.app(inner, hole);
+    let (outer, outer_pending) = delayed(&mut m, x, inner_hole);
+    let call = m.st.app(outer, a);
+    let expected = m.st.app(f, a);
+    let once = m.instantiate_mvars(call);
+    assert_eq!(once, expected, "first instantiate_mvars must resolve outer in one pass");
+    assert_eq!(m.instantiate_mvars(once), expected);
+
+    // 2. Shared pending: a second delayed mvar sharing `outer_pending` also resolves in one pass.
+    let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let outer2 = m.new_mvar(ty, MKind::SyntheticOpaque);
+    let E::MVar(outer2_id) = m.st.get(outer2) else { unreachable!() };
+    m.assign_delayed(outer2_id, vec![m.fvar_id(x)], outer_pending);
+    let call2 = m.st.app(outer2, b);
+    assert_eq!(m.instantiate_mvars(call2), m.st.app(f, b));
+
+    // 3. Two-level nesting: `top` -> `mid` -> `inner2 hole`, resolved in a single pass.
+    let fy = m.st.app(f, y);
+    let (inner2, _) = delayed(&mut m, u, fy);
+    let inner2_hole = m.st.app(inner2, hole);
+    let (mid, _) = delayed(&mut m, x, inner2_hole);
+    let mid_a = m.st.app(mid, a);
+    let (top, _) = delayed(&mut m, y, mid_a);
+    let top_call = m.st.app(top, b);
+    assert_eq!(m.instantiate_mvars(top_call), m.st.app(f, b));
+
+    // 4. Genuine unresolvable case: `inner_keep` actually uses `u`, so `hole` survives
+    //    normalization and `outer_keep` must stay unexpanded.
+    let fu = m.st.app(f, u);
+    let (inner_keep, _) = delayed(&mut m, u, fu);
+    let inner_keep_hole = m.st.app(inner_keep, hole);
+    let (outer_keep, keep_pending) = delayed(&mut m, x, inner_keep_hole);
+    let keep_call = m.st.app(outer_keep, a);
+    assert_eq!(m.instantiate_mvars(keep_call), keep_call);
+    assert_eq!(m.assignment(keep_pending), Some(m.st.app(f, hole)));
+}
