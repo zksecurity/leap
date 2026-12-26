@@ -211,15 +211,15 @@ pub(crate) struct FoundBuilds {
 }
 
 impl FoundBuilds {
-    /// Of the set `set`, if there is one, for the workspace `dir` with the packages `workspace` and Lean's search path `search_path`.
-    pub fn read(set: &Path, dir: &Path, workspace: &WorkspaceLayout, search_path: Vec<String>) -> FoundBuilds {
-        let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap_or_default();
-        let places = Places::load(set, &manifest).unwrap_or_default();
+    /// Of the set `set` with the manifest `manifest`, for the workspace `dir` with the packages `workspace` and Lean's search path
+    /// `search_path`.
+    pub fn read(set: &Path, manifest: &str, dir: &Path, workspace: &WorkspaceLayout, search_path: Vec<String>) -> FoundBuilds {
+        let places = Places::load(set, manifest).unwrap_or_default();
         let now: Vec<Option<&WorkspacePkg>> = places.packages.iter().map(|package| {
             workspace.packages.iter().find(|p| relative(dir, &p.lean_lib_dir) == package.lib && package_id(&dir.join(&p.dir)).as_ref() == Some(&package.id))
         }).collect();
         let libs: Vec<PathBuf> = now.iter().map(|p| p.map_or_else(PathBuf::new, |p| dir.join(&p.lean_lib_dir))).collect();
-        let rows: Vec<(&str, Row)> = modules_of(&manifest).zip(&places.rows).filter_map(|((m, _), row)| Some((m, (*row)?)))
+        let rows: Vec<(&str, Row)> = modules_of(manifest).zip(&places.rows).filter_map(|((m, _), row)| Some((m, (*row)?)))
             .filter(|(_, row)| now[row.package as usize].is_some()).collect();
         let files = files_of_all(&rows.iter().map(|(m, row)| (*m, libs[row.package as usize].as_path())).collect::<Vec<_>>(), None);
         let (mut builds, mut roots): (FxHashMap<String, (String, Files)>, FxHashMap<String, Vec<String>>) = Default::default();
@@ -235,6 +235,11 @@ impl FoundBuilds {
             .map(|(root, built)| (root.clone(), super::lsp_env::find_root(root, &search_path, built).map(str::to_owned))).collect();
         builds.retain(|module, (lib, _)| looks[root_of(module)].as_ref() == Some(lib));
         FoundBuilds { builds, roots, search_path }
+    }
+
+    /// Whether `lean` finds none of the set's builds.
+    pub fn is_empty(&self) -> bool {
+        self.builds.is_empty()
     }
 
     /// Whether `lean` finds the set's build of `module`, were those of its imports to count.
@@ -311,7 +316,8 @@ mod tests {
 
         fn has(&self, layout: &WorkspaceLayout, module: &str) -> bool {
             let path: Vec<String> = layout.packages.iter().map(|p| p.lean_lib_dir.clone()).collect();
-            FoundBuilds::read(&self.dir.join("ws/set"), &self.dir.join("ws"), layout, path).has(module)
+            let set = self.dir.join("ws/set");
+            FoundBuilds::read(&set, &std::fs::read_to_string(set.join("modules.txt")).unwrap(), &self.dir.join("ws"), layout, path).has(module)
         }
 
         fn stock(&self, package: &str, file: &str, text: &str) {
@@ -355,7 +361,8 @@ mod tests {
         let mut moved = f.layout(&[("moved", &["Lib"])]);
         moved.packages[0].key_name = "ws".into();
         let path = vec![moved.packages[0].lean_lib_dir.clone()];
-        assert!(FoundBuilds::read(&f.dir.join("moved/set"), &f.dir.join("moved"), &moved, path).has("Lib"));
+        let manifest = std::fs::read_to_string(f.dir.join("moved/set/modules.txt")).unwrap();
+        assert!(FoundBuilds::read(&f.dir.join("moved/set"), &manifest, &f.dir.join("moved"), &moved, path).has("Lib"));
     }
 
     #[test]
