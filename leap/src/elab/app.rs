@@ -190,13 +190,16 @@ pub(crate) struct TaskTerm {
     names: (Name, std::sync::Arc<Vec<super::OpenDecl>>, bool),
 }
 
-/// The auxiliary declarations, lemmas and matchers that tasks made and an environment of Lean's has, until native work
-/// goes on in an environment that sees them (`Elab::take_task_made`).
+/// The auxiliary declarations, lemmas and matchers that tasks of the running declaration made and an environment of
+/// Lean's has. Any number of tasks can go on in such an environment, so each takes a copy (`Elab::take_task_made`), and
+/// the first one to publish a declaration does it for all (`Elab::drain_aux_decls`).
 #[derive(Default)]
 pub(crate) struct TaskMade {
     decls: Vec<super::decl::AuxDecl>,
     lemmas: Vec<super::AuxLemma>,
     matchers: Vec<super::matcher::ModuleMatcher>,
+    /// Those of the declarations that are the module's constants now.
+    published: rustc_hash::FxHashSet<Name>,
 }
 
 impl TaskMade {
@@ -204,8 +207,8 @@ impl TaskMade {
 
     pub(crate) fn clear(&mut self) { *self = Self::default(); }
 
-    pub(crate) fn names(&self) -> impl Iterator<Item = Name> + '_ {
-        self.decls.iter().map(|d| d.name).chain(self.lemmas.iter().map(|l| l.name)).chain(self.matchers.iter().map(|m| m.name))
+    pub(crate) fn names(&self) -> rustc_hash::FxHashSet<Name> {
+        self.decls.iter().map(|d| d.name).chain(self.lemmas.iter().map(|l| l.name)).chain(self.matchers.iter().map(|m| m.name)).collect()
     }
 
     /// Drop what the constant `n` is, which left the module.
@@ -213,6 +216,7 @@ impl TaskMade {
         self.decls.retain(|d| d.name != n);
         self.lemmas.retain(|l| l.name != n);
         self.matchers.retain(|m| m.name != n);
+        self.published.remove(&n);
     }
 }
 
@@ -916,19 +920,46 @@ impl<C: Core> Elab<C> {
     }
 
     /// Put what a task made since its mark `mark`, now that an environment of Lean's has all of it, where the native work
-    /// that goes on in such an environment finds it, on whichever fiber that is.
+    /// that goes on in such an environment finds it, on whichever fibers that is.
     pub(crate) fn leave_task_made(&mut self, mark: [usize; 3]) {
         let [decls, lemmas, matchers] = mark;
-        self.task_made.decls.extend(self.aux_decls.drain_from(decls));
-        self.task_made.lemmas.extend(self.module_aux_lemmas.extract_from(lemmas, |_| true));
-        self.task_made.matchers.extend(self.module_matchers.extract_from(matchers, |_| true));
+        let known = self.task_made.names();
+        self.task_made.decls.extend(self.aux_decls.drain_from(decls).filter(|d| !known.contains(&d.name)));
+        self.task_made.lemmas.extend(self.module_aux_lemmas.extract_from(lemmas, |_| true).filter(|l| !known.contains(&l.name)));
+        self.task_made.matchers.extend(self.module_matchers.extract_from(matchers, |_| true).filter(|m| !known.contains(&m.name)));
     }
 
-    /// Take up those of the entries that tasks left whose constants `sees` holds for.
-    pub(crate) fn take_task_made(&mut self, sees: &rustc_hash::FxHashSet<Name>) {
-        self.aux_decls.extend(self.task_made.decls.extract_if(.., |d| sees.contains(&d.name)));
-        self.module_aux_lemmas.extend(self.task_made.lemmas.extract_if(.., |l| sees.contains(&l.name)));
-        self.module_matchers.extend(self.task_made.matchers.extract_if(.., |m| sees.contains(&m.name)));
+    /// Take a copy of those of the entries that tasks left whose constants `sees` holds for, unless the running task has
+    /// it, or the module.
+    pub(crate) fn take_task_made(&mut self, sees: rustc_hash::FxHashSet<Name>) {
+        let made = &self.task_made;
+        let new = |d: &&super::decl::AuxDecl| sees.contains(&d.name) && !made.published.contains(&d.name)
+            && !self.aux_decls.iter().any(|own| own.name == d.name);
+        let decls: Vec<_> = made.decls.iter().filter(new).cloned().collect();
+        self.aux_decls.extend(decls);
+        // The caches are long. What is new of them is at the end.
+        let made = &self.task_made;
+        let mut lemmas: rustc_hash::FxHashSet<Name> = made.lemmas.iter().map(|l| l.name).filter(|n| sees.contains(n)).collect();
+        for own in self.module_aux_lemmas.iter().rev() {
+            if lemmas.is_empty() { break; }
+            lemmas.remove(&own.name);
+        }
+        let mut matchers: rustc_hash::FxHashSet<Name> = made.matchers.iter().map(|m| m.name).filter(|n| sees.contains(n)).collect();
+        for own in self.module_matchers.iter().rev() {
+            if matchers.is_empty() { break; }
+            matchers.remove(&own.name);
+        }
+        self.module_aux_lemmas.extend(made.lemmas.iter().filter(|l| lemmas.contains(&l.name)).copied());
+        self.module_matchers.extend(made.matchers.iter().filter(|m| matchers.contains(&m.name)).copied());
+    }
+
+    /// The auxiliary declarations from position `from` on, to be made the module's constants, without those of an ended
+    /// task that another one has published.
+    pub(super) fn drain_aux_decls(&mut self, from: usize) -> Vec<super::decl::AuxDecl> {
+        let made = &mut self.task_made;
+        self.aux_decls.drain_from(from)
+            .filter(|d| !made.decls.iter().any(|m| m.name == d.name) || made.published.insert(d.name))
+            .collect()
     }
 
     /// Name what a task that starts now adds from a child of the running code's name generator

@@ -108,3 +108,51 @@ theorem about (k : Nat) : first k + 0 = first k := by simp
 /-- info: 'about' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms about
+
+/-! Two that go on in the environment of one ended task at the same time: both have its helpers. The promises make sure
+that the other task has taken them up before the definition does, and that it still runs then. -/
+
+elab "sharing " a:term:max : term <= ty => do
+  let first ← EIO.asTask ((← detached (elabWhole a ty)) ())
+  let (e, env) ← MonadExcept.ofExcept first.get
+  let ready ← IO.Promise.new
+  let done ← IO.Promise.new
+  let take ← detached do
+    setEnv env
+    let x ← elabWhole (← `(match (0 : Nat) with | 0 => 10 | n+1 => n)) ty
+    ready.resolve ()
+    let _ ← IO.wait done.result?
+    return x
+  let other ← EIO.asTask (take ())
+  let _ ← IO.wait ready.result?
+  setEnv env
+  let own ← elabWhole (← `(match (1 : Nat) with | 0 => 10 | n+1 => n)) ty
+  done.resolve ()
+  let _ ← MonadExcept.ofExcept other.get
+  mkAppM ``Nat.add #[e, own]
+
+/-- The same, where the definition ends while the other task still runs. -/
+elab "leaving " a:term:max : term <= ty => do
+  let first ← EIO.asTask ((← detached (elabWhole a ty)) ())
+  let (e, env) ← MonadExcept.ofExcept first.get
+  let ready ← IO.Promise.new
+  let take ← detached do
+    setEnv env
+    let x ← elabWhole (← `(match (0 : Nat) with | 0 => 10 | n+1 => n)) ty
+    ready.resolve ()
+    IO.sleep 500
+    return x
+  let _ ← EIO.asTask (take ())
+  let _ ← IO.wait ready.result?
+  setEnv env
+  return e
+
+def shared (k : Nat) : Nat := sharing (match k with | 0 => 10 | n+1 => n)
+def left (k : Nat) : Nat := leaving (match k with | 0 => 10 | n+1 => n)
+def leftAgain (k : Nat) : Nat := leaving (match k with | 0 => 20 | n+1 => n) + match k with | 0 => 1 | n+1 => n
+/-- info: (10, 4, 10, 4, 21, 8) -/
+#guard_msgs in
+#eval (shared 0, shared 5, left 0, left 5, leftAgain 0, leftAgain 5)
+/-- info: 'left' does not depend on any axioms -/
+#guard_msgs in
+#print axioms left

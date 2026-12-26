@@ -4721,9 +4721,8 @@ pub(super) fn forget_unseen<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0: usize, en
 /// ended tasks that `env` has: Lean code can go on with the environment of any of them, or with none.
 fn take_task_made<C: Core>(rt: &mut Rt<MetaHost<C>>, env: env::Env<'_>) {
     if rt.elab().task_made.is_empty() || !env.engine() { return; }
-    let names: Vec<Name> = rt.elab().task_made.names().collect();
-    let sees = names.into_iter().filter(|&n| !env::hidden_at_env(rt, env.constants(), n)).collect();
-    rt.elab().take_task_made(&sees);
+    let sees = rt.elab().task_made.names().into_iter().filter(|&n| !env::hidden_at_env(rt, env.constants(), n)).collect();
+    rt.elab().take_task_made(sees);
 }
 
 /// Native work for Lean code whose Core state reference is `state` (borrowed) begins: the engine sees the module's
