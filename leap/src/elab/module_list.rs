@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
 pub(super) enum ListKind { Declarations, Lemmas, Matchers }
 
 impl ListKind {
@@ -16,7 +17,7 @@ struct Marks {
     active: FxHashMap<usize, [usize; 3]>,
 }
 
-/// The marks held by the running tasks, including tasks suspended on other fibers.
+/// The marks held by the tasks that run on one fiber, each inside the one before it. Every fiber has lists of its own.
 #[derive(Clone, Default)]
 pub(super) struct ModuleMarks(Rc<RefCell<Marks>>);
 
@@ -97,6 +98,11 @@ impl<T> ModuleList<T> {
         Self { entries: Vec::new(), marks: marks.clone(), kind }
     }
 
+    /// The list of another fiber, which starts with these entries and has the marks `marks`.
+    pub(super) fn fork(&self, marks: &ModuleMarks) -> Self where T: Clone {
+        Self { entries: self.entries.clone(), marks: marks.clone(), kind: self.kind }
+    }
+
     pub fn push(&mut self, entry: T) {
         self.entries.push(entry);
     }
@@ -175,6 +181,11 @@ impl<T: Copy> std::ops::Deref for ModuleCache<T> {
 impl<T: Copy> ModuleCache<T> {
     pub(super) fn new(marks: &ModuleMarks, kind: ListKind) -> Self {
         Self { entries: im::Vector::new(), marks: marks.clone(), kind }
+    }
+
+    /// The cache of another fiber, which starts with these entries and has the marks `marks`.
+    pub(super) fn fork(&self, marks: &ModuleMarks) -> Self {
+        Self { entries: self.entries.clone(), marks: marks.clone(), kind: self.kind }
     }
 
     pub(super) fn install(&mut self, entries: im::Vector<T>) {

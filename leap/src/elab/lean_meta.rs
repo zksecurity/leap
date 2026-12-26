@@ -354,6 +354,8 @@ pub struct MetaHost<C: Core> {
     /// name generator as it began, and the parent's heartbeat budgets for scheduled tasks; none for a task begun with
     /// no elaborator (one an initializer starts).
     tasks: Vec<Option<TaskMark>>,
+    /// What the scheduled tasks that ended on this fiber made (`TaskCalls::tasks_made`).
+    tasks_made: super::app::TaskMade,
     /// The environments of the `evalConst`s running, innermost last: where the IR of a function the runtime lacks
     /// is found (`Host::resolve`).
     eval_envs: Vec<env::State>,
@@ -540,6 +542,8 @@ pub(super) struct RealizeRunScope {
 /// The host's state of the native calls running in a task (`MetaHost`'s fields of the same names).
 struct TaskCalls<C: Core> {
     tasks: Vec<Option<TaskMark>>,
+    /// What the tasks that ended on the fiber made, for the one that runs after it.
+    tasks_made: super::app::TaskMade,
     core_depth: u32,
     in_diagnostic_run: usize,
     realize_scope: Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>,
@@ -591,6 +595,7 @@ impl<C: Core> TaskContext<C> {
             elaboration: TaskElaboration::fork(rt),
             calls: TaskCalls {
                 tasks: Vec::new(),
+                tasks_made: Default::default(),
                 core_depth: h.core_depth,
                 in_diagnostic_run: h.in_diagnostic_run,
                 realize_scope: h.realize_scope.clone(),
@@ -602,7 +607,8 @@ impl<C: Core> TaskContext<C> {
                 realizing: h.realizing.clone(),
                 command: h.command,
                 lean_frames: h.lean_frames,
-                command_aux: h.command_aux,
+                // Those before are the creator's to commit.
+                command_aux: el.aux_decls.len(),
                 branch_view: crate::meta::BranchState { view: h.exts.none_hidden(), aux_revision: 0, found: None },
                 adds_native: h.adds_native.clone(),
                 eval_envs: h.eval_envs.clone(),
@@ -631,6 +637,10 @@ impl<C: Core> TaskContext<C> {
             Some(mut c) => {
                 c.world = None;
                 c.elaboration = TaskElaboration::fork(rt);
+                // It has made nothing in this one.
+                c.calls.tasks_made = Default::default();
+                c.calls.command_aux = rt.elab().aux_decls.len();
+                for (mark, ..) in c.calls.tasks.iter_mut().flatten() { *mark = Elab::<C>::mark_in_task(&c.elaboration.term); }
                 c
             }
             None => Box::new(TaskContext::fork(rt)),
@@ -646,6 +656,9 @@ impl<C: Core> TaskContext<C> {
         next.exchange(rt, finished);
         if let Some(world) = target {
             rt.elab().m.goto(&origin, &world);
+        }
+        if finished {
+            rt.elab().take_task_made(std::mem::take(&mut next.calls.tasks_made));
         }
         // A task's Lean code makes its contexts from its creator's versions, or from a base, as a native frame's: a
         // creator outside native frames had none, and a task whose declaration ended has none of its own.
@@ -666,7 +679,7 @@ impl<C: Core> TaskContext<C> {
         let h = &mut rt.host;
         let c = &mut self.calls;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
+        fields!(tasks, tasks_made, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
             unfold_reducible_caches);
         // Native code holds the cell; the task's Lean caller is its value.
@@ -813,6 +826,7 @@ impl<C: Core> Host for MetaHost<C> {
             decls.chain(lemmas).chain(e.module_matchers.iter().skip(matchers).map(|m| m.name)).collect()
         };
         let lean: rustc_hash::FxHashSet<crate::name::Name> = made.into_iter().filter(|&n| env::bound(rt, n)).collect();
+        let isolated = hb.is_some();
         let e = rt.elab();
         if let Some(hb) = hb { e.m.leave_task_heartbeats(hb); }
         // A realization is the module's whichever branch made it (`dropped_constants`).
@@ -829,6 +843,11 @@ impl<C: Core> Host for MetaHost<C> {
         e.module_matchers.extract_from(matchers, |m| !lean.contains(&m.name)).for_each(drop);
         e.aux_name_idx = idx + 1;
         e.aux_name_parents = parents;
+        // A scheduled task has a fiber of its own, whose lists end with it.
+        if isolated {
+            let made = e.task_made([decls, lemmas, matchers]);
+            rt.host.tasks_made.append(made);
+        }
     }
     fn missing_extern(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<Option<Trap>> {
         let Some(env) = interpreter_environment(rt, f)? else { return Ok(None) };
@@ -3024,6 +3043,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         record_exts: None,
         adds_native: None,
         tasks: Vec::new(),
+        tasks_made: Default::default(),
         eval_envs: Vec::new(),
         eval_envs_held: Vec::new(),
         term_states: Default::default(),
