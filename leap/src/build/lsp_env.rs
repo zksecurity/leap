@@ -2776,14 +2776,17 @@ impl LspSession {
         self.cx.e.lean_meta_lsp_inlay_hints_cancelled(fm.borrow(), st.borrow())
     }
 
-    fn collect_semantic_tokens(
+    fn collect_semantic_tokens_up_to(
         &mut self,
+        file_map: &FileMap,
+        snap_count: usize,
         begin_pos: u32,
         end_pos: Option<u32>,
     ) -> Result<Vec<u32>, String> {
         let fm = self.lean_file_map.clone().ok_or_else(|| "fileMap unavailable".to_owned())?;
-        let mut selected = Vec::with_capacity(self.snapshots.len());
-        for i in 0..self.snapshots.len() {
+        let count = snap_count.min(self.snapshots.len());
+        let mut selected = Vec::with_capacity(count);
+        for i in 0..count {
             let snap_end = self.snapshots[i].raw_end as u32;
             if snap_end > begin_pos {
                 if self.snapshots[i].cached_semantic_tokens.is_none() {
@@ -2805,14 +2808,41 @@ impl LspSession {
             .iter()
             .filter_map(|&i| self.snapshots[i].cached_semantic_tokens.as_deref())
             .collect();
-        Ok(lean_meta::compute_delta_tokens(&self.doc_file_map, begin_pos, end_pos, &chunks))
+        Ok(lean_meta::compute_delta_tokens(file_map, begin_pos, end_pos, &chunks))
     }
 
-    pub(crate) fn handle_semantic_tokens_full_cancelled(&mut self, prev_version: i64) -> Result<String, String> {
-        if self.doc_version != prev_version || !self.snapshots_valid_for_version {
+    pub(crate) fn handle_semantic_tokens_full_cancelled(
+        &mut self,
+        pre_edit_file_map: &FileMap,
+        prev_version: i64,
+    ) -> Result<String, String> {
+        if !self.snapshots_valid_for_version {
             return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(false)));
         }
-        let data = self.collect_semantic_tokens(0, None)?;
+        if self.doc_version == prev_version {
+            let doc_fm = self.doc_file_map.clone();
+            let count = self.snapshots.len();
+            let data = self.collect_semantic_tokens_up_to(&doc_fm, count, 0, None)?;
+            return Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(false)));
+        }
+        // `prev_version` was superseded before `elaborate` ran; mirror stock's synchronous
+        // prefix reuse by returning tokens for the header + unchanged commands strictly before
+        // `first_diff_pos(self.last_text, pre_edit_file_map.text())`.
+        let new_text = pre_edit_file_map.text();
+        let diff_pos = first_diff_pos(&self.last_text, new_text).unwrap_or(self.last_text.len().min(new_text.len()));
+        if diff_pos <= self.header_end {
+            return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(false)));
+        }
+        let mut keep = 0usize;
+        for i in 1..self.snapshots.len() {
+            let s = &self.snapshots[i];
+            if s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
+                keep = i;
+            } else {
+                break;
+            }
+        }
+        let data = self.collect_semantic_tokens_up_to(pre_edit_file_map, keep + 1, 0, None)?;
         Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(false)))
     }
 
@@ -2833,7 +2863,9 @@ impl LspSession {
         if !self.snapshots_valid_for_version {
             return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(self.doc_complete)));
         }
-        let data = self.collect_semantic_tokens(0, None)?;
+        let doc_fm = self.doc_file_map.clone();
+        let count = self.snapshots.len();
+        let data = self.collect_semantic_tokens_up_to(&doc_fm, count, 0, None)?;
         lsp_phase("LeapServer.handleSemanticTokensFull");
         Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(self.doc_complete)))
     }
@@ -2859,9 +2891,11 @@ impl LspSession {
         if !self.snapshots_valid_for_version {
             return Ok(lean_meta::encode_semantic_tokens_envelope(&[], None));
         }
-        let begin_pos = self.doc_file_map.lsp_to_utf8(params.range.start) as u32;
-        let end_pos = self.doc_file_map.lsp_to_utf8(params.range.end) as u32;
-        let data = self.collect_semantic_tokens(begin_pos, Some(end_pos))?;
+        let doc_fm = self.doc_file_map.clone();
+        let begin_pos = doc_fm.lsp_to_utf8(params.range.start) as u32;
+        let end_pos = doc_fm.lsp_to_utf8(params.range.end) as u32;
+        let count = self.snapshots.len();
+        let data = self.collect_semantic_tokens_up_to(&doc_fm, count, begin_pos, Some(end_pos))?;
         lsp_phase("LeapServer.handleSemanticTokensRange");
         Ok(lean_meta::encode_semantic_tokens_envelope(&data, None))
     }

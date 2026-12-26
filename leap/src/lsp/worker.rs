@@ -1377,7 +1377,11 @@ trait SessionBackend {
     fn handle_inlay_hints_cancelled(&mut self, _pre_edit_text: &str) -> Result<String, String> {
         Ok(r#"{"ok":[],"isComplete":false}"#.to_owned())
     }
-    fn handle_semantic_tokens_full_cancelled(&mut self, _prev_version: i64) -> Result<String, String> {
+    fn handle_semantic_tokens_full_cancelled(
+        &mut self,
+        _pre_edit_file_map: &FileMap,
+        _prev_version: i64,
+    ) -> Result<String, String> {
         Ok(r#"{"ok":{"data":[]},"isComplete":false}"#.to_owned())
     }
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
@@ -1447,8 +1451,12 @@ impl SessionBackend for LspSession {
         LspSession::handle_inlay_hints_cancelled(self, pre_edit_text)
     }
 
-    fn handle_semantic_tokens_full_cancelled(&mut self, prev_version: i64) -> Result<String, String> {
-        LspSession::handle_semantic_tokens_full_cancelled(self, prev_version)
+    fn handle_semantic_tokens_full_cancelled(
+        &mut self,
+        pre_edit_file_map: &FileMap,
+        prev_version: i64,
+    ) -> Result<String, String> {
+        LspSession::handle_semantic_tokens_full_cancelled(self, pre_edit_file_map, prev_version)
     }
 
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String> {
@@ -1927,7 +1935,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 // `SemanticTokens` for the finished pre-edit prefix and arms
                                 // `workspace/semanticTokens/refresh`.
                                 let raw = match session.as_mut() {
-                                    Some(sess) => sess.handle_semantic_tokens_full_cancelled(prev_version),
+                                    Some(sess) => sess.handle_semantic_tokens_full_cancelled(&file_map, prev_version),
                                     None => Ok(r#"{"ok":{"data":[]},"isComplete":false}"#.to_owned()),
                                 };
                                 let _ = send_server_envelope(&io_out, req.id, raw);
