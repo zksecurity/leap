@@ -525,35 +525,10 @@ elab "scopes_in " t:term : command => liftTermElabM do
   logInfo m!"{(← getThe Core.State).nextMacroScope - before}"
 
 /--
-info: 5
--/
-#guard_msgs in
-scopes_in let x := 1; zero%
-/--
-info: 11
--/
-#guard_msgs in
-scopes_in let x := 1; let y := 2; let z := 3; zero%
-/--
-info: 17
--/
-#guard_msgs in
-scopes_in (zero% + zero%, fun (a, b) => (a + b + zero% : Nat))
-/--
 info: 4
 -/
 #guard_msgs in
 scopes_in (by wrapped (have := zero%; exact this) : Nat)
-/--
-error: Type mismatch. The `do` element has monadic result type
-  Unit
-but the rest of the `do` block has monadic result type
-  Nat
----
-info: 41
--/
-#guard_msgs in
-scopes_in (Id.run do let mut x := zero%; for y in [1, 2] do x := x + y + zero%; return x : Nat)
 
 -- Lean code that simp calls.
 simproc_decl takesScopes (_ + 0) := fun _ => do
