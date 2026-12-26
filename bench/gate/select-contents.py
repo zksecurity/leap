@@ -56,6 +56,9 @@ def signature(r):
     if text and not isinstance(text, str):
         text = json.dumps(text, sort_keys=True)
     text = text.splitlines()[0] if text else ''
+    # The kernel marks a term it cuts off with `…`; the recorded causes have a number there.
+    if 'application type mismatch at' in text:
+        text = text.replace('…', '#N')
     text = re.sub(r'`[^`]*`', '`_`', text)
     text = re.sub(r'"[^"]*"', '"_"', text)
     text = re.sub(r'\b[\w.]*\.[\w.]+\b', 'X', text)
