@@ -773,39 +773,23 @@ theorem Kernel.nbe.Engine.eval_const_head.names_kept : Kernel.nbe.Engine.eval_co
 derive_names_frame Kernel.nbe.Engine.native_count
 derive_names_frame Kernel.nbe.Engine.oversized_nat
 derive_names_frame Kernel.nbe.Engine.extend_inner_loop
+private theorem namesOfLoopArenas {c : NamesFrameContext} {s : nbe.Store} {out : Sum nbe.Store nbe.Store}
+    (arenas : (out.elim id id).vals = s.vals ∧ (out.elim id id).u = s.u ∧
+      (out.elim id id).locals = s.locals)
+    (names : KeepsNames.keeps c s) : KeepsNames.keeps c out := by
+  have kept : StoreNamesIn c.count (out.elim id id) := by
+    unfold StoreNamesIn
+    rw [arenas.1, arenas.2.1]
+    exact names
+  cases out <;> exact kept
+
 helper_names_type Kernel.nbe.Engine.exact_vars_loop0
 theorem Kernel.nbe.Engine.exact_vars_loop0.names_kept :
     Kernel.nbe.Engine.exact_vars_loop0.NamesFrame := by
-  intro c
-  intro_fixed_phys Kernel.nbe.Engine.exact_vars_loop0
-  partial_induct Kernel.nbe.Engine.exact_vars_loop0
-  intro loop ih
+  unfold Kernel.nbe.Engine.exact_vars_loop0.NamesFrame
   intros
   name_phys_call call
-  dsimp only at call
-  obtain ⟨⟨o, ret⟩, _, call⟩ := bind_eq_ok call
-  cases o with
-  | none => cases Result.ok_injective call; assumption
-  | some p =>
-    obtain ⟨_, _⟩ := p
-    obtain ⟨hit, _, call⟩ := bind_eq_ok call
-    obtain ⟨branch, changeStore, call⟩ := bind_eq_ok call
-    cases branch with
-    | inl todo => apply ih <;> first | exact call | assumption
-    | inr next =>
-      cases hit
-      · iterate 2 obtain ⟨_, _, changeStore⟩ := bind_eq_ok changeStore
-        obtain ⟨step, _, changeStore⟩ := bind_eq_ok changeStore
-        cases step with
-        | inr _ => cases Result.ok_injective changeStore
-        | inl pair =>
-          obtain ⟨_, _⟩ := pair
-          iterate 3 obtain ⟨_, _, changeStore⟩ := bind_eq_ok changeStore
-          obtain ⟨⟨_, _⟩, _, changeStore⟩ := bind_eq_ok changeStore
-          cases Sum.inr.inj (Result.ok_injective changeStore)
-          dsimp only at call
-          apply ih <;> first | exact call | assumption
-      · cases Result.ok_injective changeStore
+  exact namesOfLoopArenas (exactVarsLoopArenas _ _ _ _ call) (by assumption)
 derive_names_frame Kernel.nbe.Engine.closed_loop_loop
 derive_names_frame Kernel.nbe.LookupErr.into_failure
 derive_names_frame Kernel.nbe.Engine.fail_lookup
