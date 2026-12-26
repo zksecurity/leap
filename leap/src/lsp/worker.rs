@@ -125,6 +125,8 @@ impl InlayHintSchedule {
     fn on_dispatched(&mut self) {
         if self.first_after_edit {
             self.first_after_edit = false;
+        } else {
+            self.delay_until = None;
         }
     }
 }
