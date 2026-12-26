@@ -11,6 +11,7 @@
 //!
 //! `lean` goes on to stock's build else. What a build was made in is recorded beside the set that has it ([`Places`]), and
 //! [`FoundBuilds`] alone decides by it.
+#![forbid(unsafe_code)]
 
 use super::plan::{Module, WorkspaceLayout, WorkspacePkg};
 use crate::artifact::Hash;
