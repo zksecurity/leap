@@ -8374,12 +8374,12 @@ impl EditorInput {
 
 /// Reusable Meta-layer session for populating per-command semantic token caches without
 /// re-entering the Meta layer on every snapshot.
-pub(crate) struct SemanticTokenSession<'a, C: Core> {
-    meta: Meta<'a, C>,
+pub(crate) struct SemanticTokenSession<C: Core> {
+    meta: Meta<C>,
 }
 
-impl<'a, C: Core> SemanticTokenSession<'a, C> {
-    pub(crate) fn enter(e: &'a mut Elab<C>) -> Result<Self, String> {
+impl<C: Core> SemanticTokenSession<C> {
+    pub(crate) fn enter(e: &mut Elab<C>) -> Result<Self, String> {
         let meta = Meta::enter(e).ok_or_else(|| "meta layer unavailable".to_owned())?;
         Ok(Self { meta })
     }
