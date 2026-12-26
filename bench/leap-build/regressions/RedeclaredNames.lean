@@ -245,3 +245,98 @@ info: new
 -/
 #guard_msgs in
 example : True := by again14t; trivial
+-- Code that shares a constant with a definition that was declared again: the compiler extracts `"new15"` once.
+run_cmd do
+  let s ← get
+  run "elab \"again15\" : command => logInfo \"old15\""
+  run "def text15 (n : Nat) := (\"old15\", n)"
+  run "again15"
+  run "#eval text15 1"
+  set s
+elab "again15" : command => logInfo "new15"
+elab "other15" : command => logInfo "new15"
+elab "more15" : command => do logInfo "new15"; logInfo "more15"
+/--
+info: new15
+-/
+#guard_msgs in
+again15
+/--
+info: new15
+-/
+#guard_msgs in
+other15
+/--
+info: new15
+-/
+#guard_msgs in
+other15
+/--
+info: new15
+---
+info: more15
+-/
+#guard_msgs in
+more15
+def text15 (n : Nat) := ("new15!", n)
+elab "pair15" : command => logInfo (toString ("new15!", 1))
+@[noinline] def uses15 (n : Nat) := text15 (n + 1)
+/--
+info: (new15!, 1)
+-/
+#guard_msgs in
+pair15
+/--
+info: ("new15!", 2)
+-/
+#guard_msgs in
+#eval uses15 1
+/--
+info: (new15!, 3)
+-/
+#guard_msgs in
+run_cmd logInfo (toString (uses15 2))
+-- An example's declarations leave with it.
+example : Nat := by
+  run_tac liftCommandElabM do
+    run "elab \"again16\" : term => return Lean.mkNatLit 1"
+    run "def value16 := 1"
+    run "#eval (again16, value16)"
+  exact 1
+def value16 := 2
+elab "again16" : term => return mkNatLit value16
+/--
+info: (2, 2)
+-/
+#guard_msgs in
+#eval (again16, value16)
+-- Two versions in turn, each with its own code.
+/--
+info: [1, 2, 1, 2]
+-/
+#guard_msgs in
+run_cmd do
+  let s ← get
+  run "def value17 := 1"
+  run "elab \"again17\" : command => logInfo (toString value17)"
+  run "again17"
+  let one ← get
+  set s
+  run "def value17 := 2"
+  run "elab \"again17\" : command => logInfo (toString value17)"
+  run "again17"
+  let two ← get
+  let mut out := #[]
+  for t in [one, two, one, two] do
+    set { t with messages := {} }
+    run "again17"
+    for m in (← get).messages.toList do out := out.push (← m.data.toString)
+  set s
+  logInfo m!"{out}"
+def value17 := 3
+elab "again17" : command => logInfo (toString value17)
+/--
+info: 3
+-/
+#guard_msgs in
+again17
