@@ -16511,10 +16511,11 @@ fn changed_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, module_env: Ref<'
         if !changed && !m.same(n) && is_imported_for_eval(rt, env, m)? { continue; }
         let own = changed || (!env.same(module_env) && visible_build_ir_decl(rt, m.erase()).is_none()
             && find(rt, module_env, m)?.is_none());
-        let uses = lean_rt::calls::ir_uses(rt, env, decl.clone())?.persist();
-        let uses: Vec<_> = uses.iter().collect();
-        nodes.push(Node { f, decl, uses: uses.iter().map(|&u| rt.fun_id_of(u)).collect(), own });
-        todo.extend(uses);
+        let used = lean_rt::calls::ir_uses(rt, env, decl.clone())?;
+        let uses: Vec<u32> = used.borrow().iter().map(|u| rt.fun_id_of(u)).collect();
+        // The runtime keeps the names of its functions.
+        todo.extend(uses.iter().map(|&u| rt.fns[u as usize].name()));
+        nodes.push(Node { f, decl, uses, own });
     }
     let mut own: rustc_hash::FxHashSet<u32> = nodes.iter().filter(|node| node.own).map(|node| node.f).collect();
     loop {
@@ -16578,6 +16579,10 @@ pub fn note_code_runs<C: Core>(rt: &mut Rt<H<C>>, f: u32, decl: usize) {
     if (f as usize) < rt.fns.imported_len() || !rt.host.has_elab() { return; }
     let name = rt.fns[f as usize].name();
     let mut n = super::syntax::native_name_ref(&mut rt.host, name);
+    if rt.host.exts.code_ran.contains(&n) { return; }
+    // The compiler names what it makes from `pack._@.M._hyg.1` as `pack._redArg._@.M._hyg.1`.
+    let made_from = rt.elab().m.st().names.scoped_prefixes(n);
+    rt.host.exts.code_ran.extend(made_from);
     // Every prefix of a name that is there is there too.
     while n != Name::ANON && rt.host.exts.code_ran.insert(n) {
         n = rt.elab().m.st_ref().names.prefix(n);
