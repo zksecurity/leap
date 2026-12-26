@@ -2000,3 +2000,9 @@ run_meta do
 fn eval_const_passes_boxed_arguments() {
     check_project(&[("CompPoly", include_str!("../fixtures/eval_const_boxed.lean"))]);
 }
+
+/// The same once a name that ran was declared again, when the functions of an evaluation get names of their own.
+#[test]
+fn eval_const_passes_boxed_arguments_after_a_redeclaration() {
+    check_project(&[("CompPoly", include_str!("../fixtures/eval_const_boxed_redeclared.lean"))]);
+}
