@@ -1,8 +1,41 @@
 //! The native registrations a layer's environment contains, in application order. Selecting a saved Lean environment
 //! changes the visible layers, and the engine replays their registrations from the enclosing overlay's base.
 use super::Meta;
+use crate::info::{InstanceScope, InstanceScopeAction, InstanceViewChange, Red, UnificationHintView};
+use crate::name::Name;
 use crate::record::{MODULE_LAYER, Record, RecordLayer, RecordLayerMask};
+use smallvec::SmallVec;
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// The records and scoped views applied by an open overlay (`Core::enter_entries`), retained so
+/// `select_record_layers` can replay an outer journal change underneath active overlays.
+#[derive(Clone)]
+pub(crate) struct OverlayPayload {
+    pub(crate) simp: Rc<[Record]>,
+    pub(crate) defeq_tags: Rc<[(bool, Name)]>,
+    pub(crate) simp_erased: Rc<[(Name, Name, bool)]>,
+    pub(crate) other: Rc<[Record]>,
+    pub(crate) instances: Option<Arc<InstanceViewChange>>,
+    pub(crate) hints: Option<Arc<UnificationHintView>>,
+    pub(crate) reducibility: Rc<[(Name, Red)]>,
+}
+
+/// Pre-overlay state captured when entering a full overlay, restored on `Core::exit_entries`.
+#[derive(Clone)]
+pub(crate) struct FullOverlaySaved {
+    pub(crate) entries: Rc<super::localinst::EntriesSnapshot>,
+    pub(crate) hints: Option<Arc<super::unification_hint::Overlay>>,
+    pub(crate) overlay_red_changes: SmallVec<[(Name, Red); 4]>,
+    pub(crate) overlay_red_hash: u64,
+}
+
+/// An open overlay on `Meta`'s overlay stack (`None` in `saved` while a depth-1 `SimpOnlyOverlay` is active).
+#[derive(Clone)]
+pub(crate) struct OpenOverlay {
+    pub(crate) saved: Option<FullOverlaySaved>,
+    pub(crate) payload: OverlayPayload,
+}
 
 /// The engine's entries before the first record a Lean environment layer took at overlay depth `depth`, and every
 /// change to them at that depth since, with its layer.
@@ -58,6 +91,32 @@ pub enum Take {
 }
 
 impl Meta {
+    /// Apply an overlay's records and scoped views (`Core::enter_entries` and multi-depth journal replay),
+    /// returning `info.instance_record_count()` right before `instances` is entered.
+    pub(crate) fn apply_overlay_payload(&mut self, payload: &OverlayPayload) -> usize {
+        self.apply_entered_records(&payload.simp, &payload.defeq_tags, &payload.simp_erased, &payload.other);
+        let inst_count_before_view = self.info.instance_record_count();
+        if let Some(instances) = &payload.instances {
+            self.enter_instance_view_change(instances.clone());
+        }
+        if let Some(hints) = &payload.hints {
+            self.enter_hint_overlay(hints);
+        }
+        let actual_red: SmallVec<[(Name, Red); 4]> = payload.reducibility.iter()
+            .copied()
+            .filter(|&(name, status)| self.info.red.get(&name).copied() != Some(status))
+            .collect();
+        if !actual_red.is_empty() {
+            for &(name, status) in &actual_red {
+                self.info.red.insert(name, status);
+                self.info.red.add_extra(None, name, status);
+            }
+            self.push_overlay_reducibility(&actual_red);
+            self.reducibility_overlay_changed();
+        }
+        inst_count_before_view
+    }
+
     /// Take records in `layer` from now on: the layer before and whether it had taken a record, for
     /// `leave_record_layer`.
     pub fn enter_record_layer(&mut self, layer: RecordLayer) -> (RecordLayer, bool) {
@@ -90,7 +149,7 @@ impl Meta {
     }
 
     /// Make change `t` of layer `layer` to the entries, journaled at the overlay depth once a Lean layer has made one
-    /// there: whether it changed them.
+    /// there (or at any enclosing depth, so replaying an outer journal preserves inner takes): whether it changed them.
     pub(crate) fn take(&mut self, layer: RecordLayer, t: Take) -> bool {
         self.take_in_view(layer, t, true)
     }
@@ -99,19 +158,18 @@ impl Meta {
         self.promote_simp_only();
         let depth = self.overlay_entries.len();
         let journaled = self.entry_journals.last().is_some_and(|j| j.depth == depth);
-        if layer != MODULE_LAYER {
-            if layer == self.record_layer {
-                self.layer_used = true;
-            }
-            if !journaled {
-                let base = Rc::new(self.save_entries());
-                self.entry_journals.push(EntryJournal {
-                    depth, base, takes: im::Vector::new(), hidden: RecordLayerMask::default(),
-                    base_xcache: None, base_xcache_dirty: false,
-                });
-            }
+        let need_journal = layer != MODULE_LAYER || !self.entry_journals.is_empty();
+        if layer != MODULE_LAYER && layer == self.record_layer {
+            self.layer_used = true;
         }
-        if visible && take_affects_synth(&t) && (journaled || layer != MODULE_LAYER) {
+        if need_journal && !journaled {
+            let base = Rc::new(self.save_entries());
+            self.entry_journals.push(EntryJournal {
+                depth, base, takes: im::Vector::new(), hidden: RecordLayerMask::default(),
+                base_xcache: None, base_xcache_dirty: false,
+            });
+        }
+        if visible && take_affects_synth(&t) && (journaled || need_journal) {
             if layer == MODULE_LAYER {
                 let journal = self.entry_journals.last_mut().expect("the overlay depth's journal");
                 journal.base_xcache = None;
@@ -129,7 +187,7 @@ impl Meta {
             }
         }
         let changed = visible && self.apply_take(&t);
-        if journaled || layer != MODULE_LAYER {
+        if journaled || need_journal {
             let journal = self.entry_journals.last_mut().expect("the overlay depth's journal");
             if !visible { journal.hidden.set(layer, false); }
             journal.takes.push_back((layer, t));
@@ -197,11 +255,10 @@ impl Meta {
         (RecordLayerMask::default(), None)
     }
 
-    /// Whether `select_record_layers` would replay the innermost overlay's journal from its base snapshot.
+    /// Whether `select_record_layers` would replay any entry journal from its base snapshot.
     pub fn would_select_record_layers(&self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> bool {
-        let depth = self.overlay_entries.len();
-        self.entry_journals.last().is_some_and(|j| {
-            j.depth == depth && j.takes.iter().any(|&(l, _)| {
+        self.entry_journals.iter().any(|j| {
+            j.takes.iter().any(|&(l, _)| {
                 visibility(l).is_some_and(|selected| j.hidden.sees(l) != selected)
             })
         })
@@ -209,12 +266,166 @@ impl Meta {
 
     /// Restore the native registrations of the layers the selected environment sees.
     pub fn select_record_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> bool {
+        self.select_record_layers_at(visibility, None, &mut |_, _| {}).0
+    }
+
+    /// Restore the native registrations of the layers the selected environment sees, replaying from the earliest
+    /// affected overlay depth (`entry_journals` or `min_aux_depth`) through every open overlay above it and calling
+    /// `reconcile_aux(&mut self.info, d)` at each outer depth `d < depth` before snapshotting that overlay's saved
+    /// pre-overlay entries. Returns `(replayed, replayed_outer)`.
+    pub fn select_record_layers_at(
+        &mut self,
+        visibility: &dyn Fn(RecordLayer) -> Option<bool>,
+        min_aux_depth: Option<usize>,
+        reconcile_aux: &mut dyn FnMut(&mut crate::info::Info, usize),
+    ) -> (bool, bool) {
         let depth = self.overlay_entries.len();
         let changed = |j: &EntryJournal| j.takes.iter().any(|&(l, _)| {
             visibility(l).is_some_and(|selected| j.hidden.sees(l) != selected)
         });
-        debug_assert!(self.entry_journals.iter().filter(|j| j.depth < depth).all(|j| !changed(j)),
-            "a selected layer's records outside the innermost overlay");
+        let earliest_journal_idx = self.entry_journals.iter().position(changed);
+        let earliest_journal_depth = earliest_journal_idx.map(|i| self.entry_journals[i].depth);
+        let min_aux = min_aux_depth.filter(|&d| d < depth);
+        let Some(start_depth) = (match (earliest_journal_depth, min_aux) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }) else {
+            return (false, false);
+        };
+        if start_depth == depth {
+            return (self.select_innermost_record_layers(visibility), false);
+        }
+        // Replay from `start_depth < depth` up through every open overlay `(start_depth + 1)..=depth`,
+        // updating each overlay's saved pre-overlay snapshot and each inner journal's base snapshot.
+        if start_depth == 0 && self.open_overlays[0].saved.is_none() {
+            self.promote_simp_only();
+        }
+        let any_synth_changed = earliest_journal_idx.is_some_and(|first| {
+            self.entry_journals[first..].iter().any(|j| {
+                j.takes.iter().any(|(layer, t)| {
+                    visibility(*layer).is_some_and(|selected| j.hidden.sees(*layer) != selected)
+                        && take_affects_synth(t)
+                })
+            })
+        });
+        let preserved_xcache = if !any_synth_changed {
+            let env = self.xcache.environment();
+            Some(std::mem::replace(&mut self.xcache, env))
+        } else {
+            for j in self.entry_journals.iter_mut() {
+                if j.depth > start_depth {
+                    j.base_xcache = None;
+                    j.base_xcache_dirty = true;
+                }
+            }
+            None
+        };
+
+        let final_scope = self.local.scope.clone();
+        let hints_before = self.info.unification_hints.version();
+        let saved_touched = self.overlay_touched.clone();
+
+        // Capture each open overlay's pre-overlay scope/count/payload before mutating `open_overlays`.
+        let mut pre_scopes: Vec<InstanceScope> = Vec::with_capacity(depth - start_depth);
+        let mut old_pre_inst_counts: Vec<usize> = Vec::with_capacity(depth - start_depth);
+        let mut payloads: Vec<OverlayPayload> = Vec::with_capacity(depth - start_depth);
+        let (start_entries, start_hints, start_red_changes, start_red_hash) = self.read_overlay_saved(start_depth);
+        for idx in start_depth..depth {
+            let (entries, _, _, _) = self.read_overlay_saved(idx);
+            pre_scopes.push(entries.scope().clone());
+            old_pre_inst_counts.push(entries.instance_record_count());
+            payloads.push(self.open_overlays[idx].payload.clone());
+        }
+
+        // 1. Restore depth `start_depth`: from its journal if one exists, else from the saved pre-overlay snapshot.
+        self.overlay_red_changes = start_red_changes;
+        self.overlay_red_hash = start_red_hash;
+        self.restore_hint_overlay(start_hints);
+        if let Some(j_idx) = self.entry_journals.iter().position(|j| j.depth == start_depth) {
+            let (base, takes, hidden) = {
+                let j = &mut self.entry_journals[j_idx];
+                for &(layer, _) in &j.takes {
+                    if let Some(selected) = visibility(layer) { j.hidden.set(layer, selected); }
+                }
+                (j.base.clone(), j.takes.clone(), j.hidden.clone())
+            };
+            self.restore_entries((*base).clone());
+            for (layer, t) in &takes {
+                if hidden.sees(*layer) { self.apply_take(t); }
+            }
+        } else {
+            self.restore_entries((*start_entries).clone());
+        }
+        self.set_instance_scope(&pre_scopes[0]);
+        reconcile_aux(&mut self.info, start_depth);
+
+        // 2. Step through each open overlay `idx` (`start_depth..depth`), refreshing its saved pre-overlay snapshot,
+        //    re-applying its overlay payload, replaying any journal at depth `idx + 1`, and reconciling scope & aux.
+        for offset in 0..(depth - start_depth) {
+            let idx = start_depth + offset;
+            let next_depth = idx + 1;
+            let updated_saved = self.save_entries();
+            self.write_overlay_saved(idx, updated_saved);
+
+            let payload = &payloads[offset];
+            let new_view_after = self.apply_overlay_payload(payload);
+
+            if let Some(j_idx) = self.entry_journals.iter().position(|j| j.depth == next_depth) {
+                let new_base = Rc::new(self.save_entries());
+                let (takes, hidden) = {
+                    let j = &mut self.entry_journals[j_idx];
+                    j.base = new_base;
+                    for &(layer, _) in &j.takes {
+                        if let Some(selected) = visibility(layer) { j.hidden.set(layer, selected); }
+                    }
+                    (j.takes.clone(), j.hidden.clone())
+                };
+                for (layer, t) in &takes {
+                    if hidden.sees(*layer) { self.apply_take(t); }
+                }
+            }
+
+            let target_scope = if offset + 1 < pre_scopes.len() {
+                &pre_scopes[offset + 1]
+            } else {
+                &final_scope
+            };
+            self.reconcile_replayed_scope(
+                &pre_scopes[offset],
+                old_pre_inst_counts[offset],
+                payload.instances.is_some(),
+                new_view_after,
+                target_scope,
+            );
+            if next_depth < depth {
+                reconcile_aux(&mut self.info, next_depth);
+            }
+        }
+
+        self.overlay_touched = saved_touched;
+        if self.info.unification_hints.version() != hints_before {
+            self.unification_hints_changed();
+        }
+        if let Some(mut xc) = preserved_xcache {
+            xc.red_version = self.info.red.version();
+            self.xcache = xc;
+        } else {
+            self.xcache = self.xcache.environment();
+            self.xcache.red_version = self.info.red.version();
+            self.xcands.clear();
+            self.synth.clear_scope_caches();
+        }
+        self.environment_generation += 1;
+        (true, true)
+    }
+
+    fn select_innermost_record_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> bool {
+        let depth = self.overlay_entries.len();
+        let changed = |j: &EntryJournal| j.takes.iter().any(|&(l, _)| {
+            visibility(l).is_some_and(|selected| j.hidden.sees(l) != selected)
+        });
         let Some(journal) = self.entry_journals.last_mut().filter(|j| j.depth == depth && changed(j)) else {
             return false;
         };
@@ -280,6 +491,86 @@ impl Meta {
         }
         self.environment_generation += 1;
         true
+    }
+
+    fn read_overlay_saved(
+        &self,
+        idx: usize,
+    ) -> (
+        Rc<super::localinst::EntriesSnapshot>,
+        Option<Arc<super::unification_hint::Overlay>>,
+        SmallVec<[(Name, Red); 4]>,
+        u64,
+    ) {
+        if let Some(saved) = &self.open_overlays[idx].saved {
+            (saved.entries.clone(), saved.hints.clone(), saved.overlay_red_changes.clone(), saved.overlay_red_hash)
+        } else {
+            debug_assert_eq!(idx, 0);
+            match self.simp_only_overlay.as_ref().expect("promoted SimpOnly overlay") {
+                super::localinst::SimpOnlyOverlay::Promoted(entries, hints, rc, rh, _) => {
+                    (Rc::new(entries.clone()), hints.clone(), rc.clone(), *rh)
+                }
+                super::localinst::SimpOnlyOverlay::Saved(_) => unreachable!("SimpOnly overlay must be promoted before replay"),
+            }
+        }
+    }
+
+    fn write_overlay_saved(&mut self, idx: usize, entries: super::localinst::EntriesSnapshot) {
+        let hints = self.hint_overlay.clone();
+        let rc = self.overlay_red_changes.clone();
+        let rh = self.overlay_red_hash;
+        if let Some(saved) = &mut self.open_overlays[idx].saved {
+            saved.entries = Rc::new(entries);
+            saved.hints = hints;
+            saved.overlay_red_changes = rc;
+            saved.overlay_red_hash = rh;
+        } else {
+            debug_assert_eq!(idx, 0);
+            match self.simp_only_overlay.as_mut().expect("promoted SimpOnly overlay") {
+                super::localinst::SimpOnlyOverlay::Promoted(e, h, r, hash, _) => {
+                    *e = entries;
+                    *h = hints;
+                    *r = rc;
+                    *hash = rh;
+                }
+                super::localinst::SimpOnlyOverlay::Saved(_) => unreachable!("SimpOnly overlay must be promoted before replay"),
+            }
+        }
+    }
+
+    /// Reconcile `self.local.scope` after re-applying an overlay payload and its depth's journal: preserve the
+    /// freshly positioned `View` event when `target_scope` extends `prev_scope`, adjusting any trailing scope events'
+    /// `after` offsets by the change in instance-record count.
+    fn reconcile_replayed_scope(
+        &mut self,
+        prev_scope: &InstanceScope,
+        old_pre_inst_count: usize,
+        has_view: bool,
+        new_view_after: usize,
+        target_scope: &InstanceScope,
+    ) {
+        let prev_len = prev_scope.len();
+        let base_len = prev_len + usize::from(has_view);
+        let extends_prev = target_scope.len() >= base_len
+            && target_scope[..prev_len] == prev_scope[..]
+            && (!has_view || matches!(target_scope[prev_len].action, InstanceScopeAction::View(_)));
+        if extends_prev {
+            if target_scope.len() == base_len {
+                return;
+            }
+            let old_base_count = if has_view { target_scope[prev_len].after } else { old_pre_inst_count };
+            let delta = new_view_after as isize - old_base_count as isize;
+            let mut merged = self.local.scope.clone();
+            let list = Arc::make_mut(&mut merged);
+            for ev in &target_scope[base_len..] {
+                let mut ev = ev.clone();
+                ev.after = (ev.after as isize + delta).max(0) as usize;
+                list.push(ev);
+            }
+            self.set_instance_scope(&merged);
+        } else {
+            self.set_instance_scope(target_scope);
+        }
     }
 
     /// The answers set aside for the time no layer is visible.

@@ -242,8 +242,11 @@ impl World {
                 self.instances.push((name, self.class, vec!["const:Class:0".into()], vec![]));
             }
             Kinds::Select => {
+                // Select layers at both the current overlay depth and any enclosing overlay depths,
+                // exercising outer-journal replay underneath active overlays as well as innermost replay.
                 let depth = self.open_overlays().len() as u32;
-                self.m.select_record_layers(&|layer| (layer > depth * 4 && layer < depth * 4 + 4).then(|| x >> (layer % 4) & 1 == 1));
+                let target_depth = if depth == 0 { 0 } else { (y as u32) % (depth + 1) };
+                self.m.select_record_layers(&|layer| (layer > target_depth * 4 && layer < target_depth * 4 + 4).then(|| x >> (layer % 4) & 1 == 1));
             }
             Kinds::Open => self.push_scope(InstanceScopeAction::Open(namespace)),
             Kinds::Local => if let Some(Record::Instance { name, class, priority, synth_order, keys, .. }) = self.instance(x, y, None) {
@@ -262,13 +265,19 @@ impl World {
                 self.set_scope(&scope);
             }
             Kinds::EnterOverlay => {
-                let records: Vec<_> = (x % 2 == 0).then(|| self.instance(y, z, None)).flatten().into_iter().collect();
-                let view = UnificationHintView { entries: vec![(self.hint, vec!["*".into()])], active: vec![] };
-                let statuses = [(self.alias, if y % 2 == 0 { Red::Reducible } else { Red::Irreducible })];
-                let empty: (Rc<[Record]>, Rc<[(bool, Name)]>) = (Rc::from([]), Rc::from([]));
+                let records: Rc<[Record]> = (x % 2 == 0).then(|| self.instance(y, z, None)).flatten().into_iter().collect();
+                let view = Arc::new(UnificationHintView { entries: vec![(self.hint, vec!["*".into()])], active: vec![] });
+                let statuses: Rc<[(Name, Red)]> = if x / 6 % 3 == 0 {
+                    Rc::from([(self.alias, if y % 2 == 0 { Red::Reducible } else { Red::Irreducible })])
+                } else {
+                    Rc::from([])
+                };
+                let empty_r: Rc<[Record]> = Rc::from([]);
+                let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+                let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
                 let change = self.view_change(x / 18, z);
-                let saved = Core::enter_entries(&mut self.m, &empty.0, &empty.1, &[], &records, change.as_ref(),
-                    (x / 2 % 3 == 0).then_some(&view), if x / 6 % 3 == 0 { &statuses } else { &[] });
+                let saved = Core::enter_entries(&mut self.m, &empty_r, &empty_d, &empty_e, &records, change.as_ref(),
+                    (x / 2 % 3 == 0).then_some(&view), &statuses);
                 self.overlays += 1;
                 self.open.push((saved, self.overlays));
             }
@@ -478,7 +487,12 @@ fn answers_tell_registrations_with_other_keys_apart() {
     let found = ["b", "a"].map(|key| {
         let record = Record::Instance { name, class: Some(class), priority: 1000u32.into(), scope: None, synth_order: vec![],
             keys: vec!["const:Family:1".into(), format!("const:{key}:0")] };
-        let saved = Core::enter_entries(&mut w.m, &Rc::from([]), &Rc::from([]), &[], &[record], None, None, &[]);
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+        let records: Rc<[Record]> = Rc::from([record]);
+        let saved = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &records, None, None, &empty_red);
         w.step((Kinds::NextDeclaration, [0; 3]));
         let found = w.search(goal);
         Core::exit_entries(&mut w.m, saved);
@@ -522,4 +536,62 @@ fn answers_a_layer_set_aside_follow_a_repointed_constant() {
     assert_eq!(answers_of_a_replaced_definition(&steps), ["none", "member"]);
     let steps = [(Instance, [0, 0, 1]), (Forget, [1, 0, 0]), (AddAgain, [1, 0, 0]), (Select, [0; 3]), (NextDeclaration, [0; 3])];
     assert_eq!(answers_of_a_replaced_definition(&steps), ["none", "member"]);
+}
+
+/// Selecting a layer recorded in an outer overlay depth replays that journal underneath active overlays,
+/// updates each overlay's saved pre-overlay snapshot so the selection persists on exit, and preserves
+/// overlay payloads and inner takes (including `MODULE_LAYER` takes inside overlays).
+#[test]
+fn select_record_layers_replays_outer_journal_under_active_overlays() {
+    let mut w = World::new();
+    let goal_class = w.goals[0].1;
+    let goal_late = w.goals[2].1;
+    let empty_r: Rc<[Record]> = Rc::from([]);
+    let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+    let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+    let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+
+    // Depth 0: layer 1 registers `first : Class`.
+    let first = w.instance(0, 0, None).unwrap();
+    let outer0 = w.m.enter_record_layer(1);
+    w.m.add_held_entry(&first);
+    w.m.leave_record_layer(outer0);
+    assert_eq!(w.search(goal_class), "first");
+
+    // Depth 1 overlay registers `late : Late` (with `late_class` added inside depth 1 in `MODULE_LAYER`).
+    let late = w.instance(4, 0, None).unwrap();
+    let ov1_records: Rc<[Record]> = Rc::from([late]);
+    let saved1 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, &empty_red);
+    w.m.add_held_entry(&Record::Class { name: w.late_class, out_params: vec![], out_level_params: vec![] });
+    assert_eq!(w.search(goal_late), "late");
+
+    // Depth 1 also adds layer 5 (`second : Class` at lower priority 10, so `first` wins while visible).
+    let second = w.instance(1, 1, None).unwrap();
+    let outer1 = w.m.enter_record_layer(5);
+    w.m.add_held_entry(&second);
+    w.m.leave_record_layer(outer1);
+    assert_eq!(w.search(goal_class), "first");
+
+    // Depth 2 overlay adds nothing to `Class`.
+    let saved2 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+
+    // Hide outer layer 1 while at depth 2: `first` leaves, `second` wins, and `late` + `late_class` stay.
+    assert!(w.m.would_select_record_layers(&|l| (l == 1).then_some(false)));
+    assert!(w.m.select_record_layers(&|l| (l == 1).then_some(false)));
+    assert_eq!(w.search(goal_class), "second");
+    assert_eq!(w.search(goal_late), "late");
+
+    // Exiting depth 2 and depth 1 keeps layer 1 hidden at depth 0 (saved pre-overlay snapshot was updated).
+    Core::exit_entries(&mut w.m, saved2);
+    assert_eq!(w.search(goal_class), "second");
+    Core::exit_entries(&mut w.m, saved1);
+    assert_eq!(w.search(goal_class), "none");
+
+    // Re-enter an overlay while layer 1 is hidden, then restore layer 1 inside it: visible inside and after exit.
+    let saved3 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, &empty_red);
+    assert_eq!(w.search(goal_class), "none");
+    assert!(w.m.select_record_layers(&|l| (l == 1).then_some(true)));
+    assert_eq!(w.search(goal_class), "first");
+    Core::exit_entries(&mut w.m, saved3);
+    assert_eq!(w.search(goal_class), "first");
 }

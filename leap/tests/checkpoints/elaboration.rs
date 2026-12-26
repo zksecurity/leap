@@ -1853,3 +1853,151 @@ fn public_section_deriving_compile_matches_stock() {
         ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
     ]);
 }
+
+/// Selecting an environment whose record-layer visibility changes in an outer overlay depth replays that
+/// outer journal underneath active overlays and updates each overlay's saved pre-overlay snapshot so the
+/// visibility change persists after the overlay exits (#957).
+#[test]
+fn select_record_layers_outer_journal_matches_stock() {
+    let fixture = Project::temporary("outer_layer_select");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+    let file = root.join("OuterLayer.lean");
+    let src = r#"import Lean
+open Lean Meta Elab Command Tactic
+
+namespace OuterLayerTest
+
+class Tag (α : Type) where
+  val : Nat
+
+@[instance_reducible] def tagNat : Tag Nat := ⟨1⟩
+@[instance_reducible] def tagBool : Tag Bool := ⟨2⟩
+@[instance_reducible] def tagString : Tag String := ⟨3⟩
+
+def f (n : Nat) : Nat := n
+axiom f_eq (n : Nat) : f n = n
+def g (n : Nat) : Nat := n
+axiom g_eq (n : Nat) [Tag Nat] : g n = n
+def gStr (s : String) : String := s
+axiom gStr_eq (s : String) [Tag String] : gStr s = s
+
+def canSimpG : TermElabM Bool := do
+  let goalTy ← mkEq (mkApp (mkConst ``g) (mkNatLit 3)) (mkNatLit 3)
+  let m ← mkFreshExprMVar goalTy
+  try
+    let rem ← Tactic.run m.mvarId! (evalTactic (← `(tactic| simp [g_eq])))
+    return rem.isEmpty
+  catch _ =>
+    return false
+
+-- 1. Hide and restore a depth-0 native record layer from inside an active depth-1 `Simp.main` overlay.
+elab "test_outer_layer" : command => do
+  let envBefore ← getEnv
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
+  let envWithNat ← getEnv
+  liftTermElabM do
+    let s0 ← canSimpG
+    addInstance ``tagBool .global 1000
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methods : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          let _ ← withEnv envBefore <| Term.TermElabM.run' canSimpG
+          setEnv envBefore
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methods)
+    let sAfterHide ← canSimpG
+    addInstance ``tagBool .global 1000
+    let methods2 : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envWithNat
+          let _ ← Term.TermElabM.run' canSimpG
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methods2)
+    let sAfterRestore ← canSimpG
+    logInfo m!"outer: before={s0}, afterHide={sAfterHide}, afterRestore={sAfterRestore}"
+
+test_outer_layer
+
+-- 2. Nested `Simp.Methods` callback adding an instance before nested `Simp.simp` inside `run_meta`.
+run_meta do
+  withoutModifyingEnv do
+    let thms ← ({} : SimpTheorems).addConst ``gStr_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``gStr) (mkStrLit "hi")
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methods : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``gStr then
+          if (← synthInstance? (mkApp (mkConst ``Tag) (mkConst ``String))).isNone then
+            addInstance ``tagString .global 1000
+            let r ← Simp.simp e
+            return .done r
+        return .continue
+    }
+    let (res, _) ← Simp.main target ctx (methods := methods)
+    logInfo m!"nested: {res.expr}"
+
+end OuterLayerTest
+"#;
+    std::fs::write(&file, src).unwrap();
+
+    let mut stock_cmd = Command::new(&stock_lean);
+    stock_cmd
+        .current_dir(root)
+        .arg("OuterLayer.lean")
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "stock lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(root)
+        .args(["env", "lean", "OuterLayer.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "leap lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr)
+    );
+
+    let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    assert_eq!(leap_stdout, stock_stdout, "leap output differed from stock");
+    assert!(
+        stock_stdout.contains("outer: before=true, afterHide=false, afterRestore=true"),
+        "unexpected stock output:\n{stock_stdout}"
+    );
+    assert!(
+        stock_stdout.contains("nested: \"hi\""),
+        "unexpected stock output:\n{stock_stdout}"
+    );
+}

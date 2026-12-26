@@ -831,6 +831,16 @@ pub struct EntriesSnapshot {
     generation: u64,
 }
 
+impl EntriesSnapshot {
+    pub(super) fn scope(&self) -> &InstanceScope {
+        &self.local.scope
+    }
+
+    pub(super) fn instance_record_count(&self) -> usize {
+        self.info.instance_record_count()
+    }
+}
+
 impl Meta {
     /// Promote an active top-level simp-only overlay to a full pre-overlay snapshot before any non-overlay mutation.
     #[inline]

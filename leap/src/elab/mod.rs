@@ -462,6 +462,7 @@ struct SavedCommandWork {
 #[derive(Clone)]
 pub(super) struct AuxRegistration {
     layer: RecordLayer,
+    overlay_depth: usize,
     restore: decl::AuxRestore,
     suspended: Option<decl::AuxRestore>,
 }
@@ -1266,7 +1267,13 @@ impl<C: Core> Elab<C> {
             self.m.select_record_layers(visibility);
             return;
         }
-        let journal_changes = self.m.would_select_record_layers(visibility);
+        let depth = self.m.overlay_depth();
+        let min_aux_depth = self.aux_restore.iter()
+            .filter(|r| visibility(r.layer).is_some_and(|seen| seen == r.suspended.is_some()))
+            .map(|r| r.overlay_depth)
+            .min()
+            .filter(|&d| d < depth);
+        let journal_changes = self.m.would_select_record_layers(visibility) || min_aux_depth.is_some();
         let start = if journal_changes {
             // Replaying the engine journal restores a base snapshot that may precede (missing) or follow (containing)
             // any uncommitted auxiliary registration in `aux_restore`, so all of `aux_restore` must be unwound before
@@ -1294,26 +1301,55 @@ impl<C: Core> Elab<C> {
         for (entry, &was_visible) in suffix.iter_mut().zip(&was_visible).rev() {
             if was_visible {
                 let mut actual = entry.restore.clone();
-                self.exchange_aux_raw(&mut actual);
+                Self::exchange_aux_info(self.m.info_mut(), &mut actual);
                 entry.suspended = Some(actual);
             }
         }
-        let red_after_select = if journal_changes && self.m.select_record_layers(visibility) {
-            let red_after_select = self.m.info().red.version();
-            // A journal base taken while an auxiliary was registered can contain that registration, including one
-            // already suspended before this selection; undo every entry in `suffix` so only the newly selected ones
-            // remain after replay.
-            for entry in suffix.iter().rev() {
-                self.undo_aux_raw(entry.restore.clone());
+        let mut replayed_outer = false;
+        let mut undid_aux = false;
+        let red_after_select = if journal_changes {
+            let (replayed, outer) = self.m.select_record_layers_at(visibility, min_aux_depth, &mut |info, at_depth| {
+                if !undid_aux {
+                    for entry in suffix.iter().rev() {
+                        Self::undo_aux_info(info, entry.restore.clone());
+                    }
+                    undid_aux = true;
+                }
+                for (entry, &was_vis) in suffix.iter_mut().zip(&was_visible) {
+                    let in_depth = if at_depth == 0 || !replayed_outer {
+                        entry.overlay_depth <= at_depth
+                    } else {
+                        entry.overlay_depth == at_depth
+                    };
+                    if in_depth && visibility(entry.layer).unwrap_or(was_vis) {
+                        let mut actual = entry.suspended.take().expect("a registration to select");
+                        Self::exchange_aux_info(info, &mut actual);
+                        entry.restore = actual;
+                    }
+                }
+                replayed_outer = true;
+            });
+            if replayed {
+                let red_after_select = self.m.info().red.version();
+                if !outer {
+                    // A journal base taken while an auxiliary was registered can contain that registration, including one
+                    // already suspended before this selection; undo every entry in `suffix` so only the newly selected ones
+                    // remain after replay.
+                    for entry in suffix.iter().rev() {
+                        self.undo_aux_raw(entry.restore.clone());
+                    }
+                }
+                red_after_select
+            } else {
+                red_before
             }
-            red_after_select
         } else {
             red_before
         };
         for (entry, was_visible) in suffix.iter_mut().zip(was_visible) {
-            if visibility(entry.layer).unwrap_or(was_visible) {
+            if (!replayed_outer || entry.overlay_depth >= depth) && visibility(entry.layer).unwrap_or(was_visible) {
                 let mut actual = entry.suspended.take().expect("a registration to select");
-                self.exchange_aux_raw(&mut actual);
+                Self::exchange_aux_info(self.m.info_mut(), &mut actual);
                 entry.restore = actual;
             }
         }
@@ -1340,8 +1376,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Swap an auxiliary declaration's cached registration with its saved value, without updating `xcache`.
-    fn exchange_aux_raw(&mut self, r: &mut decl::AuxRestore) {
-        let info = self.m.info_mut();
+    fn exchange_aux_info(info: &mut crate::info::Info, r: &mut decl::AuxRestore) {
         match r {
             decl::AuxRestore::Matcher(n, value) => {
                 *value = match value.take() {
@@ -1362,6 +1397,14 @@ impl<C: Core> Elab<C> {
                 };
             }
         }
+    }
+
+    fn undo_aux_info(info: &mut crate::info::Info, mut r: decl::AuxRestore) {
+        Self::exchange_aux_info(info, &mut r);
+    }
+
+    fn exchange_aux_raw(&mut self, r: &mut decl::AuxRestore) {
+        Self::exchange_aux_info(self.m.info_mut(), r);
     }
 
     /// Swap an auxiliary declaration's cached registration with its saved value.
