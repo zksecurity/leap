@@ -341,11 +341,11 @@ private theorem read_block_loop0_loop1_compact (d : parse.artifact.decls.Directo
     cases Result.ok_injective h
     rfl
   | some decl1 =>
+    iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨r1, inp1⟩, hins, h⟩ := bind_eq_ok h
     cases r1 with
     | Err _ => cases Result.ok_injective h; trivial
     | Ok _ =>
-      iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
       obtain ⟨inp2, hreg, h⟩ := bind_eq_ok h
       obtain ⟨_, -, h⟩ := bind_eq_ok h
       have hrec := ih _ _ _ _ h
@@ -526,7 +526,7 @@ theorem PayloadBlocksRead.preserves_name_keys {cfgAt : Std.Usize → limits.Conf
       simpa only [List.flatten_cons, List.map_append] using distinct
     obtain ⟨headKeys, restKeys, _⟩ := List.nodup_append.mp parts
     have published := (block_publication_calls publication).2
-    have nextRows := (published.rows_frame table (by simpa only [decodedAt] using headKeys)).1
+    obtain ⟨_, _, nextRows, _⟩ := (published.rows_frame table (by simpa only [decodedAt] using headKeys)).1
     obtain ⟨checked, fields, compact, hbranch⟩ := published.name_fields table
     have ⟨midKeys, midCompact, midBindings⟩ :
         NameKeysOK next.env ∧ next.env.compact_name_intern = none ∧ NameBindingsKept input.env next.env := by

@@ -884,6 +884,13 @@ impl Input {
         } else if drop_ingest && self.transaction.is_none() {
             self.env.enable_compact_name_intern(256);
         }
+        // A fresh standalone export has its own name space. Keep the engine's
+        // root sentinel out of declaration and reference positions alike.
+        if drop_ingest {
+            assert!(self.name_count() == 1, "standalone export requires a fresh name table");
+            let anonymous = self.env.num_name(0, BigUint::from(u64::MAX));
+            self.names.insert(Index::Small(0), anonymous);
+        }
         let mut lines = 0u64;
         let mut doc = crate::json::Document::default();
         let mut name_buf = String::with_capacity(128);
@@ -1397,7 +1404,7 @@ impl Input {
                     let more = c.end_of_line()?;
                     self.names.fresh(id)?;
                     self.read_name_part(part);
-                    (self.env.str_name_in(pre, part, name_buf, track_all_displays), more)
+                    (self.env.str_name_in(self.export_string_prefix(pre, part), part, name_buf, track_all_displays), more)
                 } else {
                     c.literal(b",\"num\":{\"i\":")?;
                     let i = c.natural()?;
@@ -1443,6 +1450,24 @@ impl Input {
             .get(i)
             .ok_or_else(|| "unknown expression index".into())
     }
+    // In the standalone reader A = #18446744073709551615 denotes the anonymous name. Numeric
+    // children of the root live below A, so the file's #0 becomes A.#0 and
+    // no nonempty name encodes to A. Keep recursor components below A too:
+    // generation and omitted-recursor reservations both use the family as
+    // their structural prefix. Other root strings retain their usual names
+    // (in particular the names recognized by the kernel). In a typed session
+    // the root is already zero and this is the identity.
+    fn export_string_prefix(&self, pre: Name, part: &str) -> Name {
+        let b = part.as_bytes();
+        let recursor = b.len() >= 3 && b[0] == b'r' && b[1] == b'e' && b[2] == b'c'
+            && (b.len() == 3 || b[3] == b'_');
+        if self.names.next(0) == Some(pre) && !recursor {
+            0
+        } else {
+            pre
+        }
+    }
+
     fn name_record(&mut self, id: Index, prefix: Index, part: NamePart) -> Result<()> {
         if self.names.contains_key(&id) {
             return Err("duplicate name index".into());
@@ -1451,7 +1476,7 @@ impl Input {
         let n = match part {
             NamePart::Str(part) => {
                 self.read_name_part(&part);
-                self.env.str_name(p, &part)
+                self.env.str_name(self.export_string_prefix(p, &part), &part)
             }
             NamePart::Num(i) => self.env.num_name(p, i),
         };
@@ -1534,6 +1559,32 @@ impl Input {
         self.exprs.insert(id, e);
         Ok(())
     }
+    // On the namespace error path, decline only if the anonymous family
+    // is the sole possible source of a failed constructor-prefix replacement.
+    fn only_anonymous_namespace_gap(&self, anonymous: Name) -> bool {
+        let mut found = false;
+        let mut i = 1;
+        while i < self.name_count() {
+            if let Some(d) = self.env.get_opt(i as Name)
+                && let Kind::Constructor { induct, .. } = d.kind
+            {
+                let mut n = d.name;
+                while n != induct && n != 0 {
+                    match self.env.name_key(n) {
+                        NameKey::Str(p, _) | NameKey::Num(p, _) => n = *p,
+                        NameKey::Root => break,
+                    }
+                }
+                if n != induct {
+                    if induct != anonymous { return false; }
+                    found = true;
+                }
+            }
+            i += 1;
+        }
+        found
+    }
+
     /// Add a declaration record (anything but a name, universe or
     /// expression record).
     #[inline(never)]
@@ -1553,6 +1604,22 @@ impl Input {
         }
         if let Some(v) = v.get("inductive") {
             let result = crate::inductive::add(self, v);
+            // The anonymous family is a prefix of every constructor in Lean.
+            // In the export encoding ordinary root strings are outside A, so
+            // replacing that prefix for a nested auxiliary can be unsupported.
+            if let Err(e) = &result
+                && let crate::error::KernelException::Other(message) = e.exception()
+                && message == "constructor is outside inductive namespace"
+                && let Some(a) = self.names.next(0)
+                && a != 0
+                && let Some(family) = self.env.get_opt(a)
+                && matches!(family.kind, Kind::Inductive { .. })
+                && self.only_anonymous_namespace_gap(a)
+            {
+                return Err(crate::error::Error::Unsupported(
+                    "nesting through an anonymous inductive with a constructor outside its encoded namespace is not supported".into(),
+                ));
+            }
             return self.finish_package(result);
         }
         if let Some(v) = v.get("quot") {

@@ -188,7 +188,7 @@ impl<C: Core> Elab<C> {
             "term[_]" => Self::list_literal_macro,
             "termIfThenElse" => Self::if_then_else_macro,
             "termDepIfThenElse" => Self::dep_if_then_else_macro,
-            "term__[_]" => Self::get_elem_macro,
+            "term__[_]" => return self.get_elem_macro(stx),
             "term#[_,]" => Self::array_literal_macro,
             "Lean.termThrowError__" => Self::throw_error_macro,
             "Lean.termThrowErrorAt___" => Self::throw_error_macro,
@@ -630,15 +630,31 @@ impl<C: Core> Elab<C> {
     }
 
     /// `xs[i]`: `getElem xs i (by get_elem_tactic)`; `xs[r]` for a range `r` is Init's slice notation
-    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on).
-    fn get_elem_macro(&mut self, stx: &Syntax, sc: u64) -> Syntax {
-        if let Some(s) = self.slice_macro(stx, sc) {
-            return s;
+    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on). Each imported macro on `term__[_]`
+    /// is tried in candidate order, taking one fresh macro scope per attempt, so slice notation applies only when
+    /// `Init.Data.Slice.Notation`'s macro is among the candidates.
+    fn get_elem_macro(&mut self, stx: &Syntax) -> Option<R<Option<Syntax>>> {
+        let candidates = self.macro_candidates(stx.kind());
+        let slice_decl = self.k.slice_macro_decl;
+        let get_elem_decl = self.k.get_elem_macro_decl;
+        if !candidates.iter().all(|&(_, _, decl)| decl == slice_decl || decl == get_elem_decl) {
+            return None;
         }
-        let f = self.core_macro_global(sc, "GetElem.getElem");
-        let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
-        let by = self.ds_by(vec![tac]);
-        self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by])
+        for &(_, _, decl) in candidates.iter() {
+            let sc = self.fresh_macro_scope();
+            if decl == slice_decl {
+                if let Some(s) = self.slice_macro(stx, sc) {
+                    return Some(Ok(Some(s)));
+                }
+            } else {
+                let f = self.core_macro_global(sc, "GetElem.getElem");
+                let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
+                let by = self.ds_by(vec![tac]);
+                let by = self.core_macro_paren(sc, by);
+                return Some(Ok(Some(self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by]))));
+            }
+        }
+        Some(Ok(None))
     }
 
     /// Init's slice notation (`Std`'s `macro_rules` on `c[r]`, tried before `getElem`'s): `c[r]` for a range `r` is
