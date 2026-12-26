@@ -424,4 +424,6 @@ kinds! {
     solve_by_elim_erase = "Lean.Parser.Tactic.SolveByElim.erase",
     solve_by_elim_using = "Lean.Parser.Tactic.SolveByElim.using_",
     list_tree_lit = "listTreeLit",
+    slice_macro_decl = "Std._aux_Init_Data_Slice_Notation___macroRules_term__[_]_1",
+    get_elem_macro_decl = "_aux_Init_GetElem___macroRules_term__[_]_1",
 }

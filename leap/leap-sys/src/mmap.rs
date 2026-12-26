@@ -124,21 +124,27 @@ impl<T: Copy> MapAllocation<T> {
 #[inline]
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
-    static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *PAGE.get_or_init(|| {
-        const AT_PAGESZ: usize = 6;
-        let auxv = std::fs::read("/proc/self/auxv").expect("the auxiliary vector");
-        let word = |b: &[u8]| usize::from_ne_bytes(b.try_into().expect("a word"));
-        auxv.chunks_exact(2 * size_of::<usize>()).map(|pair| pair.split_at(size_of::<usize>()))
-            .find(|(key, _)| word(key) == AT_PAGESZ).map(|(_, value)| word(value))
-            .filter(|page| *page >= 4096 && page.is_power_of_two()).expect("the page size in the auxiliary vector")
-    })
+    static PAGE: OnceLock<usize> = OnceLock::new();
+    *PAGE.get_or_init(aux_page_size)
+}
+
+// The kernel worker cannot open /proc/self/auxv after disabling dumpability.
+// libc has the auxiliary vector in memory from process startup.
+fn aux_page_size() -> usize {
+    // SAFETY: AT_PAGESZ requests an integer value and takes no pointers.
+    let page = unsafe { libc::getauxval(libc::AT_PAGESZ) } as usize;
+    assert!(page >= 4096 && page.is_power_of_two(), "the page size in the auxiliary vector");
+    page
+}
+
+fn map_read_only(file: &File, options: &memmap2::MmapOptions) -> io::Result<memmap2::Mmap> {
+    // SAFETY: callers only pass immutable files replaced atomically by rename, never mutated in place.
+    unsafe { options.map(file) }
 }
 
 /// Map an immutable file read-only: callers only pass files written atomically by rename and never mutated in place.
 pub fn map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
-    // SAFETY: leap's artifacts, snapshots, exports, and caches are replaced only by atomic rename, never written in place.
-    unsafe { memmap2::Mmap::map(file) }
+    map_read_only(file, &memmap2::MmapOptions::new())
 }
 
 /// Map a byte range of an immutable file read-only from the host page it starts in, returning `(mmap, prefix)` where
@@ -146,8 +152,7 @@ pub fn map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
 pub fn map_immutable_range(file: &File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
     let prefix = offset % page_size();
     let aligned = offset - prefix;
-    // SAFETY: callers only pass immutable files replaced atomically by rename, never mutated in place.
-    let mmap = unsafe { memmap2::MmapOptions::new().offset(aligned as u64).len(prefix + len).map(file)? };
+    let mmap = map_read_only(file, memmap2::MmapOptions::new().offset(aligned as u64).len(prefix + len))?;
     Ok((mmap, prefix))
 }
 
@@ -635,6 +640,24 @@ impl PublishedStrTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_size_in_hardened_kernel_worker() {
+        use crate::process::{exit_now, fork_process, harden_kernel_worker, wait, wait_status};
+        match fork_process().unwrap() {
+            None => {
+                if !harden_kernel_worker(None) { exit_now(1); }
+                // Exercise the uncached query even on x86-64 and after a parent has populated PAGE.
+                // A panic must fail the child process before it can unwind into the test harness.
+                let ok = std::panic::catch_unwind(|| aux_page_size() == page_size()).unwrap_or(false);
+                exit_now(if ok { 0 } else { 2 });
+            }
+            Some(pid) => {
+                let status = wait_status(wait(pid).unwrap());
+                assert!(status.success(), "page size in kernel worker: {status}");
+            }
+        }
+    }
 
     #[test]
     fn reads_ahead_from_4_gib_available() {

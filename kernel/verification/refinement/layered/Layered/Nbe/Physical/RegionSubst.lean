@@ -70,7 +70,7 @@ private theorem restore_subst {sid : U32} {existing : Option U32}
     exact ⟨J, post, trial, entry⟩
 
 theorem substitution_step {v0 e0 k0 env ctx stamps refs count} {idx : Usize}
-    {ws fs ts : alloc.vec.Vec U32}
+    {action : InstallAction}
     (snap : Snapshot W Δ old start G frame)
     (state : CursorOK W Δ old start G xs en H vs es ss)
     (ge : ¬ UScalar.cast .Usize k < frame.substs_mark)
@@ -78,8 +78,8 @@ theorem substitution_step {v0 e0 k0 env ctx stamps refs count} {idx : Usize}
     (keyed : (k, key) ∈ old.region_subst_keys.contents.entries)
     (position : idx.val = xs.length)
     (call : installOne en ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx
-      (.SubstRoot key (alloc.sync.Arc.clone sb.params) sb.levels) = ok (out, ws, fs, ts, rest)) :
-    rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.substitution k sb.root]) out J ws fs ts := by
+      (.SubstRoot key (alloc.sync.Arc.clone sb.params) sb.levels) = ok action) :
+    CursorStep W Δ old start G (xs ++ [.substitution k sb.root]) iter action := by
   have source := snap.valid.reverseKeys frame.substs_mark (by rw [snap.active]; rfl)
     k key ge (List.getElem?_eq_some_iff.mp stored).1 keyed
   unfold installOne at call
@@ -91,9 +91,7 @@ theorem substitution_step {v0 e0 k0 env ctx stamps refs count} {idx : Usize}
   cases Result.ok_injective cast
   obtain ⟨sb', read, call⟩ := bind_eq_ok call
   obtain ⟨⟨_, _⟩, write', call⟩ := bind_eq_ok call
-  have same := Result.ok_injective call
-  simp only [Prod.mk.injEq] at same
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := same
+  cases Result.ok_injective call
   have hit := vec_index read
   rw [cast_u32_usize_val] at hit
   have copy := CopiedSubst.of_key source entry
