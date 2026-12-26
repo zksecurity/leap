@@ -129,6 +129,14 @@ pub(crate) fn mk_sticky_diag<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, msg:
     call_pure(rt, "LeapServer.mkStickyDiag", vec![held(file_map), string(msg)])
 }
 
+pub(crate) fn prepare_cmd_snap<C: Core>(
+    rt: &mut Rt<H<C>>,
+    file_map: Ref<'_>,
+    snap: Ref<'_>,
+) -> Result<Obj, String> {
+    call_io(rt, "LeapServer.prepareCmdSnap", vec![held(file_map), held(snap)])
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_document<C: Core>(
     rt: &mut Rt<H<C>>,
@@ -140,11 +148,20 @@ pub(crate) fn build_document<C: Core>(
     snaps: &[Ref<'_>],
     diags: &[Ref<'_>],
     sticky_diags: &[Ref<'_>],
+    is_complete: bool,
 ) -> Result<Obj, String> {
     let module = Value::Obj(Obj::<lean::Name>::of_str(mod_name).erase());
     let version = version.max(0) as usize;
     call_io(rt, "LeapServer.buildDocument", vec![
-        string(uri), module, nat(version), held(file_map), held(header), array(snaps), array(diags), array(sticky_diags),
+        string(uri),
+        module,
+        nat(version),
+        held(file_map),
+        held(header),
+        array(snaps),
+        array(diags),
+        array(sticky_diags),
+        Value::Scalar(is_complete as u64),
     ])
 }
 
@@ -197,6 +214,87 @@ pub(crate) fn handle_json_request<C: Core>(
 ) -> Result<String, String> {
     let out = call_io(rt, fn_name, vec![held(doc), held(init_params), string(params_json)])?;
     Ok(out.borrow().str().to_owned())
+}
+
+pub(crate) fn collect_syntax_semantic_tokens<C: Core>(
+    rt: &mut Rt<H<C>>,
+    file_map: Ref<'_>,
+    stx: Ref<'_, lean::Syntax>,
+) -> Result<Obj<Array<Nat>>, String> {
+    call_pure(
+        rt,
+        "LeapServer.collectSyntaxSemanticTokens",
+        vec![held(file_map), held(stx.erase())],
+    )?
+    .downcast::<Array<Nat>>()
+}
+
+pub(crate) fn init_inlay_hint_state<C: Core>(rt: &mut Rt<H<C>>, first_after_edit: bool) -> Result<Obj, String> {
+    call_io(rt, "LeapServer.initInlayHintState", vec![Value::Scalar(first_after_edit as u64)])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_inlay_hints_did_change<C: Core>(
+    rt: &mut Rt<H<C>>,
+    uri: &str,
+    mod_name: &str,
+    version: i64,
+    file_map: Ref<'_>,
+    init_params: Ref<'_>,
+    state: Ref<'_>,
+    params_json: &str,
+) -> Result<(Obj, bool), String> {
+    let module = Value::Obj(Obj::<lean::Name>::of_str(mod_name).erase());
+    let version = version.max(0) as usize;
+    let out = call_io(
+        rt,
+        "LeapServer.handleInlayHintsDidChange",
+        vec![
+            string(uri),
+            module,
+            nat(version),
+            held(file_map),
+            held(init_params),
+            held(state),
+            string(params_json),
+        ],
+    )?;
+    let new_state = out.borrow().field(0).to_owned();
+    let is_insertion = out.borrow().field(1).unbox() != 0;
+    Ok((new_state, is_insertion))
+}
+
+pub(crate) fn handle_inlay_hints_cancelled<C: Core>(
+    rt: &mut Rt<H<C>>,
+    file_map: Ref<'_>,
+    state: Ref<'_>,
+) -> Result<String, String> {
+    let out = call_io(rt, "LeapServer.handleInlayHintsCancelled", vec![held(file_map), held(state)])?;
+    Ok(out.borrow().str().to_owned())
+}
+
+pub(crate) fn handle_inlay_hints<C: Core>(
+    rt: &mut Rt<H<C>>,
+    doc: Ref<'_>,
+    init_params: Ref<'_>,
+    state: Ref<'_>,
+    params_json: &str,
+    is_complete: bool,
+) -> Result<(String, Obj), String> {
+    let out = call_io(
+        rt,
+        "LeapServer.handleInlayHints",
+        vec![
+            held(doc),
+            held(init_params),
+            held(state),
+            string(params_json),
+            Value::Scalar(is_complete as u64),
+        ],
+    )?;
+    let json = out.borrow().field(0).str().to_owned();
+    let new_state = out.borrow().field(1).to_owned();
+    Ok((json, new_state))
 }
 
 pub(crate) fn collect_snap_refs<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, snap: Ref<'_>) -> Result<Obj, String> {

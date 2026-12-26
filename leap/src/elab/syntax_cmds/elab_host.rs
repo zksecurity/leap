@@ -232,7 +232,7 @@ impl<C: Core> Elab<C> {
         let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         let vars = self.command.scope.vars.clone();
         let messages = self.messages.clone();
-        let _ = self.elab_section_vars(&vars, vars.len());
+        let _ = self.elab_section_vars(&vars, vars.len(), None);
         self.messages = messages;
         self.restore_elab(&saved);
         self.m.set_lctx(lctx);

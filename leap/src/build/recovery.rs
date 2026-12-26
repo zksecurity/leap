@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::ExitStatus;
 use std::time::Duration;
-use crate::kernel::worker::{KERNEL_ENDED, KERNEL_PANICKED, LOST_IDLE, LOST_IN_REQUEST};
+use crate::kernel::running;
+use crate::kernel::worker::{lost_endpoint, KERNEL_ENDED, KERNEL_PANICKED, LOST_IDLE, LOST_IN_REQUEST};
 
 const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 
@@ -40,14 +41,16 @@ pub(super) enum Cause {
     Panic(String),
     Signal(i32),
     OutOfMemory,
+    /// A check of the module's panicked, which ended the kernel process: which, and the panic ([`running::Ended::ByCheck`]).
+    KernelCheck(String),
     /// The kernel process checking the module ended, again and again: how often, whether the last one was the module's
-    /// own, and the exit status of that one and the message of its panic.
-    KernelLost { times: u32, own: bool, status: Option<String>, panic: Option<String> },
+    /// own, the exit status of that one and the message of its panic, and the long check it ran ([`running::Ended::During`]).
+    KernelLost { times: u32, own: bool, status: Option<String>, panic: Option<String>, check: Option<String> },
 }
 
 impl Cause {
     pub fn stage(&self) -> &'static str {
-        match self { Self::Panic(_) => "panic", Self::Signal(_) | Self::KernelLost { .. } => "crash", Self::OutOfMemory => "oom" }
+        match self { Self::Panic(_) => "panic", Self::Signal(_) | Self::KernelCheck(_) | Self::KernelLost { .. } => "crash", Self::OutOfMemory => "oom" }
     }
 
     pub fn reason(&self) -> String {
@@ -56,7 +59,8 @@ impl Cause {
             Self::Panic(message) => message.clone(),
             Self::Signal(sig) => format!("build worker terminated by {}", leap_sys::process::wait_status(*sig)),
             Self::OutOfMemory => "build worker ran out of memory".into(),
-            Self::KernelLost { times, own, status, panic } => {
+            Self::KernelCheck(check) => format!("the kernel process panicked while it checked {check}"),
+            Self::KernelLost { times, own, status, panic, check } => {
                 let mut reason = if *own {
                     "the kernel process checking this module ended before it was done, and so did one started for this module alone".into()
                 } else {
@@ -70,6 +74,7 @@ impl Cause {
                     Some(s) => reason += &format!(". The last one ended with {s}"),
                     None => {}
                 }
+                if let Some(check) = check { reason += &format!(". It ended while it checked {check}"); }
                 reason
             }
         }
@@ -109,6 +114,7 @@ pub(crate) fn supervise(args: &[String]) -> i32 {
 fn run_build(args: &[String]) -> i32 {
     let out = Path::new(&super::Inputs::parse(args).1[0]);
     output::create_dir_all(out);
+    if running::directory().is_none() { leap_sys::process::set_env_var(running::DIRECTORY, running::beside(out)); }
     if std::env::var_os("LEAP_BUILD_STRIPE").is_some() {
         return supervise_worker(args, out);
     }
@@ -339,7 +345,7 @@ fn run_worker_loop(worker: &mut Command, out: &Path, work: &Path, striped: bool)
         let oom_evidence = result.signal() == Some(libc::SIGKILL)
             && oom_tracker.as_mut().is_some_and(|t| t.consume_since(oom_at_spawn));
         if let Some(exit) = replay_after(
-            result, oom_evidence, &panic_file, &active_file, &mut failures, &mut outside_kernel_losses, out,
+            result, oom_evidence, &panic_file, &active_file, &mut failures, &mut outside_kernel_losses, out, running::directory().as_deref(),
         )? {
             return Ok(exit);
         }
@@ -435,9 +441,10 @@ fn finalize_terminal_lane_exit(
 /// After a build process ended: its exit code and cause when the build ends with it, or none when the module it
 /// faulted in is recorded and the build replays without it. `outside_kernel_losses` bounds replays when the kernel is
 /// lost while `active_file` is absent so persistent startup/reconstruction loss exits finitely instead of looping.
+/// `checks` has the records of what the build's kernel processes check.
 #[allow(clippy::too_many_arguments)]
 fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, active_file: &Path,
-    failures: &mut Failures, outside_kernel_losses: &mut u32, out: &Path) -> std::io::Result<Option<WorkerExit>> {
+    failures: &mut Failures, outside_kernel_losses: &mut u32, out: &Path, checks: Option<&Path>) -> std::io::Result<Option<WorkerExit>> {
     let code = result.code().unwrap_or_else(|| 128 + result.signal().unwrap_or(0));
     // A cache failure ends the build: no verdict on the module, which neither builds again nor stands in.
     if result.code() == Some(super::partial::EXIT) {
@@ -464,13 +471,13 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     }};
     // The kernel process the lane used ended: the lane runs again, and the module builds again, unless it was the
     // module's request that ended a kernel process of its own.
-    let lost = match &cause {
+    let (lost, endpoint) = match &cause {
         Cause::Panic(message) => {
             // What follows is the kernel process's own text.
             let loss = message.split(KERNEL_ENDED).next().unwrap_or_default();
-            if loss.contains(LOST_IN_REQUEST) { Some(true) } else { loss.contains(LOST_IDLE).then_some(false) }
+            (if loss.contains(LOST_IN_REQUEST) { Some(true) } else { loss.contains(LOST_IDLE).then_some(false) }, lost_endpoint(loss))
         }
-        _ => None,
+        _ => (None, None),
     };
     let bytes = match fs::read(active_file) {
         Ok(bytes) => bytes,
@@ -496,24 +503,35 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     };
     let Position { module, phase } = serde_json::from_slice(&bytes)?;
     let failure = failures.entry(module.clone()).or_default();
+    // Also of one lost before a request: it can have ended in the check before.
+    let ended = checks.zip(endpoint).filter(|_| lost.is_some()).and_then(|(dir, endpoint)| running::ended(dir, endpoint, &module));
+    let (panicked, check) = match ended {
+        Some(running::Ended::ByCheck(check)) => (Some(check), None),
+        Some(running::Ended::During(check)) => (None, Some(check)),
+        None => (None, None),
+    };
     if let Some(in_request) = lost
+        && panicked.is_none()
         && !(in_request && failure.kernel_lost)
         && failure.kernel_losses < KERNEL_LOSSES
     {
         failure.kernel_losses += 1;
-        eprintln!("module {module}: {}, building it again{}", cause.reason(), if in_request { " with a kernel process of its own" } else { "" });
+        let again = if in_request { "building it again with a kernel process of its own" } else { "building it again" };
+        eprintln!("module {module}: {}, {again}", cause.reason());
+        if let Some(dir) = checks { running::note(dir, &format!("{module}: the kernel process ended {}, {again}", check.map_or("before it was done".into(), |check| format!("while it checked {check}")))); }
         failure.kernel_lost |= in_request;
         remove_outputs(out, &module)?;
         return Ok(None);
     }
     let cause = match cause {
+        _ if let Some(check) = panicked => Cause::KernelCheck(check),
         Cause::Panic(message) if lost.is_some() => {
             let ended = message.split_once(KERNEL_ENDED).map(|(_, ended)| ended);
             let (status, panic) = match ended.and_then(|ended| ended.split_once(KERNEL_PANICKED)) {
                 Some((status, panic)) => (Some(status), Some(panic.trim_end().to_owned())),
                 None => (ended.map(|status| status.lines().next().unwrap_or_default()), None),
             };
-            Cause::KernelLost { times: failure.kernel_losses + 1, own: failure.kernel_lost, status: status.map(str::to_owned), panic }
+            Cause::KernelLost { times: failure.kernel_losses + 1, own: failure.kernel_lost, status: status.map(str::to_owned), panic, check }
         }
         cause => cause,
     };
@@ -1530,6 +1548,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 &mut failures,
                 outside,
                 &lanes.root.join(i.to_string()),
+                running::directory().as_deref(),
             ).expect("supervise a lane");
             match replay {
                 Some(WorkerExit { code: NEXT_MODULE, .. }) => { outside_kernel_losses.remove(&k); let _ = zygote.unclaim_all(i); idle.insert(i); }
@@ -2231,7 +2250,7 @@ mod tests {
         let (mut failures, mut outside) = (Failures::new(), 0u32);
         // The status of a process that ended on a cache failure.
         let exit = std::process::Command::new("sh").arg("-c").arg(format!("exit {}", super::super::partial::EXIT)).status().unwrap();
-        let ended = replay_after(exit, false, &panic_file, &active_file, &mut failures, &mut outside, &out).unwrap().unwrap();
+        let ended = replay_after(exit, false, &panic_file, &active_file, &mut failures, &mut outside, &out, None).unwrap().unwrap();
         assert_eq!(ended.code, super::super::partial::EXIT);
         assert_eq!(ended.detail.as_deref(), Some(message));
         assert!(failures.is_empty(), "no fault recorded, so no stand-in");
@@ -2256,32 +2275,32 @@ mod tests {
         let mut failures = Failures::new();
         let mut outside = 0u32;
         let sigkill = leap_sys::process::wait_status(libc::SIGKILL);
-        let ext_kill = replay_after(sigkill, false, &panic_file, &active_file, &mut failures, &mut outside, &out).unwrap().unwrap();
+        let ext_kill = replay_after(sigkill, false, &panic_file, &active_file, &mut failures, &mut outside, &out, None).unwrap().unwrap();
         assert_eq!(ext_kill.code, 128 + libc::SIGKILL);
         assert!(ext_kill.detail.as_deref().unwrap().contains("signal"), "{ext_kill:?}");
         assert!(failures.is_empty());
 
         // External SIGTERM cancellation terminates with no retry.
         let sigterm = leap_sys::process::wait_status(libc::SIGTERM);
-        let ext_term = replay_after(sigterm, false, &panic_file, &active_file, &mut failures, &mut outside, &out).unwrap().unwrap();
+        let ext_term = replay_after(sigterm, false, &panic_file, &active_file, &mut failures, &mut outside, &out, None).unwrap().unwrap();
         assert_eq!(ext_term.code, 128 + libc::SIGTERM);
         assert!(failures.is_empty());
 
         // SIGKILL with OOM counter evidence and partial outputs records Cause::OutOfMemory once and cleans partial outputs.
         fs::write(out.join("M.bin"), b"partial").unwrap();
-        assert_eq!(replay_after(sigkill, true, &panic_file, &active_file, &mut failures, &mut outside, &out).unwrap(), None);
+        assert_eq!(replay_after(sigkill, true, &panic_file, &active_file, &mut failures, &mut outside, &out, None).unwrap(), None);
         assert!(matches!(failures.get("M").and_then(|f| f.build.as_ref()), Some(Cause::OutOfMemory)));
         assert!(!out.join("M.bin").exists());
 
         // A repeated OOM fault in the same phase terminates (never loops).
-        let oom_rep = replay_after(sigkill, true, &panic_file, &active_file, &mut failures, &mut outside, &out).unwrap().unwrap();
+        let oom_rep = replay_after(sigkill, true, &panic_file, &active_file, &mut failures, &mut outside, &out, None).unwrap().unwrap();
         assert_eq!(oom_rep.code, 128 + libc::SIGKILL);
         assert!(oom_rep.detail.as_deref().unwrap().contains("out of memory"), "{oom_rep:?}");
 
         // SIGKILL with OOM counter evidence outside any active module terminates (never loops).
         let _ = fs::remove_file(&active_file);
         let mut fresh = Failures::new();
-        let oom_out = replay_after(sigkill, true, &panic_file, &active_file, &mut fresh, &mut outside, &out).unwrap().unwrap();
+        let oom_out = replay_after(sigkill, true, &panic_file, &active_file, &mut fresh, &mut outside, &out, None).unwrap().unwrap();
         assert_eq!(oom_out.code, 128 + libc::SIGKILL);
         assert!(oom_out.detail.as_deref().unwrap().contains("out of memory"), "{oom_out:?}");
 
@@ -2290,15 +2309,52 @@ mod tests {
         let mut kfail = Failures::new();
         fs::write(&panic_file, format!("worker failed: {LOST_IN_REQUEST}")).unwrap();
         let abort_status = leap_sys::process::wait_status(libc::SIGABRT);
-        assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
+        assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out, None).unwrap(), None);
         assert!(kfail["M"].kernel_lost && kfail["M"].build.is_none());
         // Second LOST_IN_REQUEST with own kernel becomes permanent build failure (not infinite retry).
         fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{LOST_IN_REQUEST}: end of file{KERNEL_ENDED}signal: 9 (SIGKILL)\n")).unwrap();
-        assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out).unwrap(), None);
+        assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut kfail, &mut outside, &out, None).unwrap(), None);
         let cause = kfail["M"].build.as_ref().unwrap();
         assert_eq!((cause.stage(), cause.reason().as_str()), ("crash", "the kernel process checking this module ended before it was \
             done, and so did one started for this module alone. The last one was killed (SIGKILL), as the system does when memory \
             runs out: a check in this module may need more memory than there is"));
+
+        // A module's own panic isn't repeated. Whatever else ended the process, the module builds again, once, which the
+        // terminal tells with the check that ran.
+        let checks = dir.join("kernel");
+        let (pid, slot) = running::WRITTEN;
+        let mut ended = Failures::new();
+        for (module, lost, pid, check, again) in [
+            ("M", LOST_IN_REQUEST, pid, Some((5880, Some("frame store exhausted"))), false),
+            // While the check after it is sent.
+            ("L", LOST_IDLE, pid, Some((5880, Some("frame store exhausted"))), false),
+            ("N", LOST_IN_REQUEST, pid, Some((5880, None)), true),
+            ("O", LOST_IN_REQUEST, pid, None, true),
+            ("N", LOST_IN_REQUEST, pid, Some((5880, None)), false),
+            ("P", LOST_IDLE, pid, Some((5880, None)), true),
+            // Another process than the one that panicked.
+            ("Q", LOST_IDLE, pid + 1, Some((5880, Some("frame store exhausted"))), true),
+            ("Q", LOST_IN_REQUEST, pid + 1, None, true),
+        ] {
+            if let Some((seconds, panic)) = check { running::write_ended(&checks, module, seconds, panic); }
+            fs::write(&active_file, serde_json::to_vec(&Position { module: module.into(), phase: Phase::Build }).unwrap()).unwrap();
+            fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{lost} (process {pid}, session {slot}): end of file")).unwrap();
+            assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut ended, &mut outside, &out, Some(&checks)).unwrap(), None);
+            assert_eq!(ended[module].build.is_none(), again, "{module}");
+        }
+        let reason = |module: &str| ended[module].build.as_ref().unwrap().reason();
+        assert_eq!(reason("M"), "the kernel process panicked while it checked `M.t`, for 1 h 38 min and at 1.5 GiB: frame store exhausted");
+        assert_eq!(reason("L"), "the kernel process panicked while it checked `L.t`, for 1 h 38 min and at 1.5 GiB: frame store exhausted");
+        assert_eq!(reason("N"), "the kernel process checking this module ended before it was done, and so did one started for this module alone. \
+            It ended while it checked `N.t`, for 1 h 38 min and at 1.5 GiB");
+        assert_eq!(running::notes(&checks, &mut 0), [
+            "N: the kernel process ended while it checked `N.t`, for 1 h 38 min and at 1.5 GiB, building it again with a kernel process of its own",
+            "O: the kernel process ended before it was done, building it again with a kernel process of its own",
+            "P: the kernel process ended while it checked `P.t`, for 1 h 38 min and at 1.5 GiB, building it again",
+            "Q: the kernel process ended before it was done, building it again",
+            "Q: the kernel process ended before it was done, building it again with a kernel process of its own",
+        ]);
+        write_active();
 
         // A process that ends while no request runs is charged after [`KERNEL_LOSSES`], and how it ended may be unknown.
         // The text of its panic does not decide which loss it was.
@@ -2312,10 +2368,10 @@ mod tests {
             let mut idle = Failures::new();
             fs::write(&panic_file, format!("{LOST_IDLE}: broken pipe{ended}{end}")).unwrap();
             for _ in 0..KERNEL_LOSSES {
-                assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut idle, &mut outside, &out).unwrap(), None);
+                assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut idle, &mut outside, &out, None).unwrap(), None);
                 assert!(idle["M"].build.is_none());
             }
-            assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut idle, &mut outside, &out).unwrap(), None);
+            assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut idle, &mut outside, &out, None).unwrap(), None);
             let reason = idle["M"].build.as_ref().unwrap().reason();
             assert_eq!(reason, format!("the kernel process checking this module ended 4 times before it was done{last}"));
         }
@@ -2344,21 +2400,21 @@ mod tests {
         for expected in 1..=KERNEL_LOSSES {
             let count = outside_by_module.entry(0).or_insert(0);
             assert_eq!(
-                replay_after(abort_status, false, &panic_file, &active_file, &mut failures, count, &out).unwrap(),
+                replay_after(abort_status, false, &panic_file, &active_file, &mut failures, count, &out, None).unwrap(),
                 None,
             );
             assert_eq!(*count, expected);
         }
         let count0 = outside_by_module.entry(0).or_insert(0);
         assert_eq!(
-            replay_after(abort_status, false, &panic_file, &active_file, &mut failures, count0, &out).unwrap().map(|e| e.code),
+            replay_after(abort_status, false, &panic_file, &active_file, &mut failures, count0, &out, None).unwrap().map(|e| e.code),
             Some(128 + libc::SIGABRT),
         );
         // Unrelated module 1 inheriting the lane gets a fresh budget independent of module 0.
         let count1 = outside_by_module.entry(1).or_insert(0);
         assert_eq!(*count1, 0);
         assert_eq!(
-            replay_after(abort_status, false, &panic_file, &active_file, &mut failures, count1, &out).unwrap(),
+            replay_after(abort_status, false, &panic_file, &active_file, &mut failures, count1, &out, None).unwrap(),
             None,
         );
         assert_eq!(*count1, 1);
@@ -2368,13 +2424,13 @@ mod tests {
         fs::write(&panic_file, format!("worker lost: {LOST_IDLE}")).unwrap();
         for expected in 1..=KERNEL_LOSSES {
             assert_eq!(
-                replay_after(abort_status, false, &panic_file, &active_file, &mut failures, &mut outside_idle, &out).unwrap(),
+                replay_after(abort_status, false, &panic_file, &active_file, &mut failures, &mut outside_idle, &out, None).unwrap(),
                 None,
             );
             assert_eq!(outside_idle, expected);
         }
         assert_eq!(
-            replay_after(abort_status, false, &panic_file, &active_file, &mut failures, &mut outside_idle, &out).unwrap().map(|e| e.code),
+            replay_after(abort_status, false, &panic_file, &active_file, &mut failures, &mut outside_idle, &out, None).unwrap().map(|e| e.code),
             Some(128 + libc::SIGABRT),
         );
 
@@ -2385,19 +2441,19 @@ mod tests {
         let mut active_failures = Failures::new();
         let mut active_outside = 0u32;
         assert_eq!(
-            replay_after(abort_status, false, &panic_file, &active_file, &mut active_failures, &mut active_outside, &out).unwrap(),
+            replay_after(abort_status, false, &panic_file, &active_file, &mut active_failures, &mut active_outside, &out, None).unwrap(),
             None,
         );
         assert_eq!(active_outside, 0);
         assert!(active_failures["M"].kernel_lost && active_failures["M"].build.is_none());
         fs::write(&panic_file, format!("M: a kernel process of its own: {LOST_IN_REQUEST}")).unwrap();
         assert_eq!(
-            replay_after(abort_status, false, &panic_file, &active_file, &mut active_failures, &mut active_outside, &out).unwrap(),
+            replay_after(abort_status, false, &panic_file, &active_file, &mut active_failures, &mut active_outside, &out, None).unwrap(),
             None,
         );
         assert!(active_failures["M"].build.is_some());
         assert_eq!(
-            replay_after(abort_status, false, &panic_file, &active_file, &mut active_failures, &mut active_outside, &out).unwrap().map(|e| e.code),
+            replay_after(abort_status, false, &panic_file, &active_file, &mut active_failures, &mut active_outside, &out, None).unwrap().map(|e| e.code),
             Some(128 + libc::SIGABRT),
         );
 

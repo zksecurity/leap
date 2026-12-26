@@ -420,6 +420,14 @@ pub const LOST_IN_REQUEST: &str = "kernel lost during a request";
 pub const KERNEL_ENDED: &str = "; its process ended with ";
 /// What precedes the message of the panic that ended the process, after its exit status.
 pub const KERNEL_PANICKED: &str = " after a panic: ";
+/// What follows either message's first words names the process and the session that were lost ([`lost_endpoint`]).
+const LOST_PROCESS: (&str, &str) = (" (process ", ", session ");
+
+/// The process and the session of the first loss that `message` tells of.
+pub fn lost_endpoint(message: &str) -> Option<(u32, u32)> {
+    let (pid, rest) = message.split_once(LOST_PROCESS.0)?.1.split_once(LOST_PROCESS.1)?;
+    Some((pid.parse().ok()?, rest.split_once(')')?.0.parse().ok()?))
+}
 
 /// Previously installed declarations in transport order, followed by one candidate batch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -430,6 +438,11 @@ pub(crate) struct Budget { prefix: Vec<CheckLimit>, candidates: CheckLimit }
 pub(crate) struct CheckLimit { pub heartbeats: u64, pub max_rec_depth: u32 }
 
 impl Budget {
+    /// Those of `cs` that a request is made for: its candidates, or the declarations before them if it has none.
+    fn asked<'a>(&self, cs: &'a [Const]) -> &'a [Const] {
+        Some(&cs[self.prefix.len()..]).filter(|candidates| !candidates.is_empty()).unwrap_or(cs)
+    }
+
     fn apply_staged(prefix: &mut [CheckLimit], written: &[&Const], staged: &[(Const, CheckLimit)]) {
         // An auxiliary isn't installed yet. Match the exact declaration emitted by
         // transport, even if a different installation has the same name.
@@ -2013,7 +2026,7 @@ impl BuildKernel {
                 w.finish_bootstrap()?;
                 w.drain_imports()?;
                 if let Some(e) = &w.lost {
-                    return Err(format!("{LOST_IDLE}: {e}"));
+                    return Err(w.endpoint.lost(LOST_IDLE, e));
                 }
                 if !w.pending.is_empty() {
                     return Err("kernel worker has an unfinished batch".into());
@@ -3188,12 +3201,12 @@ impl Worker {
         let reason = self.how_child_ended(reason);
         if let Some(child) = &mut self.child { let _ = child.kill(); }
         self.lost = Some(reason.clone());
-        format!("{LOST_IN_REQUEST}: {reason}")
+        self.endpoint.lost(LOST_IN_REQUEST, &reason)
     }
 
     fn ensure_connected(&self) -> Result<(), String> {
         match &self.lost {
-            Some(reason) => Err(format!("{LOST_IDLE}: {reason}")),
+            Some(reason) => Err(self.endpoint.lost(LOST_IDLE, reason)),
             None => Ok(()),
         }
     }
@@ -4105,6 +4118,11 @@ pub struct EndpointId {
 }
 
 impl EndpointId {
+    /// That this endpoint was lost, `when` ([`LOST_IDLE`] or [`LOST_IN_REQUEST`]) and why.
+    fn lost(&self, when: &str, reason: &str) -> String {
+        format!("{when}{}{}{}{}): {reason}", LOST_PROCESS.0, self.pid, LOST_PROCESS.1, self.slot)
+    }
+
     fn bytes(&self) -> Vec<u8> {
         [&self.pid.to_le_bytes()[..], &self.slot.to_le_bytes(), &self.serial.to_le_bytes()].concat()
     }
@@ -4152,6 +4170,16 @@ impl EndpointId {
 
 /// The name of an endpoint's threads, by which its CPU time is read ([`EndpointId::cpu_times`]).
 fn endpoint_name(slot: u32) -> String { format!("kernel-{slot}") }
+
+/// The name of the threads that check for every session.
+const CHECKERS_NAME: &str = "kernel-check";
+
+/// What the thread named `thread` works for.
+fn works_for(thread: Option<&str>) -> super::running::At {
+    use super::running::At;
+    if thread == Some(CHECKERS_NAME) { return At::Checks; }
+    thread.and_then(|name| name.strip_prefix("kernel-")?.parse().ok()).map_or(At::Process, At::Endpoint)
+}
 
 /// The abstract datagram socket a kernel process takes cancellations at ([`EndpointId::cancel`]).
 fn cancel_socket(pid: u32) -> String { format!("leap-kernel-cancel-{pid}") }
@@ -4680,7 +4708,7 @@ thread_local! {
 
 fn slot_checkers(index: u32, is_session: bool) -> leap_kernel::parse::Checkers {
     if is_session && !crate::instr::enabled() {
-        SESSION_CHECKERS.get_or_init(|| leap_kernel::parse::checker_pool("kernel-check".into())).clone()
+        SESSION_CHECKERS.get_or_init(|| leap_kernel::parse::checker_pool(CHECKERS_NAME.into())).clone()
     } else {
         leap_kernel::parse::checker_pool(endpoint_name(index))
     }
@@ -5319,6 +5347,7 @@ fn requests(
         let Some(request) = receive_next(input)? else {
             return Ok(Stop::Closed);
         };
+        let _busy = super::running::busy();
         // A cancellation is its check's: one signalled after the check ended is the next request's to forget.
         cancel_flag().store(false, std::sync::atomic::Ordering::Relaxed);
         // Whatever input an earlier request installed checks on the slot's own threads.
@@ -5570,6 +5599,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), cs.iter(), &st.names);
                 tentative.layer(kernel, |kernel| check_recovering(kernel, st, &cs.iter().collect::<Vec<_>>(), &budgets))
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
@@ -5577,6 +5607,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_ref().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), cs.iter(), &st.names);
                 let cs: Vec<_> = cs.iter().collect();
                 tentative.layer(kernel, |kernel| budget.check(kernel, st, &cs, None)).map(|()| Vec::new())
             }
@@ -5584,6 +5615,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_ref().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), budget.asked(&cs).iter(), &st.names);
                 let cs: Vec<_> = cs.iter().collect();
                 tentative.layer(kernel, |kernel| check_within(kernel, st, &cs, mutual, budget)).map(|()| Vec::new())
             }
@@ -5591,6 +5623,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), budget.asked(&cs).iter(), &st.names);
                 probe_declarations(kernel, st, &cs.iter().collect::<Vec<_>>(), budget, mutual)
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
@@ -5605,6 +5638,7 @@ fn requests(
                 let queries = cs.split_off(at);
                 let params = queries[0].lparams.clone();
                 let terms: Vec<Expr> = queries.iter().map(|q| q.ready_value().expect("a query definition")).collect();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), [].iter(), &st.names);
                 kernel.query(st, &params, &cs, &terms, nlocals as usize, op).map(|answer| match answer {
                     super::Answer::Whnf(e) => {
                         let c = Const { name: Name::ANON, lparams: params, ty: e, kind: Kind::Def { value: e, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: false };
@@ -5623,6 +5657,7 @@ fn requests(
                 let block = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), block.iter(), &st.names);
                 tentative.layer(kernel, |kernel| kernel.inductive(st, &block)).map(|out| Writer::transport(st, &out.iter().collect::<Vec<_>>()))
             }
             Request::Fork(name, threads) => {
@@ -5896,17 +5931,24 @@ impl Fallback {
 /// refuses the request.
 fn check_recovering(kernel: &mut Kernel, st: &mut Store, cs: &[&Const], budgets: &[CheckLimit]) -> Result<Vec<Refusal>, String> {
     assert!(budgets.is_empty() || budgets.len() == cs.len());
+    // The refusal of a batch of one is its own: with the same limits it would be checked, and refused, as before.
+    let mut verdict = None;
     if budgets.is_empty() || budgets.iter().all(|&budget| budget == budgets[0]) {
         let budget = budgets.first().copied().unwrap_or_default();
-        if attempt(kernel, st, cs, budget)?.is_ok() {
-            return Ok(Vec::new());
+        match attempt(kernel, st, cs, budget)? {
+            Ok(()) => return Ok(Vec::new()),
+            Err(refusal) => verdict = Some(refusal).filter(|_| cs.len() == 1),
         }
     }
     let mut refused = Vec::new();
     for unit in units(st, cs) {
         let budget = CheckLimit::unit(&unit, budgets);
         let unit: Vec<&Const> = unit.into_iter().map(|(_, c)| c).collect();
-        let Err((message, report)) = attempt(kernel, st, &unit, budget)? else { continue };
+        let result = match verdict.take() {
+            Some(refusal) => Err(refusal),
+            None => attempt(kernel, st, &unit, budget)?,
+        };
+        let Err((message, report)) = result else { continue };
         let [c] = unit[..] else { return Err(message) };
         if matches!(c.kind, Kind::Induct { .. } | Kind::Ctor { .. } | Kind::Rec { .. } | Kind::Quot(..)) {
             return Err(message);
@@ -5953,7 +5995,7 @@ fn units<'a>(st: &Store, cs: &[&'a Const]) -> Vec<Vec<(usize, &'a Const)>> {
                 }));
             }
             Kind::Def { partial: true, .. } if !c.unsafe_ => {
-                members.extend(c.all().iter().copied().filter(|&n| n != c.name));
+                members.extend(super::partial_block(c, &by_name).iter().map(|m| m.name));
             }
             Kind::Def { .. } if c.unsafe_ => {
                 members.extend(super::unsafe_clique(st, c, &by_name, &done).iter().map(|d| d.name));
@@ -5971,9 +6013,17 @@ fn units<'a>(st: &Store, cs: &[&'a Const]) -> Vec<Vec<(usize, &'a Const)>> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often [`attempt`] ran.
+    static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Check `cs` in a checkpoint of its own: kept when accepted; rolled back when refused, with the kernel's error and
 /// its structured exception (read before the rollback invalidates its terms).
 fn attempt(kernel: &mut Kernel, st: &Store, cs: &[&Const], budget: CheckLimit) -> Result<Result<(), (String, Option<super::report::Report>)>, String> {
+    #[cfg(test)]
+    ATTEMPTS.set(ATTEMPTS.get() + 1);
     let checkpoint = ModuleCheckpoint::new(kernel)?;
     let result = leap_kernel::limits::with_limits(budget.heartbeats, budget.max_rec_depth, cancel_flag(), || kernel.check_finished(st, cs));
     match result {
@@ -6038,6 +6088,9 @@ impl Tentative {
 struct ModuleTransaction(Option<(NativeModule<u32>, leap_kernel::parse::artifact::ModuleCheckpoint, super::Checkpoint)>);
 
 impl ModuleTransaction {
+    /// The name of the module being built, empty outside one.
+    fn name(&self) -> &str { self.0.as_ref().map_or("", |(module, ..)| &module.name) }
+
     fn begin(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, module: NativeModule<u32>) -> Result<(), String> {
         assert!(self.0.is_none(), "a module transaction is active");
         let seen = axioms.seen(kernel, &module)?;
@@ -6438,7 +6491,8 @@ fn reset_request_terms(kernel: &mut Kernel, store: &mut Store) {
 const PANIC_BYTES: usize = 4096;
 
 /// Leave the message of this process's first panic in the pipe that its parent holds open as `fd`
-/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log.
+/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log, and in the record of its
+/// checks.
 fn report_panic_to(parent: i32, fd: &str) {
     let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
     let pipe = std::sync::Mutex::new(Some(pipe));
@@ -6447,8 +6501,9 @@ fn report_panic_to(parent: i32, fd: &str) {
         if let Ok(mut pipe) = pipe.try_lock() && let Some(mut pipe) = pipe.take() {
             let place = info.location().map_or(String::new(), |at| format!(" ({at})"));
             let message = info.payload_as_str().unwrap_or("no message");
-            let message = &message[..message.floor_char_boundary(PANIC_BYTES - place.len())];
-            let _ = pipe.write_all(format!("{message}{place}").as_bytes());
+            let message = format!("{}{place}", &message[..message.floor_char_boundary(PANIC_BYTES - place.len())]);
+            super::running::panicked(&message, works_for(std::thread::current().name()));
+            let _ = pipe.write_all(message.as_bytes());
         }
         report(info);
     }));
@@ -6466,7 +6521,7 @@ pub fn serve() {
     }
     // The base runs on a thread of its own, which carries its endpoint's name (the process's main thread names the
     // process): the first slot's.
-    let result = starter().and_then(|()| std::thread::Builder::new().name(endpoint_name(0)).stack_size(crate::stack::STACK_BYTES)
+    let result = starter().and_then(|()| super::running::watch()).and_then(|()| std::thread::Builder::new().name(endpoint_name(0)).stack_size(crate::stack::STACK_BYTES)
         .spawn(|| run(Box::new(BufReader::new(std::io::stdin().lock())), Box::new(BufWriter::new(std::io::stdout().lock()))))
         .map_err(|e| format!("start the kernel's base thread: {e}"))
         .and_then(|base| base.join().unwrap_or_else(|_| Err("the kernel's base thread panicked".into()))));
@@ -6617,6 +6672,67 @@ mod tests {
             imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         kernel.input.begin_module_artifact(&module).unwrap();
         assert!(check_recovering(&mut kernel, &mut st, &refs, &[h(1_000_000), h(2_000_000), h(3_000_000), h(4_000_000)]).unwrap().is_empty());
+    }
+
+    /// A partial definition's `all` names whatever a metaprogram wrote there. The kernel doesn't check a partial body, so
+    /// no declaration of another kind or safety may join the block.
+    #[test]
+    fn a_partial_block_takes_only_partial_definitions() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let [p, q, s] = ["Block.p", "Block.q", "Block.s"].map(|n| st.names.of(n));
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let sort_one = st.sort(one);
+        let def = |name, ty, value, partial, unsafe_| Const { name, lparams: vec![], ty,
+            kind: Kind::Def { value, hints: Hints::Opaque, all: Block::Mutual(vec![p, q, s]), partial }, unsafe_ };
+        // `Prop : Type`, so a body `Prop` is right at `Type` and wrong at `Prop`.
+        let partials = [def(p, sort_one, prop, true, false), def(q, sort_one, prop, true, false)];
+        let wrong = [
+            def(s, prop, prop, false, false),
+            Const { name: s, lparams: vec![], ty: prop, kind: Kind::Thm { value: prop.into(), all: Block::Alone }, unsafe_: false },
+            Const { name: s, lparams: vec![], ty: prop, kind: Kind::Opaque { value: prop, all: Block::Alone }, unsafe_: false },
+        ];
+        for s in &wrong {
+            for cs in [[&partials[0], &partials[1], s], [&partials[0], s, &partials[1]], [s, &partials[0], &partials[1]]] {
+                let sizes = units(&st, &cs).iter().map(Vec::len).collect::<Vec<_>>();
+                assert_eq!(sizes, if std::ptr::eq(cs[0], s) { vec![1, 2] } else { vec![2, 1] });
+                let mut kernel = module_kernel();
+                let refused = check_recovering(&mut kernel, &mut st, &cs, &[]).unwrap();
+                assert_eq!(refused.iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [name(&st, s.name)]);
+                let mut kernel = module_kernel();
+                assert!(h(0).check(&mut kernel, &st, &cs, None).is_err());
+                // A caller that groups them itself is refused, and the kernel keeps nothing.
+                let error = h(0).check(&mut kernel, &st, &cs, Some(3)).unwrap_err();
+                assert!(error.starts_with("invalid mutual definition"), "{error}");
+                assert!(!kernel.declared(&st, p));
+            }
+        }
+        // The members of a block, whose bodies name each other, may list it differently.
+        for lists in [[vec![p, q], vec![q, p]], [vec![p, q], vec![q]]] {
+            let values = [st.cnst(q, &[]), st.cnst(p, &[])];
+            let block: Vec<Const> = [p, q].into_iter().zip(values).zip(lists).map(|((name, value), all)| Const { name, lparams: vec![],
+                ty: sort_one, kind: Kind::Def { value, hints: Hints::Opaque, all: Block::of(name, all), partial: true }, unsafe_: false }).collect();
+            let cs: Vec<&Const> = block.iter().collect();
+            assert_eq!(units(&st, &cs).iter().map(Vec::len).collect::<Vec<_>>(), [2]);
+            assert!(h(0).check(&mut module_kernel(), &st, &cs, None).is_ok());
+            assert!(check_recovering(&mut module_kernel(), &mut st, &cs, &[]).unwrap().is_empty());
+        }
+        // An unsafe and a partial definition are no block either.
+        let other = def(s, sort_one, prop, false, true);
+        assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &other], Some(2)).is_err());
+        assert!(h(0).check(&mut module_kernel(), &st, &[&other, &partials[0]], Some(2)).is_err());
+        assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &partials[0]], Some(2)).is_err());
+        assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &partials[1]], Some(2)).is_ok());
+    }
+
+    /// A kernel with an entered module.
+    fn module_kernel() -> Kernel {
+        let mut kernel = test_kernel();
+        kernel.input.name_native_module(0, "Module0").unwrap();
+        let module = leap_kernel::parse::artifact::Module { index: 0, name: "Module0", toolchain: [0; 32],
+            imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        kernel.input.begin_module_artifact(&module).unwrap();
+        kernel
     }
 
     #[test]
@@ -7188,6 +7304,26 @@ mod tests {
         for expected in [vec![1], vec![1], vec![0], vec![1]] {
             let Response { result, .. } = receive(&mut output).unwrap();
             assert_eq!(result.unwrap(), expected);
+        }
+    }
+
+    /// A refused batch is checked one declaration at a time, to find the refused one. That of a batch of one is known.
+    #[test]
+    fn a_refused_batch_of_one_declaration_is_not_checked_twice() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let good = Const { name: st.names.of("good"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let bad = Const { name: st.names.of("bad"), kind: Kind::Thm { value: prop.into(), all: Block::Alone }, ..good.clone() };
+        let other = CheckLimit { heartbeats: 1 << 40, max_rec_depth: 0 };
+        // The batch, each declaration of more than one or with its own limits, and the axiom in the refused one's place.
+        for (batch, budgets, attempts) in [(vec![&bad], vec![], 2), (vec![&bad], vec![other], 2), (vec![&good, &bad], vec![], 4), (vec![&good, &bad], vec![CheckLimit::default(), other], 3)] {
+            let mut kernel = test_kernel();
+            let _endpoint = Endpoint::local();
+            let before = ATTEMPTS.get();
+            let refused = check_recovering(&mut kernel, &mut st, &batch, &budgets).unwrap();
+            assert_eq!(refused.iter().map(|r| (r.name(&mut st), r.fallback)).collect::<Vec<_>>(), [(bad.name, Fallback::AtType)]);
+            assert!(!refused[0].message.is_empty() && refused[0].report.is_some());
+            assert_eq!(ATTEMPTS.get() - before, attempts, "{} declarations", batch.len());
         }
     }
 
@@ -8645,6 +8781,30 @@ mod tests {
             w.lost = (step == 3).then(|| "lost endpoint".into());
             assert!(bk.command_checkpoint(0).is_err());
         }
+    }
+
+    /// The kernel ends in the first check while the second one is sent, which finds no reader: a loss before the second's
+    /// request, that names the endpoint whose record tells of the first.
+    #[test]
+    fn a_kernel_lost_while_a_check_is_sent_behind_another_is_named() {
+        let (mut kernel, mut peer) = scripted_client(vec![]);
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let axioms = ["First", "Second"].map(|n| Const { name: st.names.of(n), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        let BuildKernel::Background(w) = &mut kernel else { unreachable!() };
+        w.kept.begin_module();
+        let endpoint = (w.endpoint.pid, w.endpoint.slot);
+        let env = Env::new(axioms[..1].to_vec());
+        w.submit(&st, &env, &[&axioms[0]]).unwrap();
+        assert!(matches!(receive_next(&mut peer).unwrap(), Some(Request::Check(..))));
+        // Also where a process that another test forks has a copy of it.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        let env = Env::new(axioms.to_vec());
+        w.submit(&st, &env, &[&axioms[1]]).unwrap();
+        assert_eq!(w.pending.len(), 2);
+        let err = w.finish_pending().unwrap_err();
+        assert!(err.starts_with(LOST_IDLE), "{err}");
+        assert_eq!(lost_endpoint(&format!("M: {err}")), Some(endpoint));
     }
 
     #[test]

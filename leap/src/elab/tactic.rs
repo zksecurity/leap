@@ -486,10 +486,10 @@ impl<C: Core> Elab<C> {
         }
         // The handler Lean's `expandEval` runs for the kind records its declaration: a macro once it expanded, a
         // tactic elaborator that is not builtin once it succeeded.
-        // A macro's record comes before its expansion runs; when a non-core macro applies,
+        // A macro's record comes before its expansion runs; when a non-core macro or tactic elaborator applies,
         // delegate to `lean_meta_tactic` so it runs before any native fast path.
         let handler = self.lean_tactic_handler(k)?;
-        if handler.has_non_core_macro {
+        if handler.has_non_core {
             if let Some(result) = self.lean_meta_tactic(stx, goals) {
                 return result;
             }
@@ -539,8 +539,7 @@ impl<C: Core> Elab<C> {
             return self.tac_if(stx, k == kk.tactic_dep_if, goals);
         }
         if k == kk.tactic_calc {
-            let steps = stx.arg(1);
-            return self.with_ref(&stx.arg(0), |me| me.eval_calc(&steps, goals));
+            return self.eval_calc_stx(stx, None, goals);
         }
         if k == kk.tactic_refine || k == kk.tactic_refine_prime {
             return self.refine_core(&stx.arg(1), goals, k == kk.tactic_refine_prime);
@@ -1350,7 +1349,16 @@ impl<C: Core> Elab<C> {
         Ok(new)
     }
 
-    fn eval_calc(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+    /// Elaborate a `Lean.calcTactic` node (`calc%$tk $steps:calcSteps`) under `tk`'s reference.
+    /// Native dispatch passes `elaborator = None` (recording `Lean.calcTactic`'s builtin elaborator);
+    /// calls through the `Tactic.evalCalc` override pass the caller's `Tactic.Context.elaborator` so
+    /// the `calcSteps` `TacticInfo` node records the enclosing wrapper's declaration, matching stock.
+    pub(super) fn eval_calc_stx(&mut self, stx: &Syntax, elaborator: Option<Name>, goals: &mut Goals) -> R<()> {
+        let steps = stx.arg(1);
+        self.with_ref(&stx.arg(0), |me| me.eval_calc(&steps, elaborator, goals))
+    }
+
+    pub(super) fn eval_calc(&mut self, stx: &Syntax, elaborator: Option<Name>, goals: &mut Goals) -> R<()> {
         let g = self.main_goal(goals)?;
         let mut target = self.enter_goal(g);
         while let E::MData(_, body) = self.m.st_ref().get(target) { target = body; }
@@ -1359,6 +1367,9 @@ impl<C: Core> Elab<C> {
         let mark = self.m.num_mvars() as u32;
         goals.remove(0);
         let res = self.with_tactic_info(stx, self.k.tactic_calc, goals, |me, goals| {
+            if let Some(decl) = elaborator && me.info.enabled && !stx.is_missing() {
+                me.info.tactic_elaborator = Some(decl);
+            }
             let steps = me.calc_steps(stx)?;
             let val = me.run_term_elab(Postpone::No, |me| me.calc_tactic_value(&steps, target, tag))?;
             let holes = me.collect_goal_holes(val, mark, tag, suffix, false)?;
@@ -2319,11 +2330,11 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// Whether `kind` has a module-local or non-core macro in the loaded meta layer,
+    /// Whether `kind` has a module-local or non-core macro or tactic elaborator in the loaded meta layer,
     /// so a native fast path that would otherwise run it directly must evaluate its syntax via `eval_tactic`.
     pub(super) fn has_custom_tactic(&mut self, kind: Name) -> R<bool> {
         Ok(self.meta_layer_loaded()
-            && (!self.module_macros_for(kind).is_empty() || self.lean_tactic_handler(kind)?.has_non_core_macro))
+            && (!self.module_macros_for(kind).is_empty() || self.lean_tactic_handler(kind)?.has_non_core))
     }
 
     /// Evaluate a zero-argument core tactic (`trivial`, `assumption`, `contradiction`, `decide`, `omega`,
