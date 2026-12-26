@@ -3886,6 +3886,39 @@ fn lsp_interactive_requests_answer_promptly() {
     );
 }
 
+/// An elaborator that an edit changes runs its new code from then on, however often it changes and also when an
+/// earlier text comes back.
+#[test]
+fn lsp_edited_elaborators_run_their_current_code() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_edited_elaborators");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let project = root.join("proj");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_edited_elaborators.py"])
+        .arg(&leap)
+        .arg(&project)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_edited_elaborators:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A caught `Kernel.Exception` from a refused inductive declaration carries the provisional
 /// constants the kernel installed before refusing (the inductive type and any nested auxiliary
 /// types), while the live environment after catch stays rolled back.
