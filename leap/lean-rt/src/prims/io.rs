@@ -2444,12 +2444,7 @@ crate::prim! {
             };
             wrap(h).erase()
         }));
-        let process = Process {
-            child: spawned.child,
-            capture,
-            counted: false.into(),
-            spawned_in_event_callback: crate::tasks::event_callback(rt),
-        };
+        let process = Process { child: spawned.child, capture, counted: false.into() };
         ok(Obj::ctor(0, [stdin, stdout, stderr, Obj::external_owned_sync(Process::KIND, process)], 0))
     }
 }
@@ -2458,10 +2453,6 @@ struct Process {
     child: Arc<Child>,
     capture: Option<Arc<std::sync::Mutex<SpawnCapture>>>,
     counted: std::sync::atomic::AtomicBool,
-    /// Event-loop callback dispatch that spawned this child, if any. In stock Lean's libuv loop a child's
-    /// exit callback cannot run before the current event-loop callback returns, so `wait`/`tryWait` within
-    /// that same callback must not observe the background observer thread's reap.
-    spawned_in_event_callback: Option<u64>,
 }
 
 impl ExternalKind for Process {
@@ -2487,15 +2478,18 @@ crate::prim! {
     /// `Child.wait (cfg : @&) (child : @&)`.
     pub(crate) fn child_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        let cb = crate::tasks::event_callback(rt);
-        let spawned_here = cb.is_some() && p.spawned_in_event_callback == cb;
-        let exit = if !spawned_here && let Some(exit) = p.child.try_wait() {
-            exit
-        } else if cb.is_some() {
-            return user_fail("cannot wait for a child process on the event loop thread");
-        } else {
-            let c = p.child.clone();
-            crate::tasks::blocking(rt, move || c.wait())?
+        let exit = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => match p.child.try_wait_before(epoch) {
+                Some(exit) => exit,
+                None => return user_fail("cannot wait for a child process on the event loop thread"),
+            },
+            None => match p.child.try_wait() {
+                Some(exit) => exit,
+                None => {
+                    let c = p.child.clone();
+                    crate::tasks::blocking(rt, move || c.wait())?
+                }
+            },
         };
         match exit {
             Ok(exit) => ok(reaped(rt, p, exit)),
@@ -2507,11 +2501,11 @@ crate::prim! {
     /// `Child.tryWait (cfg : @&) (child : @&)`.
     pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        let cb = crate::tasks::event_callback(rt);
-        if cb.is_some() && p.spawned_in_event_callback == cb {
-            return ok(Obj::scalar(0));
-        }
-        match p.child.try_wait() {
+        let exit = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => p.child.try_wait_before(epoch),
+            None => p.child.try_wait(),
+        };
+        match exit {
             None => ok(Obj::scalar(0)),
             Some(Ok(exit)) => ok(some(reaped(rt, p, exit))),
             Some(Err(e)) => fail(io_error(e, None)),

@@ -380,6 +380,21 @@ def main : IO UInt32 := do
   check ((← spawned.1.wait) == 5) "wait after callback failed"
   IO.println "trywait-same-cb: ok"
 
+  let childKill ← spawn { cmd := "cat", stdin := .piped, stdout := .piped }
+  let (twKill, waitKill) ← match ← onTimerCallback (do
+      childKill.kill
+      let _ ← childKill.stdout.readToEnd
+      let tw ← childKill.tryWait
+      let w ← childKill.wait.toBaseIO
+      return (tw, w)) with
+    | .ok r => pure r
+    | .error e => throw e
+  check twKill.isNone s!"tryWait after kill in callback returned {twKill}"
+  match waitKill with
+  | .ok code => throw <| IO.userError s!"`wait` after kill in callback returned {code}"
+  | .error e => IO.println s!"kill-in-cb: {e}"
+  check ((← childKill.wait) == 137) "wait after kill callback failed"
+
   let tasks ← (List.range 16).mapM fun i => IO.asTask (prio := .dedicated) do
     let out ← output { cmd := "cat" } (input? := some s!"line {i}\n")
     check (out.exitCode == 0 && out.stdout == s!"line {i}\n") s!"task {i} got {repr out.stdout}"
@@ -420,6 +435,7 @@ wait-running: cannot wait for a child process on the event loop thread
 wait-exited: ok
 output-cb: cannot wait for a child process on the event loop thread
 trywait-same-cb: ok
+kill-in-cb: cannot wait for a child process on the event loop thread
 wait-load: cannot wait for a child process on the event loop thread
 load: ok";
     assert_eq!(stdout.trim(), expected, "stdout={stdout:?}\nstderr={stderr}");

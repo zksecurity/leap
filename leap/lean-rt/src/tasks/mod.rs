@@ -119,7 +119,8 @@ struct Fiber {
     blocked: bool,
     /// Whether it is in [`Scheduler::runnable`].
     queued: bool,
-    /// Running synchronous dependents of a promise resolved by the event loop, identified per callback dispatch.
+    /// Running synchronous dependents of a promise resolved by the event loop, holding the child reap epoch
+    /// captured when the outermost callback dispatch began.
     event_callback: Option<u64>,
     /// The event-loop notice of this fiber's background work, if it waits for one.
     io_request: Option<std::rc::Rc<std::cell::Cell<bool>>>,
@@ -154,8 +155,6 @@ pub struct Tasks {
     ready: [VecDeque<Obj>; DEDICATED],
     /// Promise results published by the event loop. Their dependents can run once the callbacks return.
     event_completions: VecDeque<Obj>,
-    /// Monotonic counter identifying each synchronous event-loop callback dispatch.
-    next_event_callback: u64,
     /// The fibers waiting on each pending task, by its address (with the waited-on task kept alive).
     waiters: rustc_hash::FxHashMap<usize, (Obj, Vec<usize>)>,
     seen_completion: u64,
@@ -789,8 +788,9 @@ fn start_task<H: Host>(rt: &mut Rt<H>, task: Obj) -> bool {
 }
 
 /// A synchronous continuation runs as part of the callback that published its source task,
-/// even though the interpreter dispatches it after the foreign callback returns.
-pub(crate) fn event_callback<H: Host>(rt: &mut Rt<H>) -> Option<u64> {
+/// even though the interpreter dispatches it after the foreign callback returns. Returns the
+/// process-wide child reap epoch captured when the callback dispatch began.
+pub(crate) fn event_callback_epoch<H: Host>(rt: &mut Rt<H>) -> Option<u64> {
     let i = current(rt);
     rt.tasks.sched.fibers[i].as_ref().unwrap().event_callback
 }
@@ -810,9 +810,9 @@ pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     while let Some(task) = rt.tasks.event_completions.pop_front() {
         dispatched = true;
         let i = current(rt);
-        rt.tasks.next_event_callback += 1;
-        let id = rt.tasks.next_event_callback;
-        let prev = std::mem::replace(&mut rt.tasks.sched.fibers[i].as_mut().unwrap().event_callback, Some(id));
+        let prev = rt.tasks.sched.fibers[i].as_ref().unwrap().event_callback;
+        let epoch = prev.unwrap_or_else(leap_sys::process::reap_epoch);
+        rt.tasks.sched.fibers[i].as_mut().unwrap().event_callback = Some(epoch);
         let result = run_dependents(rt, task.borrow());
         rt.tasks.sched.fibers[i].as_mut().unwrap().event_callback = prev;
         result?;
