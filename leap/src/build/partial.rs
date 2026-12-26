@@ -857,7 +857,7 @@ pub(crate) mod tests {
 
     /// A partial artifact in the user's store (`artifact`, cut), with its record, whose deferred suffix the frame at
     /// `url` holds, `offset` bytes into it: its path, the whole file's bytes and the frame.
-    fn install(cache: &Path, hash: &Hash, url: &str, corrupt: bool) -> (PathBuf, Vec<u8>, Vec<u8>) {
+    pub(in crate::build) fn install(cache: &Path, hash: &Hash, url: &str, corrupt: bool) -> (PathBuf, Vec<u8>, Vec<u8>) {
         let path = crate::artifact::path(&cache.join("artifacts"), hash);
         let whole = std::fs::read(&path).unwrap();
         let at = cut(&Artifact::map(&path, hash).unwrap()).unwrap();
