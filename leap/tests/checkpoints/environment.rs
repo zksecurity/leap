@@ -1818,6 +1818,45 @@ fn lean_reports_an_import_of_a_dropped_package() {
     }
 }
 
+/// A library's file is checked over the builds of a library that the lakefile has no more, which is what it imports itself or what
+/// one of its imports does, in a project that Lake built and in one that leap built.
+#[test]
+fn lean_checks_a_library_file_over_builds_of_a_library_that_is_gone() {
+    use std::fs;
+    let fixture = Project::temporary("lean-gone-library");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let run = |name: &str, bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(root.join(name)).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let library = |name: &str| format!("[[lean_lib]]\nname = \"{name}\"\n");
+    for (name, bin) in [("by-lake", &stock), ("by-leap", &leap)] {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("High")).unwrap();
+        for (path, text) in [("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")), ("lakefile.toml", &format!("name = \"p\"\n{}{}", library("Low"), library("High"))),
+            ("Low.lean", "def low := 1\n"), ("High.lean", "import Low\ndef high := low + 10\n"),
+            ("High/Client.lean", "import High\n#eval (low, high)\n"), ("High/Direct.lean", "import Low\n#eval low\n")] {
+            fs::write(dir.join(path), text).unwrap();
+        }
+        let (code, out, err) = run(name, bin, &["build", "High"]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        fs::write(dir.join("lakefile.toml"), format!("name = \"p\"\n{}", library("High"))).unwrap();
+        for (file, text) in [("High/Client.lean", "(1, 11)\n"), ("High/Direct.lean", "1\n")] {
+            for checker in [&stock, &leap] {
+                if name == "by-leap" && checker == &stock { continue; }
+                for _ in 0..2 {
+                    assert_eq!(run(name, checker, &["env", "lean", file]), (Some(0), text.to_owned(), String::new()), "{name}, {file} by {}", checker.display());
+                }
+            }
+        }
+    }
+}
+
 /// A script over a dependency that `lake update` has moved to another revision runs the build of the old one, which is there, as with
 /// stock's `lean`: whether the build's trace names its source or, as of a fetched build, does not.
 #[test]

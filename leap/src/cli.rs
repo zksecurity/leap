@@ -2794,10 +2794,6 @@ fn run_leap_lean(
                     built: imports[..k].to_vec() };
                 return Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg));
             }
-            if let Some(import) = ws.dropped_import(plan, &imports) {
-                let missing = MissingImport { import, known: false, plan: plan.clone(), built: imports };
-                return Some(ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg));
-            }
         }
         ws.allow(work);
         None
@@ -2816,7 +2812,9 @@ fn run_leap_lean(
             Ok(set) => build_standalone_file(&set, &file_in_ws, &ws.dir, lean_file, is_module, imports, cfg, defines, mode, None, &[]),
             Err(error) => ws.report(&error, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
-        let has_gone_source = |plan: &Plan| mode == LeanInvocationMode::RawLean && plan.modules.iter().any(|m| m.file.extension().is_some_and(|e| e == "olean"));
+        // Whether only the builds have what the file imports: a source is gone, or the workspace has a package or library no more.
+        let has_gap = |plan: &Plan| mode == LeanInvocationMode::RawLean && (plan.modules.iter().any(|m| m.file.extension().is_some_and(|e| e == "olean"))
+            || raw_header.as_ref().is_some_and(|(_, header)| ws.dropped_import(plan, &header.iter().map(|i| i.module.clone()).collect::<Vec<_>>()).is_some()));
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
         if file_in_ws.starts_with(&ws_abs) || file_canon.starts_with(&ws_abs) {
@@ -2828,6 +2826,7 @@ fn run_leap_lean(
                 && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
             {
                 if let Some(status) = refused(&ws, &plan) { return status; }
+                if has_gap(&plan) && let Some((is_module, header)) = &raw_header { return over_builds(*is_module, header); }
                 let modules = plan_modules(&plan);
                 if mode == LeanInvocationMode::LakeSetup {
                     for m in &modules { plan.strip_target_weak_lean_args(m); }
@@ -2865,6 +2864,7 @@ fn run_leap_lean(
                 && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
             {
                 if let Some(status) = refused(&ws, &plan) { return status; }
+                if has_gap(&plan) && let Some((is_module, header)) = &raw_header { return over_builds(*is_module, header); }
                 let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
                     plan.strip_target_weak_lean_args(&target_name)
                 } else {
@@ -2882,7 +2882,7 @@ fn run_leap_lean(
             match ws.try_plan_inner(std::slice::from_ref(&file_spec), cfg, &mut announced_resolving) {
                 Ok(mut plan) => {
                     if let Some(status) = refused(&ws, &plan) { return status; }
-                    if has_gone_source(&plan) && let Some((is_module, header)) = &raw_header { return over_builds(*is_module, header); }
+                    if has_gap(&plan) && let Some((is_module, header)) = &raw_header { return over_builds(*is_module, header); }
                     let modules = plan_modules(&plan);
                     if mode == LeanInvocationMode::LakeSetup {
                         for m in &modules { plan.strip_target_weak_lean_args(m); }
@@ -2946,7 +2946,7 @@ fn run_leap_lean(
             Err(_) if mode == LeanInvocationMode::RawLean => return over_builds(is_module, &imports),
             Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
-        if has_gone_source(&plan) { return over_builds(is_module, &imports); }
+        if has_gap(&plan) { return over_builds(is_module, &imports); }
         ws.allow(work);
         let base_set = load_manifest(&ws.base);
         let baseline = ws.baseline_modules();
