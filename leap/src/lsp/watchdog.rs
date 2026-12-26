@@ -217,6 +217,7 @@ struct Watchdog {
     query_cancels: FxHashMap<RequestId, (String, Arc<QueryCancel>)>,
     pending_wait_for_ileans: Vec<(RequestId, Option<String>, Option<i64>)>,
     next_gen: u64,
+    next_server_req_id: u64,
     incremental_diagnostic_support: bool,
     silent_diagnostic_support: bool,
     has_widgets: bool,
@@ -1011,6 +1012,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         query_cancels: FxHashMap::default(),
         pending_wait_for_ileans: Vec::new(),
         next_gen: 1,
+        next_server_req_id: 1,
         incremental_diagnostic_support: lean_caps.incremental_diagnostic_support,
         silent_diagnostic_support: lean_caps.silent_diagnostic_support,
         has_widgets,
@@ -1400,6 +1402,10 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     }
                     Message::ResponseError { id, .. } => {
                         wd.pending_requests.remove(id);
+                    }
+                    Message::Request { id, .. } => {
+                        *id = RequestId::Str(format!("leap_srv_{}", wd.next_server_req_id));
+                        wd.next_server_req_id += 1;
                     }
                     _ => {}
                 }
@@ -1792,6 +1798,7 @@ mod tests {
             query_cancels: FxHashMap::default(),
             pending_wait_for_ileans: Vec::new(),
             next_gen: 2,
+            next_server_req_id: 1,
             incremental_diagnostic_support: true,
             silent_diagnostic_support: false,
             has_widgets: false,
