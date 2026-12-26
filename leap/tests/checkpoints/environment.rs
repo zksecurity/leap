@@ -1568,7 +1568,7 @@ fn lean_checks_a_file_over_builds_without_their_sources() {
         let (code, out, err) = run(name, &stock, &["update"]);
         assert_eq!(code, Some(0), "{out}\n{err}");
         for lost in [false, true] {
-            if lost && name == "leap" { fs::remove_file(root.join("leap/.lake/leap/set-places.json")).unwrap(); }
+            if lost && name == "leap" { fs::remove_file(root.join("leap/.lake/leap/set/places.bin")).unwrap(); }
             for (args, text) in [(&["env", "lean", "Direct.lean"][..], "99\n"), (&["env", "lean", "--run", "Direct.lean"], "99\nmain 99\n")] {
                 assert_eq!(run(name, bin, args), (Some(0), text.to_owned(), String::new()), "{name}, places lost {lost}: {args:?}");
             }
