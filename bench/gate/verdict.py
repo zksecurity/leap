@@ -16,7 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / 'bench/lean-tests'))
+sys.path.insert(0, str(REPO / 'bench'))
 sys.path.insert(0, str(HERE))
+import comparison
 import fixtures_verdict
 
 
@@ -280,18 +282,17 @@ def cpu_model(result):
     return c.strip() if isinstance(c, str) and c.strip() else None
 
 
-def wall_comparable(before, after):
-    """Whether the wall times of two milestone results compare: both measured, with their calibrations, on the same CPU
-    model and running kernel release. A model's 8-core build speed is its own, which the single-core calibration does
-    not measure (one model calibrates faster and builds slower than another)."""
-    return all(r.get('wallSeconds') and r.get('calibrationSeconds') for r in (before, after)) and \
-        cpu_model(after) is not None and cpu_model(before) == cpu_model(after) and \
-        kernel_release(after) is not None and kernel_release(before) == kernel_release(after)
+def milestone_conditions(result):
+    """What two milestone results must have in common to compare (bench/comparison.py). A CPU model's 8-core build speed is
+    its own, which the single-core calibration does not measure (one model calibrates faster and builds slower than another)."""
+    return {'build': comparison.recipe(result.get('build')), 'shape': result.get('shape'), 'Mathlib': result.get('mathlib'),
+            'CPUs': result.get('cpus'), 'lanes': result.get('forcedLanes') or "leap's choice",
+            'CPU model': cpu_model(result), 'kernel': kernel_release(result)}
 
 
 def milestone_regressions(before, after, measures):
     """{measure name: description} of AFTER's milestone MEASURES (result.json's keys) over BEFORE's by more than their
-    limits (MILESTONE_LIMITS). The wall time only between results whose wall times compare (wall_comparable)."""
+    limits (MILESTONE_LIMITS), of a pair that compares (milestone_pairs)."""
     found = {}
     for key in measures:
         label, percent = MILESTONE_LIMITS[key]
@@ -302,8 +303,6 @@ def milestone_regressions(before, after, measures):
             if 100 * (b - a) > percent * a:
                 found[label] = f'{label} {a / 1e12:.3f} T -> {b / 1e12:.3f} T (+{100 * (b - a) / a:.2f}%, over its {percent}%)'
         elif key == 'wallSeconds':
-            if not wall_comparable(before, after):
-                continue
             ca, cb = (sum(r['calibrationSeconds']) / 2 for r in (before, after))
             if 100 * (b / cb - a / ca) > percent * (a / ca):
                 found[label] = (f'{label} {a} s -> {b} s, at the VM\'s speed (calibration {ca:.2f} s -> {cb:.2f} s, steal '
@@ -350,8 +349,8 @@ ORDERS = (('.', 'reference'), ('repeat', 'reference-2'))
 
 def milestone_pairs(d, head, reference):
     """The two matched pairs shard-milestone.sh measured into D, in ORDERS: [(head's result.json, reference's)] when all
-    four measured successfully, the head's of a revision starting with HEAD and the reference's of REFERENCE, each pair's
-    wall times comparable; or (None, why not)."""
+    four measured successfully, the head's of a revision starting with HEAD and the reference's of REFERENCE, each by a build
+    of its own revision, and each pair compares (milestone_conditions); or (None, why not)."""
     pairs = []
     for h, r in ORDERS:
         a, b = (json.loads((d / x / 'result.json').read_text()) if (d / x / 'result.json').is_file() else None for x in (h, r))
@@ -362,8 +361,13 @@ def milestone_pairs(d, head, reference):
         if not str(a.get('revision')).startswith(head) or b.get('revision') != reference:
             return None, (f'the pair measured {str(b.get("revision"))[:12]} beside {str(a.get("revision"))[:12]}, '
                           f'not {reference[:12]} beside {head[:12]}')
-        if not wall_comparable(b, a):
-            return None, 'a pair has no calibrated wall times on one CPU model and kernel'
+        if why := comparison.unlike(milestone_conditions(b), milestone_conditions(a)):
+            return None, f'{r} and {h} do not compare: {why}'
+        for x, m in ((h, a), (r, b)):
+            if m['build']['commit'] != m['revision']:
+                return None, f'{x} measured a build of {m["build"]["commit"][:12]}, not of {m["revision"][:12]}'
+            if not (m.get('wallSeconds') and m.get('calibrationSeconds')):
+                return None, f'{x} has no calibrated wall time'
         pairs.append((a, b))
     return pairs, None
 
