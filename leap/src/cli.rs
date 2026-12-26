@@ -3016,6 +3016,8 @@ enum NoBuilds {
     Missing(Box<MissingImport>),
     /// It finds this module's of leap over another one's of stock, which that was not built over. Leap has no such builds together.
     Apart(String),
+    /// It finds stock's of this module, which leap has built since: that build went when an import of the module was built again.
+    Lost(String),
     /// Taking in stock's failed, with messages.
     Failed,
 }
@@ -8298,6 +8300,7 @@ impl Workspace {
             if whole.contains(name.as_str()) { taken.insert(name); continue; }
             let has_leap = of_leap.contains_key(name.as_str());
             let olean = (!has_leap).then(|| found.stock(&name)).flatten().filter(|olean| is_stock_build(olean));
+            if olean.as_ref().is_some_and(|olean| found.is_superseded(&name, olean)) { return Err(NoBuilds::Lost(name)); }
             if !has_leap && olean.is_none() && !planned.modules.contains_key(&name) { plan(std::slice::from_ref(&name), &mut planned); }
             let module = match (planned.modules.get(&name), &olean) {
                 // To build it again, of whatever source, is no way out: what it is depends on what it imports. `lean` may miss something
@@ -8343,10 +8346,14 @@ impl Workspace {
     fn report(&self, error: &NoBuilds, file: &str, source: &str, hint: &str, cfg: BuildCfg) -> i32 {
         match error {
             NoBuilds::Missing(missing) => self.unknown_import(missing, file, source, hint, cfg),
-            NoBuilds::Apart(module) => {
+            NoBuilds::Apart(_) | NoBuilds::Lost(_) => {
                 let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
-                println!("{file}:{line}:{col}: error: leap's build of {module} is over a build that Lake has replaced since\n\n\
-                    Hint: `leap build` builds the workspace's modules.");
+                let what = match error {
+                    NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which is gone since an import of it was built again"),
+                    NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
+                    _ => unreachable!(),
+                };
+                println!("{file}:{line}:{col}: error: {what}\n\nHint: `leap build` builds the workspace's modules.");
                 1
             }
             NoBuilds::Failed => 1,
