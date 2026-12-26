@@ -4,7 +4,9 @@
 //! workspace lock. Only complete observations can supply a cached plan.
 #![forbid(unsafe_code)]
 
-use crate::build::plan::{ExeMeta, GlobMeta, LibMeta, PkgMeta, SeedModuleMeta, WorkspaceCatalog};
+use crate::build::plan::{
+    ExeLinkSpec, ExeMeta, GlobMeta, LibMeta, NativeCompileSpec, PkgMeta, SeedModuleMeta, WorkspaceCatalog,
+};
 use crate::build::toml_parse::{self, Table, Value};
 use crate::parse::chars::{is_id_first, is_id_rest};
 use lean_rt::prims::io::{Observed, Spawn};
@@ -264,6 +266,41 @@ impl BuildType {
             _ => None,
         }
     }
+
+    fn leanc_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Debug => &["-O0", "-g"],
+            Self::RelWithDebInfo => &["-O3", "-g", "-DNDEBUG"],
+            Self::MinSizeRel => &["-Os", "-DNDEBUG"],
+            Self::Release => &["-O3", "-DNDEBUG"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Backend {
+    #[default]
+    Default,
+    C,
+    Llvm,
+}
+
+impl Backend {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "default" => Some(Self::Default),
+            "c" => Some(Self::C),
+            "llvm" => Some(Self::Llvm),
+            _ => None,
+        }
+    }
+
+    fn or_prefer_left(self, other: Self) -> Self {
+        match self {
+            Self::Default => other,
+            b => b,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -362,10 +399,15 @@ impl LeanOptionsMap {
 #[derive(Debug, Clone)]
 struct LeanCfg {
     build_type: BuildType,
+    backend: Backend,
     lean_options: Vec<(LeanName, OptVal)>,
     more_server_options: Vec<(LeanName, OptVal)>,
     more_lean_args: Vec<String>,
     weak_lean_args: Vec<String>,
+    more_leanc_args: Vec<String>,
+    weak_leanc_args: Vec<String>,
+    more_link_args: Vec<String>,
+    weak_link_args: Vec<String>,
     has_link_objs_or_libs: bool,
     allow_non_modules: bool,
     requires_module_system: bool,
@@ -375,10 +417,15 @@ impl Default for LeanCfg {
     fn default() -> Self {
         Self {
             build_type: BuildType::Release,
+            backend: Backend::Default,
             lean_options: Vec::new(),
             more_server_options: Vec::new(),
             more_lean_args: Vec::new(),
             weak_lean_args: Vec::new(),
+            more_leanc_args: Vec::new(),
+            weak_leanc_args: Vec::new(),
+            more_link_args: Vec::new(),
+            weak_link_args: Vec::new(),
             has_link_objs_or_libs: false,
             allow_non_modules: false,
             requires_module_system: false,
@@ -397,6 +444,7 @@ struct ParsedLibCfg {
     has_extra_deps: bool,
     /// Its `defaultFacets` are `elabArts` alone: the library builds its modules without their IR.
     elab_only_default: bool,
+    custom_native_facet: Option<String>,
     lean: LeanCfg,
 }
 
@@ -407,6 +455,10 @@ struct ParsedExeCfg {
     root: LeanName,
     exe_name: String,
     has_extra_deps: bool,
+    support_interpreter: bool,
+    shared_lean: bool,
+    exe_only_link_args: Vec<String>,
+    custom_native_facet: Option<String>,
     lean: LeanCfg,
 }
 
@@ -443,6 +495,7 @@ struct ParsedPkgCfg {
     more_global_server_args: Vec<String>,
     has_extra_dep_targets: bool,
     has_extern_libs: bool,
+    has_native_exe_meta: bool,
     enable_artifact_cache: Option<bool>,
     restore_all_artifacts: Option<bool>,
     lean: LeanCfg,
@@ -652,6 +705,9 @@ fn decode_lean_cfg(t: &Table) -> Option<LeanCfg> {
     if let Some(v) = t.get("buildType") {
         cfg.build_type = BuildType::parse(&decode_string(v)?)?;
     }
+    if let Some(v) = t.get("backend") {
+        cfg.backend = Backend::parse(&decode_string(v)?)?;
+    }
     if let Some(v) = t.get("leanOptions") {
         cfg.lean_options = decode_lean_options(v)?;
     }
@@ -663,6 +719,18 @@ fn decode_lean_cfg(t: &Table) -> Option<LeanCfg> {
     }
     if let Some(v) = t.get("weakLeanArgs") {
         cfg.weak_lean_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("moreLeancArgs") {
+        cfg.more_leanc_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("weakLeancArgs") {
+        cfg.weak_leanc_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("moreLinkArgs") {
+        cfg.more_link_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("weakLinkArgs") {
+        cfg.weak_link_args = decode_string_array(v)?;
     }
     if let Some(v) = t.get("moreLinkObjs")
         && decode_nonempty_array(v)?
@@ -909,6 +977,7 @@ fn parse_pkg_toml(
                 precompile_imports: lib_precompile_imports,
                 has_extra_deps: has_needs || has_extra,
                 elab_only_default,
+                custom_native_facet: None,
                 lean: lib_lean,
             });
         }
@@ -947,6 +1016,15 @@ fn parse_pkg_toml(
                 Some(v) => decode_nonempty_array(v)?,
                 None => false,
             };
+            let support_interpreter = match t.get("supportInterpreter") {
+                Some(v) => decode_bool(v)?,
+                None => false,
+            };
+            let exe_only_link_args = if support_interpreter {
+                vec![String::from("-rdynamic")]
+            } else {
+                Vec::new()
+            };
             let exe_lean = decode_lean_cfg(t)?;
             exes.push(ParsedExeCfg {
                 name,
@@ -954,6 +1032,10 @@ fn parse_pkg_toml(
                 root,
                 exe_name,
                 has_extra_deps: has_needs || has_extra,
+                support_interpreter,
+                shared_lean: false,
+                exe_only_link_args,
+                custom_native_facet: None,
                 lean: exe_lean,
             });
         }
@@ -992,6 +1074,7 @@ fn parse_pkg_toml(
         more_global_server_args,
         has_extra_dep_targets,
         has_extern_libs: false,
+        has_native_exe_meta: true,
         enable_artifact_cache,
         restore_all_artifacts,
         lean,
@@ -1184,10 +1267,20 @@ const PKG_CONFIG_CACHE_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase")]
 pub struct CachedLeanCfg {
     pub build_type: String,
+    #[serde(default)]
+    pub backend: Option<String>,
     pub lean_options: Vec<(String, serde_json::Value)>,
     pub more_server_options: Vec<(String, serde_json::Value)>,
     pub more_lean_args: Vec<String>,
     pub weak_lean_args: Vec<String>,
+    #[serde(default)]
+    pub more_leanc_args: Vec<String>,
+    #[serde(default)]
+    pub weak_leanc_args: Vec<String>,
+    #[serde(default)]
+    pub more_link_args: Vec<String>,
+    #[serde(default)]
+    pub weak_link_args: Vec<String>,
     pub has_link_objs_or_libs: bool,
     pub allow_non_modules: bool,
     pub requires_module_system: bool,
@@ -1208,6 +1301,8 @@ pub struct CachedLibCfg {
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `leanArts`.
     #[serde(default)]
     pub elab_only_default: bool,
+    #[serde(default)]
+    pub custom_native_facet: Option<String>,
     pub lean: CachedLeanCfg,
 }
 
@@ -1219,6 +1314,14 @@ pub struct CachedExeCfg {
     pub root: String,
     pub exe_name: String,
     pub has_extra_deps: bool,
+    #[serde(default)]
+    pub support_interpreter: bool,
+    #[serde(default)]
+    pub shared_lean: bool,
+    #[serde(default)]
+    pub exe_only_link_args: Vec<String>,
+    #[serde(default)]
+    pub custom_native_facet: Option<String>,
     pub lean: CachedLeanCfg,
 }
 
@@ -1272,6 +1375,9 @@ pub struct CachedPkgConfig {
     pub more_global_server_args: Vec<String>,
     pub has_extra_dep_targets: bool,
     pub has_extern_libs: bool,
+    /// Absent from package configurations of toolchain sets published before native executable metadata was added.
+    #[serde(default)]
+    pub has_native_exe_meta: bool,
     pub enable_artifact_cache: Option<bool>,
     pub restore_all_artifacts: Option<bool>,
     pub lean: CachedLeanCfg,
@@ -1319,6 +1425,10 @@ fn json_to_opt_val(v: &serde_json::Value) -> Option<OptVal> {
 
 fn cached_lean_cfg_to_parsed(c: &CachedLeanCfg) -> Option<LeanCfg> {
     let build_type = BuildType::parse(&c.build_type)?;
+    let backend = match &c.backend {
+        Some(s) => Backend::parse(s)?,
+        None => Backend::Default,
+    };
     let mut lean_options = Vec::with_capacity(c.lean_options.len());
     for (k, v) in &c.lean_options {
         lean_options.push((LeanName::parse(k)?, json_to_opt_val(v)?));
@@ -1329,10 +1439,15 @@ fn cached_lean_cfg_to_parsed(c: &CachedLeanCfg) -> Option<LeanCfg> {
     }
     Some(LeanCfg {
         build_type,
+        backend,
         lean_options,
         more_server_options,
         more_lean_args: c.more_lean_args.clone(),
         weak_lean_args: c.weak_lean_args.clone(),
+        more_leanc_args: c.more_leanc_args.clone(),
+        weak_leanc_args: c.weak_leanc_args.clone(),
+        more_link_args: c.more_link_args.clone(),
+        weak_link_args: c.weak_link_args.clone(),
         has_link_objs_or_libs: c.has_link_objs_or_libs,
         allow_non_modules: c.allow_non_modules,
         requires_module_system: c.requires_module_system,
@@ -1369,6 +1484,7 @@ fn cached_pkg_to_parsed(
             precompile_imports: lib.precompile_imports,
             has_extra_deps: lib.has_extra_deps,
             elab_only_default: lib.elab_only_default,
+            custom_native_facet: lib.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&lib.lean)?,
         });
     }
@@ -1380,6 +1496,10 @@ fn cached_pkg_to_parsed(
             root: LeanName::parse(&exe.root)?,
             exe_name: exe.exe_name.clone(),
             has_extra_deps: exe.has_extra_deps,
+            support_interpreter: exe.support_interpreter,
+            shared_lean: exe.shared_lean,
+            exe_only_link_args: exe.exe_only_link_args.clone(),
+            custom_native_facet: exe.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&exe.lean)?,
         });
     }
@@ -1422,6 +1542,7 @@ fn cached_pkg_to_parsed(
         more_global_server_args: c.more_global_server_args.clone(),
         has_extra_dep_targets: c.has_extra_dep_targets,
         has_extern_libs: c.has_extern_libs,
+        has_native_exe_meta: c.has_native_exe_meta,
         enable_artifact_cache: c.enable_artifact_cache,
         restore_all_artifacts: c.restore_all_artifacts,
         lean,
@@ -2593,7 +2714,46 @@ pub fn resolve_workspace(
     let root_enable_artifact_cache = pkgs[0].enable_artifact_cache;
     let root_restore_all_artifacts = pkgs[0].restore_all_artifacts;
 
-    for pkg in &pkgs {
+    let pkg_index_by_base: FxHashMap<&LeanName, usize> =
+        pkgs.iter().enumerate().map(|(i, p)| (&p.base_name, i)).collect();
+    let pkg_has_trans_extern_libs = |start: usize| -> bool {
+        let mut stack = vec![start];
+        let mut seen = FxHashSet::default();
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            if pkgs[i].has_extern_libs {
+                return true;
+            }
+            for dep in &pkgs[i].deps {
+                if let Some(&j) = pkg_index_by_base.get(&dep.name) {
+                    stack.push(j);
+                }
+            }
+        }
+        false
+    };
+    let make_native_spec = |pkg: &ParsedPkgCfg, eff_bt: BuildType, target: &LeanCfg, custom_facet: &Option<String>| -> Option<NativeCompileSpec> {
+        if !pkg.has_native_exe_meta {
+            return None;
+        }
+        let mut weak_leanc_args = pkg.lean.weak_leanc_args.clone();
+        weak_leanc_args.extend(target.weak_leanc_args.iter().cloned());
+        let mut leanc_args: Vec<String> = eff_bt.leanc_args().iter().map(|s| (*s).to_owned()).collect();
+        leanc_args.extend(pkg.lean.more_leanc_args.iter().cloned());
+        leanc_args.extend(target.more_leanc_args.iter().cloned());
+        Some(NativeCompileSpec {
+            weak_leanc_args,
+            leanc_args,
+            backend_llvm: target.backend.or_prefer_left(pkg.lean.backend) == Backend::Llvm,
+            custom_native_facet: custom_facet.clone(),
+            has_link_inputs: pkg.lean.has_link_objs_or_libs || target.has_link_objs_or_libs,
+            pkg_bootstrap: pkg.bootstrap,
+        })
+    };
+
+    for (pkg_idx, pkg) in pkgs.iter().enumerate() {
         let pkg_id = pkg.id();
         let pkg_base_name = pkg.base_name.to_string_escaped();
         let pkg_key_name = pkg.key_name.to_string_escaped();
@@ -2678,6 +2838,7 @@ pub fn resolve_workspace(
                 requires_module_system: lib.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
                 elab_only_default: lib.elab_only_default,
+                native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
             });
         }
 
@@ -2718,6 +2879,23 @@ pub fn resolve_workspace(
             let root_rel_file = rel_path_from(&pkg.dir, &root_lean_file);
             let exe_file = join_relative(&pkg.full_bin_dir(), Path::new(&exe.exe_name));
 
+            let root_native = make_native_spec(pkg, eff_bt, &exe.lean, &exe.custom_native_facet);
+            let link = root_native.clone().map(|rn| {
+                let mut weak_link_args = pkg.lean.weak_link_args.clone();
+                weak_link_args.extend(exe.lean.weak_link_args.iter().cloned());
+                let mut link_args = pkg.lean.more_link_args.clone();
+                link_args.extend(exe.lean.more_link_args.iter().cloned());
+                ExeLinkSpec {
+                    support_interpreter: exe.support_interpreter,
+                    shared_lean: exe.shared_lean,
+                    exe_only_link_args: exe.exe_only_link_args.clone(),
+                    weak_link_args,
+                    link_args,
+                    has_extern_libs: pkg_has_trans_extern_libs(pkg_idx),
+                    root_native: rn,
+                }
+            });
+
             let root_seed = SeedModuleMeta {
                 name: exe.root.to_string_escaped(),
                 file: root_lean_file,
@@ -2736,6 +2914,7 @@ pub fn resolve_workspace(
                 allow_non_modules: exe.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: exe.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
+                native: root_native,
             };
 
             exes_meta.push(ExeMeta {
@@ -2745,6 +2924,7 @@ pub fn resolve_workspace(
                 file: exe_file,
                 root_src_stem,
                 root: root_seed,
+                link,
             });
         }
     }
@@ -2899,14 +3079,20 @@ mod tests {
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
                 has_extern_libs: false,
+                has_native_exe_meta: true,
                 enable_artifact_cache: None,
                 restore_all_artifacts: None,
                 lean: CachedLeanCfg {
                     build_type: String::from("release"),
+                    backend: None,
                     lean_options: Vec::new(),
                     more_server_options: Vec::new(),
                     more_lean_args: Vec::new(),
                     weak_lean_args: Vec::new(),
+                    more_leanc_args: Vec::new(),
+                    weak_leanc_args: Vec::new(),
+                    more_link_args: Vec::new(),
+                    weak_link_args: Vec::new(),
                     has_link_objs_or_libs: false,
                     allow_non_modules: false,
                     requires_module_system: false,
@@ -3207,14 +3393,20 @@ scope = "org"
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
                 has_extern_libs: false,
+                has_native_exe_meta: true,
                 enable_artifact_cache: None,
                 restore_all_artifacts: None,
                 lean: CachedLeanCfg {
                     build_type: String::from("release"),
+                    backend: None,
                     lean_options: Vec::new(),
                     more_server_options: Vec::new(),
                     more_lean_args: Vec::new(),
                     weak_lean_args: Vec::new(),
+                    more_leanc_args: Vec::new(),
+                    weak_leanc_args: Vec::new(),
+                    more_link_args: Vec::new(),
+                    weak_link_args: Vec::new(),
                     allow_non_modules: true,
                     requires_module_system: false,
                     has_link_objs_or_libs: false,

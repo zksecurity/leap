@@ -11,7 +11,13 @@ fn read(path: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
+pub(super) struct Obtained {
+    pub dir: PathBuf,
+    pub abi_sha256: String,
+    pub abi_bytes: Vec<u8>,
+}
+
+pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     let missing = "no native ABI record for this build";
     let root = distribution_root().ok_or(missing)?;
     let meta = read(&root.join("metadata.json"))?;
@@ -53,10 +59,15 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
         return Err(format!("native kit does not match Lean {patch}"));
     }
     let table = std::fs::read(kit.join("abi.tsv")).map_err(|_| missing)?;
-    if abi != format!("{:x}", Sha256::digest(&table)) {
+    let digest = format!("{:x}", Sha256::digest(&table));
+    if abi != digest {
         return Err("native ABI record is damaged".into());
     }
-    Ok(kit)
+    Ok(Obtained {
+        dir: kit,
+        abi_sha256: digest,
+        abi_bytes: table,
+    })
 }
 
 fn install(dir: &Path, kit: &Path, url: &str, sum: &str) -> std::io::Result<()> {

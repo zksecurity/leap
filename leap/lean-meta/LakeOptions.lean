@@ -226,6 +226,53 @@ def resolveLibFacet (ws : Workspace) (lib : LeanLib) (facet : Name)
     ("elabOnly", toJson elabOnly)], mods)
   return (#[row], #[])
 
+/-- First non-standard native facet of a library or executable root, if any. -/
+def customNativeFacet? (facets : Array (ModuleFacet System.FilePath)) : Option String :=
+  facets.findSome? fun facet =>
+    if [Lake.Module.oFacet, Lake.Module.coFacet, Lake.Module.oExportFacet, Lake.Module.coExportFacet].contains facet.name then
+      none
+    else
+      some facet.name.toString
+
+/-- Native C-compilation specification of a library (shared by its modules and executable roots). -/
+def libNativeSpecJ (lib : LeanLib) : Json :=
+  Json.mkObj [
+    ("weakLeancArgs", toJson lib.weakLeancArgs),
+    ("leancArgs", toJson lib.leancArgs),
+    ("backendLlvm", toJson (lib.backend == .llvm)),
+    ("customNativeFacet", toJson (customNativeFacet? (lib.nativeFacets false))),
+    ("hasLinkInputs", toJson (!lib.moreLinkObjs.isEmpty || !lib.moreLinkLibs.isEmpty)),
+    ("pkgBootstrap", toJson lib.pkg.bootstrap)
+  ]
+
+/-- Whether `pkg` or any of its transitive dependency packages declares an `extern_lib`. -/
+partial def pkgHasTransExternLibs (pkg : Package) : Bool :=
+  go #[pkg] {}
+where
+  go (stack : Array Package) (seen : NameSet) : Bool :=
+    match stack.back? with
+    | none => false
+    | some p =>
+      let stack := stack.pop
+      if seen.contains p.keyName then
+        go stack seen
+      else if !p.externLibs.isEmpty then
+        true
+      else
+        go (stack ++ p.depPkgs) (seen.insert p.keyName)
+
+/-- Native executable link specification matching `LakeOptions.executable` and `Module.recComputeModuleLinkInfo`. -/
+def exeLinkSpecJ (exe : LeanExe) : Json :=
+  Json.mkObj [
+    ("supportInterpreter", toJson exe.supportInterpreter),
+    ("sharedLean", toJson exe.sharedLean),
+    ("exeOnlyLinkArgs", toJson exe.exeOnlyLinkArgs),
+    ("weakLinkArgs", toJson exe.root.lib.weakLinkArgs),
+    ("linkArgs", toJson exe.root.lib.linkArgs),
+    ("hasExternLibs", toJson (pkgHasTransExternLibs exe.pkg)),
+    ("rootNative", libNativeSpecJ exe.root.lib)
+  ]
+
 /-- Validate an executable target and optional `:facet` against Lake's facet configs. -/
 def resolveExeFacet (ws : Workspace) (exe : LeanExe) (facet : Name)
     : IO (Array (Json × Array Lake.Module) × Array (Name × Name)) := do
@@ -237,7 +284,8 @@ def resolveExeFacet (ws : Workspace) (exe : LeanExe) (facet : Name)
     unless facet == `default || facet == `exe do
       throw <| IO.userError s!"unsupported {LeanExe.facetKind} facet `{facet.toString false}` in leap (supported: default, exe)"
   let row := (Json.mkObj [("target", exe.name.toString), ("modules", toJson #[exe.root.name]),
-    ("exe", Json.mkObj [("root", toJson exe.root.name), ("file", toJson exe.file.toString)])], #[exe.root])
+    ("exe", Json.mkObj [("root", toJson exe.root.name), ("file", toJson exe.file.toString),
+      ("link", exeLinkSpecJ exe)])], #[exe.root])
   return (#[row], #[])
 
 /-- Resolve one target name and optional `:facet` within package `pkg` (executable, library, custom target, or module). -/
@@ -468,10 +516,15 @@ def nameMapStrJ (m : NameMap String) : Json :=
 def leanCfgJ (c : LeanConfig) : Json :=
   Json.mkObj [
     ("buildType", toJson c.buildType.toString),
+    ("backend", toJson c.backend.toString),
     ("leanOptions", Json.arr <| c.leanOptions.map fun o => Json.arr #[toJson o.name.toString, toJson o.value]),
     ("moreServerOptions", Json.arr <| c.moreServerOptions.map fun o => Json.arr #[toJson o.name.toString, toJson o.value]),
     ("moreLeanArgs", toJson c.moreLeanArgs),
     ("weakLeanArgs", toJson c.weakLeanArgs),
+    ("moreLeancArgs", toJson c.moreLeancArgs),
+    ("weakLeancArgs", toJson c.weakLeancArgs),
+    ("moreLinkArgs", toJson c.moreLinkArgs),
+    ("weakLinkArgs", toJson c.weakLinkArgs),
     ("hasLinkObjsOrLibs", toJson (!c.moreLinkObjs.isEmpty || !c.moreLinkLibs.isEmpty)),
     ("allowNonModules", toJson c.allowNonModules),
     ("requiresModuleSystem", toJson c.requiresModuleSystem)
@@ -501,6 +554,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("precompileImports", toJson lib.config.precompileImports),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
+    ("customNativeFacet", toJson (customNativeFacet? (lib.nativeFacets false))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
   ]
   let exes := pkg.leanExes.map fun exe => Json.mkObj [
@@ -509,6 +563,10 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("root", toJson exe.config.root.toString),
     ("exeName", toJson exe.config.exeName),
     ("hasExtraDeps", toJson (!exe.config.needs.isEmpty || !exe.config.extraDepTargets.isEmpty)),
+    ("supportInterpreter", toJson exe.supportInterpreter),
+    ("sharedLean", toJson exe.sharedLean),
+    ("exeOnlyLinkArgs", toJson exe.exeOnlyLinkArgs),
+    ("customNativeFacet", toJson (customNativeFacet? (exe.root.nativeFacets false))),
     ("lean", leanCfgJ exe.config.toLeanConfig)
   ]
   let deps := pkg.depConfigs.map fun d => Json.mkObj [
@@ -535,6 +593,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
+      ("hasNativeExeMeta", toJson true),
       ("enableArtifactCache", toJson pkg.enableArtifactCache?),
       ("restoreAllArtifacts", toJson pkg.restoreAllArtifacts?),
       ("lean", leanCfgJ pkg.config.toLeanConfig),
@@ -609,7 +668,8 @@ def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
     ("precompileImports", toJson mod.shouldPrecompileImports),
     ("allowNonModules", toJson mod.allowNonModules),
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
-    ("hasNatives", toJson (hasNatives mod.lib))
+    ("hasNatives", toJson (hasNatives mod.lib)),
+    ("native", libNativeSpecJ mod.lib)
   ]
 
 /-- Switch `ws`'s Lean/Lake install to Leap's prepared sysroot `nativesSysroot` and disable Lake's cloud
@@ -1101,7 +1161,8 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
-        ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet)))
+        ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
+        ("native", libNativeSpecJ lib)
       ]
     for exe in pkg.leanExes.reverse do
       exes := exes.push <| Json.mkObj [
@@ -1110,7 +1171,8 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("name", toJson exe.name),
         ("file", toJson exe.file.toString),
         ("rootSrcStem", toJson (exe.root.srcPath "").toString),
-        ("root", seedModJ frontend exe.root)
+        ("root", seedModJ frontend exe.root),
+        ("link", exeLinkSpecJ exe)
       ]
   let env := ws.augmentedEnvVars.map fun (name, value) => Json.arr #[toJson name, toJson value]
   let customTargets := custom.map fun (pkg, target) => Json.mkObj [("package", toJson pkg), ("target", toJson target)]

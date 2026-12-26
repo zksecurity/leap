@@ -237,11 +237,53 @@ pub struct Target {
     pub exe: Option<Exe>,
 }
 
+/// Native C-compilation specification of a workspace module (matching Lake's `Module.recBuildLeanCToOExport`
+/// and `LakeOptions.executable` checks).
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCompileSpec {
+    #[serde(default)]
+    pub weak_leanc_args: Vec<String>,
+    #[serde(default)]
+    pub leanc_args: Vec<String>,
+    #[serde(default)]
+    pub backend_llvm: bool,
+    #[serde(default)]
+    pub custom_native_facet: Option<String>,
+    #[serde(default)]
+    pub has_link_inputs: bool,
+    #[serde(default)]
+    pub pkg_bootstrap: bool,
+}
+
+/// Native link specification of an executable target (matching `LakeOptions.executable` and
+/// `Module.recComputeModuleLinkInfo`).
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExeLinkSpec {
+    #[serde(default)]
+    pub support_interpreter: bool,
+    #[serde(default)]
+    pub shared_lean: bool,
+    #[serde(default)]
+    pub exe_only_link_args: Vec<String>,
+    #[serde(default)]
+    pub weak_link_args: Vec<String>,
+    #[serde(default)]
+    pub link_args: Vec<String>,
+    #[serde(default)]
+    pub has_extern_libs: bool,
+    #[serde(default)]
+    pub root_native: NativeCompileSpec,
+}
+
 /// An executable target: its root module and its file's path (relative to the workspace, as Lake writes it).
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Exe {
     pub root: String,
     pub file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ExeLinkSpec>,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -295,6 +337,9 @@ pub struct Module {
     /// an executable's or shadowed library's options).
     #[serde(default, rename = "bySrcOwner", skip_serializing_if = "is_false")]
     pub by_src_owner: bool,
+    /// Native C-compilation specification for this module when linking a native executable directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeCompileSpec>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -309,8 +354,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0008";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0008";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0009";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0009";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -386,6 +431,7 @@ struct ModuleBin {
     cli_defines: Vec<(String, String)>,
     raw_lean: bool,
     by_src_owner: bool,
+    native: Option<NativeCompileSpec>,
 }
 
 impl PlanBin {
@@ -414,6 +460,7 @@ impl PlanBin {
                     cli_defines: m.cli_defines.clone(),
                     raw_lean: m.raw_lean,
                     by_src_owner: m.by_src_owner,
+                    native: m.native.clone(),
                 })
                 .collect(),
             env: plan.env.clone(),
@@ -480,6 +527,7 @@ impl PlanBin {
                 cli_defines: m.cli_defines,
                 raw_lean: m.raw_lean,
                 by_src_owner: m.by_src_owner,
+                native: m.native,
             });
         }
         Ok(Plan {
@@ -1724,6 +1772,8 @@ pub struct ExeMeta {
     pub file: PathBuf,
     pub root_src_stem: PathBuf,
     pub root: SeedModuleMeta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ExeLinkSpec>,
 }
 
 /// Package-level target metadata in `ws.packages` order.
@@ -1768,6 +1818,8 @@ pub struct SeedModuleMeta {
     pub allow_non_modules: bool,
     pub requires_module_system: bool,
     pub has_natives: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeCompileSpec>,
 }
 
 /// A workspace library in `Workspace.findModule?` search order (packages forward, each package's `leanLibs` reversed).
@@ -1797,6 +1849,8 @@ pub struct LibMeta {
     pub has_natives: bool,
     /// The library's default facets build its modules' elaboration artifacts alone (`elabArts`), without their IR.
     pub elab_only_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeCompileSpec>,
 }
 
 /// A Lake library module glob (`Lake.Glob`).
@@ -2496,7 +2550,7 @@ fn resolve_from_meta_with_kept(
             None => return Err(format!("missing header scan for {name}")),
         };
 
-        let (pkg_id, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules) = match mref {
+        let (pkg_id, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules, native) = match mref {
             ModRef::Seed(i) => {
                 let s = &meta.seed_modules[i];
                 let server_options = s.server_options.as_ref().filter(|so| so.get() != s.settings.get()).cloned();
@@ -2510,6 +2564,7 @@ fn resolve_from_meta_with_kept(
                     server_options,
                     s.precompile,
                     s.allow_non_modules,
+                    s.native.clone(),
                 )
             }
             ModRef::Lib(i) => {
@@ -2527,6 +2582,7 @@ fn resolve_from_meta_with_kept(
                     server_options,
                     lib.precompile,
                     lib.allow_non_modules,
+                    lib.native.clone(),
                 )
             }
         };
@@ -2616,6 +2672,7 @@ fn resolve_from_meta_with_kept(
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner,
+            native,
         });
         Ok(())
     }
@@ -2889,6 +2946,7 @@ fn seed_from_lib(lib: &LibMeta, mod_name: &str) -> SeedModuleMeta {
         allow_non_modules: lib.allow_non_modules,
         requires_module_system: lib.requires_module_system,
         has_natives: lib.has_natives,
+        native: lib.native.clone(),
     }
 }
 
@@ -3033,7 +3091,11 @@ pub fn resolve_targets_from_catalog(
                 resolved_targets.push(Target {
                     target: exe.name.clone(),
                     modules: vec![exe.root.name.clone()],
-                    exe: Some(Exe { root: exe.root.name.clone(), file: exe.file.clone() }),
+                    exe: Some(Exe {
+                        root: exe.root.name.clone(),
+                        file: exe.file.clone(),
+                        link: exe.link.clone(),
+                    }),
                 });
             } else if let Some(lib) = catalog.libs.iter().find(|l| l.pkg_base_name == root_pkg.base_name && l.name == *name) {
                 let Some(mods) = collect_lib_modules(lib, cwd, false, &mut listed_dirs, &mut captured, &mut checked_paths) else {
@@ -3138,7 +3200,11 @@ pub fn resolve_targets_from_catalog(
                 resolved_targets.push(Target {
                     target: exe.name.clone(),
                     modules: vec![exe.root.name.clone()],
-                    exe: Some(Exe { root: exe.root.name.clone(), file: exe.file.clone() }),
+                    exe: Some(Exe {
+                        root: exe.root.name.clone(),
+                        file: exe.file.clone(),
+                        link: exe.link.clone(),
+                    }),
                 });
                 continue;
             }
@@ -3581,6 +3647,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
 
         // 1. olean_only with no natives.json must not panic, returns empty files, marks unverified,
@@ -3729,6 +3796,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mk_row = |lib: &str, hash: &str| NativeFile {
             package: "r".into(),
@@ -3919,6 +3987,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+                    native: None,
                 },
                 Module {
                     name: "Root".into(),
@@ -3938,6 +4007,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+                    native: None,
                 },
                 Module {
                     name: "Plain".into(),
@@ -3957,6 +4027,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+                    native: None,
                 },
             ],
             env: Vec::new(),
@@ -5016,6 +5087,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let leaf_mod = Module {
             name: "Ws.Leaf".into(),
@@ -5035,6 +5107,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let native_row = NativeFile {
             package: "dep".into(),
@@ -5129,6 +5202,7 @@ mod tests {
             requires_module_system: false,
             has_natives: false,
             elab_only_default: false,
+            native: None,
         };
         let cwd = Path::new("/ws");
         let libs = vec![

@@ -12,15 +12,22 @@ pub(crate) struct Slot {
     pub dir: PathBuf,
     pub inputs: Hash,
     pub reusable: Option<Hash>,
+    /// Verified record read during `Slot::new`, reused when no build ran so a no-op
+    /// does not read and hash `module.c` twice.
+    #[serde(skip)]
+    pub initial: Option<Record>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Record {
     inputs: Hash,
     pub artifact: Hash,
     // None records an outstanding leanir compilation. There is no C file
     // in this case, but the checked artifact is still reusable.
     pub references: Option<Vec<String>>,
+    /// Content hash of `module.c` (zeros when `references.is_none()`).
+    #[serde(default)]
+    pub source_hash: Hash,
     digest: Hash,
 }
 
@@ -30,7 +37,7 @@ impl Slot {
     }
 
     pub fn read(&self) -> Option<Record> {
-        let rec: Record = serde_json::from_slice(&std::fs::read(self.dir.join("record.json")).ok()?).ok()?;
+        let mut rec: Record = serde_json::from_slice(&std::fs::read(self.dir.join("record.json")).ok()?).ok()?;
         if rec.inputs != self.inputs {
             return None;
         }
@@ -38,20 +45,30 @@ impl Slot {
             Some(_) => std::fs::read(self.path()).ok()?,
             None => Vec::new(),
         };
-        let digest = Self::digest(&source, rec.references.as_deref(), &rec.artifact, &rec.inputs);
-        (digest == rec.digest).then_some(rec)
+        let source_hash: Hash = blake3::hash(&source).into();
+        let digest = Self::digest_hash(&source_hash, rec.references.as_deref(), &rec.artifact, &rec.inputs);
+        if digest != rec.digest {
+            return None;
+        }
+        rec.source_hash = source_hash;
+        Some(rec)
     }
 
-    fn digest(source: &[u8], refs: Option<&[String]>, artifact: &Hash, inputs: &Hash) -> Hash {
+    fn digest_hash(source_hash: &Hash, refs: Option<&[String]>, artifact: &Hash, inputs: &Hash) -> Hash {
         let mut h = blake3::Hasher::new();
         h.update(&[u8::from(refs.is_some())])
             .update(inputs)
             .update(artifact)
-            .update(blake3::hash(source).as_bytes());
+            .update(source_hash);
         for symbol in refs.unwrap_or_default() {
             h.update(&(symbol.len() as u64).to_le_bytes()).update(symbol.as_bytes());
         }
         h.finalize().into()
+    }
+
+    #[cfg(test)]
+    fn digest(source: &[u8], refs: Option<&[String]>, artifact: &Hash, inputs: &Hash) -> Hash {
+        Self::digest_hash(&blake3::hash(source).into(), refs, artifact, inputs)
     }
 
     pub fn new(base: &Path, name: &str, inputs: Hash) -> Self {
@@ -60,8 +77,12 @@ impl Slot {
             dir,
             inputs,
             reusable: None,
+            initial: None,
         };
-        slot.reusable = slot.read().map(|rec| rec.artifact);
+        if let Some(rec) = slot.read() {
+            slot.reusable = Some(rec.artifact);
+            slot.initial = Some(rec);
+        }
         slot
     }
 
@@ -79,10 +100,12 @@ impl Slot {
             }
             (String::new(), None)
         };
+        let source_hash: Hash = blake3::hash(source.as_bytes()).into();
         let rec = Record {
             artifact,
             inputs: self.inputs,
-            digest: Self::digest(source.as_bytes(), references.as_deref(), &artifact, &self.inputs),
+            source_hash,
+            digest: Self::digest_hash(&source_hash, references.as_deref(), &artifact, &self.inputs),
             references,
         };
         let bytes = serde_json::to_vec(&rec).map_err(|e| write(e.into()))?;
