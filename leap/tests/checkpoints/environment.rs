@@ -1612,6 +1612,75 @@ fn lean_checks_a_file_over_the_last_build() {
     }
 }
 
+/// What a file or script imports is the builds that are there, leap's and stock's side by side, whatever the sources are by now. No
+/// source is built for a script, and its command leaves the workspace's builds as they are.
+#[test]
+fn lean_runs_over_the_builds_that_are_there() {
+    use std::fs;
+    let fixture = Project::temporary("lean-builds-there");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let dir = root.join("p");
+    let write = |path: &str, text: &str| { fs::create_dir_all(root.join(path).parent().unwrap()).unwrap(); fs::write(root.join(path), text).unwrap(); };
+    for package in ["p", "dep"] { write(&format!("{package}/lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")); }
+    write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n");
+    write("dep/Dep.lean", "def dep := 1\n");
+    let package = "name = \"p\"\n[[lean_lib]]\nname = \"A\"\n[[lean_lib]]\nname = \"B\"\n[[lean_lib]]\nname = \"C\"\n";
+    write("p/lakefile.toml", &format!("{package}[[require]]\nname = \"dep\"\npath = \"../dep\"\n"));
+    write("p/A.lean", "def a := 1\n");
+    write("p/B.lean", "def b := 10\n");
+    write("p/C.lean", "import Dep\ndef c := dep\n");
+    write("p/Both.lean", "import A\nimport B\n#eval (a, b)\ndef main : IO Unit := IO.println s!\"main {a} {b}\"\n");
+    write("p/OfC.lean", "import C\n#eval c\ndef main : IO Unit := IO.println s!\"main {c}\"\n");
+    let run = |bin: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(&dir).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let builds = |bin: &std::path::Path, target: &str| { let (code, out, err) = run(bin, &["build", target]); assert_eq!(code, Some(0), "{out}\n{err}"); };
+    let set = || ["set/modules.txt", "set/places.bin", "package-id"].map(|file| fs::read(dir.join(".lake/leap").join(file)).ok());
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    // A older by stock and last by leap, B by stock alone.
+    builds(&stock, "A");
+    write("p/A.lean", "def a := 2\n");
+    builds(&leap, "A");
+    builds(&stock, "B");
+    let before = set();
+    for source in [Some("def a := 3\n"), None] {
+        match source { Some(text) => write("p/A.lean", text), None => fs::remove_file(dir.join("A.lean")).unwrap() }
+        assert_eq!(run(&leap, &["env", "lean", "--run", "Both.lean"]), (Some(0), "(2, 10)\nmain 2 10\n".to_owned(), String::new()), "{source:?}");
+        assert!(set() == before, "the script changed the workspace's builds");
+    }
+    assert_eq!(run(&leap, &["env", "lean", "Both.lean"]), (Some(0), "(2, 10)\n".to_owned(), String::new()));
+    // What a build imports is what it was built over, though its source has another import by now and the package is gone.
+    builds(&leap, "C");
+    write("p/C.lean", "def c := 99\n");
+    assert_eq!(run(&leap, &["env", "lean", "--run", "OfC.lean"]), (Some(0), "1\nmain 1\n".to_owned(), String::new()));
+    write("p/lakefile.toml", package);
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    let before = set();
+    let (code, out, err) = run(&leap, &["env", "lean", "--run", "OfC.lean"]);
+    assert!(code == Some(1) && out.starts_with("OfC.lean:1:0: error: unknown module prefix 'Dep'\n"), "{code:?}\n{out}\n{err}");
+    assert!(set() == before, "the script changed the workspace's builds");
+    // Of a module that two packages have, the build is that of the one it was built for.
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n");
+    write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Same\"\n");
+    write("p/Same.lean", "def same := 13\n");
+    write("dep/Same.lean", "def same := 42\n");
+    write("p/OfSame.lean", "import Same\n#eval same\n");
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    builds(&leap, "@dep/Same");
+    for file in ["p/Same.lean", "dep/Same.lean"] { fs::remove_file(root.join(file)).unwrap(); }
+    assert_eq!(run(&leap, &["env", "lean", "OfSame.lean"]), (Some(0), "42\n".to_owned(), String::new()));
+    write("p/lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Same\"\n");
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    let (code, out, err) = run(&leap, &["env", "lean", "OfSame.lean"]);
+    assert!(code == Some(1) && out.starts_with("OfSame.lean:1:0: error: unknown module prefix 'Same'\n"), "{code:?}\n{out}\n{err}");
+}
+
 /// The set that a file is checked over is a new one, also where a killed command that had the same process ID left its own.
 #[test]
 fn lean_checks_a_file_over_no_set_of_a_killed_command() {

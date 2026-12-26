@@ -115,14 +115,14 @@ pub(crate) fn all_indexed(len: usize, f: impl Fn(usize) -> bool + Sync) -> bool 
 }
 
 /// Remove the directory `dir` and what it holds, its files' entries removed in parallel ([`map`]): a set's directory
-/// holds a link to each of its artifacts.
+/// holds a link to each of its artifacts, or is a part of another set and links to that one's directory of them, which stays.
 pub(crate) fn remove_dir_all(dir: &std::path::Path) -> std::io::Result<()> {
-    let mut files = Vec::new();
-    for e in std::fs::read_dir(dir.join("artifacts")).into_iter().flatten() {
-        files.push(e?.path());
-    }
-    for r in map(&files, |f| std::fs::remove_file(f)) {
-        r?;
+    let artifacts = dir.join("artifacts");
+    if std::fs::symlink_metadata(&artifacts).is_ok_and(|m| m.is_dir()) {
+        let files = std::fs::read_dir(&artifacts)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?;
+        for r in map(&files, |f| std::fs::remove_file(f)) {
+            r?;
+        }
     }
     std::fs::remove_dir_all(dir)
 }
@@ -146,6 +146,20 @@ mod tests {
             }
             assert!(checked.into_iter().map(|(_, i)| i).eq(paths));
         }
+    }
+
+    #[test]
+    fn a_removed_directory_leaves_what_it_links_to() {
+        let dir = std::env::temp_dir().join(format!("leap-par-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["whole/artifacts", "part"] { std::fs::create_dir_all(dir.join(d)).unwrap(); }
+        std::fs::write(dir.join("whole/artifacts/a"), "a").unwrap();
+        std::os::unix::fs::symlink(dir.join("whole/artifacts"), dir.join("part/artifacts")).unwrap();
+        super::remove_dir_all(&dir.join("part")).unwrap();
+        assert!(!dir.join("part").exists() && dir.join("whole/artifacts/a").is_file());
+        super::remove_dir_all(&dir.join("whole")).unwrap();
+        assert!(!dir.join("whole").exists());
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
