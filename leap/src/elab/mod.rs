@@ -754,9 +754,6 @@ pub struct Elab<C: Core> {
     /// The quotation context of the command's last declaration as it ended (`withInitQuotContext`'s), in which its
     /// compilation and `afterCompilation` attributes run.
     decl_quotation: Option<hygiene::HandlerQuotation>,
-    /// The scopes the declaring command's quotations took when its syntax was made, which the declaration's quotation
-    /// context takes on entry (`with_declaration_syntax`).
-    quotation_scopes: usize,
     /// Declarations whose class reducibility is checked after compilation-time attributes.
     class_def_checks: Vec<(Name, Syntax)>,
     /// The declarations given an inline attribute (the kind as `InlineAttributeKind` numbers them), set before the
@@ -1163,7 +1160,6 @@ impl<C: Core> Elab<C> {
             after_compile: Vec::new(),
             after_compile_ranges: Default::default(),
             decl_quotation: None,
-            quotation_scopes: 0,
             class_def_checks: Vec::new(),
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),

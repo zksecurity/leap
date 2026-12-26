@@ -35,6 +35,7 @@ struct Checker<'a> {
     made: FxHashMap<Name, Const>,
     src: std::sync::Arc<str>,
     fresh: u64,
+    curr_scope: u64,
     /// The node kinds the file's commands declared so far.
     kinds: FxHashSet<Name>,
 }
@@ -105,7 +106,14 @@ impl Host for Checker<'_> {
         hygienic(&mut self.e.m.st.names, base, self.e.module, self.fresh)
     }
     fn quoted_name(&mut self, base: &str) -> Name {
-        hygienic(&mut self.e.m.st.names, base, self.e.module, self.fresh)
+        hygienic(&mut self.e.m.st.names, base, self.e.module, self.curr_scope)
+    }
+    fn with_fresh_macro_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.fresh += 1;
+        let outer = std::mem::replace(&mut self.curr_scope, self.fresh);
+        let result = f(self);
+        self.curr_scope = outer;
+        result
     }
     fn take_macro_scopes(&mut self, n: usize) {
         self.fresh += n as u64;
@@ -116,10 +124,6 @@ impl Host for Checker<'_> {
     fn leave_decl_context(&mut self, (): ()) {}
     fn hygiene(&self) -> bool {
         self.e.m.opts.hygiene
-    }
-    fn quot_vars(&mut self) -> [Name; 3] {
-        self.fresh += 1;
-        ["info", "scp", "quotCtx"].map(|b| hygienic(&mut self.e.m.st.names, b, self.e.module, self.fresh))
     }
     fn is_node_kind(&self, n: Name) -> bool {
         self.scope.kinds.contains(&n) || self.kinds.contains(&n)
@@ -144,9 +148,6 @@ impl Host for Checker<'_> {
         let r = f(self);
         self.e.term_reader.expansions.pop_back();
         r
-    }
-    fn has_cdot(&self, stx: &Stx) -> bool {
-        self.e.has_cdot(&stx.to_syntax(), None)
     }
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
         Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| Stx::of_syntax(&s)))
@@ -504,7 +505,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         let (got, want) = unwrap_in(e, &got, want);
         if KINDS.contains(&kind_of(&want).as_str()) {
             st.commands += 1;
-            let mut ck = Checker { e: &mut *e, scope: fe.scope().clone(), aliases: &ps.alias_info, hidden: hidden.clone(), made: std::mem::take(&mut made), src: fe.file.src.clone(), fresh: 0, kinds: std::mem::take(&mut kinds) };
+            let mut ck = Checker { e: &mut *e, scope: fe.scope().clone(), aliases: &ps.alias_info, hidden: hidden.clone(), made: std::mem::take(&mut made), src: fe.file.src.clone(), fresh: 0, curr_scope: 0, kinds: std::mem::take(&mut kinds) };
             for n in ck.made.keys().copied().collect::<Vec<_>>() {
                 ck.hidden.remove(&n);
             }

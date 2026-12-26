@@ -360,10 +360,10 @@ impl<C: Core> Elab<C> {
         let outer_work = self.take_command_work();
         self.commands_running += 1;
         let r = self.with_nested_command_handlers(|me| me.with_ref(reference, |me| {
-            let result = me.with_declaration_syntax(stx, |me, c| {
-                let c = me.with_decl_id_node(c);
-                me.with_exporting(me.command.scope.public, |me| me.file_declaration(&c))
-            }).and_then(|()| me.finish_command());
+            let c = stx.to_syntax();
+            let c = me.with_decl_id_node(&c);
+            let result = me.with_exporting(me.command.scope.public, |me| me.file_declaration(&c))
+                .and_then(|()| me.finish_command());
             me.report_reduction_diagnostics()?;
             result
         }));
@@ -936,23 +936,20 @@ impl<C: Core> Elab<C> {
         }
         let k = &self.k;
         if [k.declaration, k.mutual_cmd, k.initialize].contains(&kind) {
-            return self.with_declaration_syntax(stx, |me, c| {
-                let k = &me.k;
-                match kind {
-                    kind if kind == k.declaration => {
-                        let outer = std::mem::replace(&mut me.proof_readers, readers);
-                        let result = me.with_command_aux_names(|me| me.file_declaration(c));
-                        me.proof_readers = outer;
-                        result
-                    }
-                    kind if kind == k.mutual_cmd => me.file_mutual(c, builtin_macros),
-                    _ => me.elab_initialize(c),
+            let c = stx.to_syntax();
+            return match kind {
+                kind if kind == k.declaration => {
+                    let outer = std::mem::replace(&mut self.proof_readers, readers);
+                    let result = self.with_command_aux_names(|me| me.file_declaration(&c));
+                    self.proof_readers = outer;
+                    result
                 }
-            });
+                kind if kind == k.mutual_cmd => self.file_mutual(&c, builtin_macros),
+                _ => self.elab_initialize(&c),
+            };
         }
         if [k.deriving_cmd, k.export, k.gen_injective_theorems].contains(&kind) {
-            let c = self.command_syntax(stx)?;
-            let k = &self.k;
+            let c = stx.to_syntax();
             return match kind {
                 kind if kind == k.deriving_cmd => self.derive_command(&c, stx),
                 kind if kind == k.export => self.elab_export(&c),
@@ -976,7 +973,7 @@ impl<C: Core> Elab<C> {
         if [k.namespace, k.section, k.noncomputable_section, k.end, k.open, k.variable, k.universe,
             k.include, k.omit, k.attribute, k.set_option].contains(&kind)
         {
-            let c = self.command_syntax(stx)?;
+            let c = stx.to_syntax();
             return self.scope_command(&c).map(drop);
         }
         // Lean's command elaborators run on the command state's name generator, with terms as written
