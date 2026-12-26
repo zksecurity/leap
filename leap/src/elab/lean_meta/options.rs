@@ -516,7 +516,7 @@ pub(super) fn in_server<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
 }
 
 pub(super) fn meta_restricted<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
-    let Some((_, setup)) = &rt.host.file_setup else { return false };
+    let Some((_, setup, _)) = &rt.host.file_setup else { return false };
     META_RESTRICT.with(|key| bool_in(setup.borrow().options(), key.borrow(), false))
 }
 
