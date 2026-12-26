@@ -55,7 +55,9 @@ jobs:
       - name: Build leap-elab and lean-meta
         run: |
           (cd leap && cargo build --release --bin leap-elab)
-          codesign -f -s - -o runtime leap/target/release/leap-elab
+          if ! codesign -dv leap/target/release/leap-elab 2>&1 | grep -q 'flags=0x10000(runtime)'; then
+            codesign -f -s - -o runtime leap/target/release/leap-elab
+          fi
           (cd leap/lean-meta && lake build)
       - name: Build native toolchain library
         run: |
@@ -64,8 +66,10 @@ jobs:
       - name: Build a real multi-file Lean project with leap and verify against stock
         run: |
           set -euo pipefail
-          BIN="$PWD/leap/target/release/leap-elab"
-          ln -sf "$BIN" "$PWD/leap/target/release/leap"
+          REPO="$PWD"
+          BIN="$REPO/leap/target/release/leap-elab"
+          LEAP="$REPO/leap/target/release/leap"
+          ln -sf "$BIN" "$LEAP"
           WORK=$(mktemp -d)
           trap 'rm -rf "$WORK"' EXIT
           mkdir -p "$WORK/proj/Demo"
@@ -94,10 +98,26 @@ jobs:
           theorem main_thm (x y : Nat) : Demo.fib 6 + x + y = 8 + y + x := by
             decide +kernel <|> omega
           EOF
-          (cd "$WORK/proj" && "$PWD/leap/target/release/leap" build Demo)
-          echo "=== Warm rebuild ==="
-          (cd "$WORK/proj" && "$PWD/leap/target/release/leap" build Demo)
-          echo "=== Stock lake build comparison ==="
+          echo "=== Step 1: Direct leap-elab with Mach-O native toolchain library ==="
+          LEAP_LEAN_PATH="$(lean --print-libdir):$REPO/leap/lean-meta/.lake/build/lib/lean" \
+            "$BIN" "$WORK/proj/Demo/Basic.lean"
+          echo "=== Step 2: Build stand-in toolchain + LeapMeta artifact set ==="
+          python3 -B "$REPO/bench/file-build/dependencies.py" "$WORK/tc" toolchain
+          python3 -B "$REPO/bench/file-build/dependencies.py" --deps "$WORK/tc/set" "$WORK/lm" leapmeta
+          cp -a "$WORK/tc/set/artifacts/." "$WORK/lm/set/artifacts/"
+          mkdir -p "$WORK/lm/set/bin"
+          cp "$(lean --print-prefix)/bin/cadical" "$WORK/lm/set/bin/cadical"
+          export LEAP_TOOLCHAIN="$WORK/lm/set"
+          echo "=== Step 3: Cold multi-file leap build Demo ==="
+          (cd "$WORK/proj" && "$LEAP" build Demo)
+          echo "=== Step 4: Warm rebuild ==="
+          (cd "$WORK/proj" && "$LEAP" build Demo)
+          echo "=== Step 5: Edit + incremental rebuild ==="
+          printf '\ntheorem extra_thm : Demo.fib 7 = 13 := by decide +kernel\n' >> "$WORK/proj/Demo.lean"
+          (cd "$WORK/proj" && "$LEAP" build Demo)
+          echo "=== Step 6: leap lean single-file check ==="
+          (cd "$WORK/proj" && "$LEAP" lean Demo.lean)
+          echo "=== Step 7: Stock lake build comparison ==="
           cp -a "$WORK/proj" "$WORK/stock"
           rm -rf "$WORK/stock/.lake"
           (cd "$WORK/stock" && lake build Demo)
