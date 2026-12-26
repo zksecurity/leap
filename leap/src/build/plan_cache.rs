@@ -1016,6 +1016,7 @@ pub fn invalidate_query_cache() {
 pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<bool>> {
     let cache = current_query_cache();
     super::par::map(checkouts, |(_, dir)| {
+        refresh_index(dir);
         let diff = Spawn {
             cmd: "git".into(),
             args: vec!["diff".into(), "--exit-code".into(), "HEAD".into()],
@@ -1030,6 +1031,18 @@ pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<boo
             _ => None,
         }
     }).into_iter().collect()
+}
+
+/// Let Git refresh the index of the checkout at `dir` if it is as `git checkout` left it. Git hashes every file as new
+/// as the index again whenever it compares them, after a checkout often thousands of Mathlib's. `git diff` leaves the
+/// index so, `git status` writes a newer one. A checkout writes the index just before `.git/HEAD`. This only saves time:
+/// whether it works out does not matter.
+fn refresh_index(dir: &Path) {
+    let modified = |file: &str| std::fs::metadata(dir.join(".git").join(file)).and_then(|m| m.modified());
+    if let (Ok(index), Ok(head)) = (modified("index"), modified("HEAD")) && index <= head {
+        let _ = std::process::Command::new("git").args(["status", "--porcelain", "--untracked-files=no"]).current_dir(dir)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
 }
 
 /// Query `s` run again as the resolver ran it: its exit status and the hash of its output.
@@ -3045,6 +3058,54 @@ mod tests {
         for args in [&["diff", "--exit-code", "--output=x", "HEAD"][..], &["fetch"], &["checkout", "--detach", "HEAD"], &["clone", "a", "b"]] {
             assert!(!is_query(&git(args)), "{args:?}");
         }
+    }
+
+    /// The answers are Lake's `git diff --exit-code HEAD`'s, and asking leaves an index that Git trusts for every file.
+    #[test]
+    fn dirty_checkouts_answers_as_lake_and_refreshes_the_index() {
+        let dir = Dir::new("dirty-checkouts");
+        let d = dir.path();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(d).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let (file, index) = (d.join("a"), d.join(".git/index"));
+        let time = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let set_time = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        let dirty = || dirty_checkouts(&[("dep".into(), d.to_owned())]);
+        std::fs::write(&file, "one\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        set_time(&file, old);
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+
+        // A checkout leaves an index as old as its files and HEAD.
+        set_time(&index, old);
+        set_time(&d.join(".git/HEAD"), old);
+        assert_eq!(dirty(), Some(vec![false]));
+        let refreshed = time(&index);
+        assert!(refreshed > old, "the index was not refreshed");
+        assert_eq!(dirty(), Some(vec![false]));
+        assert_eq!(time(&index), refreshed, "refreshed again");
+
+        std::fs::write(d.join("untracked"), "").unwrap();
+        assert_eq!(dirty(), Some(vec![false]));
+        std::fs::write(&file, "two\n").unwrap();
+        assert_eq!(dirty(), Some(vec![true]));
+        git(&["add", "a"]);
+        assert_eq!(dirty(), Some(vec![true]), "a staged change");
+        std::fs::write(&file, "one\n").unwrap();
+        assert_eq!(dirty(), Some(vec![false]), "a staged change undone in the working tree");
+
+        // Lake's query fails, where `git status` finds nothing or fails too.
+        git(&["reset", "-q", "--hard"]);
+        std::fs::write(d.join("HEAD"), "").unwrap();
+        assert_eq!(dirty(), None, "a file named HEAD");
+        std::fs::remove_file(d.join("HEAD")).unwrap();
+        assert_eq!(dirty(), Some(vec![false]));
+        std::fs::rename(d.join(".git/objects"), d.join("objects")).unwrap();
+        assert_eq!(dirty(), None);
     }
 
     #[test]

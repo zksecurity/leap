@@ -418,6 +418,8 @@ pub const LOST_IDLE: &str = "kernel lost while idle";
 pub const LOST_IN_REQUEST: &str = "kernel lost during a request";
 /// What precedes the exit status of a lost kernel's process in either message, from the client that started it.
 pub const KERNEL_ENDED: &str = "; its process ended with ";
+/// What precedes the message of the panic that ended the process, after its exit status.
+pub const KERNEL_PANICKED: &str = " after a panic: ";
 
 /// Previously installed declarations in transport order, followed by one candidate batch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -626,14 +628,25 @@ impl BuildKernel {
         Self::Local(Kernel::empty(std::num::NonZeroUsize::MIN))
     }
 
-    pub fn start() -> Result<Self, String> {
+    fn worker_exe() -> std::path::PathBuf {
         // This process's own binary, which a worker started mid-build (a restage's) runs even if the file at its path was
         // replaced since the build began: the worker and the build always agree on the kernel and the format.
-        Self::start_bin(std::path::Path::new("/proc/self/exe"))
+        // Under unit tests `/proc/self/exe` is the libtest runner, so resolve the sibling `leap-elab` binary.
+        #[cfg(test)]
+        if let Ok(p) = std::env::current_exe()
+            && let Some(bin) = p.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+        {
+            return bin;
+        }
+        std::path::PathBuf::from("/proc/self/exe")
+    }
+
+    pub fn start() -> Result<Self, String> {
+        Self::start_bin(&Self::worker_exe())
     }
 
     pub fn start_with_trusted_store(store: &std::path::Path) -> Result<Self, String> {
-        Self::start_bin_with_trust(std::path::Path::new("/proc/self/exe"), None, None, false, Some(store))
+        Self::start_bin_with_trust(&Self::worker_exe(), None, None, false, Some(store))
     }
 
     pub fn start_bin(exe: &std::path::Path) -> Result<Self, String> {
@@ -648,18 +661,11 @@ impl BuildKernel {
     }
 
     fn start_inheriting(inherit_pid: u32, trust_log: Option<&std::path::Path>) -> Result<Self, String> {
-        Self::start_bin_with_trust(std::path::Path::new("/proc/self/exe"), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_bin_with_trust(&Self::worker_exe(), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
     fn start_with_trust_log(trust_log: Option<&std::path::Path>) -> Result<Self, String> {
-        #[cfg(test)]
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file()))
-            .unwrap_or_else(|| std::path::PathBuf::from("/proc/self/exe"));
-        #[cfg(not(test))]
-        let exe = std::path::PathBuf::from("/proc/self/exe");
-        Self::start_bin_with_trust(&exe, None, trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_bin_with_trust(&Self::worker_exe(), None, trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
     #[cfg(test)]
@@ -716,6 +722,9 @@ impl BuildKernel {
         } else {
             command.env_remove("LEAP_KERNEL_TRUSTED_STORE");
         }
+        // The kernel's panic message comes back through a pipe, which it opens before it reports that it is ready.
+        let (panicked, panics) = std::io::pipe().map_err(|e| format!("a pipe for the kernel worker's panic: {e}"))?;
+        command.env("LEAP_KERNEL_PANIC_FD", std::os::fd::AsRawFd::as_raw_fd(&panics).to_string());
         let mut child = command.spawn().map_err(|e| format!("start kernel worker: {e}"))?;
         let (input, output) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
         let fd = std::os::fd::AsRawFd::as_raw_fd(&output);
@@ -723,6 +732,7 @@ impl BuildKernel {
         if let Self::Background(w) = &mut kernel {
             w.trust_log = trust_log;
             w.owns_trust_log = owns_trust_log;
+            w.panicked = Some(panicked);
         }
         Ok(kernel)
     }
@@ -2594,6 +2604,8 @@ impl CheckFailure {
 pub struct Worker {
     /// The worker's process, when this process started it; a session another opened for it ends with its connection.
     child: Option<Child>,
+    /// Where `child` leaves the message of a panic ([`report_panic_to`]).
+    panicked: Option<std::io::PipeReader>,
     input: BufWriter<Box<dyn Write + Send>>,
     output: BufReader<Box<dyn Read + Send>>,
     /// `output`'s descriptor, which the wait for a cancellable answer polls.
@@ -3099,7 +3111,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, panicked: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
@@ -3148,17 +3160,26 @@ impl Worker {
         self.answer().unwrap_or_else(|lost| panic!("{lost}"))
     }
 
-    /// `reason` with the exit status of this kernel's own process, if it ends now: its end of the connection closes a
-    /// moment before it can be waited for.
+    /// `reason` with the exit status of this kernel's own process and the message of its panic, if it ends now: its end
+    /// of the connection closes a moment before it can be waited for.
     fn how_child_ended(&mut self, reason: String) -> String {
         let status = self.child.as_mut().and_then(|child| (0..50).find_map(|i| {
             if i > 0 { std::thread::sleep(std::time::Duration::from_millis(10)); }
             child.try_wait().ok().flatten()
         }));
         match status {
-            Some(status) => format!("{reason}{KERNEL_ENDED}{status}"),
+            Some(status) => format!("{reason}{KERNEL_ENDED}{status}{}", self.panic_message().unwrap_or_default()),
             None => reason,
         }
+    }
+
+    /// The message of the panic that ended this kernel's own process, after [`KERNEL_PANICKED`].
+    fn panic_message(&mut self) -> Option<String> {
+        let pipe = self.panicked.as_mut()?;
+        if !leap_sys::process::poll_read(std::os::fd::AsRawFd::as_raw_fd(pipe), 0).ok()? { return None; }
+        let mut message = [0; PANIC_BYTES];
+        let n = pipe.read(&mut message).ok()?;
+        (n > 0).then(|| format!("{KERNEL_PANICKED}{}", String::from_utf8_lossy(&message[..n])))
     }
 
     /// A lost or malformed reply or failed rollback can leave a live process with unusable state.
@@ -6413,9 +6434,30 @@ fn reset_request_terms(kernel: &mut Kernel, store: &mut Store) {
     store.lv.rewind();
 }
 
+/// A message of at most this size is in the pipe whole or not at all (`PIPE_BUF`), and never waits for a reader.
+const PANIC_BYTES: usize = 4096;
+
+/// Leave the message of this process's first panic in the pipe that its parent holds open as `fd`
+/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log.
+fn report_panic_to(parent: i32, fd: &str) {
+    let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
+    let pipe = std::sync::Mutex::new(Some(pipe));
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut pipe) = pipe.try_lock() && let Some(mut pipe) = pipe.take() {
+            let place = info.location().map_or(String::new(), |at| format!(" ({at})"));
+            let message = info.payload_as_str().unwrap_or("no message");
+            let message = &message[..message.floor_char_boundary(PANIC_BYTES - place.len())];
+            let _ = pipe.write_all(format!("{message}{place}").as_bytes());
+        }
+        report(info);
+    }));
+}
+
 pub fn serve() {
     super::configure_rules();
     let parent = std::env::var("LEAP_KERNEL_PARENT_PID").ok().and_then(|v| v.parse::<i32>().ok());
+    if let (Some(parent), Ok(fd)) = (parent, std::env::var("LEAP_KERNEL_PANIC_FD")) { report_panic_to(parent, &fd); }
     if !leap_sys::process::harden_kernel_worker(parent) {
         leap_sys::process::exit_now(1);
     }
@@ -7373,6 +7415,13 @@ mod tests {
         while kernel.alive() { pause(); }
         let err = kernel.publish_frozen().unwrap_err();
         assert!(err.starts_with(LOST_IDLE) && err.ends_with(&killed), "{err}");
+
+        // It panics: no module is there to commit.
+        let mut kernel = BuildKernel::start_bin(&bin).unwrap();
+        let BuildKernel::Background(worker) = &mut kernel else { unreachable!() };
+        let Err(RequestError::Irreversible(err)) = worker.commit(Provenance::Source) else { panic!("a commit without a module") };
+        let (_, message) = err.split_once(KERNEL_PANICKED).unwrap_or_else(|| panic!("no panic in {err}"));
+        assert!(err.contains(KERNEL_ENDED) && message.starts_with("active module (src/kernel/worker.rs:"), "{err}");
     }
 
     #[test]

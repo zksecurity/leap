@@ -281,6 +281,9 @@ pub struct Observed {
     /// `IO.Process.setCurrentDir`): the checkout path itself, outside any file it read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cwd: bool,
+    /// Whether Lean code read a clock (`IO.monoNanosNow`, `Std.Time.Timestamp.now`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clock: bool,
     /// Exact values captured at the moment each observation occurred (populated only when value capture is active,
     /// cleared before persisting `observed.json` to disk).
     #[serde(default, skip_serializing_if = "CapturedValues::is_empty")]
@@ -549,7 +552,7 @@ fn lexical_abs(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Record with `f` what Lean code observes, while recording.
-fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
+pub(super) fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
     rt.io.record(f);
 }
 
@@ -569,6 +572,7 @@ impl Observed {
         self.created_temp_dirs.extend(other.created_temp_dirs);
         self.wrote_non_temp |= other.wrote_non_temp;
         self.cwd |= other.cwd;
+        self.clock |= other.clock;
         self.captured.extend_from(other.captured);
     }
 
@@ -591,6 +595,7 @@ impl Observed {
             && self.created_temps.is_empty()
             && self.created_temp_dirs.is_empty()
             && !self.wrote_non_temp
+            && !self.clock
             && !self.cwd
     }
 
@@ -737,6 +742,10 @@ impl Io {
         self.source_relative_read = false;
         self.capture_values = false;
         obs
+    }
+    /// Forget that a clock was read: by the build itself, not by the module's code.
+    pub fn forget_clock(&mut self) {
+        if let Some(o) = &mut self.observed { o.clock = false; }
     }
     /// Return the completed post-`after_rename` observation segments flushed by `after_sep`.
     pub fn take_observed_after_segments(&mut self) -> Vec<Observed> {
@@ -2525,6 +2534,7 @@ crate::prim! {
 crate::prim! {
     /// `Std.Time.Timestamp.now`: { second, nano : Int } since the epoch.
     pub(crate) fn current_time(rt, _w: Erased) -> Obj {
+        observe(rt, |o| o.clock = true);
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let int = |x: i64| Obj::<crate::containers::Int>::of_i64(x).erase();
         ok(Obj::ctor(0, [int(d.as_secs() as i64), int(d.subsec_nanos() as i64)], 0))
