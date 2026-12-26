@@ -236,6 +236,47 @@ LEAN
   launcher
 )
 
+# A module file with `meta import Lean` compiles natively without runtime Lean imports.
+printf '%s\n' 'module' 'public meta import Lean' 'elab "mk_str" : term => return Lean.mkStrLit "meta-ok"' 'public def main : IO Unit := IO.println mk_str' > Main.lean
+build
+if launcher; then echo 'expected native code for meta import Lean' >&2; exit 1; fi
+test "$("$file")" = meta-ok
+
+# Direct CompactedRegion file serialization compiles natively.
+cat > Main.lean <<'LEAN'
+import Lean.CompactedRegion
+unsafe def main : IO Unit := do
+  let tmp : System.FilePath := "./_tmp_test_compact.olean"
+  let f : Nat → Nat := fun n => n + 40
+  let _ ← Lean.CompactedRegion.save tmp `t f #[] none true
+  let (g, _r) ← Lean.CompactedRegion.read (α := Nat → Nat) tmp #[]
+  IO.println (g 2)
+  IO.FS.removeFile tmp
+LEAN
+build
+if launcher; then echo 'expected native code for CompactedRegion save/read' >&2; exit 1; fi
+test "$("$file")" = 42
+
+# Actually calling Lean.importModules falls back to the launcher.
+cat > Main.lean <<'LEAN'
+import Lean.Environment
+def main : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+  IO.println "loader"
+LEAN
+build >loader.log 2>&1 || { cat loader.log; exit 1; }
+grep -F 'may load modules at run time' loader.log
+launcher
+test "$("$file")" = loader
+
+# Restore hello for the ABI injection checks below.
+cat > Main.lean <<'LEAN'
+import Greetings
+
+def main (args : List String) : IO Unit := do
+  IO.println (greeting ++ " " ++ String.intercalate " " args)
+LEAN
+
 # Simulate a release in which one reference has the wrong borrow convention.
 # Change the private fixture's metadata and kit together, leaving the release alone.
 echo 'def greeting := "hi"' > Greetings.lean
@@ -268,10 +309,3 @@ inject Init.Prelude initialize_Init_Prelude module-init
 build hello >init.log 2>&1 || { cat init.log; exit 1; }
 grep -F 'Init.Prelude has different initializers from stock Lean' init.log
 launcher
-
-leap=$root/bin/leap
-printf '%s\n' 'import Lean' 'def main : IO Unit := IO.println "loader"' > Main.lean
-build >loader.log 2>&1 || { cat loader.log; exit 1; }
-grep -F 'using the launcher because' loader.log
-launcher
-test "$("$file")" = loader

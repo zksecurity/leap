@@ -130,7 +130,7 @@ class Publish(unittest.TestCase):
             kit = d / f"leap-kit-{revision[:10]}-{patch}-{platform}.tar.zst"
             names.append(kit.name)
             kit.write_text(f"{revision} {patch} {platform}")
-            kits[patch] = {"sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "abi": "a" * 64}
+            kits[patch] = {"sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "abi": "a" * 64, "loaders": "b" * 64}
         meta_obj: dict[str, Any] = {"revision": revision, "toolchain": f"leanprover/lean4:v{lean}",
                                     "platform": platform, "executableKits": kits}
         if patches is not None:

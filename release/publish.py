@@ -183,7 +183,11 @@ def check(release: Release) -> None:
         if set(kits) != set(release.patches):
             raise Refused(f"{build}'s compiler kits do not match {release.patches}")
         for patch, kit in zip(release.patches, names, strict=True):
-            if sha256(build / kit) != kits[patch].get("sha256") or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", "")):
+            if (
+                sha256(build / kit) != kits[patch].get("sha256")
+                or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", ""))
+                or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("loaders", ""))
+            ):
                 raise Refused(f"{build}'s metadata.json does not match {kit}")
         with tarfile.open(archive) as tar:
             inside = tar.extractfile(f"{name}/metadata.json")

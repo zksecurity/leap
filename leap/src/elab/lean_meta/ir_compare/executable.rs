@@ -135,7 +135,81 @@ fn same_signature(a: Ref<'_>, b: Ref<'_>) -> bool {
             .all(|(x, y)| x.borrow() == y.borrow() && same(x.type_().erase(), y.type_().erase()))
 }
 
-pub fn compare(stock: &std::path::Path) {
+const RUNTIME_LOADER_ROOTS: &[&str] = &[
+    "Lean.Dynlib.load",
+    "Lean.Dynlib.get?",
+    "Lean.Dynlib.symbolRunAsInit",
+    "Lean.loadDynlib",
+    "Lean.loadPlugin",
+    "Lean.importModules",
+    "Lean.importModulesCore",
+    "Lean.findOLean",
+    "Lean.findOLeanParts",
+];
+
+/// Reverse call graph over all stock core IR declarations used to identify every core
+/// symbol that can transitively invoke runtime module or dynamic library loading.
+#[derive(Default)]
+struct LoaderGraph<'a> {
+    callers: FxHashMap<Sym<'a>, Vec<Sym<'a>>>,
+    origins: FxHashMap<Sym<'a>, (usize, Option<&'a str>)>,
+    roots: Vec<Sym<'a>>,
+}
+
+impl<'a> LoaderGraph<'a> {
+    fn module(
+        &mut self,
+        owner: usize,
+        decls: impl Iterator<Item = Ref<'a>>,
+        export_alias: impl Fn(Sym<'a>) -> Option<&'a str>,
+    ) {
+        for d in decls {
+            let caller = decl_name(d);
+            self.origins.insert(caller, (owner, export_alias(caller)));
+            let full = lean_rt::name::to_string(caller.0);
+            if RUNTIME_LOADER_ROOTS.contains(&full.as_str()) {
+                self.roots.push(caller);
+            }
+            objects(
+                d,
+                d,
+                Role::Decl,
+                false,
+                &mut FxHashSet::default(),
+                &mut |role, name, _| {
+                    if matches!(role, Role::DirectCall | Role::Symbol) {
+                        self.callers.entry(name).or_default().push(caller);
+                    }
+                    true
+                },
+            );
+        }
+    }
+
+    fn reached(&self, mut record: impl FnMut(Sym<'a>, usize, Option<&'a str>)) {
+        let mut seen = FxHashSet::default();
+        let mut todo = Vec::new();
+        for &root in &self.roots {
+            if seen.insert(root) {
+                todo.push(root);
+            }
+        }
+        while let Some(name) = todo.pop() {
+            for &caller in self.callers.get(&name).into_iter().flatten() {
+                if seen.insert(caller) {
+                    todo.push(caller);
+                }
+            }
+        }
+        for name in seen {
+            if let Some(&(owner, alias)) = self.origins.get(&name) {
+                record(name, owner, alias);
+            }
+        }
+    }
+}
+
+pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
     let path = runtime_search_path().expect("LEAP_TOOLCHAIN");
     let names: Vec<_> = toolchain_images(&path).into_iter().map(|(name, _)| name).collect();
     set_imports(&names);
@@ -154,6 +228,7 @@ pub fn compare(stock: &std::path::Path) {
     let mut mismatches = BTreeSet::new();
     let mut checked = 0;
     let mut graph = Forwarders::default();
+    let mut loader_graph = LoaderGraph::default();
     let mut changed = FxHashSet::default();
     for (i, module) in images.modules().iter().enumerate() {
         let owner = lean_rt::name::to_string(module.name);
@@ -260,6 +335,12 @@ pub fn compare(stock: &std::path::Path) {
                     left.values().copied(),
                     aliases,
                 );
+                let stock_alias = |name: Sym<'static>| {
+                    exports[1]
+                        .get(&name)
+                        .map(|p| Sym::of(p.field(1)).last_str().expect("exported C identifier"))
+                };
+                loader_graph.module(i, right.values().copied(), stock_alias);
             }
         }
     }
@@ -273,7 +354,25 @@ pub fn compare(stock: &std::path::Path) {
         }
     });
     assert!(checked > 0, "no core signatures");
-    eprintln!("checked {checked} signatures");
+    let mut loaders = BTreeSet::new();
+    loader_graph.reached(|name, i, alias| {
+        let owner = lean_rt::name::to_string(images.modules()[i].name);
+        let stem = rt
+            .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
+            .expect("symbol");
+        for symbol in symbols(stem.borrow().str(), [alias, None]) {
+            loaders.insert(format!("{owner}\t{symbol}\truntime-loader"));
+        }
+    });
+    assert!(!loaders.is_empty(), "no runtime loader symbols found in stock IR");
+    let mut loaders_text = String::new();
+    for row in &loaders {
+        loaders_text.push_str(row);
+        loaders_text.push('\n');
+    }
+    std::fs::write(loaders_out, loaders_text)
+        .unwrap_or_else(|e| panic!("writing {}: {e}", loaders_out.display()));
+    eprintln!("checked {checked} signatures, {} runtime-loader symbols", loaders.len());
     for row in mismatches {
         println!("{row}");
     }

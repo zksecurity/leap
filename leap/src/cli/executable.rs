@@ -19,9 +19,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const LOADERS: &[&str] = &[
-    "lean_compacted_region_free",
-    "lean_compacted_region_save",
-    "lean_compacted_region_read",
     "lean_load_dynlib",
     "lean_load_plugin",
     "lean_dynlib_load",
@@ -47,9 +44,8 @@ struct Differences {
     initializers: FxHashMap<String, String>,
 }
 
-fn parse_mismatches(bytes: &[u8], label: &Path) -> Result<Differences, String> {
+fn parse_table(bytes: &[u8], label: &Path, bad: &mut Differences) -> Result<(), String> {
     let records = std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", label.display()))?;
-    let mut bad = Differences::default();
     for row in records.lines() {
         let mut fields = row.split('\t');
         let (Some(owner), Some(symbol), Some(reason), None) =
@@ -63,18 +59,34 @@ fn parse_mismatches(bytes: &[u8], label: &Path) -> Result<Differences, String> {
                 format!("{owner} has different initializers from stock Lean"),
             );
         }
-        bad.symbols.insert(
-            symbol.to_owned(),
-            format!("{owner}: {symbol} differs from stock Lean ({reason})"),
-        );
+        let message = if reason == "runtime-loader" {
+            format!("{owner}: {symbol} may load modules at run time")
+        } else {
+            format!("{owner}: {symbol} differs from stock Lean ({reason})")
+        };
+        bad.symbols.entry(symbol.to_owned()).or_insert(message);
     }
+    Ok(())
+}
+
+fn parse_mismatches(
+    abi_bytes: &[u8],
+    abi_label: &Path,
+    loaders_bytes: &[u8],
+    loaders_label: &Path,
+) -> Result<Differences, String> {
+    let mut bad = Differences::default();
+    parse_table(abi_bytes, abi_label, &mut bad)?;
+    parse_table(loaders_bytes, loaders_label, &mut bad)?;
     Ok(bad)
 }
 
 fn mismatches(kit: &Path) -> Result<Differences, String> {
-    let path = kit.join("abi.tsv");
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse_mismatches(&bytes, &path)
+    let abi_path = kit.join("abi.tsv");
+    let abi_bytes = std::fs::read(&abi_path).map_err(|e| format!("{}: {e}", abi_path.display()))?;
+    let loaders_path = kit.join("loaders.tsv");
+    let loaders_bytes = std::fs::read(&loaders_path).map_err(|e| format!("{}: {e}", loaders_path.display()))?;
+    parse_mismatches(&abi_bytes, &abi_path, &loaders_bytes, &loaders_path)
 }
 
 fn check_symbol_name(raw: &str, bad: &BTreeMap<String, String>) -> Option<String> {
@@ -462,14 +474,42 @@ fn toolchain_cc(kit: &Path) -> (PathBuf, bool) {
     }
 }
 
+/// Workspace modules reachable from `root` at runtime: for a `module` root, follow only
+/// non-`meta` imports (matching `EmitC.lean`'s runtime initialization phase); for a legacy
+/// non-`module` root, follow all imports.
+fn runtime_workspace_closure<'a>(plan: &'a Plan, root: &str, runtime_only: bool) -> rustc_hash::FxHashSet<&'a str> {
+    let by_name: FxHashMap<&str, &crate::build::plan::Module> =
+        plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
+    let mut needed = rustc_hash::FxHashSet::default();
+    let Some(&root_mod) = by_name.get(root) else {
+        return needed;
+    };
+    let mut stack = vec![root_mod];
+    needed.insert(root_mod.name.as_str());
+    while let Some(m) = stack.pop() {
+        for imp in &m.imports {
+            if runtime_only && imp.is_meta {
+                continue;
+            }
+            if let Some(&dep) = by_name.get(imp.module.as_str())
+                && needed.insert(dep.name.as_str())
+            {
+                stack.push(dep);
+            }
+        }
+    }
+    needed
+}
+
 pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
     abi_sha256: String,
+    loaders_sha256: String,
     pub slots: Slots,
     symbols: BTreeMap<String, String>,
     // The CLI releases the plan's modules while its build worker runs.
-    // Stored in Lake link order: exe root first, then transitive workspace imports in topological order.
+    // Stored in Lake link order: exe root first, then transitive workspace runtime imports in topological order.
     closures: FxHashMap<String, Vec<String>>,
     core_masks: FxHashMap<String, u8>,
     native_specs: FxHashMap<String, Option<NativeCompileSpec>>,
@@ -509,123 +549,153 @@ impl Programs {
             refused: FxHashMap::default(),
             kit: None,
             abi_sha256: String::new(),
+            loaders_sha256: String::new(),
         };
 
-        // Load the base set once to propagate runtime-loader refusals, ABI initializer
-        // mismatches, and core static archive usage in a single pass.
-        let base_set = super::load_set(&ws.base);
-        let mut reasons: FxHashMap<String, String> = FxHashMap::default();
-        for name in ["Lean.CompactedRegion", "Lean.LoadDynlib"] {
-            reasons.insert(
-                name.to_owned(),
-                format!("imports {name}, which may load modules at run time"),
-            );
-        }
-        let mut core_mask: FxHashMap<String, u8> = FxHashMap::default();
-        for m in &base_set.modules {
-            let mut mask = base_namespace_bit(&m.header.module);
-            let mut reason = None;
-            for imp in &m.header.direct {
-                mask |= core_mask.get(&imp.module).copied().unwrap_or_else(|| base_namespace_bit(&imp.module));
-                if reason.is_none() {
-                    reason = reasons.get(&imp.module).cloned();
-                }
-            }
-            if mask != 0 {
-                core_mask.insert(m.header.module.clone(), mask);
-            }
-            if let Some(r) = reason {
-                reasons.entry(m.header.module.clone()).or_insert(r);
-            }
-        }
-        for m in &plan.modules {
-            let mut mask = 0u8;
-            let mut reason = None;
-            for imp in &m.imports {
-                mask |= core_mask.get(&imp.module).copied().unwrap_or_else(|| base_namespace_bit(&imp.module));
-                if reason.is_none() {
-                    reason = reasons.get(&imp.module).cloned();
-                }
-            }
-            if mask != 0 {
-                core_mask.insert(m.name.clone(), mask);
-            }
-            if let Some(r) = reason {
-                reasons.entry(m.name.clone()).or_insert(r);
-            }
-        }
-
-        let mut eligible = Vec::new();
-        for root in roots {
-            if let Some(reason) = reasons.get(root) {
-                this.refused.insert(root.clone(), reason.clone());
-            } else {
-                eligible.push(root.clone());
-            }
-        }
-        if eligible.is_empty() {
+        if roots.is_empty() {
             return this;
         }
         let base = load_manifest(&ws.base).key();
         let obtained = match kit::obtain(&base, cfg.no_cache || check) {
             Ok(obtained) => obtained,
             Err(reason) => {
-                for root in eligible {
-                    this.refused.insert(root, reason.clone());
+                for root in roots {
+                    this.refused.insert(root.clone(), reason.clone());
                 }
                 return this;
             }
         };
         let Differences {
             symbols,
-            mut initializers,
-        } = parse_mismatches(&obtained.abi_bytes, &obtained.dir.join("abi.tsv")).unwrap_or_else(|e| fail(&e));
+            initializers: base_initializers,
+        } = parse_mismatches(
+            &obtained.abi_bytes,
+            &obtained.dir.join("abi.tsv"),
+            &obtained.loaders_bytes,
+            &obtained.dir.join("loaders.tsv"),
+        )
+        .unwrap_or_else(|e| fail(&e));
         this.symbols = symbols;
         this.abi_sha256 = obtained.abi_sha256;
-        if !initializers.is_empty() {
-            for m in &base_set.modules {
-                if let Some(reason) = m.header.direct.iter().find_map(|i| initializers.get(&i.module).cloned()) {
-                    initializers.entry(m.header.module.clone()).or_insert(reason);
+        this.loaders_sha256 = obtained.loaders_sha256;
+
+        // Load the base set once to propagate ABI initializer mismatches and core static
+        // archive usage for both legacy (all-phase) and module-system (runtime-only) roots.
+        let base_set = super::load_set(&ws.base);
+        let mut all_core_mask: FxHashMap<String, u8> = FxHashMap::default();
+        let mut rt_core_mask: FxHashMap<String, u8> = FxHashMap::default();
+        let mut all_initializers = base_initializers.clone();
+        let mut rt_initializers = base_initializers;
+        let has_init_mismatches = !all_initializers.is_empty();
+        for m in &base_set.modules {
+            let own = base_namespace_bit(&m.header.module);
+            let mut mask_all = own;
+            let mut mask_rt = own;
+            let mut init_all = None;
+            let mut init_rt = None;
+            for imp in &m.header.direct {
+                let imp_own = base_namespace_bit(&imp.module);
+                mask_all |= all_core_mask.get(&imp.module).copied().unwrap_or(imp_own);
+                if has_init_mismatches && init_all.is_none() {
+                    init_all = all_initializers.get(&imp.module).cloned();
+                }
+                if !imp.meta {
+                    mask_rt |= rt_core_mask.get(&imp.module).copied().unwrap_or(imp_own);
+                    if has_init_mismatches && init_rt.is_none() {
+                        init_rt = rt_initializers.get(&imp.module).cloned();
+                    }
                 }
             }
-            for m in &plan.modules {
-                if let Some(reason) = m.imports.iter().find_map(|i| initializers.get(&i.module).cloned()) {
-                    initializers.entry(m.name.clone()).or_insert(reason);
-                }
+            if mask_all != 0 {
+                all_core_mask.insert(m.header.module.clone(), mask_all);
+            }
+            if mask_rt != 0 {
+                rt_core_mask.insert(m.header.module.clone(), mask_rt);
+            }
+            if let Some(r) = init_all {
+                all_initializers.entry(m.header.module.clone()).or_insert(r);
+            }
+            if let Some(r) = init_rt {
+                rt_initializers.entry(m.header.module.clone()).or_insert(r);
             }
         }
         drop(base_set);
 
+        let mut is_module_root: FxHashMap<&str, bool> = FxHashMap::default();
+        for m in &plan.modules {
+            is_module_root.insert(m.name.as_str(), m.module);
+            let mut mask_all = 0u8;
+            let mut mask_rt = 0u8;
+            let mut init_all = None;
+            let mut init_rt = None;
+            for imp in &m.imports {
+                let imp_own = base_namespace_bit(&imp.module);
+                mask_all |= all_core_mask.get(&imp.module).copied().unwrap_or(imp_own);
+                if has_init_mismatches && init_all.is_none() {
+                    init_all = all_initializers.get(&imp.module).cloned();
+                }
+                if !imp.is_meta {
+                    mask_rt |= rt_core_mask.get(&imp.module).copied().unwrap_or(imp_own);
+                    if has_init_mismatches && init_rt.is_none() {
+                        init_rt = rt_initializers.get(&imp.module).cloned();
+                    }
+                }
+            }
+            if mask_all != 0 {
+                all_core_mask.insert(m.name.clone(), mask_all);
+            }
+            if mask_rt != 0 {
+                rt_core_mask.insert(m.name.clone(), mask_rt);
+            }
+            if let Some(r) = init_all {
+                all_initializers.entry(m.name.clone()).or_insert(r);
+            }
+            if let Some(r) = init_rt {
+                rt_initializers.entry(m.name.clone()).or_insert(r);
+            }
+        }
+
         let mut selected = rustc_hash::FxHashSet::default();
-        for root in eligible {
-            if let Some(reason) = initializers.get(&root) {
-                this.refused.insert(root, reason.clone());
+        let mut eligible_roots = Vec::new();
+        for root in roots {
+            let runtime_only = is_module_root.get(root.as_str()).copied().unwrap_or(false);
+            let initializers = if runtime_only {
+                &rt_initializers
+            } else {
+                &all_initializers
+            };
+            if let Some(reason) = initializers.get(root) {
+                this.refused.insert(root.clone(), reason.clone());
                 continue;
             }
-            let needed = transitive_module_closure(plan, std::slice::from_ref(&root));
+            let needed = runtime_workspace_closure(plan, root, runtime_only);
             if needed.is_empty() {
-                this.refused.insert(root, "no current native build plan".into());
+                this.refused.insert(root.clone(), "no current native build plan".into());
                 continue;
             }
             selected.extend(needed.iter().copied());
-            // Match Lake's `recComputeModuleLinkInfo` order: root first, then transitive imports
+            eligible_roots.push(root.clone());
+            // Match Lake's `recComputeModuleLinkInfo` order: root first, then transitive runtime imports
             // in topological order.
             let mut ordered = Vec::with_capacity(needed.len());
             ordered.push(root.clone());
             for m in &plan.modules {
-                if m.name != root && needed.contains(m.name.as_str()) {
+                if m.name != *root && needed.contains(m.name.as_str()) {
                     ordered.push(m.name.clone());
                 }
             }
-            this.core_masks.insert(root.clone(), core_mask.get(&root).copied().unwrap_or(0));
-            this.closures.insert(root, ordered);
+            let mask_map = if runtime_only { &rt_core_mask } else { &all_core_mask };
+            this.core_masks.insert(root.clone(), mask_map.get(root).copied().unwrap_or(0));
+            this.closures.insert(root.clone(), ordered);
         }
-        let settings = plan.settings_for(&selected);
-        for m in plan.modules.iter().filter(|m| selected.contains(m.name.as_str())) {
+        // Compute compile-input hashes over the full transitive closure (including `meta` imports)
+        // so edits to compile-time macro dependencies invalidate C slots for runtime modules.
+        let full_closure = transitive_module_closure(plan, &eligible_roots);
+        let settings = plan.settings_for(&full_closure);
+        let mut all_inputs: FxHashMap<String, Hash> = FxHashMap::default();
+        for m in plan.modules.iter().filter(|m| full_closure.contains(m.name.as_str())) {
             let path = ws.dir.join(&m.file);
             let source = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
-            this.sources.insert(m.name.clone(), (path, blake3::hash(&source)));
-            this.native_specs.insert(m.name.clone(), m.native.clone());
             let key = UserCache::module_key_with_natives(
                 &base,
                 &m.name,
@@ -636,11 +706,16 @@ impl Programs {
             let imports: Vec<_> = m
                 .imports
                 .iter()
-                .filter_map(|i| this.slots.get(&i.module).map(|s| s.inputs))
+                .filter_map(|i| all_inputs.get(&i.module).copied())
                 .collect();
             let inputs = UserCache::key(&key, &imports);
-            this.slots
-                .insert(m.name.clone(), Slot::new(&dir.join("sources"), &m.name, inputs));
+            all_inputs.insert(m.name.clone(), inputs);
+            if selected.contains(m.name.as_str()) {
+                this.sources.insert(m.name.clone(), (path, blake3::hash(&source)));
+                this.native_specs.insert(m.name.clone(), m.native.clone());
+                this.slots
+                    .insert(m.name.clone(), Slot::new(&dir.join("sources"), &m.name, inputs));
+            }
         }
         this.kit = Some(obtained.dir);
         this
@@ -727,6 +802,7 @@ impl Programs {
         h.update(b"leap-direct-exe-v1\0");
         h.update(kit.as_os_str().as_encoded_bytes()).update(b"\0");
         h.update(self.abi_sha256.as_bytes()).update(b"\0");
+        h.update(self.loaders_sha256.as_bytes()).update(b"\0");
         h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
         h.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
         h.update(&[u8::from(custom_cc)]);
@@ -798,6 +874,7 @@ impl Programs {
                 oh.update(c_hash);
                 oh.update(kit.as_os_str().as_encoded_bytes()).update(b"\0");
                 oh.update(self.abi_sha256.as_bytes()).update(b"\0");
+                oh.update(self.loaders_sha256.as_bytes()).update(b"\0");
                 oh.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
                 for a in &cflags {
                     oh.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
@@ -1212,7 +1289,22 @@ mod tests {
         for name in LOADERS {
             assert!(check_symbols(&format!("{name}@LEAN"), &bad).unwrap().contains(name));
         }
-        assert_eq!(check_symbols("l_Lib_f2\nlean_dynlib_get_other\n", &bad), None);
+        assert_eq!(check_symbols("l_Lib_f2\nlean_dynlib_get_other\nlean_compacted_region_read\n", &bad), None);
+    }
+
+    #[test]
+    fn parse_mismatches_merges_abi_and_runtime_loaders() {
+        let abi = b"Lean.Foo\tl_Lean_Foo_bar\tsignature\n";
+        let loaders = b"Lean.Environment\tl_Lean_importModules\truntime-loader\nLean.Foo\tl_Lean_Foo_bar\truntime-loader\n";
+        let diff = parse_mismatches(abi, Path::new("abi.tsv"), loaders, Path::new("loaders.tsv")).unwrap();
+        assert_eq!(
+            diff.symbols.get("l_Lean_Foo_bar").map(String::as_str),
+            Some("Lean.Foo: l_Lean_Foo_bar differs from stock Lean (signature)")
+        );
+        assert_eq!(
+            diff.symbols.get("l_Lean_importModules").map(String::as_str),
+            Some("Lean.Environment: l_Lean_importModules may load modules at run time")
+        );
     }
 
     #[test]
