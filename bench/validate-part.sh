@@ -214,7 +214,7 @@ case $part in
         cargo test --release -q --manifest-path lean-rt/Cargo.toml --target-dir target/fixtures -- --list) 2> /dev/null |
         sed -n 's/: test$//p' | sort -u > "$d/tests.txt"
       # In the home, where the tests' workspaces can link the shared data's toolchain set (bench/gate/checkpoints.sh).
-      tmp=$HOME/.cache/fx-part
+      tmp=$HOME/scratch/fx-part
       rm -rf "$tmp"
       mkdir -p "$tmp"
       # The part's process tree ends with it: a test that hung, or a child a test forked and left behind, would outlive
