@@ -1992,6 +1992,10 @@ pub struct Meta {
     next_state_id: u64,
     /// Results of `instantiate_mvars` by term, with the assignment and undo epochs they were computed in.
     imv_memo: memo::ImvMemo,
+    /// Outer-normalized, unresolvable delayed-pending metavariables, valid while `undo_epoch`
+    /// matches and no trail entry since `trail_len` modifies a metavariable in `[min_mvar, max_mvar]`
+    /// (or any level metavariable when `has_lmvar` holds).
+    pub(super) pending_norm: FxHashMap<u32, inst::PendingNorm>,
     /// Changes on every change of the assignments other than a new assignment: undoing, overwriting, or a
     /// change from outside. Between two values of `undo_epoch` assignments only grow.
     pub undo_epoch: u64,
@@ -2326,6 +2330,7 @@ impl Meta {
             next_state_id: 1,
             // These integer tables also use epoch zero for empty entries.
             imv_memo,
+            pending_norm: FxHashMap::default(),
             undo_epoch,
             undo_floors: Vec::new(),
             whnf_memo,
@@ -2463,6 +2468,7 @@ impl Meta {
         self.whnf_memo.clear();
         self.infer_memo.clear();
         self.imv_memo.clear(self.imv_epoch(), self.undo_epoch);
+        crate::shared::clear_map(&mut self.pending_norm);
         self.view_epoch += 1;
         self.stashed_views = [None, None, None];
         self.zeta_delta = true;

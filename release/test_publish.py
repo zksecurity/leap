@@ -85,7 +85,7 @@ class Publish(unittest.TestCase):
         self.write("release/versions.txt", "4.36.0 4.36-0.14 maintenance\n4.37.0 4.37-0.14 active\n")
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
         self.write("leap/lean-meta/lean-patches.tsv", "4.37.0\t" + "a" * 40 + "\t0x40100000\n")
-        self.write("CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n- Fast too.\n\n## 4.37-0.14\n\n- Old.\n")
+        self.write("CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n## 4.37-0.15, 4.36-0.15\n\n- Fast.\n\n## 4.37-0.14\n\n- Old.\n")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.t / "origin.git"], check=True)
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", str(self.t / "origin.git"))
@@ -181,7 +181,7 @@ class Publish(unittest.TestCase):
         self.assertEqual(new["files"], ["SHA256SUMS", "build-linux-aarch64.json", "build.json", "leap-4.37-0.15-linux-aarch64.tar.gz",
                                         "leap-4.37-0.15-linux-x86_64.tar.gz", "metadata-linux-aarch64.json", "metadata.json"])
         self.assertTrue(new["notes"].startswith("- Fast.\n") and "sh -s -- 4.37-0.15" in new["notes"])
-        self.assertTrue(old["notes"].startswith("- Fast too.\n"))
+        self.assertTrue(old["notes"].startswith("- Fast.\n") and "sh -s -- 4.36-0.15" in old["notes"])
         self.assertEqual(json.loads((self.out / "4.36-0.15/metadata.json").read_text())["tag"], "4.36-0.15")
         inside = subprocess.run(["tar", "-tzf", self.out / "4.36-0.15/leap-4.36-0.15-linux-x86_64.tar.gz"], capture_output=True, text=True, check=True).stdout
         self.assertIn("leap-4.36-0.15-linux-x86_64/bin/leap-elab\n", inside)
@@ -225,7 +225,7 @@ class Publish(unittest.TestCase):
         self.finishes()
 
     def test_a_missing_changelog_section_stops_both(self) -> None:
-        self.write("CHANGELOG.md", "# Changelog\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n## 4.37-0.14\n\n- Old.\n")
+        self.write("CHANGELOG.md", "# Changelog\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n## 4.37-0.14, 4.36-0.14\n\n- Old.\n")
         self.pushed("a section without a word")
         self.refused("CHANGELOG.md has no section 4.36-0.15", self.b36, self.b37)
 

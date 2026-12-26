@@ -9,7 +9,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 
 1. Checked: this checkout's release scripts, lists and CHANGELOG are origin/main's; exactly the maintained Lean versions
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
-   names another commit; the CHANGELOG has a section of each TAG; and the lists of releases (step 5) can be made.
+   names another commit; the CHANGELOG has a section whose heading lists each TAG; and the lists of releases (step 5) can be made.
 2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
    SHA256SUMS of the tarballs; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
@@ -129,8 +129,8 @@ def grouped(version: str, builds: list[Path]) -> list[Release]:
 
 
 def notes(release: Release) -> str:
-    """The release's notes: this checkout's CHANGELOG section of its TAG, and how to install it."""
-    section = re.search(rf"^## {re.escape(release.tag)}\n(.*?)(?=^## |\Z)", (HERE.parent / "CHANGELOG.md").read_text(), re.M | re.S)
+    """The release's notes: this checkout's CHANGELOG section whose heading lists its TAG, and how to install it."""
+    section = re.search(rf"^## (?:[^\n]*, )?{re.escape(release.tag)}(?:, [^\n]*)?\n(.*?)(?=^## |\Z)", (HERE.parent / "CHANGELOG.md").read_text(), re.M | re.S)
     if not section or not section[1].strip():
         raise Refused(f"CHANGELOG.md has no section {release.tag}")
     lean_label = ", ".join(release.patches)
