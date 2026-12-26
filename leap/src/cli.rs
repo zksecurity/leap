@@ -12614,7 +12614,7 @@ fn plan_src_search_path(plan: Option<&Plan>) -> String {
 /// Compute Lean's `.olean` search path (`Lean.initSearchPath`, `Lean/Util/Path.lean:105-119`):
 /// raw `LEAN_PATH` entries (`SearchPath.parse`, preserving empty entries) from `Plan::env` when in
 /// a Lake workspace (or the process environment otherwise), followed by `<toolchain>/lib/lean`.
-fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<String> {
+pub(crate) fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<String> {
     let mut dirs = Vec::new();
     let lean_path = match plan {
         Some(p) => p

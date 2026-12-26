@@ -18727,26 +18727,23 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
         None => {
             let resolved_roots = match super::ensure_workspace_imports(rt, &key.0, key.1) {
                 Ok(roots) => roots,
-                Err(err) => return Ok(Err(user_error_raw(&format!("importModules: {err}")))),
+                Err(err) => return Ok(Err(user_error_raw(&err))),
             };
             rt.host.exts.import_roots += 1;
             let root_name = Obj::<lean::Name>::of_str(&format!("_leap_import_root_{}", rt.host.exts.import_roots));
             let root = super::syntax::native_name_ref(&mut rt.host, root_name.borrow());
             let import_root = match rt.elab().m.import_root(root, &key.0, resolved_roots.as_deref(), key.1 != OLeanLevel::Private, key.1 == OLeanLevel::Server) {
                 Ok(r) => r,
-                Err(crate::core::ImportRootError::Unknown(m)) => {
-                    let m = rt.elab().m.st_ref().names.module_text(m);
-                    return Ok(Err(user_error_raw(&format!("unknown module '{m}': not among the build's modules"))));
-                }
-                Err(crate::core::ImportRootError::Current(m)) => {
-                    let cur = rt.elab().m.st_ref().names.module_text(m);
-                    let target = key.0.first().map(|&(n, ..)| rt.elab().m.st_ref().names.module_text(n)).unwrap_or_else(|| cur.clone());
-                    let msg = crate::build::workspace_imports::format_static_cycle_error(&target, &cur);
-                    return Ok(Err(user_error_raw(&format!("importModules: {msg}"))));
-                }
-                Err(crate::core::ImportRootError::NotLoaded(m)) => {
-                    let m = rt.elab().m.st_ref().names.module_text(m);
-                    return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
+                Err(crate::core::ImportRootError::Unknown(m))
+                | Err(crate::core::ImportRootError::NotLoaded(m))
+                | Err(crate::core::ImportRootError::Current(m)) => {
+                    let meta = rt.elab().m.engine();
+                    let m = meta.st.names.module_text(m);
+                    let current = meta
+                        .installed_modules()
+                        .and_then(|ms| ms.current.map(|c| meta.st.names.module_text(ms.name(c))));
+                    let msg = super::format_missing_import_in_resolver(&m, current.as_deref());
+                    return Ok(Err(user_error_raw(&msg)));
                 }
             };
             let names = |rt: &mut Rt<H<C>>, v: &[(Name, bool)]| -> Vec<(String, bool)> {
@@ -18758,7 +18755,12 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
             module_indices(rt);
             let root_text = rt.elab().m.st_ref().names.module_text(root);
             if let Some((m, _)) = view.iter().find(|(m, _)| *m != root_text && !rt.host.exts.module_indices.contains_key(m) && !super::is_build_module(m)) {
-                return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
+                let meta = rt.elab().m.engine();
+                let current = meta
+                    .installed_modules()
+                    .and_then(|ms| ms.current.map(|c| meta.st.names.module_text(ms.name(c))));
+                let msg = super::format_missing_import_in_resolver(m, current.as_deref());
+                return Ok(Err(user_error_raw(&msg)));
             }
             match realize::import_root_environment(rt, root, import_root.environment, &view, &order, key, import_root.uses_workspace, opts)? {
                 Ok(env) => env,

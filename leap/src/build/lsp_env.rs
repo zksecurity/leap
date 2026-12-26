@@ -235,6 +235,8 @@ pub(crate) struct LspSession {
 
 impl Drop for LspSession {
     fn drop(&mut self) {
+        lean_meta::set_workspace_import_resolver(None);
+        lean_meta::set_olean_search_path(None);
         let _ = std::fs::remove_dir_all(&self.work_dir);
     }
 }
@@ -1184,6 +1186,19 @@ impl LspSession {
             }
         }
 
+        let set_hashes: Vec<Hash> = base_deps.modules.iter().map(|m| m.hash).collect();
+        let dep_kernel_hashes: Vec<Hash> = base_deps
+            .modules
+            .iter()
+            .map(|m| {
+                m.directory
+                    .place(crate::artifact::Section::Kernel)
+                    .expect("dep kernel section")
+                    .2
+            })
+            .collect();
+        let toolchain_base = base_deps.toolchain_key();
+
         let extended = cx.artifacts.extended(&base_deps, &layout);
         let old_artifacts = std::mem::replace(&mut cx.artifacts, extended);
         std::mem::forget(old_artifacts);
@@ -1366,6 +1381,36 @@ impl LspSession {
             }
         }
 
+        // Attach `.olean` search path and (for Lake workspaces) the on-demand workspace import resolver
+        // so `Lean.importModules` loads built sibling/prior modules and matches stock Lean's error wording.
+        struct ClearLspImportResolver;
+        impl Drop for ClearLspImportResolver {
+            fn drop(&mut self) {
+                lean_meta::set_workspace_import_resolver(None);
+                lean_meta::set_olean_search_path(None);
+            }
+        }
+        lean_meta::set_olean_search_path(Some(config.olean_search_path.clone()));
+        if let Some(ws_roots) = config.workspace_roots.as_ref() {
+            let ws_set_dir = ws_roots.ws_set_dir.clone();
+            let last_built_path = ws_set_dir.parent().unwrap_or(&ws_set_dir).join("last-built.json");
+            let resolver = super::workspace_imports::WorkspaceImportResolver::for_lsp(
+                super::user_cache::UserCache::open(),
+                toolchain_base,
+                set_hashes,
+                dep_kernel_hashes,
+                &layout,
+                ws_set_dir,
+                last_built_path,
+                config.olean_search_path.clone(),
+                Some(ws_roots.layout.clone()),
+            );
+            lean_meta::set_workspace_import_resolver(Some(resolver));
+        } else {
+            lean_meta::set_workspace_import_resolver(None);
+        }
+        let clear_lsp_resolver = ClearLspImportResolver;
+
         lsp_phase("open: workspace imports");
         cx.e.m.modules.as_mut().expect("session modules").clear_closures();
 
@@ -1443,6 +1488,7 @@ impl LspSession {
             interactive_diags: header.interactive,
         };
 
+        std::mem::forget(clear_lsp_resolver);
         Ok(LspSession {
             cx,
             fe: Lent::new(fe),

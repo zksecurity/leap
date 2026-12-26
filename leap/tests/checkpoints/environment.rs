@@ -894,9 +894,8 @@ fn empty_environment_is_the_engines() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/empty_environment.lean"))]);
 }
 
-/// An import root of a running program may not import a module of the build its own module does not import: the
-/// process building a module holds only its imports, so it has neither that module's constants nor its kernel section,
-/// and `importModules` says so. Stock imports any module built before.
+/// An import root of a running program refuses an unbuilt workspace module with stock Lean's
+/// `unknown module prefix` wording (no `importModules:` prefix) (#719).
 #[test]
 fn an_import_root_refuses_a_build_module_its_module_does_not_import() {
     let files = [
@@ -907,54 +906,67 @@ fn an_import_root_refuses_a_build_module_its_module_does_not_import() {
     let out = project.0.join("out");
     let stderr = run_build(&project, &out, "AeneasMeta", &[]);
     let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_default();
-    assert!(stderr.contains("importModules: Aeneas is not loaded in this process") || status.contains("importModules: Aeneas is not loaded in this process"),
-        "{stderr}\n{status}");
+    let combined = format!("{stderr}\n{status}");
+    assert!(
+        combined.contains("unknown module prefix 'Aeneas'") && !combined.contains("importModules: "),
+        "expected stock unknown module prefix 'Aeneas' without importModules prefix:\n{combined}"
+    );
 }
 
-/// Building an unrelated module earlier in the same process must not make it visible to a later module's
-/// `importModules` (#643): availability depends on the current module's imports, never on lane order or saved images.
+/// Stock-export (`Inputs::Stock`) builds load an already-built or in-run sibling module on demand
+/// via `Lean.importModules` at both 1 and 2 lanes without leaking its declarations into the consumer's
+/// own elaboration environment (#719).
 #[test]
-fn an_import_root_refuses_an_unimported_build_module_from_earlier_in_lane() {
+fn an_import_root_loads_built_sibling_in_stock_export_build() {
     let files = [
         ("Aeneas", include_str!("../fixtures/root_build_module_producer.lean")),
         ("AeneasMeta", include_str!("../fixtures/root_build_module_consumer.lean")),
     ];
     let project = fixture(&files);
-    let out = project.0.join("out");
     let scratch = scratch();
     let lean_path = project.lean_path(&scratch);
     let bin = env!("CARGO_BIN_EXE_leap-elab");
-    let output = Command::new(bin)
-        .arg("build")
-        .arg(&project.0)
-        .arg(scratch.join(format!("deps/{}", project.1)))
-        .arg(project.0.join("export"))
-        .arg(project.0.join("meta"))
-        .arg(project.0.join("parse.jsonl"))
-        .arg(&out)
-        .arg("Aeneas")
-        .arg("AeneasMeta")
-        .env("LEAP_TOOLCHAIN", toolchain_set())
-        .env("LEAP_LEAN_PATH", &lean_path)
-        .env("LEAP_LANES", "1")
-        .output()
-        .expect("run leap-elab build");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_default();
-    let order: Vec<&str> = status
-        .lines()
-        .filter_map(|l| l.split("\"module\":\"").nth(1)?.split('"').next())
-        .collect();
-    let pos = |name: &str| order.iter().position(|&m| m == name).unwrap_or_else(|| panic!("missing {name} in {order:?}"));
-    assert!(
-        pos("Aeneas") < pos("AeneasMeta"),
-        "expected Aeneas to build before AeneasMeta in the single lane, got order: {order:?}"
-    );
-    assert!(
-        stderr.contains("importModules: Aeneas is not loaded in this process")
-            || status.contains("importModules: Aeneas is not loaded in this process"),
-        "{stderr}\n{status}"
-    );
+    for lanes in ["1", "2"] {
+        let out = project.0.join(format!("out-j{lanes}"));
+        let output = Command::new(bin)
+            .arg("build")
+            .arg(&project.0)
+            .arg(scratch.join(format!("deps/{}", project.1)))
+            .arg(project.0.join("export"))
+            .arg(project.0.join("meta"))
+            .arg(project.0.join("parse.jsonl"))
+            .arg(&out)
+            .arg("Aeneas")
+            .arg("AeneasMeta")
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_LEAN_PATH", &lean_path)
+            .env("LEAP_LANES", lanes)
+            .output()
+            .expect("run leap-elab build");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_default();
+        assert!(
+            output.status.success(),
+            "Inputs::Stock (-j {lanes}) build failed:\n{stderr}\n{status}"
+        );
+        let rows: Vec<serde_json::Value> = status
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).expect("valid status row"))
+            .collect();
+        let meta_row = rows
+            .iter()
+            .find(|r| r["module"] == "AeneasMeta")
+            .unwrap_or_else(|| panic!("missing AeneasMeta row (-j {lanes}):\n{status}"));
+        assert_eq!(
+            meta_row["status"], "built",
+            "AeneasMeta must build cleanly (-j {lanes}):\n{stderr}\n{status}"
+        );
+        assert_eq!(
+            meta_row["compatible"], true,
+            "AeneasMeta must match stock (-j {lanes}):\n{stderr}\n{status}"
+        );
+    }
 }
 
 /// An importer's `#print axioms` of a structure reads the axioms its module exported for it, which stock collects
