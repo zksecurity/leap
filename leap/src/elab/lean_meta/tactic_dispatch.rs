@@ -32,8 +32,6 @@ impl<C: Core> Meta<C> {
     }
 
     fn tactic_handler(&mut self, kind: &str, f: u32, core: bool, stx: &Stx, goals: &mut Goals) -> R<Option<R<()>>> {
-        let core_state = self.rt.host.core_state();
-        if let Some(s) = &core_state { frame::take_macro_scope(s.borrow()).map_err(|Trap(s)| Ex::error(s))?; }
         let caller = self.rt.host.sync.suspend();
         let tactic = syntax::to_lean_owned(&mut self.rt.host, stx);
         let reference = if stx.head_pos().is_some() {
@@ -52,7 +50,6 @@ impl<C: Core> Meta<C> {
         el.m.set_level_floor(floor);
         el.m.set_transparency(transparency);
         el.m.set_lctx(lctx);
-        if let Some(s) = &core_state { frame::give_macro_scope(&mut self.rt, s.borrow()).map_err(crate::meta::Ex::trap)?; }
         Ok(result?.map(|out| {
             *goals = out.goals;
             out.result

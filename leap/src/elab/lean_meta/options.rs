@@ -694,13 +694,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     let opts = lean_rt::calls::core_options(rt, ctx)?;
     let outer = rt.host.replace_core_state(Some(csref.to_owned()));
     // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
-    super::boundary::decl_ngen_from_core(&mut rt.host, csref)?;
-    let quotation = {
-        let cold = ctx.to_cold();
-        let context = crate::elab::hygiene::LeanContext::of_name(cold.quot_context());
-        let next = csref.with_value(rt, |state| super::macro_scope(state.next_macro_scope()))?;
-        rt.elab().enter_lean_state(context, super::macro_scope(cold.curr_macro_scope())?, next, None)
-    };
+    let reader = super::boundary::enter_core(rt, ctx, csref)?;
     // In the environment of the caller's Core state.
     let env = super::boundary::state_env(csref);
     let exporting = {
@@ -740,14 +734,12 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     rt.elab().m.leave_view(public_scope);
     // The elaborator's own flag as it was before the Lean code ran (in a public scope its view with it).
     rt.elab().set_exporting(exporting);
-    let ngen = super::boundary::decl_ngen_to_core(rt, csref);
-    let scope = ngen.and_then(|()| super::frame::give_macro_scope(rt, csref));
-    rt.elab().leave_lean_state(quotation);
+    let counters = super::boundary::leave_core(rt, csref, reader);
     rt.host.replace_core_state(outer);
     adopted?;
     left?;
     messages?;
-    scope?;
+    counters?;
     result?
 }
 

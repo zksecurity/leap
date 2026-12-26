@@ -1025,6 +1025,8 @@ structure FrameSpec where
   nextMacroScope : Nat
   /-- The module's quotation contexts so far (`Command.State.usedQuotCtxts`), in a command's frame. -/
   usedQuotCtxts : NameSet := {}
+  /-- `Command.Context.quotContext?`, in a command's frame. -/
+  commandQuotContext? : Option Name := none
   /-- The frame's `NameGenerator`: Lean's `_uniq`, from a first index of the frame's own. -/
   namePrefix : Name
   ngenIdx : Nat
@@ -2422,7 +2424,7 @@ def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) :=
   let opts := s.traces.foldl (fun o c => o.setBool (`trace ++ c) true) s.opts
   let (fileName, fileMap) ← fileRef.get
   let ctx : Command.Context := {
-    fileName, fileMap, cmdPos := ← commandPosRef.get, quotContext? := s.mainModule, currMacroScope := s.currMacroScope,
+    fileName, fileMap, cmdPos := ← commandPosRef.get, quotContext? := s.commandQuotContext?, currMacroScope := s.currMacroScope,
     ref := s.ref, macroStack := s.macroStack, snap? := none, cancelTk? := none, suppressElabErrors := ← suppressElabErrors,
     checkDeprecated := s.checkDeprecated }
   let st : Command.State := {

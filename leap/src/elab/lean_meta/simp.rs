@@ -1517,13 +1517,12 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
         }
         // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
         let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
-        let ngen_in = boundary::decl_ngen_from_core(&mut rt.host, refs.csref);
+        let reader = boundary::enter_core(rt, refs.cctx, refs.csref);
         // In the caller's options (`diagnostics` decides what the run counts).
-        let r = ngen_in.and_then(|()| {
+        let r = reader.and_then(|reader| {
             let r = lean_rt::calls::core_options(rt, refs.cctx)
                 .and_then(|opts| super::options::with_native(rt, opts, |rt| native_simp(rt, &mut m, &senv, args.e.borrow())));
-            let ngen_out = boundary::decl_ngen_to_core(rt, refs.csref);
-            ngen_out.and(r)
+            boundary::leave_core(rt, refs.csref, reader).and(r)
         });
         rt.host.replace_core_state(outer_core);
         let t_simp = if prof { crate::instr::count() } else { 0 };
@@ -2118,7 +2117,7 @@ fn callback_in<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, e: &Rc<SimpEnv>, ctx: &mu
         let core_ctx = boundary::core_at_depth(e.core_ctx.borrow(), rt.elab().m.recursion_depth().current);
         let t1 = if prof { crate::instr::count() } else { 0 };
         let used_before = e.sref.borrow().with_value(rt, |s| s.used_theorems().to_owned());
-        boundary::decl_ngen_to_core(rt, e.cs_ref.borrow())?;
+        boundary::counters_to_core(rt, e.cs_ref.borrow())?;
         boundary::flush_refused_exponents(rt, core_ctx.borrow(), e.cs_ref.borrow())?;
         // The run's context goes with the callback, for the steps it continues the run with; it comes back after.
         rt.host.simp_runs.push(ActiveRun {
@@ -2133,8 +2132,8 @@ fn callback_in<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, e: &Rc<SimpEnv>, ctx: &mu
             core_ctx.erase(), e.cs_ref.clone().erase(), Obj::scalar(0)];
         let r: R<Obj<lean::EstOut<Any, Any, T>>> = rt.apply_obj(f.clone(), args);
         *ctx = rt.host.simp_runs.pop().expect("the callback's run").ctx;
-        let ngen_back = boundary::decl_ngen_from_core(&mut rt.host, e.cs_ref.borrow());
-        let r = ngen_back.and(r)?;
+        let counters_back = boundary::counters_from_core(&mut rt.host, e.cs_ref.borrow());
+        let r = counters_back.and(r)?;
         // The callback shares the run's `Simp.State`: what Lean code recorded as used in it (a `simp` of its own, run
         // with other methods) is the run's.
         let used_changed = !e.sref.borrow().with_value(rt, |s| s.used_theorems().same(used_before.borrow()));
@@ -2491,13 +2490,13 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
     };
     let outer_core = rt.host.replace_core_state(Some(m.csref.to_owned()));
     let r = super::overlay::with_core(rt, m.csref, |rt| {
-        Ok(match boundary::decl_ngen_from_core(&mut rt.host, m.csref) {
-            Ok(()) => {
+        Ok(match boundary::enter_core(rt, m.cctx, m.csref) {
+            Ok(reader) => {
                 let r = match to_expr(&mut rt.host, e.erase()) {
                     Ok(e) => f(rt.elab(), &mut ctx, e),
                     Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
                 };
-                if let Err(t) = boundary::decl_ngen_to_core(rt, m.csref) {
+                if let Err(t) = boundary::leave_core(rt, m.csref, reader) {
                     Err(crate::meta::Ex::error(format!("meta layer: {}", t.0)))
                 } else {
                     r

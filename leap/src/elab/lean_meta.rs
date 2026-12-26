@@ -3516,7 +3516,7 @@ impl<C: Core> Meta<C> {
     /// `Macro.Context` for a macro expansion at `stx`.
     fn macro_context(&mut self, stx: Obj<lean_rt::views::Syntax>, scope: usize) -> Obj<lean_rt::views::MacroContext> {
         let module = self.rt.elab().module;
-        let qctx = crate::elab::hygiene::quot_context(&mut self.rt.elab().m.st().names, module);
+        let qctx = crate::elab::hygiene::quot_context(module);
         let qctx = syntax::lean_name_owned(&mut self.rt.host, qctx);
         Obj::<lean_rt::views::MacroContext>::new(self.rt.host.macro_methods.clone(), qctx, Obj::<lean_rt::view::Nat>::small(scope), Obj::<lean_rt::view::Nat>::small(0), Obj::<lean_rt::view::Nat>::small(512), stx)
     }
@@ -3841,6 +3841,9 @@ impl<C: Core> Meta<C> {
         // are the ones in the state it ends in; one that declines the syntax or fails leaves them as they are here.
         let mut spec = spec.into_mut();
         spec.set_used_quot_ctxts(used_quot_ctxts(rt).map_err(tr)?);
+        if let Some(context) = super::hygiene::command_quot_context(module_n) {
+            spec.set_command_quot_context(Obj::some(syntax::lean_name_owned(&mut rt.host, context)));
+        }
         let spec = spec.into_obj();
         let quotation = super::hygiene::command_quotation(module_n);
         rt.host.command = true;
@@ -8154,12 +8157,7 @@ impl<C: Core> Meta<C> {
     /// The elaborators `fs` of `stx` in turn: the first one's result that does not reject the syntax, `None` when they
     /// all do.
     fn lean_meta_term_run(&mut self, kind: &str, stx: &Stx, expected: Option<crate::expr::Expr>, fs: &[u32]) -> Option<R<crate::expr::Expr>> {
-        // A term the native elaborator elaborates on behalf of Lean code: that run's metavariable contexts wait, and
-        // this one takes macro scopes from where the Lean code is.
-        let core_state = self.rt.host.core_state();
-        if let Some(s) = &core_state && let Err(Trap(message)) = frame::take_macro_scope(s.borrow()) {
-            return Some(Err(crate::meta::Ex::error(message)));
-        }
+        // A term the native elaborator elaborates on behalf of Lean code: that run's metavariable contexts wait.
         let outer = self.rt.host.sync.suspend();
         // An elaborator that rejects the syntax lets the next one run; an error or a postponement decides.
         let mut out = None;
@@ -8202,11 +8200,6 @@ impl<C: Core> Meta<C> {
         // The run's `MetaM` transparency is its own: the engine's is the caller's again.
         self.rt.elab().m.set_transparency(transparency);
         state::resume(&mut self.rt, outer);
-        if let Some(s) = core_state
-            && let Err(t) = frame::give_macro_scope(&mut self.rt, s.borrow())
-        {
-            out = Some(Err(crate::meta::Ex::trap(t)));
-        }
         out
     }
 

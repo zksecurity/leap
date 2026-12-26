@@ -65,7 +65,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opts = super::options::caller(rt)?;
     let module_n = rt.elab().module;
     // Lean code's `mainModule` is its quotation context.
-    let qctx = crate::elab::hygiene::quot_context(&mut rt.elab().m.st().names, module_n);
+    let qctx = crate::elab::hygiene::quot_context(module_n);
     let main_module = syntax::lean_name_owned(&mut rt.host, qctx);
     let ns = rt.elab().command.scope.ns;
     let ns = syntax::lean_name_owned(&mut rt.host, ns);
@@ -303,23 +303,6 @@ pub(super) const PROOF_RUN_STRIDE: usize = 1 << 14;
 pub(super) const PROOF_RUN_MAX_EPOCHS: usize = 32_000;
 const PROOF_RUN_OVERFLOW_BASE: usize = PROOF_RUN_BASE + PROOF_RUN_MAX_EPOCHS * PROOF_RUN_STRIDE;
 const PROOF_RUN_LIMIT: usize = 1 << 30;
-
-/// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
-pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    super::set_macro_scope(state.get_owned().borrow().next_macro_scope())
-}
-
-pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    let next = Obj::<lean_rt::view::Nat>::small(crate::elab::hygiene::next_scope() as usize);
-    if state.get_owned().borrow().next_macro_scope().same(next.borrow()) {
-        return Ok(());
-    }
-    state.modify(rt, |st| {
-        let mut st = st.into_mut();
-        st.set_next_macro_scope(next);
-        (st.into_obj(), ())
-    })
-}
 
 /// Take up the `EST.Out.ok (Out α)` a runner returns (`r`, owned) of a run that started in environment `env0` and at
 /// constants epoch `epoch0`: the next macro scope, the constants the run dropped, what the run's Lean code changed in the

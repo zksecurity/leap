@@ -498,3 +498,117 @@ info: 18
 -/
 #guard_msgs in
 scopes_of scopes_of keep_scopes restore_scope
+
+/-! Elaborators that call each other through leap's go on from one counter, whichever of them take scopes. -/
+
+open Lean.Elab.Term Lean.Elab.Tactic Lean.Meta
+set_option linter.unusedVariables false
+set_option linter.unusedSimpArgs false
+
+/-- The macro scope a tactic runs in was taken before the next fresh one. -/
+elab "check_scope" : tactic => do
+  let current ← getCurrMacroScope
+  let fresh ← withFreshMacroScope getCurrMacroScope
+  unless current < fresh do throwError "macro scope {current} is taken again as {fresh}"
+elab "wrapped " t:tacticSeq : tactic => Tactic.evalTactic t
+example : True := by wrapped check_scope; exact True.intro
+example : True ∧ True := by
+  wrapped
+    constructor
+    · wrapped check_scope; wrapped (first | check_scope; fail | check_scope); trivial
+    all_goals wrapped check_scope; simp
+
+elab "zero%" : term => do withFreshMacroScope do return mkNatLit 0
+elab "scopes_in " t:term : command => liftTermElabM do
+  let before := (← getThe Core.State).nextMacroScope
+  discard <| elabTerm t none
+  logInfo m!"{(← getThe Core.State).nextMacroScope - before}"
+
+/--
+info: 5
+-/
+#guard_msgs in
+scopes_in let x := 1; zero%
+/--
+info: 11
+-/
+#guard_msgs in
+scopes_in let x := 1; let y := 2; let z := 3; zero%
+/--
+info: 17
+-/
+#guard_msgs in
+scopes_in (zero% + zero%, fun (a, b) => (a + b + zero% : Nat))
+/--
+info: 4
+-/
+#guard_msgs in
+scopes_in (by wrapped (have := zero%; exact this) : Nat)
+/--
+error: Type mismatch. The `do` element has monadic result type
+  Unit
+but the rest of the `do` block has monadic result type
+  Nat
+---
+info: 41
+-/
+#guard_msgs in
+scopes_in (Id.run do let mut x := zero%; for y in [1, 2] do x := x + y + zero%; return x : Nat)
+
+-- Lean code that simp calls.
+simproc_decl takesScopes (_ + 0) := fun _ => do
+  let next ← withFreshMacroScope getCurrMacroScope
+  let again ← withFreshMacroScope getCurrMacroScope
+  unless next < again do throwError "macro scope {next} is taken twice"
+  return .continue
+example (a b : Nat) : (a + 0) + (b + 0) = a + b := by simp only [takesScopes, Nat.add_zero]
+/--
+info: 20
+-/
+#guard_msgs in
+scopes_in fun (a b : Nat) => (by simp only [takesScopes, Nat.add_zero] : (a + 0) + (b + 0) = a + b)
+
+/-! The quotation context is the reader's. -/
+
+elab "command_context" : command => do logInfo m!"{repr (← read).quotContext?}"
+elab "term_context%" : term => return mkStrLit (toString (← readThe Core.Context).quotContext)
+elab "tactic_context" : tactic => do logInfo m!"{(← readThe Core.Context).quotContext}"
+
+/--
+info: none
+-/
+#guard_msgs in
+run_meta liftCommandElabM do elabCommand (← `(command_context))
+/--
+info: some `Other.context
+---
+info: "Other.context"
+-/
+#guard_msgs in
+run_cmd withReader (fun ctx => { ctx with quotContext? := some `Other.context }) do
+  elabCommand (← `(command_context))
+  elabCommand (← `(#eval term_context%))
+/--
+info: none
+-/
+#guard_msgs in
+run_cmd withReader (fun ctx => { ctx with quotContext? := none }) do elabCommand (← `(command_context))
+/--
+info: "Other.context"
+---
+info: Other.context
+-/
+#guard_msgs in
+run_meta withTheReader Core.Context (fun ctx => { ctx with quotContext := `Other.context }) do
+  logInfo m!"{← TermElabM.run' do elabTerm (← `(term_context%)) none}"
+  discard <| TermElabM.run' do elabTermAndSynthesize (← `((by tactic_context; trivial : True))) none
+/-- The hygienic names of terms are in the reader's context. -/
+elab "names_in_other_context" : command => liftTermElabM do
+  let e ← withTheReader Core.Context (fun ctx => { ctx with quotContext := `Other.context }) do
+    elabTermAndSynthesize (← `(fun (a, b) => (a + b : Nat))) none
+  logInfo m!"{e.bindingName!.toString}"
+/--
+info: x._@.Other.context._hyg.5
+-/
+#guard_msgs in
+names_in_other_context
