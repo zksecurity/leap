@@ -126,7 +126,7 @@ run_cmd do
   elabCommand (← `(end))
   elabCommand (← `(section))
   elabCommand (← `(attribute [local instance] $(mkIdent `two)))
-  set { s with scopes := s.scopes.map fun sc => { sc with isNoncomputable := true } }
+  set { s with scopes := s.scopes.map fun (sc : Scope) => { sc with isNoncomputable := true } }
   elabCommand (← `(#synth Mark))
 /-- info: one -/
 #guard_msgs in
@@ -138,7 +138,7 @@ attribute [local instance] one
 run_cmd do
   let s ← get
   elabCommand (← `(end))
-  set { s with scopes := s.scopes.map fun sc => { sc with isNoncomputable := true } }
+  set { s with scopes := s.scopes.map fun (sc : Scope) => { sc with isNoncomputable := true } }
 /-- info: one -/
 #guard_msgs in
 #synth Mark
