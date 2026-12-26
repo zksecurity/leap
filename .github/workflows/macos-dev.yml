@@ -59,7 +59,7 @@ jobs:
           fi
       - name: Test leap-sys crate
         if: steps.tree.outputs.hit != 'true'
-        run: (cd leap/leap-sys && cargo test --release --lib)
+        run: (cd leap/leap-sys && cargo test --release --lib -- --test-threads=1)
       - name: Test lean-rt crate
         if: steps.tree.outputs.hit != 'true'
         run: (cd leap/lean-rt && cargo test --release --lib --bins)
