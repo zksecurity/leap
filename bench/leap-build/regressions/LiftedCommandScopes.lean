@@ -684,6 +684,58 @@ error: Unknown identifier `from_linter`
 -/
 #guard_msgs in
 #check from_linter
+-- An overloaded alternative's syntax and scopes are the environment's once the alternative is chosen.
+elab "adds_syntax" : term => do
+  liftCommandElabM (elabCommand (← `(notation "of_chosen" => 42)))
+  return mkNatLit 3
+elab "adds_other_syntax" : term => do
+  liftCommandElabM (elabCommand (← `(notation "of_failed" => 43)))
+  return mkNatLit 3
+elab "opens_scope" : term => do
+  liftCommandElabM (elabCommand (← `(section)))
+  return mkNatLit 4
+def PickA.pick (n : Nat) : Nat := n
+def PickB.pick (n : Nat) (s : String) : Nat := n + s.length
+def PickC.pick (s : String) : Nat := s.length
+section
+open PickA PickB PickC
+def picked1 : Nat := pick adds_syntax
+example : picked1 = 3 := rfl
+/--
+info: 42
+-/
+#guard_msgs in
+#eval of_chosen
+def of_failed := true
+#guard_msgs (drop error) in
+def picked2 : Nat := pick (id adds_other_syntax : String)
+/--
+info: true
+-/
+#guard_msgs in
+#eval of_failed
+section
+local notation "outer_picked" => 1
+def picked3 : Nat := pick opens_scope
+local notation "inner_picked" => 2
+example : picked3 = 4 := rfl
+/--
+info: 2
+-/
+#guard_msgs in
+#eval inner_picked
+end
+/--
+info: 1 : Nat
+-/
+#guard_msgs in
+#check outer_picked
+/--
+error: Unknown identifier `inner_picked`
+-/
+#guard_msgs in
+#check inner_picked
+end
 -- An `end` of a scope that only the list has closes nothing else.
 elab "extra_end" : command => do
   modify fun s => { s with scopes := s.scopes ++ s.scopes }

@@ -383,7 +383,6 @@ impl<C: Core> Elab<C> {
         self.effects.consts.extend(f.effects.0.iter().cloned());
         self.effects.entries.extend_tagged(&f.effects.1);
         self.effects.parser.extend(f.effects.2.iter().cloned());
-        self.resume_syntax(&f.syntax);
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
         self.replayed.extend(f.replayed.iter().copied());
@@ -411,6 +410,8 @@ impl<C: Core> Elab<C> {
         self.restore_aux_registrations(f.registrations.clone());
         super::lean_meta::restore_environment::<C>(&f.after.lean_environment, true);
         debug_assert_eq!(aux, self.m.aux_len(), "the replayed auxiliary declarations are the state's");
+        // The parsers are made of the constants restored.
+        self.resume_syntax(&f.syntax);
     }
 
     fn restore_hint_scopes(&mut self, saved: &EnvSaved) {
