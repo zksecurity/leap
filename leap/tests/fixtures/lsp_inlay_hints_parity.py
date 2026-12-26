@@ -40,17 +40,23 @@ abbrev myAbbrev (a : α) : α := a
 opaque myOpaque (a : α) : α := a
 
 class MyClass (x : α) where
-  op (y : β) : α
+  val : α
 
-instance : MyClass (x : α) where
-  op _ := x
+instance : MyClass x where
+  val := x
 
-instance myNamedInst : MyClass (x : α) where
-  op _ := x
+instance myNamedInst : MyClass x where
+  val := x
 
 mutual
-  def mutA (x : α) : α := x
-  def mutB (y : β) : β := y
+  def mutEven (k : Nat) (h : n = k) : Bool :=
+    match k with
+    | 0 => true
+    | k' + 1 => mutOdd k' rfl
+  def mutOdd (k : Nat) (h : m = k) : Bool :=
+    match k with
+    | 0 => false
+    | k' + 1 => mutEven k' rfl
 end
 
 mutual
