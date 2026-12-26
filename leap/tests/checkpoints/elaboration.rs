@@ -1876,6 +1876,8 @@ class Tag (α : Type) where
 @[instance_reducible] def tagNat : Tag Nat := ⟨1⟩
 @[instance_reducible] def tagBool : Tag Bool := ⟨2⟩
 @[instance_reducible] def tagString : Tag String := ⟨3⟩
+@[instance_reducible] def tagInt : Tag Int := ⟨4⟩
+@[instance_reducible] def tagUnit : Tag Unit := ⟨5⟩
 
 def f (n : Nat) : Nat := n
 axiom f_eq (n : Nat) : f n = n
@@ -1976,7 +1978,7 @@ def elabCmdInMeta (stx : TSyntax `command) : MetaM Unit := do
 -- 3. Auxiliary matcher elaborated in a depth-0 layer, hidden and restored from inside an overlay, checked after exit.
 elab "test_aux_matcher_outer" : command => do
   let envBefore ← getEnv
-  Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagInt))
   Elab.Command.elabCommand (← `(command|
     def $(mkIdent `auxM1) (x : Option Nat) : Nat := match x with | some n => n + 1 | none => 0))
   let envWithM1 ← getEnv
@@ -2013,7 +2015,7 @@ test_aux_matcher_outer
 -- 4. Matcher registered inside overlay A outlives A, then survives a depth-0 replay inside overlay B and B's exit.
 elab "test_aux_outlives_overlay" : command => do
   let env0 ← getEnv
-  Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagUnit))
   liftTermElabM do
     let thms ← ({} : SimpTheorems).addConst ``f_eq
     let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
