@@ -4027,6 +4027,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let mut fe = Box::new(fe);
     stages.parse += delta(crate::instr::raw(), i0);
     cx.e.new_file(name, header.to_syntax().has_atom("module"));
+    cx.e.set_max_errors(Some(crate::elab::log::DEFAULT_MAX_ERRORS));
     cx.e.file_text = fe.file.src.clone();
     (*cx.e.file_lines).clone_from(&fe.file.lines);
     let e = &mut cx.e;
@@ -4224,6 +4225,17 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if first_error.is_none() && !errors.is_empty() {
             flush_pending_lint!();
             first_error.get_or_insert(Status::Failed { stage: "parse", command: Some(k), line: Some(line_num), kind: None, reason: errors.join("\n") });
+        }
+        if e.max_errors_reached() {
+            flush_pending_lint!();
+            first_error.get_or_insert(Status::Failed {
+                stage: "parse",
+                command: Some(k),
+                line: Some(line_num),
+                kind: None,
+                reason: crate::elab::log::max_errors_message(e.max_errors_limit()),
+            });
+            break;
         }
         if Frontend::is_eoi(&cx.ps, &stx) {
             flush_pending_lint!();
@@ -4704,6 +4716,17 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if stop_after == Some(k) {
             flush_pending_lint!();
             return first_error.unwrap_or(Status::Probed);
+        }
+        if e.max_errors_reached() {
+            flush_pending_lint!();
+            first_error.get_or_insert(Status::Failed {
+                stage: "elaborate",
+                command: Some(k),
+                line: Some(cmd_line),
+                kind,
+                reason: crate::elab::log::max_errors_message(e.max_errors_limit()),
+            });
+            break;
         }
         if terminal { break; }
     }
