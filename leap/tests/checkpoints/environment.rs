@@ -202,7 +202,7 @@ fn import_modules_of_a_dependency_is_in_the_cache_entry() {
     assert!(!ok && text.contains("foo is false"), "the same workspace, with the dependency changed:\n{text}");
     write(&ws, "true");
     let (ok, text) = build(&ws);
-    assert!(ok && text.contains(", 0 built"), "the dependency as it was:\n{text}");
+    assert!(ok && text.contains("Workspace modules up to date"), "the dependency as it was:\n{text}");
 
     let (lacks, has) = (root.join("lacks"), root.join("has"));
     for (dir, imported) in [(&lacks, "Bar"), (&has, "Foo")] {
