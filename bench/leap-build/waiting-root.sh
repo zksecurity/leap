@@ -144,9 +144,10 @@ assert "the file is there" in out, out
 code, out = run(work / "waits", "build", "--wfail")
 assert code == 1 and "the file is there" in out, out
 (proj / "warn").unlink()
+# With the edit undone, only the root is left to build: it is not left waiting.
 write("M11", plain)
 rows, _ = build()
-assert rows["Proj"].get("waiting"), rows["Proj"]
+assert "artifact" in rows["Proj"], rows["Proj"]
 print("what a linter reads at the end of the root is read again")
 
 # The root changes while the build runs, before it is elaborated: into other imports, whose build is not the first's, and
@@ -159,12 +160,13 @@ rows, _ = build()
 assert rows["Proj"].get("waiting") and (proj / "Proj.lean").read_text() != root, rows["Proj"]
 (proj / "Proj.lean").write_text(root)
 rows, _ = build()
-assert rows["Proj"].get("waiting") and not rows["Proj"].get("cached"), rows["Proj"]
+assert "artifact" in rows["Proj"] and not rows["Proj"].get("cached"), rows["Proj"]
 write("M9", kept + "-- Again.\n" + rewrites(root + "theorem more : 1 = 1 := rfl\n")[len(kept):])
 rows, out = build()
 assert "artifact" in rows["Proj"] and "Proj" in in_set(work / "waits") and out.count("does more than import") == 1, (rows["Proj"], out)
 (proj / "Proj.lean").write_text(root)
 write("M9", kept)
+edit("M5", "back")
 rows, out = build()
 assert "artifact" in rows["Proj"] and "does more than import" not in out, (rows["Proj"], out)
 edit("M5", "last")
