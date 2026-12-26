@@ -8,8 +8,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
+use std::time::Instant;
 
 /// Standard streams of a Lean child. The parent's pipe ends are regular Lean file handles.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -625,10 +626,18 @@ const MANAGED_CHILDREN: usize = 1 + SOURCE_FETCHES;
 static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
 static JOINING_CHILDREN: AtomicBool = AtomicBool::new(false);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static SIGNALS_INSTALLED: Once = Once::new();
+/// When the handlers were installed.
+static SIGNALS_INSTALLED: OnceLock<Instant> = OnceLock::new();
+/// When the first signal came, in ms after that.
+static RECEIVED_AT: AtomicU64 = AtomicU64::new(0);
+/// Signals this close, in ms, are one request: `timeout` signals its command and then the group the command is in.
+const SAME_REQUEST: u64 = 1000;
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
+    let now = SIGNALS_INSTALLED.get().map_or(0, |at| at.elapsed().as_millis() as u64);
     let prev = RECEIVED_SIGNAL.swap(sig, Ordering::AcqRel);
+    if prev == 0 { RECEIVED_AT.store(now, Ordering::Release); }
+    let again = prev != 0 && now - RECEIVED_AT.load(Ordering::Acquire) >= SAME_REQUEST;
     let mut active = false;
     for slot in &ACTIVE_CHILDREN {
         let pgid = slot.load(Ordering::Acquire);
@@ -640,8 +649,8 @@ extern "C" fn handle_termination_signal(sig: libc::c_int) {
     // A worker between spawn and registration still has to stop its group.
     // The coordinator handles the signal after every worker has joined.
     if JOINING_CHILDREN.load(Ordering::Acquire) { return; }
-    // On a second signal, or when no managed child wait loop is active to run cleanups, exit immediately.
-    if prev != 0 || !active {
+    // On a second request, or when no managed child wait loop is active to run cleanups, exit immediately.
+    if again || !active {
         exit_now(128 + sig);
     }
 }
@@ -649,8 +658,9 @@ extern "C" fn handle_termination_signal(sig: libc::c_int) {
 /// Install `SIGINT`/`SIGTERM` handlers that kill any active managed child process group and record the signal.
 pub fn install_managed_child_signals() {
     #[cfg(unix)]
-    SIGNALS_INSTALLED.call_once(|| {
-        // SAFETY: `handle_termination_signal` uses only atomics, `killpg`, and `_exit` (all async-signal-safe).
+    SIGNALS_INSTALLED.get_or_init(|| {
+        let at = Instant::now();
+        // SAFETY: `handle_termination_signal` uses only atomics, `clock_gettime`, `killpg`, and `_exit` (all async-signal-safe).
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = handle_termination_signal as *const () as usize;
@@ -659,6 +669,7 @@ pub fn install_managed_child_signals() {
             libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
             libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
         }
+        at
     });
 }
 

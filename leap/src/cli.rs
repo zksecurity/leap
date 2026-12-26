@@ -9342,6 +9342,9 @@ fn run_build_streaming(
     let started = std::time::Instant::now();
     let mut last_activity = started;
     let mut startup_noted = false;
+    let checks = crate::kernel::running::beside(out);
+    let (mut notices, mut notes_seen) = (crate::kernel::running::Notices::default(), 0);
+    let mut checks_read = started;
 
     let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, SeenRow>, failed: &mut Vec<String>, startup_noted: &mut bool| {
         let Ok(mut f) = std::fs::File::open(path) else { return };
@@ -9430,9 +9433,15 @@ fn run_build_streaming(
             if guard.pgid > 0 {
                 let _ = leap_sys::process::kill(guard.pgid, true);
             }
-            let _ = child.wait();
-            guard.disarm();
-            check_received_signal();
+            break child.wait().expect("wait for the build");
+        }
+        // What the kernel has been checking for long, and which modules start again.
+        if checks_read.elapsed() >= std::time::Duration::from_secs(1) {
+            checks_read = std::time::Instant::now();
+            for told in crate::kernel::running::notes(&checks, &mut notes_seen).into_iter().chain(notices.now(&checks)) {
+                startup_noted = true;
+                log_progress(cfg, &told);
+            }
         }
         if seen == 0 && !startup_noted && started.elapsed() >= std::time::Duration::from_secs(2) {
             startup_noted = true;
@@ -9444,7 +9453,10 @@ fn run_build_streaming(
         }
     };
     guard.disarm();
-    check_received_signal();
+    if leap_sys::process::received_signal() != 0 {
+        keep_interrupted_log(cfg, log_path, &checks);
+        check_received_signal();
+    }
     report_build_output(&errors).unwrap_or_else(|e| fail(&e));
     if progress_path.is_file() {
         drain_file(&progress_path, &mut progress_offset, &mut seen, &mut seen_modules, &mut failed, &mut startup_noted);
@@ -9456,6 +9468,20 @@ fn run_build_streaming(
         fail_with_log(&format!("the build ended with {status}"), log_path);
     }
     failed
+}
+
+/// Keep the log of a build that is interrupted where a finished build has its own, with what its kernel was checking.
+fn keep_interrupted_log(cfg: BuildCfg, log_path: &Path, checks: &Path) {
+    use std::io::Write;
+    let kept = log_path.with_file_name("build.log");
+    let unfinished = crate::kernel::running::unfinished(checks);
+    let written = std::fs::File::options().append(true).open(log_path).and_then(|mut log| {
+        writeln!(log, "the build was interrupted")?;
+        unfinished.iter().try_for_each(|check| writeln!(log, "{check}"))
+    });
+    if written.and_then(|()| std::fs::rename(log_path, &kept)).is_err() { return; }
+    for check in &unfinished { log_line(cfg, check); }
+    log_line(cfg, &format!("The build was interrupted. Its log: {}", kept.display()));
 }
 
 fn report_build_output(errors: &crate::build::output::Errors) -> Result<(), String> {
