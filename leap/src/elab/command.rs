@@ -3707,7 +3707,7 @@ impl<C: Core> Elab<C> {
             self.level_names = self.command.scope.univs.clone();
             let lctx = self.m.lctx();
             let before = self.aux_decls.len();
-            let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new));
+            let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new, c.arg(1).tail_end_canonical()));
             self.m.set_lctx(lctx);
             r?;
             // The tactic defaults' syntax definitions and the auxiliary theorems their tactics made (`mkAuxTheorem`).
