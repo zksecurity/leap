@@ -10,7 +10,7 @@ use std::process::Command;
 use std::process::ExitStatus;
 use std::time::Duration;
 use crate::kernel::running;
-use crate::kernel::worker::{KERNEL_ENDED, KERNEL_PANICKED, LOST_IDLE, LOST_IN_REQUEST};
+use crate::kernel::worker::{lost_endpoint, KERNEL_ENDED, KERNEL_PANICKED, LOST_IDLE, LOST_IN_REQUEST};
 
 const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 
@@ -471,13 +471,13 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     }};
     // The kernel process the lane used ended: the lane runs again, and the module builds again, unless it was the
     // module's request that ended a kernel process of its own.
-    let lost = match &cause {
+    let (lost, endpoint) = match &cause {
         Cause::Panic(message) => {
             // What follows is the kernel process's own text.
             let loss = message.split(KERNEL_ENDED).next().unwrap_or_default();
-            if loss.contains(LOST_IN_REQUEST) { Some(true) } else { loss.contains(LOST_IDLE).then_some(false) }
+            (if loss.contains(LOST_IN_REQUEST) { Some(true) } else { loss.contains(LOST_IDLE).then_some(false) }, lost_endpoint(loss))
         }
-        _ => None,
+        _ => (None, None),
     };
     let bytes = match fs::read(active_file) {
         Ok(bytes) => bytes,
@@ -503,7 +503,9 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     };
     let Position { module, phase } = serde_json::from_slice(&bytes)?;
     let failure = failures.entry(module.clone()).or_default();
-    let (panicked, check) = match checks.filter(|_| lost == Some(true)).and_then(|dir| running::ended(dir, &module)) {
+    // Also of one lost before a request: it can have ended in the check before.
+    let ended = checks.zip(endpoint).filter(|_| lost.is_some()).and_then(|(dir, endpoint)| running::ended(dir, endpoint, &module));
+    let (panicked, check) = match ended {
         Some(running::Ended::ByCheck(check)) => (Some(check), None),
         Some(running::Ended::During(check)) => (None, Some(check)),
         None => (None, None),
@@ -2320,24 +2322,37 @@ mod tests {
         // A module's own panic isn't repeated. Whatever else ended the process, the module builds again, once, which the
         // terminal tells with the check that ran.
         let checks = dir.join("kernel");
-        let write_module = |module: &str| {
-            fs::write(&active_file, serde_json::to_vec(&Position { module: module.into(), phase: Phase::Build }).unwrap()).unwrap();
-            fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{LOST_IN_REQUEST}: end of file")).unwrap();
-        };
+        let (pid, slot) = running::WRITTEN;
         let mut ended = Failures::new();
-        for (module, check, again) in [("M", Some((5880, Some("frame store exhausted"))), false), ("N", Some((5880, None)), true), ("O", None, true), ("N", Some((5880, None)), false)] {
+        for (module, lost, pid, check, again) in [
+            ("M", LOST_IN_REQUEST, pid, Some((5880, Some("frame store exhausted"))), false),
+            // While the check after it is sent.
+            ("L", LOST_IDLE, pid, Some((5880, Some("frame store exhausted"))), false),
+            ("N", LOST_IN_REQUEST, pid, Some((5880, None)), true),
+            ("O", LOST_IN_REQUEST, pid, None, true),
+            ("N", LOST_IN_REQUEST, pid, Some((5880, None)), false),
+            ("P", LOST_IDLE, pid, Some((5880, None)), true),
+            // Another process than the one that panicked.
+            ("Q", LOST_IDLE, pid + 1, Some((5880, Some("frame store exhausted"))), true),
+            ("Q", LOST_IN_REQUEST, pid + 1, None, true),
+        ] {
             if let Some((seconds, panic)) = check { running::write_ended(&checks, module, seconds, panic); }
-            write_module(module);
+            fs::write(&active_file, serde_json::to_vec(&Position { module: module.into(), phase: Phase::Build }).unwrap()).unwrap();
+            fs::write(&panic_file, format!("panicked at worker.rs:1:1:\n{lost} (process {pid}, session {slot}): end of file")).unwrap();
             assert_eq!(replay_after(abort_status, false, &panic_file, &active_file, &mut ended, &mut outside, &out, Some(&checks)).unwrap(), None);
             assert_eq!(ended[module].build.is_none(), again, "{module}");
         }
         let reason = |module: &str| ended[module].build.as_ref().unwrap().reason();
         assert_eq!(reason("M"), "the kernel process panicked while it checked `M.t`, for 1 h 38 min and at 1.5 GiB: frame store exhausted");
+        assert_eq!(reason("L"), "the kernel process panicked while it checked `L.t`, for 1 h 38 min and at 1.5 GiB: frame store exhausted");
         assert_eq!(reason("N"), "the kernel process checking this module ended before it was done, and so did one started for this module alone. \
             It ended while it checked `N.t`, for 1 h 38 min and at 1.5 GiB");
         assert_eq!(running::notes(&checks, &mut 0), [
             "N: the kernel process ended while it checked `N.t`, for 1 h 38 min and at 1.5 GiB, building it again with a kernel process of its own",
             "O: the kernel process ended before it was done, building it again with a kernel process of its own",
+            "P: the kernel process ended while it checked `P.t`, for 1 h 38 min and at 1.5 GiB, building it again",
+            "Q: the kernel process ended before it was done, building it again",
+            "Q: the kernel process ended before it was done, building it again with a kernel process of its own",
         ]);
         write_active();
 

@@ -420,6 +420,14 @@ pub const LOST_IN_REQUEST: &str = "kernel lost during a request";
 pub const KERNEL_ENDED: &str = "; its process ended with ";
 /// What precedes the message of the panic that ended the process, after its exit status.
 pub const KERNEL_PANICKED: &str = " after a panic: ";
+/// What follows either message's first words names the process and the session that were lost ([`lost_endpoint`]).
+const LOST_PROCESS: (&str, &str) = (" (process ", ", session ");
+
+/// The process and the session of the first loss that `message` tells of.
+pub fn lost_endpoint(message: &str) -> Option<(u32, u32)> {
+    let (pid, rest) = message.split_once(LOST_PROCESS.0)?.1.split_once(LOST_PROCESS.1)?;
+    Some((pid.parse().ok()?, rest.split_once(')')?.0.parse().ok()?))
+}
 
 /// Previously installed declarations in transport order, followed by one candidate batch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -2018,7 +2026,7 @@ impl BuildKernel {
                 w.finish_bootstrap()?;
                 w.drain_imports()?;
                 if let Some(e) = &w.lost {
-                    return Err(format!("{LOST_IDLE}: {e}"));
+                    return Err(w.endpoint.lost(LOST_IDLE, e));
                 }
                 if !w.pending.is_empty() {
                     return Err("kernel worker has an unfinished batch".into());
@@ -3193,12 +3201,12 @@ impl Worker {
         let reason = self.how_child_ended(reason);
         if let Some(child) = &mut self.child { let _ = child.kill(); }
         self.lost = Some(reason.clone());
-        format!("{LOST_IN_REQUEST}: {reason}")
+        self.endpoint.lost(LOST_IN_REQUEST, &reason)
     }
 
     fn ensure_connected(&self) -> Result<(), String> {
         match &self.lost {
-            Some(reason) => Err(format!("{LOST_IDLE}: {reason}")),
+            Some(reason) => Err(self.endpoint.lost(LOST_IDLE, reason)),
             None => Ok(()),
         }
     }
@@ -4110,6 +4118,11 @@ pub struct EndpointId {
 }
 
 impl EndpointId {
+    /// That this endpoint was lost, `when` ([`LOST_IDLE`] or [`LOST_IN_REQUEST`]) and why.
+    fn lost(&self, when: &str, reason: &str) -> String {
+        format!("{when}{}{}{}{}): {reason}", LOST_PROCESS.0, self.pid, LOST_PROCESS.1, self.slot)
+    }
+
     fn bytes(&self) -> Vec<u8> {
         [&self.pid.to_le_bytes()[..], &self.slot.to_le_bytes(), &self.serial.to_le_bytes()].concat()
     }
@@ -8707,6 +8720,29 @@ mod tests {
             w.lost = (step == 3).then(|| "lost endpoint".into());
             assert!(bk.command_checkpoint(0).is_err());
         }
+    }
+
+    /// The kernel ends in the first check while the second one is sent, which finds no reader: a loss before the second's
+    /// request, that names the endpoint whose record tells of the first.
+    #[test]
+    fn a_kernel_lost_while_a_check_is_sent_behind_another_is_named() {
+        let (mut kernel, mut peer) = scripted_client(vec![]);
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let axioms = ["First", "Second"].map(|n| Const { name: st.names.of(n), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        let BuildKernel::Background(w) = &mut kernel else { unreachable!() };
+        w.kept.begin_module();
+        let endpoint = (w.endpoint.pid, w.endpoint.slot);
+        let env = Env::new(axioms[..1].to_vec());
+        w.submit(&st, &env, &[&axioms[0]]).unwrap();
+        assert!(matches!(receive_next(&mut peer).unwrap(), Some(Request::Check(..))));
+        drop(peer);
+        let env = Env::new(axioms.to_vec());
+        w.submit(&st, &env, &[&axioms[1]]).unwrap();
+        assert_eq!(w.pending.len(), 2);
+        let err = w.finish_pending().unwrap_err();
+        assert!(err.starts_with(LOST_IDLE), "{err}");
+        assert_eq!(lost_endpoint(&format!("M: {err}")), Some(endpoint));
     }
 
     #[test]

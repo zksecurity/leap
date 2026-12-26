@@ -9342,9 +9342,7 @@ fn run_build_streaming(
     let started = std::time::Instant::now();
     let mut last_activity = started;
     let mut startup_noted = false;
-    let checks = crate::kernel::running::beside(out);
-    let (mut notices, mut notes_seen) = (crate::kernel::running::Notices::default(), 0);
-    let mut checks_read = started;
+    let mut checks = crate::kernel::running::Told::of(out);
 
     let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, SeenRow>, failed: &mut Vec<String>, startup_noted: &mut bool| {
         let Ok(mut f) = std::fs::File::open(path) else { return };
@@ -9435,13 +9433,9 @@ fn run_build_streaming(
             }
             break child.wait().expect("wait for the build");
         }
-        // What the kernel has been checking for long, and which modules start again.
-        if checks_read.elapsed() >= std::time::Duration::from_secs(1) {
-            checks_read = std::time::Instant::now();
-            for told in crate::kernel::running::notes(&checks, &mut notes_seen).into_iter().chain(notices.now(&checks)) {
-                startup_noted = true;
-                log_progress(cfg, &told);
-            }
+        for told in checks.news() {
+            startup_noted = true;
+            log_line(cfg, &told);
         }
         if seen == 0 && !startup_noted && started.elapsed() >= std::time::Duration::from_secs(2) {
             startup_noted = true;
@@ -9453,8 +9447,9 @@ fn run_build_streaming(
         }
     };
     guard.disarm();
+    for told in checks.rest() { log_line(cfg, &told); }
     if leap_sys::process::received_signal() != 0 {
-        keep_interrupted_log(cfg, log_path, &checks);
+        keep_interrupted_log(cfg, log_path, &crate::kernel::running::beside(out));
         check_received_signal();
     }
     report_build_output(&errors).unwrap_or_else(|e| fail(&e));

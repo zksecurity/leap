@@ -156,6 +156,10 @@ fn resident() -> u64 {
 pub(super) fn watch() -> Result<(), String> {
     let Some(dir) = directory() else { return Ok(()) };
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Those of an earlier process with this number.
+    for (file, pid, _) in records(&dir) {
+        if pid == std::process::id() { std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?; }
+    }
     CHECKS.lock().unwrap().dir = Some(dir);
     std::thread::Builder::new().name("kernel-watch".into()).spawn(|| {
         let mut notices = Notices::default();
@@ -182,8 +186,9 @@ pub(super) enum At {
 /// The process panics with `message` in a thread that works for `at`, which ends it: record the check that panicked, if
 /// that can only be one.
 pub(super) fn panicked(message: &str, at: At) {
+    let now = Instant::now();
     // The panicking thread can hold the lock. Without a record the module builds again.
-    let deadline = Instant::now() + TICK;
+    let deadline = now + TICK;
     let checks = loop {
         match CHECKS.try_lock() {
             Ok(checks) => break checks,
@@ -191,7 +196,7 @@ pub(super) fn panicked(message: &str, at: At) {
             Err(_) => return,
         }
     };
-    checks.record_panic(message, at, BUSY.load(Ordering::SeqCst), Instant::now(), resident);
+    checks.record_panic(message, at, BUSY.load(Ordering::SeqCst), now, resident);
 }
 
 /// The directory of the records of a build with the output directory `out`.
@@ -231,25 +236,25 @@ pub(crate) enum Ended {
     During(String),
 }
 
-/// How the kernel process ended that was lost during a request of `module`, by the records in `dir`, which are used up:
-/// none if it was no long check.
-pub(crate) fn ended(dir: &Path, module: &str) -> Option<Ended> {
-    let mut ended = None;
-    for (file, _, record) in records(dir) {
-        if record.module != module { continue; }
-        let _ = std::fs::remove_file(file);
-        let shown = record.shown();
-        match record.panic {
-            Some(message) => ended = Some(Ended::ByCheck(format!("{shown}: {message}"))),
-            None => { ended.get_or_insert(Ended::During(shown)); }
-        }
+/// How the kernel process `pid` ended, which `module` lost with its session `slot`, by the records in `dir`: none if it ran
+/// no long check of the module's.
+pub(crate) fn ended(dir: &Path, (pid, slot): (u32, u32), module: &str) -> Option<Ended> {
+    // Each is the module's to use up. What isn't its own is another's.
+    let take = |name: String| {
+        let file = dir.join(name);
+        let record: Record = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        (record.slot == slot && record.module == module).then(|| { let _ = std::fs::remove_file(&file); record })
+    };
+    let (ran, panicked) = (take(name(pid, slot)), take(verdict(pid)));
+    if let Some(Record { panic: Some(message), .. }) = &panicked {
+        return Some(Ended::ByCheck(format!("{}: {message}", panicked.as_ref()?.shown())));
     }
-    ended
+    Some(Ended::During(ran?.shown()))
 }
 
 /// Which long checks were told of, and when each is next.
 #[derive(Default)]
-pub(crate) struct Notices(rustc_hash::FxHashMap<(u32, u32, String, String), u64>);
+struct Notices(rustc_hash::FxHashMap<(u32, u32, String, String), u64>);
 
 impl Notices {
     /// What to tell now of the check in `record`, of process `pid`.
@@ -263,9 +268,29 @@ impl Notices {
     }
 
     /// What to tell now of the checks that have a record in `dir`.
-    pub(crate) fn now(&mut self, dir: &Path) -> Vec<String> {
+    fn now(&mut self, dir: &Path) -> Vec<String> {
         records(dir).into_iter().filter(|(_, _, record)| record.panic.is_none()).filter_map(|(_, pid, record)| self.of(pid, &record)).collect()
     }
+}
+
+/// What the terminal is told of the checks of a build while it runs.
+pub(crate) struct Told { dir: PathBuf, notices: Notices, notes: usize, at: Instant }
+
+impl Told {
+    /// Of the build with the output directory `out`.
+    pub(crate) fn of(out: &Path) -> Self { Self { dir: beside(out), notices: Notices::default(), notes: 0, at: Instant::now() } }
+
+    /// What is new, looked for once a second: which modules start again, and what has been checked for long.
+    pub(crate) fn news(&mut self) -> Vec<String> {
+        if self.at.elapsed() < TICK { return Vec::new(); }
+        self.at = Instant::now();
+        let mut news = self.rest();
+        news.extend(self.notices.now(&self.dir));
+        news
+    }
+
+    /// Which modules started again since, for a build that ended.
+    pub(crate) fn rest(&mut self) -> Vec<String> { notes(&self.dir, &mut self.notes) }
 }
 
 /// Every check that has a record in `dir`, for the log of a build that is interrupted.
@@ -290,13 +315,17 @@ pub(crate) fn notes(dir: &Path, seen: &mut usize) -> Vec<String> {
     new[..end].split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
 }
 
+/// The process and session of the records that [`write_ended`] leaves.
+#[cfg(test)]
+pub(crate) const WRITTEN: (u32, u32) = (7, 1);
+
 /// Leave the record in `dir` of a check of `module`, as the process leaves it that `panic` ended, or something else.
 #[cfg(test)]
 pub(crate) fn write_ended(dir: &Path, module: &str, seconds: u64, panic: Option<&str>) {
     std::fs::create_dir_all(dir).unwrap();
-    let record = Record { slot: 1, module: module.into(), declarations: format!("`{module}.t`"), seconds, memory: 1536, panic: None };
-    write(dir, &name(7, 1), &record);
-    if let Some(message) = panic { write(dir, &verdict(7), &Record { panic: Some(message.into()), ..record }); }
+    let record = Record { slot: WRITTEN.1, module: module.into(), declarations: format!("`{module}.t`"), seconds, memory: 1536, panic: None };
+    write(dir, &name(WRITTEN.0, WRITTEN.1), &record);
+    if let Some(message) = panic { write(dir, &verdict(WRITTEN.0), &Record { panic: Some(message.into()), ..record }); }
 }
 
 #[cfg(test)]
@@ -351,7 +380,8 @@ mod tests {
         assert_eq!(recorded(&checks), []);
         checks.running.push(Running { slot: 1, module: "A".into(), declarations: "`A.u`".into(), since: later });
         let dir = checks.dir.clone().unwrap();
-        assert_eq!([ended(&dir, "A"), ended(&dir, "B")], [None, None]);
+        let pid = std::process::id();
+        assert_eq!([ended(&dir, (pid, 1), "A"), ended(&dir, (pid, 2), "B")], [None, None]);
         checks.sample(later, || 1536);
         assert_eq!(recorded(&checks), [("B".to_owned(), 5)]);
         // One that turned long since the last sample has none to remove.
@@ -371,9 +401,11 @@ mod tests {
         // The threads that still run while the process ends.
         checks.sample(now, || 1536);
         checks.end(1, now);
-        assert_eq!(ended(&dir, "A"), Some(Ended::ByCheck("`A.t`, for 6 s and at 1.5 GiB: frame store exhausted (nbe.rs:1)".into())));
-        // It is of one process, not of the module's next.
-        assert_eq!(ended(&dir, "A"), None);
+        let pid = std::process::id();
+        // It is of one process, session and module.
+        assert_eq!([ended(&dir, (pid + 1, 1), "A"), ended(&dir, (pid, 2), "A"), ended(&dir, (pid, 1), "B")], [None, None, None]);
+        assert_eq!(ended(&dir, (pid, 1), "A"), Some(Ended::ByCheck("`A.t`, for 6 s and at 1.5 GiB: frame store exhausted (nbe.rs:1)".into())));
+        assert_eq!(ended(&dir, (pid, 1), "A"), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -383,7 +415,26 @@ mod tests {
         write_ended(&dir, "A", 5880, None);
         assert_eq!(Notices::default().now(&dir), ["A: the kernel has been checking `A.t` for 1 h 38 min (1.5 GiB)"]);
         assert_eq!(unfinished(&dir), ["A: the kernel was checking `A.t`, for 1 h 38 min and at 1.5 GiB"]);
-        assert_eq!([ended(&dir, "B"), ended(&dir, "A"), ended(&dir, "A")], [None, Some(Ended::During("`A.t`, for 1 h 38 min and at 1.5 GiB".into())), None]);
+        assert_eq!(["B", "A", "A"].map(|module| ended(&dir, WRITTEN, module)), [None, Some(Ended::During("`A.t`, for 1 h 38 min and at 1.5 GiB".into())), None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_written_as_the_build_ends_is_told() {
+        let out = checks("notes", Instant::now(), &[]).dir.unwrap();
+        let mut told = Told::of(&out);
+        assert!(told.news().is_empty());
+        // Between two looks, the last thing the build does.
+        assert!(std::process::Command::new("sh").args(["-c", r#"mkdir "$0"; echo '"M: again"' > "$0/notes.jsonl""#]).arg(beside(&out)).status().unwrap().success());
+        assert_eq!(told.news(), [""; 0]);
+        assert_eq!(told.rest(), ["M: again"]);
+        assert_eq!(told.rest(), [""; 0]);
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn notes_are_told_once() {
+        let dir = checks("once", Instant::now(), &[]).dir.unwrap();
         let mut seen = 0;
         assert!(notes(&dir, &mut seen).is_empty());
         note(&dir, "one\nline");

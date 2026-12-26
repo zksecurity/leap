@@ -24,7 +24,7 @@ import atexit, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 leap, proj = sys.argv[1], Path(sys.argv[2])
-(proj / "lakefile.toml").write_text('name = "proj"\ndefaultTargets = ["Proj"]\n[[lean_lib]]\nname = "Proj"\nroots = ["Proj.Heavy", "Proj.Light"]\n')
+(proj / "lakefile.toml").write_text('name = "proj"\ndefaultTargets = ["Proj"]\n[[lean_lib]]\nname = "Proj"\nroots = ["Proj.Heavy", "Proj.Light"]\n[[lean_lib]]\nname = "Again"\n')
 # `slow k n` is 1, by way of 2^k different calls no more than k deep.
 (proj / "Proj/Heavy.lean").write_text("""import Lean
 open Lean
@@ -42,9 +42,23 @@ run_cmd Elab.Command.liftCoreM <| addDecl <| .thmDecl {
 """)
 (proj / "Proj/Light.lean").write_text("theorem light (n : Nat) : n + 0 = n := rfl\n#eval (IO.sleep 14000 : IO Unit)\ntheorem light' (n : Nat) : 0 + n = n := Nat.zero_add n\n")
 state = proj / ".lake/leap"
+# Ends the kernel process that serves it, the first time it is elaborated.
+(proj / "end-kernel.py").write_text("""import os, signal, sys
+from pathlib import Path
+if not Path("ended").exists():
+    Path("ended").touch()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"kernel-worker" in (proc / "cmdline").read_bytes().split(b"\\0") and os.getsid(int(proc.name)) == os.getsid(0): os.kill(int(proc.name), signal.SIGABRT)
+        except (FileNotFoundError, ProcessLookupError): pass
+""")
+(proj / "Again.lean").write_text(f"""theorem first (n : Nat) : n + 0 = n := rfl
+#eval (discard <| IO.Process.run {{ cmd := "python3", args := #["-B", "end-kernel.py"], cwd := some "{proj}" }} : IO Unit)
+theorem again (n : Nat) : 0 + n = n := Nat.zero_add n
+""")
 
-def start():
-    build = subprocess.Popen(["leap", "build", "--no-cache", "--offline", "-j", "2"], executable=leap, cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+def start(*targets):
+    build = subprocess.Popen(["leap", "build", "--no-cache", "--offline", "-j", "2", *targets], executable=leap, cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     # What it starts ends with it. After a failed assertion the check would run on for hours.
     atexit.register(build.kill)
     return build
@@ -61,6 +75,12 @@ def checking(build, but=None):
             if pid != but and record["module"] == "Proj.Heavy" and record["declarations"] == "`heavy`": return pid
         time.sleep(0.1)
     raise AssertionError("no record of the check")
+
+# It builds again in less time than there is between two looks at what the build has to tell.
+build = start("Again")
+out, _ = build.communicate(timeout=120)
+assert build.returncode == 0 and out.count("Again: the kernel process ended before it was done, building it again") == 1, out
+print("a module that starts again just before the build ends: the terminal says so")
 
 build = start()
 shared = checking(build)
