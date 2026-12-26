@@ -852,5 +852,5 @@ fn simp_fvar_order() {
 /// Inferred E-matching parameters keep their first pattern. Visible suggestions include the patterns in search order.
 #[test]
 fn grind_param_suggestions() {
-    check_project(&[("CompPoly", include_str!("../fixtures/grind_param_suggestions.lean"))]);
+    check_project(&[("AeneasMeta", include_str!("../fixtures/grind_param_suggestions.lean"))]);
 }
