@@ -1377,6 +1377,13 @@ trait SessionBackend {
     fn handle_inlay_hints_cancelled(&mut self, _pre_edit_text: &str) -> Result<String, String> {
         Ok(r#"{"ok":[],"isComplete":false}"#.to_owned())
     }
+    fn handle_semantic_tokens_full_cancelled(
+        &mut self,
+        _pre_edit_file_map: &FileMap,
+        _prev_version: i64,
+    ) -> Result<String, String> {
+        Ok(r#"{"ok":{"data":[]},"isComplete":false}"#.to_owned())
+    }
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
     fn finish_run() {}
     fn release_memory() {}
@@ -1442,6 +1449,14 @@ impl SessionBackend for LspSession {
 
     fn handle_inlay_hints_cancelled(&mut self, pre_edit_text: &str) -> Result<String, String> {
         LspSession::handle_inlay_hints_cancelled(self, pre_edit_text)
+    }
+
+    fn handle_semantic_tokens_full_cancelled(
+        &mut self,
+        pre_edit_file_map: &FileMap,
+        prev_version: i64,
+    ) -> Result<String, String> {
+        LspSession::handle_semantic_tokens_full_cancelled(self, pre_edit_file_map, prev_version)
     }
 
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String> {
@@ -1916,16 +1931,14 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     ));
                                 }
                             } else if req.method == "textDocument/semanticTokens/full" {
-                                // Answer `ContentModified` rather than tokenising the finished
-                                // prefix synchronously on the elaboration thread (which would
-                                // delay the new version on large files, tracked in #943), and
-                                // still arm `workspace/semanticTokens/refresh` so the client
-                                // re-requests tokens for the new version.
-                                let _ = io_out.write_msg(&Message::error(
-                                    req.id,
-                                    ErrorCode::ContentModified,
-                                    "File changed.",
-                                ));
+                                // Stock `SemanticHighlighting.lean:937-938` returns the partial
+                                // `SemanticTokens` for the finished pre-edit prefix and arms
+                                // `workspace/semanticTokens/refresh`.
+                                let raw = match session.as_mut() {
+                                    Some(sess) => sess.handle_semantic_tokens_full_cancelled(&file_map, prev_version),
+                                    None => Ok(r#"{"ok":{"data":[]},"isComplete":false}"#.to_owned()),
+                                };
+                                let _ = send_server_envelope(&io_out, req.id, raw);
                                 refresh_tracker
                                     .borrow_mut()
                                     .on_response_sent(&req.method, false, now);
@@ -3216,8 +3229,8 @@ mod tests {
                         send_response(id, Ok(resp));
                     }
                     // Now queue semanticTokens/full and inlayHint, followed by didChange(v2):
-                    // inlayHint returns shifted oldInlayHints, while semanticTokens/full returns
-                    // ContentModified (#943) and still arms workspace/semanticTokens/refresh.
+                    // both return partial pre-edit results (not ContentModified) and arm their
+                    // respective refresh requests.
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(107),
                         method: "textDocument/semanticTokens/full".into(),
@@ -3270,19 +3283,11 @@ mod tests {
         );
 
         let msgs = read_all_messages(&buf);
-        for id in [101, 102, 103, 104, 105, 106, 108, 109] {
+        for id in [101, 102, 103, 104, 105, 106, 107, 108, 109] {
             assert!(
                 msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(rid), .. } if *rid == id)),
                 "expected ok response (not ContentModified) for request {id}, got {msgs:?}"
             );
         }
-        assert!(
-            msgs.iter().any(|m| matches!(
-                m,
-                Message::ResponseError { id: RequestId::Int(107), code, .. }
-                    if *code == ErrorCode::ContentModified as i32
-            )),
-            "expected ContentModified for pending semanticTokens/full on didChange (#943), got {msgs:?}"
-        );
     }
 }
