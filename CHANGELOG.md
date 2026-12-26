@@ -10,7 +10,9 @@
 
 ## 4.37-0.15
 
-- Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
+**Soundness fix.** leap could accept a definition whose body doesn't match its type. This happened when a metaprogram declared a normal definition as part of a group of `partial` definitions: the kernel then didn't check its body, but `#print axioms` and the environment still listed it as safe. So a `def S : False` could be accepted. We found no way to use such a definition in a theorem or another safe definition, because the kernel refuses that. All versions from 0.6 to 0.14 are affected. leap 0.15 rebuilds everything that older versions stored.
+
+- Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Their builds are added to this release a few hours after the x86-64 ones. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
 - Sibling modules, which do not import each other, can declare parsers, syntax categories, functions, `@[export]` symbols and precompiled code of the same name: each module gets the ones it imports, whatever the build order and the number of lanes (#542, #568, #634).
 - A cached artifact that cannot be used (cut short, changed, or refused by the kernel, as when the cache's files are links to elsewhere) no longer ends the build with a panic: leap removes it from the cache and builds that module from source (#608).
 - A cache folder that leap cannot write is reported as one plain error that names the folder and what to do (#531).
@@ -34,8 +36,10 @@
 
 ## 4.36-0.15
 
+**Soundness fix.** leap could accept a definition whose body doesn't match its type. This happened when a metaprogram declared a normal definition as part of a group of `partial` definitions: the kernel then didn't check its body, but `#print axioms` and the environment still listed it as safe. So a `def S : False` could be accepted. We found no way to use such a definition in a theorem or another safe definition, because the kernel refuses that. All versions from 0.6 to 0.14 are affected. leap 0.15 rebuilds everything that older versions stored.
+
 - Source builds scale up to sixteen module lanes when memory headroom allows (#419): all of Mathlib from source takes about 440 s on 16 cores instead of 844 s, and its peak memory rises from 1.9 to 2.9 GiB. Elaboration, type inference and incremental builds also do less work (#371, #375, #380, #400, #431), as in 4.37-0.14.
-- Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
+- Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Their builds are added to this release a few hours after the x86-64 ones. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
 - Sibling modules, which do not import each other, can declare parsers, syntax categories, functions, `@[export]` symbols and precompiled code of the same name: each module gets the ones it imports, whatever the build order and the number of lanes (#542, #568, #634).
 - A cached artifact that cannot be used (cut short, changed, or refused by the kernel, as when the cache's files are links to elsewhere) no longer ends the build with a panic: leap removes it from the cache and builds that module from source (#608).
 - A cache folder that leap cannot write is reported as one plain error that names the folder and what to do (#531).
