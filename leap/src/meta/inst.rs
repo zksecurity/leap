@@ -1950,6 +1950,50 @@ mod tests {
         assert_eq!(rolled, cur);
         assert!(m.st.ex.has_mvar(rolled));
     }
+
+    /// Regression test: if `normalize_pending_outer` writes back an inner resolvable delayed MVar
+    /// whose body drops an unassigned argument, the outer pending goal becomes resolvable and must
+    /// not be cached in `pending_norm` based on the stale pre-write-back `resolvable_pending` entry.
+    #[test]
+    fn pending_norm_not_cached_when_inner_delayed_drops_unassigned_mvar() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let x_n = m.n("x");
+        let y_n = m.n("y");
+        let u = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let delayed_ty = m.st.pi(x_n, BI::Default, prop, prop);
+
+        // Inner delayed `?d_inner #[x] := ?p_inner`, with `?p_inner := prop` (drops `x`).
+        let saved = m.lctx;
+        let xf = m.push_local_raw(x_n, prop, None, BI::Default);
+        let x_id = m.fvar_id(xf);
+        let p_inner = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(p_inner_id) = m.st.get(p_inner) else { unreachable!() };
+        let d_inner = m.new_mvar_in(delayed_ty, saved, MKind::SyntheticOpaque, Name::ANON);
+        let E::MVar(d_inner_id) = m.st.get(d_inner) else { unreachable!() };
+        m.assign_delayed(d_inner_id, vec![x_id], p_inner_id);
+        m.assign(p_inner_id, prop);
+        m.lctx = saved;
+
+        // Outer delayed `?d_outer #[y] := ?p_outer`, with `?p_outer := ?d_inner ?u`.
+        let yf = m.push_local_raw(y_n, prop, None, BI::Default);
+        let y_id = m.fvar_id(yf);
+        let p_outer = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(p_outer_id) = m.st.get(p_outer) else { unreachable!() };
+        let d_outer = m.new_mvar_in(delayed_ty, saved, MKind::SyntheticOpaque, Name::ANON);
+        let E::MVar(d_outer_id) = m.st.get(d_outer) else { unreachable!() };
+        m.assign_delayed(d_outer_id, vec![y_id], p_outer_id);
+        let inner_app = m.st.app(d_inner, u);
+        m.assign(p_outer_id, inner_app);
+        m.lctx = saved;
+
+        let outer_app = m.st.app(d_outer, prop);
+        // First call sees `?u` in `?p_outer`, normalizes `?p_outer` to `prop`, and writes it back.
+        let _ = m.instantiate_mvars(outer_app);
+        assert_eq!(m.assignment(p_outer_id), Some(prop));
+        // Second call must resolve `?d_outer prop` to `prop` rather than treating `?p_outer` as cached-unresolvable.
+        assert_eq!(m.instantiate_mvars(outer_app), prop);
+    }
 }
 
 /// Scope-aware cache for Pass 2 (`src/library/scope_cache.h`): caches `(Expr, depth) -> Expr`
@@ -2470,7 +2514,11 @@ impl<'a> DelayedPass2<'a> {
         pb.include_mvar(mid);
         pb.has_lmvar |= self.m.st.ex.has_lmvar(final_a);
         self.buf.normalized_bounds.insert(mid, pb);
-        if pb.recordable && !self.is_resolvable_pending(mid) {
+        // Only cache `mid` when no delayed write-back mutated any assignment during this Pass 2 run
+        // (`delayed_wb_epoch == self.wb_start`): a write-back can resolve an inner delayed MVar whose
+        // value drops an unassigned argument, making `mid` newly resolvable while `buf.resolvable_pending`
+        // still holds the pre-write-back result.
+        if pb.recordable && self.m.delayed_wb_epoch == self.wb_start && !self.is_resolvable_pending(mid) {
             self.m.pending_norm.insert(
                 mid,
                 PendingNorm {
