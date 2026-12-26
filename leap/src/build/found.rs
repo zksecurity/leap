@@ -114,7 +114,10 @@ impl Places {
         let mut packages = base.packages;
         let index: Vec<u32> = own.packages.into_iter().map(|package| position(&mut packages, package)).collect();
         for row in own.rows.iter_mut().flatten().chain(own.lost.iter_mut().map(|(_, row)| row)) { row.package = index[row.package as usize]; }
-        Places { packages, base: base.rows, own: own.rows, lost: own.lost }
+        // The other rows keep their places where the base's file is missing or of another manifest.
+        let mut base = base.rows;
+        base.resize(manifest.base, None);
+        Places { packages, base, own: own.rows, lost: own.lost }
     }
 }
 
@@ -590,6 +593,28 @@ mod tests {
         record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &Sources::default(), names: &Default::default(), begun: SystemTime::now() }).unwrap();
         let found = FoundBuilds::read(&set, "Lib 3\n", &f.dir.join("ws"), &ws, ws.packages.iter().map(|p| p.lean_lib_dir.clone()).collect());
         assert!(found.has("Lib") && !found.has("Dep") && found.is_superseded("Dep", &f.lib("a").join("Dep.olean")));
+    }
+
+    #[test]
+    fn one_file_of_the_record_counts_without_the_other() {
+        let f = Fixture::new("alone");
+        let ws = f.layout(&[("ws", &["Lib"]), ("a", &["Dep"])]);
+        let set = f.dir.join("ws/set");
+        f.manifest(&["Dep", "Lib"], 0);
+        std::fs::write(set.join("layers"), "toolchain 0\nbase 1\n").unwrap();
+        for stale in [false, true] {
+            for (gone, stands, other) in [(BASE_PLACES, "Lib", "Dep"), (PLACES, "Dep", "Lib")] {
+                f.build(&ws, &["Dep", "Lib"], 1);
+                assert!(f.has(&ws, "Dep") && f.has(&ws, "Lib"));
+                if stale { Part::new([7; 32], &[], vec![None], Vec::new()).write(&set, gone).unwrap(); } else { std::fs::remove_file(set.join(gone)).unwrap(); }
+                assert!(f.has(&ws, stands) && !f.has(&ws, other), "without {gone}");
+                // The next build makes the file again, and the other stays right.
+                f.build(&ws, &["Dep", "Lib"], 1);
+                let places = Places::load(&set, &Manifest::of(&set, std::fs::read_to_string(set.join("modules.txt")).unwrap()));
+                let lib = |rows: &[Option<Row>]| { let [Some(row)] = rows else { panic!("one row") }; places.packages[row.package as usize].lib.clone() };
+                assert_eq!((lib(&places.base), lib(&places.own)), (f.lib("a"), PathBuf::from(".lake/build/lib/lean")));
+            }
+        }
     }
 
     #[test]
