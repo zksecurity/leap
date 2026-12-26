@@ -29,7 +29,7 @@ export LEAP_TOOLCHAIN="$toolchain" BASE_LEAP_TOOLCHAIN="$base_toolchain"
 ln -sf leap-elab "$tree/$(base_crate)/target/release/leap"
 ln -sf leap-elab "$PWD/leap/target/release/leap"
 # Each has directories and a HOME of its own. A failed one leaves the contributor the measurements and the others' results.
-scripts=(smoke early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version)
+scripts=(smoke early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check)
 pids=()
 for script in "${scripts[@]}"; do
   bash "bench/leap-build/$script.sh" > "$tmp/$script.log" 2>&1 & pids+=($!)

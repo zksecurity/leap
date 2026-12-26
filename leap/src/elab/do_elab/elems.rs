@@ -475,7 +475,7 @@ impl<C: Core> Elab<C> {
             self.k.let_decl,
         );
         let is_plain_kind = k == do_let || k == do_have || k == do_reassign;
-        if !is_plain_kind || self.do_elem_overrides_builtin(k)? || self.has_nested_actions(stx) {
+        if !is_plain_kind || self.do_elem_overrides_builtin(k)? || self.syntax_is_deprecated(k)? {
             return Ok(None);
         }
         let (kind, raw_decl) = if k == do_let {
@@ -550,7 +550,7 @@ impl<C: Core> Elab<C> {
 
     /// Close a batch of [`BatchDoLetEntry`] bindings around `body`.
     ///
-    /// When neither the instantiated `body` nor any binder's type/value has a metavariable (`has_mvar`) or
+    /// When neither the instantiated `body` nor any instantiated binder type/value has a metavariable (`has_mvar`) or
     /// references any synthetic unit binder `r_id`, one `mk_let_fvars` call over all `x_id`s produces the same
     /// term in linear time. Otherwise we close from innermost to outermost with `replace_fvar_m` + `mk_let_fvars`,
     /// matching stock's metavariable-dependency elimination on each synthetic unit binder.
@@ -564,23 +564,34 @@ impl<C: Core> Elab<C> {
             return Ok(body);
         }
         let body_chk = self.m.instantiate_mvars(body);
-        let any_mvar = self.m.st_ref().ex.has_mvar(body_chk)
-            || batch_entries.iter().any(|e| {
-                let d = self.m.fdecl(e.x_id);
-                self.m.st_ref().ex.has_mvar(d.ty)
-                    || d.val.is_some_and(|v| self.m.st_ref().ex.has_mvar(v))
-            });
+        let mut any_mvar = self.m.st_ref().ex.has_mvar(body_chk);
+        let mut roots = Vec::new();
         if !any_mvar {
-            let r_ids: Vec<u32> = batch_entries.iter().map(|e| e.r_id).collect();
-            let mut roots = Vec::with_capacity(batch_entries.len() * 2 + 1);
+            roots.reserve(batch_entries.len() * 2 + 1);
             roots.push(body_chk);
             for e in batch_entries {
-                let d = self.m.fdecl(e.x_id);
-                roots.push(d.ty);
-                if let Some(v) = d.val {
-                    roots.push(v);
+                let (ty, val) = {
+                    let d = self.m.fdecl(e.x_id);
+                    (d.ty, d.val)
+                };
+                let ty_i = self.m.instantiate_mvars(ty);
+                if self.m.st_ref().ex.has_mvar(ty_i) {
+                    any_mvar = true;
+                    break;
+                }
+                roots.push(ty_i);
+                if let Some(v) = val {
+                    let v_i = self.m.instantiate_mvars(v);
+                    if self.m.st_ref().ex.has_mvar(v_i) {
+                        any_mvar = true;
+                        break;
+                    }
+                    roots.push(v_i);
                 }
             }
+        }
+        if !any_mvar {
+            let r_ids: Vec<u32> = batch_entries.iter().map(|e| e.r_id).collect();
             if !self.exprs_use_any_fvar(&roots, &r_ids) {
                 let x_ids: Vec<u32> = batch_entries.iter().map(|e| e.x_id).collect();
                 return self.m.mk_let_fvars(&x_ids, body_chk, false);
@@ -605,7 +616,7 @@ impl<C: Core> Elab<C> {
         if stx.kind() != do_let_arrow
             || self.do_elem_overrides_builtin(do_let_arrow)?
             || self.do_elem_overrides_builtin(do_expr)?
-            || self.has_nested_actions(stx)
+            || self.syntax_is_deprecated(do_let_arrow)?
             || stx.arg(2).arg(0).nargs() != 0
         {
             return Ok(None);

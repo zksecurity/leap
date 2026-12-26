@@ -420,6 +420,14 @@ pub const LOST_IN_REQUEST: &str = "kernel lost during a request";
 pub const KERNEL_ENDED: &str = "; its process ended with ";
 /// What precedes the message of the panic that ended the process, after its exit status.
 pub const KERNEL_PANICKED: &str = " after a panic: ";
+/// What follows either message's first words names the process and the session that were lost ([`lost_endpoint`]).
+const LOST_PROCESS: (&str, &str) = (" (process ", ", session ");
+
+/// The process and the session of the first loss that `message` tells of.
+pub fn lost_endpoint(message: &str) -> Option<(u32, u32)> {
+    let (pid, rest) = message.split_once(LOST_PROCESS.0)?.1.split_once(LOST_PROCESS.1)?;
+    Some((pid.parse().ok()?, rest.split_once(')')?.0.parse().ok()?))
+}
 
 /// Previously installed declarations in transport order, followed by one candidate batch.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -430,6 +438,11 @@ pub(crate) struct Budget { prefix: Vec<CheckLimit>, candidates: CheckLimit }
 pub(crate) struct CheckLimit { pub heartbeats: u64, pub max_rec_depth: u32 }
 
 impl Budget {
+    /// Those of `cs` that a request is made for: its candidates, or the declarations before them if it has none.
+    fn asked<'a>(&self, cs: &'a [Const]) -> &'a [Const] {
+        Some(&cs[self.prefix.len()..]).filter(|candidates| !candidates.is_empty()).unwrap_or(cs)
+    }
+
     fn apply_staged(prefix: &mut [CheckLimit], written: &[&Const], staged: &[(Const, CheckLimit)]) {
         // An auxiliary isn't installed yet. Match the exact declaration emitted by
         // transport, even if a different installation has the same name.
@@ -628,14 +641,25 @@ impl BuildKernel {
         Self::Local(Kernel::empty(std::num::NonZeroUsize::MIN))
     }
 
-    pub fn start() -> Result<Self, String> {
+    fn worker_exe() -> std::path::PathBuf {
         // This process's own binary, which a worker started mid-build (a restage's) runs even if the file at its path was
         // replaced since the build began: the worker and the build always agree on the kernel and the format.
-        Self::start_bin(std::path::Path::new("/proc/self/exe"))
+        // Under unit tests `/proc/self/exe` is the libtest runner, so resolve the sibling `leap-elab` binary.
+        #[cfg(test)]
+        if let Ok(p) = std::env::current_exe()
+            && let Some(bin) = p.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+        {
+            return bin;
+        }
+        std::path::PathBuf::from("/proc/self/exe")
+    }
+
+    pub fn start() -> Result<Self, String> {
+        Self::start_bin(&Self::worker_exe())
     }
 
     pub fn start_with_trusted_store(store: &std::path::Path) -> Result<Self, String> {
-        Self::start_bin_with_trust(std::path::Path::new("/proc/self/exe"), None, None, false, Some(store))
+        Self::start_bin_with_trust(&Self::worker_exe(), None, None, false, Some(store))
     }
 
     pub fn start_bin(exe: &std::path::Path) -> Result<Self, String> {
@@ -650,18 +674,11 @@ impl BuildKernel {
     }
 
     fn start_inheriting(inherit_pid: u32, trust_log: Option<&std::path::Path>) -> Result<Self, String> {
-        Self::start_bin_with_trust(std::path::Path::new("/proc/self/exe"), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_bin_with_trust(&Self::worker_exe(), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
     fn start_with_trust_log(trust_log: Option<&std::path::Path>) -> Result<Self, String> {
-        #[cfg(test)]
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file()))
-            .unwrap_or_else(|| std::path::PathBuf::from("/proc/self/exe"));
-        #[cfg(not(test))]
-        let exe = std::path::PathBuf::from("/proc/self/exe");
-        Self::start_bin_with_trust(&exe, None, trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_bin_with_trust(&Self::worker_exe(), None, trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
     #[cfg(test)]
@@ -2009,7 +2026,7 @@ impl BuildKernel {
                 w.finish_bootstrap()?;
                 w.drain_imports()?;
                 if let Some(e) = &w.lost {
-                    return Err(format!("{LOST_IDLE}: {e}"));
+                    return Err(w.endpoint.lost(LOST_IDLE, e));
                 }
                 if !w.pending.is_empty() {
                     return Err("kernel worker has an unfinished batch".into());
@@ -3184,12 +3201,12 @@ impl Worker {
         let reason = self.how_child_ended(reason);
         if let Some(child) = &mut self.child { let _ = child.kill(); }
         self.lost = Some(reason.clone());
-        format!("{LOST_IN_REQUEST}: {reason}")
+        self.endpoint.lost(LOST_IN_REQUEST, &reason)
     }
 
     fn ensure_connected(&self) -> Result<(), String> {
         match &self.lost {
-            Some(reason) => Err(format!("{LOST_IDLE}: {reason}")),
+            Some(reason) => Err(self.endpoint.lost(LOST_IDLE, reason)),
             None => Ok(()),
         }
     }
@@ -4101,6 +4118,11 @@ pub struct EndpointId {
 }
 
 impl EndpointId {
+    /// That this endpoint was lost, `when` ([`LOST_IDLE`] or [`LOST_IN_REQUEST`]) and why.
+    fn lost(&self, when: &str, reason: &str) -> String {
+        format!("{when}{}{}{}{}): {reason}", LOST_PROCESS.0, self.pid, LOST_PROCESS.1, self.slot)
+    }
+
     fn bytes(&self) -> Vec<u8> {
         [&self.pid.to_le_bytes()[..], &self.slot.to_le_bytes(), &self.serial.to_le_bytes()].concat()
     }
@@ -4148,6 +4170,16 @@ impl EndpointId {
 
 /// The name of an endpoint's threads, by which its CPU time is read ([`EndpointId::cpu_times`]).
 fn endpoint_name(slot: u32) -> String { format!("kernel-{slot}") }
+
+/// The name of the threads that check for every session.
+const CHECKERS_NAME: &str = "kernel-check";
+
+/// What the thread named `thread` works for.
+fn works_for(thread: Option<&str>) -> super::running::At {
+    use super::running::At;
+    if thread == Some(CHECKERS_NAME) { return At::Checks; }
+    thread.and_then(|name| name.strip_prefix("kernel-")?.parse().ok()).map_or(At::Process, At::Endpoint)
+}
 
 /// The abstract datagram socket a kernel process takes cancellations at ([`EndpointId::cancel`]).
 fn cancel_socket(pid: u32) -> String { format!("leap-kernel-cancel-{pid}") }
@@ -4676,7 +4708,7 @@ thread_local! {
 
 fn slot_checkers(index: u32, is_session: bool) -> leap_kernel::parse::Checkers {
     if is_session && !crate::instr::enabled() {
-        SESSION_CHECKERS.get_or_init(|| leap_kernel::parse::checker_pool("kernel-check".into())).clone()
+        SESSION_CHECKERS.get_or_init(|| leap_kernel::parse::checker_pool(CHECKERS_NAME.into())).clone()
     } else {
         leap_kernel::parse::checker_pool(endpoint_name(index))
     }
@@ -5315,6 +5347,7 @@ fn requests(
         let Some(request) = receive_next(input)? else {
             return Ok(Stop::Closed);
         };
+        let _busy = super::running::busy();
         // A cancellation is its check's: one signalled after the check ended is the next request's to forget.
         cancel_flag().store(false, std::sync::atomic::Ordering::Relaxed);
         // Whatever input an earlier request installed checks on the slot's own threads.
@@ -5566,6 +5599,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), cs.iter(), &st.names);
                 tentative.layer(kernel, |kernel| check_recovering(kernel, st, &cs.iter().collect::<Vec<_>>(), &budgets))
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
@@ -5573,6 +5607,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_ref().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), cs.iter(), &st.names);
                 let cs: Vec<_> = cs.iter().collect();
                 tentative.layer(kernel, |kernel| budget.check(kernel, st, &cs, None)).map(|()| Vec::new())
             }
@@ -5580,6 +5615,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_ref().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), budget.asked(&cs).iter(), &st.names);
                 let cs: Vec<_> = cs.iter().collect();
                 tentative.layer(kernel, |kernel| check_within(kernel, st, &cs, mutual, budget)).map(|()| Vec::new())
             }
@@ -5587,6 +5623,7 @@ fn requests(
                 let cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), budget.asked(&cs).iter(), &st.names);
                 probe_declarations(kernel, st, &cs.iter().collect::<Vec<_>>(), budget, mutual)
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
@@ -5601,6 +5638,7 @@ fn requests(
                 let queries = cs.split_off(at);
                 let params = queries[0].lparams.clone();
                 let terms: Vec<Expr> = queries.iter().map(|q| q.ready_value().expect("a query definition")).collect();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), [].iter(), &st.names);
                 kernel.query(st, &params, &cs, &terms, nlocals as usize, op).map(|answer| match answer {
                     super::Answer::Whnf(e) => {
                         let c = Const { name: Name::ANON, lparams: params, ty: e, kind: Kind::Def { value: e, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: false };
@@ -5619,6 +5657,7 @@ fn requests(
                 let block = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
+                let _running = super::running::begin(endpoint.id.slot, module.name(), block.iter(), &st.names);
                 tentative.layer(kernel, |kernel| kernel.inductive(st, &block)).map(|out| Writer::transport(st, &out.iter().collect::<Vec<_>>()))
             }
             Request::Fork(name, threads) => {
@@ -5892,17 +5931,24 @@ impl Fallback {
 /// refuses the request.
 fn check_recovering(kernel: &mut Kernel, st: &mut Store, cs: &[&Const], budgets: &[CheckLimit]) -> Result<Vec<Refusal>, String> {
     assert!(budgets.is_empty() || budgets.len() == cs.len());
+    // The refusal of a batch of one is its own: with the same limits it would be checked, and refused, as before.
+    let mut verdict = None;
     if budgets.is_empty() || budgets.iter().all(|&budget| budget == budgets[0]) {
         let budget = budgets.first().copied().unwrap_or_default();
-        if attempt(kernel, st, cs, budget)?.is_ok() {
-            return Ok(Vec::new());
+        match attempt(kernel, st, cs, budget)? {
+            Ok(()) => return Ok(Vec::new()),
+            Err(refusal) => verdict = Some(refusal).filter(|_| cs.len() == 1),
         }
     }
     let mut refused = Vec::new();
     for unit in units(st, cs) {
         let budget = CheckLimit::unit(&unit, budgets);
         let unit: Vec<&Const> = unit.into_iter().map(|(_, c)| c).collect();
-        let Err((message, report)) = attempt(kernel, st, &unit, budget)? else { continue };
+        let result = match verdict.take() {
+            Some(refusal) => Err(refusal),
+            None => attempt(kernel, st, &unit, budget)?,
+        };
+        let Err((message, report)) = result else { continue };
         let [c] = unit[..] else { return Err(message) };
         if matches!(c.kind, Kind::Induct { .. } | Kind::Ctor { .. } | Kind::Rec { .. } | Kind::Quot(..)) {
             return Err(message);
@@ -5967,9 +6013,17 @@ fn units<'a>(st: &Store, cs: &[&'a Const]) -> Vec<Vec<(usize, &'a Const)>> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often [`attempt`] ran.
+    static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Check `cs` in a checkpoint of its own: kept when accepted; rolled back when refused, with the kernel's error and
 /// its structured exception (read before the rollback invalidates its terms).
 fn attempt(kernel: &mut Kernel, st: &Store, cs: &[&Const], budget: CheckLimit) -> Result<Result<(), (String, Option<super::report::Report>)>, String> {
+    #[cfg(test)]
+    ATTEMPTS.set(ATTEMPTS.get() + 1);
     let checkpoint = ModuleCheckpoint::new(kernel)?;
     let result = leap_kernel::limits::with_limits(budget.heartbeats, budget.max_rec_depth, cancel_flag(), || kernel.check_finished(st, cs));
     match result {
@@ -6034,6 +6088,9 @@ impl Tentative {
 struct ModuleTransaction(Option<(NativeModule<u32>, leap_kernel::parse::artifact::ModuleCheckpoint, super::Checkpoint)>);
 
 impl ModuleTransaction {
+    /// The name of the module being built, empty outside one.
+    fn name(&self) -> &str { self.0.as_ref().map_or("", |(module, ..)| &module.name) }
+
     fn begin(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, module: NativeModule<u32>) -> Result<(), String> {
         assert!(self.0.is_none(), "a module transaction is active");
         let seen = axioms.seen(kernel, &module)?;
@@ -6434,7 +6491,8 @@ fn reset_request_terms(kernel: &mut Kernel, store: &mut Store) {
 const PANIC_BYTES: usize = 4096;
 
 /// Leave the message of this process's first panic in the pipe that its parent holds open as `fd`
-/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log.
+/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log, and in the record of its
+/// checks.
 fn report_panic_to(parent: i32, fd: &str) {
     let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
     let pipe = std::sync::Mutex::new(Some(pipe));
@@ -6443,8 +6501,9 @@ fn report_panic_to(parent: i32, fd: &str) {
         if let Ok(mut pipe) = pipe.try_lock() && let Some(mut pipe) = pipe.take() {
             let place = info.location().map_or(String::new(), |at| format!(" ({at})"));
             let message = info.payload_as_str().unwrap_or("no message");
-            let message = &message[..message.floor_char_boundary(PANIC_BYTES - place.len())];
-            let _ = pipe.write_all(format!("{message}{place}").as_bytes());
+            let message = format!("{}{place}", &message[..message.floor_char_boundary(PANIC_BYTES - place.len())]);
+            super::running::panicked(&message, works_for(std::thread::current().name()));
+            let _ = pipe.write_all(message.as_bytes());
         }
         report(info);
     }));
@@ -6462,7 +6521,7 @@ pub fn serve() {
     }
     // The base runs on a thread of its own, which carries its endpoint's name (the process's main thread names the
     // process): the first slot's.
-    let result = starter().and_then(|()| std::thread::Builder::new().name(endpoint_name(0)).stack_size(crate::stack::STACK_BYTES)
+    let result = starter().and_then(|()| super::running::watch()).and_then(|()| std::thread::Builder::new().name(endpoint_name(0)).stack_size(crate::stack::STACK_BYTES)
         .spawn(|| run(Box::new(BufReader::new(std::io::stdin().lock())), Box::new(BufWriter::new(std::io::stdout().lock()))))
         .map_err(|e| format!("start the kernel's base thread: {e}"))
         .and_then(|base| base.join().unwrap_or_else(|_| Err("the kernel's base thread panicked".into()))));
@@ -7245,6 +7304,26 @@ mod tests {
         for expected in [vec![1], vec![1], vec![0], vec![1]] {
             let Response { result, .. } = receive(&mut output).unwrap();
             assert_eq!(result.unwrap(), expected);
+        }
+    }
+
+    /// A refused batch is checked one declaration at a time, to find the refused one. That of a batch of one is known.
+    #[test]
+    fn a_refused_batch_of_one_declaration_is_not_checked_twice() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let good = Const { name: st.names.of("good"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let bad = Const { name: st.names.of("bad"), kind: Kind::Thm { value: prop.into(), all: Block::Alone }, ..good.clone() };
+        let other = CheckLimit { heartbeats: 1 << 40, max_rec_depth: 0 };
+        // The batch, each declaration of more than one or with its own limits, and the axiom in the refused one's place.
+        for (batch, budgets, attempts) in [(vec![&bad], vec![], 2), (vec![&bad], vec![other], 2), (vec![&good, &bad], vec![], 4), (vec![&good, &bad], vec![CheckLimit::default(), other], 3)] {
+            let mut kernel = test_kernel();
+            let _endpoint = Endpoint::local();
+            let before = ATTEMPTS.get();
+            let refused = check_recovering(&mut kernel, &mut st, &batch, &budgets).unwrap();
+            assert_eq!(refused.iter().map(|r| (r.name(&mut st), r.fallback)).collect::<Vec<_>>(), [(bad.name, Fallback::AtType)]);
+            assert!(!refused[0].message.is_empty() && refused[0].report.is_some());
+            assert_eq!(ATTEMPTS.get() - before, attempts, "{} declarations", batch.len());
         }
     }
 
@@ -8702,6 +8781,30 @@ mod tests {
             w.lost = (step == 3).then(|| "lost endpoint".into());
             assert!(bk.command_checkpoint(0).is_err());
         }
+    }
+
+    /// The kernel ends in the first check while the second one is sent, which finds no reader: a loss before the second's
+    /// request, that names the endpoint whose record tells of the first.
+    #[test]
+    fn a_kernel_lost_while_a_check_is_sent_behind_another_is_named() {
+        let (mut kernel, mut peer) = scripted_client(vec![]);
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let axioms = ["First", "Second"].map(|n| Const { name: st.names.of(n), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        let BuildKernel::Background(w) = &mut kernel else { unreachable!() };
+        w.kept.begin_module();
+        let endpoint = (w.endpoint.pid, w.endpoint.slot);
+        let env = Env::new(axioms[..1].to_vec());
+        w.submit(&st, &env, &[&axioms[0]]).unwrap();
+        assert!(matches!(receive_next(&mut peer).unwrap(), Some(Request::Check(..))));
+        // Also where a process that another test forks has a copy of it.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        let env = Env::new(axioms.to_vec());
+        w.submit(&st, &env, &[&axioms[1]]).unwrap();
+        assert_eq!(w.pending.len(), 2);
+        let err = w.finish_pending().unwrap_err();
+        assert!(err.starts_with(LOST_IDLE), "{err}");
+        assert_eq!(lost_endpoint(&format!("M: {err}")), Some(endpoint));
     }
 
     #[test]

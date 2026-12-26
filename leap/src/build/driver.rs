@@ -232,6 +232,32 @@ pub(super) fn build_lanes(
     }
 }
 
+/// The parser base shared by builds and the language server. Its name delta ends before any workspace names
+/// are interned. Every writer compiles the dependency entries, even when the dependency set was already complete
+/// and no startup-only build ran. An entry which needs an importer's initializers is retried in that importer.
+pub(super) fn base_parsers(
+    mut m: crate::meta::Meta, snap: &Path, export_key: &str, export: &crate::parse::state::Export, publish: bool,
+) -> Result<(crate::meta::Meta, crate::parse::parsers::Parsers, bool), String> {
+    use crate::parse::parsers::{Parsers, PlainStore, Src, TopScope};
+    let key = super::cache::base_parsers(export_key, export);
+    let path = snap.join(format!("parsers-base-{key}.bin"));
+    if let Some(ps) = crate::parse::cache::load(&path, &mut m.st) {
+        return Ok((m, ps, true));
+    }
+    let first_name = m.st.names.len();
+    let mut tables = PlainStore { st: &mut m.st, env: &m.env, ns: &TopScope };
+    let mut ps = Parsers::new(&mut Src::new(&mut tables, None), export);
+    ps.dependencies(export);
+    // A program loads its own roots first. It can reuse a prepared base, but its runtime is private.
+    if !publish { return Ok((m, ps, false)); }
+    let mut e = crate::elab::Elab::new(m);
+    ps.import_aliases(crate::elab::lean_meta::parser::registered_aliases(&mut e)?);
+    ps.compile_modules(&mut Src::new(&mut e, None), export);
+    crate::elab::lean_meta::assert_initializers_pending(&mut e);
+    let ps = crate::parse::cache::save(&path, &e.m.st, first_name, ps);
+    Ok((e.m, ps, false))
+}
+
 /// A build; with `lanes`, the shared dependency load of lanes forked from this process, whose exit code it returns,
 /// and in each lane, its share of the modules.
 #[allow(clippy::type_complexity)]
@@ -834,36 +860,12 @@ fn build_with(
     // The dependency base is shared with the language server. Its name delta must end
     // before any workspace names are interned.
     let shared_base_ps = if matches!(inputs, super::Inputs::Plan { .. }) && bootstrap.is_none() && !toolchain {
-        let first_base_parser_name = m.st.names.len();
-        let base_parser_key = super::cache::base_parsers(&export_key, &pexport);
-        let base_parser_cache = snap.join(format!("parsers-base-{base_parser_key}.bin"));
-        if let Some(ps) = crate::parse::cache::load(&base_parser_cache, &mut m.st) {
-            Some((ps, true))
-        } else {
-            let mut tables = crate::parse::parsers::PlainStore {
-                st: &mut m.st,
-                env: &m.env,
-                ns: &crate::parse::parsers::TopScope,
-            };
-            let mut src = crate::parse::parsers::Src::new(&mut tables, None);
-            let mut ps = crate::parse::parsers::Parsers::new(&mut src, &pexport);
-            ps.dependencies(&pexport);
-            if *startup_only || is_ws_set {
-                // Package the dependency graph in the mapped parser base so later edits over the
-                // same dependency or workspace-prefix set skip recompiling every imported parser
-                // entry in `scope_once`. Use the same runtime as the zygote for Lean-written
-                // parsers and parser aliases.
-                m.modules = Some(modules);
-                let mut e = crate::elab::Elab::new(m);
-                let aliases = crate::elab::lean_meta::parser::registered_aliases(&mut e).expect("read startup parser aliases");
-                ps.import_aliases(aliases);
-                ps.compile_modules(&mut crate::parse::parsers::Src::new(&mut e, None), &pexport);
-                crate::elab::lean_meta::assert_initializers_pending(&mut e);
-                m = e.m;
-                modules = m.modules.take().expect("the dependency modules");
-            }
-            Some((crate::parse::cache::save(&base_parser_cache, &m.st, first_base_parser_name, ps), false))
-        }
+        m.modules = Some(modules);
+        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none())
+            .expect("read startup parser aliases");
+        m = meta;
+        modules = m.modules.take().expect("the dependency modules");
+        Some((ps, restored))
     } else { None };
     for k in layout.deps..layout.names.len() {
         // A module name as `Name.toString` writes it (`elab.«13407»`).
@@ -1585,6 +1587,13 @@ fn build_with(
                             reason: "no up-to-date stock .olean (from-source build disabled)".into(),
                         },
                     }
+                } else if layout.files[k].extension().is_some_and(|e| e == "olean") {
+                    // The build is all there is of the module ([`super::plan::Headers`]).
+                    let reason = match olean_error {
+                        Some(OleanError::Retryable { reason, .. } | OleanError::Irreversible { reason, .. }) => reason,
+                        None => "not converted".into(),
+                    };
+                    Status::Failed { stage: "olean", command: None, line: None, kind: None, reason: format!("{reason} (its source is gone)") }
                 } else if lane_batch_len > 1 && lane_batch_done > 0 {
                     break;
                 } else {
@@ -1603,7 +1612,9 @@ fn build_with(
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
-                let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                // Built in place of stock's file, which was not usable: another there may be.
+                if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
                     cx.e.leave_local_simp_scope(0);
@@ -4016,6 +4027,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let mut fe = Box::new(fe);
     stages.parse += delta(crate::instr::raw(), i0);
     cx.e.new_file(name, header.to_syntax().has_atom("module"));
+    cx.e.set_max_errors(Some(crate::elab::log::DEFAULT_MAX_ERRORS));
     cx.e.file_text = fe.file.src.clone();
     (*cx.e.file_lines).clone_from(&fe.file.lines);
     let e = &mut cx.e;
@@ -4213,6 +4225,17 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if first_error.is_none() && !errors.is_empty() {
             flush_pending_lint!();
             first_error.get_or_insert(Status::Failed { stage: "parse", command: Some(k), line: Some(line_num), kind: None, reason: errors.join("\n") });
+        }
+        if e.max_errors_reached() {
+            flush_pending_lint!();
+            first_error.get_or_insert(Status::Failed {
+                stage: "parse",
+                command: Some(k),
+                line: Some(line_num),
+                kind: None,
+                reason: crate::elab::log::max_errors_message(e.max_errors_limit()),
+            });
+            break;
         }
         if Frontend::is_eoi(&cx.ps, &stx) {
             flush_pending_lint!();
@@ -4693,6 +4716,17 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if stop_after == Some(k) {
             flush_pending_lint!();
             return first_error.unwrap_or(Status::Probed);
+        }
+        if e.max_errors_reached() {
+            flush_pending_lint!();
+            first_error.get_or_insert(Status::Failed {
+                stage: "elaborate",
+                command: Some(k),
+                line: Some(cmd_line),
+                kind,
+                reason: crate::elab::log::max_errors_message(e.max_errors_limit()),
+            });
+            break;
         }
         if terminal { break; }
     }
@@ -5615,13 +5649,16 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         olean_fault("decode", m);
         // The module starts as its header starts it ([`module`]), Lake's settings and its imports' initializers included:
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
-        let text = std::fs::read(file).map(|b| {
-            let s = crlf_to_lf(decode_lossy_utf8(&b));
-            match crate::parse::module::strip_hash_lang(&s) {
-                Ok(rest) if rest.len() != s.len() => rest.to_owned(),
-                _ => s,
-            }
-        }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
+        // There is none when the source is gone, and the build stands in the plan for it ([`super::plan::Headers`]).
+        let text = if file.extension().is_some_and(|e| e == "olean") { String::new() } else {
+            std::fs::read(file).map(|b| {
+                let s = crlf_to_lf(decode_lossy_utf8(&b));
+                match crate::parse::module::strip_hash_lang(&s) {
+                    Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+                    _ => s,
+                }
+            }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?
+        };
         let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
         cx.e.new_file(name, stock.visibility["module"] == true);
         let has_noindex = stock.consts.iter().any(|c| {
@@ -6403,6 +6440,14 @@ impl CommandParser {
     pub(super) fn into_parts(self) -> (Box<crate::parse::module::Frontend>, Box<crate::parse::parsers::Parsers>, Vec<(Option<Name>, crate::parse::state::Entry)>) {
         (self.fe, self.ps, self.entries)
     }
+    /// The parser state from the command's start with the effects of the selected environment.
+    fn replay(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>) -> Result<(), String> {
+        let journal = self.journal.as_ref().expect("effects were applied");
+        self.fe.restore(&journal.start);
+        self.entries.truncate(journal.entries);
+        let selected = journal.applied.iter().filter(|(_, visible)| *visible).map(|(effect, _)| effect.clone()).collect();
+        self.run(e, selected).map(|_| ())
+    }
     fn run(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, effects: Vec<crate::elab::command::ParserEffect>) -> Result<Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>, String> {
         let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
         let mut src = crate::parse::parsers::Src::new(e, boot);
@@ -6433,10 +6478,29 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
             }
             *visible = selected;
         }
-        self.fe.restore(&journal.start);
-        self.entries.truncate(journal.entries);
-        let selected = journal.applied.iter().filter(|(_, visible)| *visible).map(|(effect, _)| effect.clone()).collect();
-        self.run(e, selected).map(|_| ())
+        self.replay(e)
+    }
+
+    fn mark(&self) -> usize {
+        self.journal.as_ref().map_or(0, |journal| journal.applied.len())
+    }
+
+    fn since(&self, mark: usize) -> Vec<crate::elab::command::ParserEffect> {
+        let applied = self.journal.iter().flat_map(|journal| journal.applied.iter().skip(mark));
+        applied.filter(|(_, visible)| *visible).map(|(effect, _)| effect.clone()).collect()
+    }
+
+    fn restore(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, mark: usize) -> Result<(), String> {
+        if mark >= self.mark() { return Ok(()); }
+        let dropped = self.since(mark);
+        self.journal.as_mut().expect("effects were applied").applied.truncate(mark);
+        if dropped.is_empty() { return Ok(()); }
+        for effect in &dropped {
+            if let crate::elab::command::ParserEffect::Register(crate::parse::state::Entry::Parser { decl, .. }, ..) = effect {
+                self.ps.forget_decl_for_owner(*decl, e.module);
+            }
+        }
+        self.replay(e)
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {

@@ -94,12 +94,13 @@ impl<C: Core> Elab<C> {
                 me.synthesize(Postpone::No)?;
                 Ok(me.m.instantiate_mvars(ty))
             })?;
-            let indices = me.collect_auto_bound(indices, Vec::new())?;
+            let index_hint_pos = binders.tail_end_canonical().or_else(|| view.d.arg(1).tail_end_canonical());
+            let indices = me.collect_auto_bound(indices, Vec::new(), index_hint_pos)?;
             let ty = me.mk_forall_bound(&indices, ty, false)?;
             me.m.set_lctx(ctx);
             Ok((ps, ty))
         }))?;
-        let params = self.add_auto_bound(autos, ps, std::slice::from_mut(&mut ty))?;
+        let params = self.add_auto_bound(autos, ps, std::slice::from_mut(&mut ty), view.d.arg(1).tail_end_canonical())?;
         let reference = type_stx.as_ref().unwrap_or(&view.d);
         let (nindices, _) = self.with_ref(reference, |me| match view.ctors {
             Ctors::Inductive(_) => me.inductive_header_sort(ty),
