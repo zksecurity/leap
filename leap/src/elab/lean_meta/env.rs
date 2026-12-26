@@ -19069,6 +19069,9 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
         let (all, exported, meta) = (flag(0), flag(1), flag(2));
         list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
     }
+    if !list.is_empty() {
+        rt.host.dynamic_imports = true;
+    }
     // As Lean's `withImporting` runs the import: with the importing flag set, and the initializers' permission
     // (`enableInitializersExecution`) used up, whatever the import's outcome.
     let importing = lean_rt::calls::importing_ref(rt)?;

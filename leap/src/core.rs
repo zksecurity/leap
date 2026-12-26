@@ -972,13 +972,18 @@ impl Core for Meta {
         }
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
+        let baseline_overridden = &self.root_kernels.sources.baseline_overridden;
         let mut uses_workspace = false;
+        let mut touches_baseline = false;
         let mut check_loaded = |j: u32| -> bool {
             if workspace_start.is_some_and(|ws| j >= ws) {
                 if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
                     return false;
                 }
                 uses_workspace = true;
+            }
+            if baseline_overridden.contains(&j) {
+                touches_baseline = true;
             }
             let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
             let mapped = self.root_kernels.sources.image_index(j);
@@ -993,6 +998,10 @@ impl Core for Meta {
             if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
                 return Err(ImportRootError::NotLoaded(modules.name(j)));
             }
+        }
+        if touches_baseline {
+            let cur = current.map(|c| self.st.names.module_text(modules.name(c))).unwrap_or_default();
+            crate::build::partial::restart_without_baselines(&cur);
         }
         let r = modules.add_module(root, &imports, is_module);
         modules.set_server_level(r, server);
