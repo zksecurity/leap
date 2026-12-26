@@ -1,12 +1,11 @@
-//! Reserved memory mappings, copy-on-write snapshot arrays, two-segment slabs, immutable file mappings, and huge-page
-//! collapsing.
+//! Reserved memory mappings, copy-on-write snapshot arrays, two-segment slabs, and immutable file mappings.
 use std::cell::Cell;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
 /// pages read around it, and pages pushed out before their use are read again.
@@ -631,61 +630,6 @@ impl PublishedStrTable {
     #[inline(always)]
     pub fn get(&self, id: u32) -> &str {
         unchecked_entry(self.bytes.as_slice(), self.ends.as_slice(), id)
-    }
-}
-
-/// Back each 2 MiB range of this process's heap (mimalloc's arenas, `[anon:mimalloc]`) that is nearly all resident with a
-/// huge page, before it forks: the fork copies one entry for it where it copies 512 for small pages, and the forked
-/// process clears one when it exits. A forked process writing into a huge page it shares splits only its own mapping
-/// and copies the 4 KiB page it writes, so it holds no more memory; ranges with absent pages stay as they are, so that
-/// collapsing them does not make their holes resident. On a host with larger pages than 4 KiB, whose huge pages are
-/// larger too, the heap stays as it is.
-pub fn collapse_heap() {
-    if page_size() != 4096 {
-        return;
-    }
-    // Once, before the first fork: a range collapsed later is copied while the children forked before map its old pages.
-    static ONCE: Once = Once::new();
-    if ONCE.is_completed() {
-        return;
-    }
-    ONCE.call_once(|| ());
-    const PAGE: usize = 4096;
-    const HUGE: usize = 2 << 20;
-    const PAGES: usize = HUGE / PAGE;
-    /// The resident pages of a range it takes to collapse it.
-    const FULL: usize = PAGES - PAGES / 16;
-    /// `MADV_COLLAPSE` (Linux 6.1).
-    const MADV_COLLAPSE: libc::c_int = 25;
-    let maps = std::fs::read_to_string("/proc/self/maps").expect("/proc/self/maps");
-    let pagemap = File::open("/proc/self/pagemap").expect("/proc/self/pagemap");
-    let mut entries = vec![0u8; PAGES * 8];
-    for line in maps.lines() {
-        if !line.ends_with("[anon:mimalloc]") {
-            continue;
-        }
-        let range = line.split_whitespace().next().expect("a mapping's range");
-        let (a, b) = range.split_once('-').expect("a mapping's range");
-        let (a, b) = (
-            usize::from_str_radix(a, 16).expect("a mapping's start"),
-            usize::from_str_radix(b, 16).expect("a mapping's end"),
-        );
-        let mut at = a.next_multiple_of(HUGE);
-        while at + HUGE <= b {
-            if pagemap.read_exact_at(&mut entries, (at / PAGE * 8) as u64).is_err() {
-                break;
-            }
-            let resident = entries.chunks_exact(8).filter(|e| u64::from_le_bytes((*e).try_into().unwrap()) >> 63 == 1).count();
-            // A range the kernel cannot collapse now (its pages pinned, or no huge page free) stays as it is.
-            if resident >= FULL {
-                // SAFETY: `at..at + HUGE` is a 2 MiB-aligned anonymous mapping from `/proc/self/maps`;
-                // `MADV_COLLAPSE` only changes page table backing without altering bytes.
-                unsafe {
-                    libc::madvise(at as *mut libc::c_void, HUGE, MADV_COLLAPSE);
-                }
-            }
-            at += HUGE;
-        }
     }
 }
 
