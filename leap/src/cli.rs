@@ -2807,18 +2807,12 @@ fn run_leap_lean(
             ws.headers.set(crate::build::plan::Headers::SourcesElseBuilds);
             if !has_manifest(&ws_abs) { ws.make_manifest(cfg); }
         }
-        // The file over leap's builds of its imports in the workspace's set, when `lean` finds each there.
-        let over_set = |plan: &Plan, is_module: bool, imports: &[crate::build::plan::Import]| {
-            let set = (mode == LeanInvocationMode::RawLean).then(|| ws.builds_of(imports, plan))??;
-            Some(build_standalone_file(&set, &file_in_ws, &ws.dir, lean_file, is_module, imports, cfg, defines, mode, None, &[]))
+        // The file over the builds of its imports that `lean` finds, whatever their sources are, else its error: when one of these is gone.
+        let over_builds = |is_module: bool, imports: &[crate::build::plan::Import]| match ws.over_builds(imports, cfg) {
+            Ok(set) => build_standalone_file(&set, &file_in_ws, &ws.dir, lean_file, is_module, imports, cfg, defines, mode, None, &[]),
+            Err(error) => ws.report(&error, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
-        // The file's imports have no plan, as when the source of one is gone: else its error is that `missing` is not there.
-        let without_plan = |missing: &MissingImport, is_module: bool, imports: &[crate::build::plan::Import]| {
-            over_set(&missing.plan, is_module, imports)
-                .unwrap_or_else(|| ws.unknown_import(missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg))
-        };
-        // The plan has stock's build for a module whose source is gone, and leap's may be the later one.
-        let has_gone_source = |plan: &Plan| plan.modules.iter().any(|m| m.file.extension().is_some_and(|e| e == "olean"));
+        let has_gone_source = |plan: &Plan| mode == LeanInvocationMode::RawLean && plan.modules.iter().any(|m| m.file.extension().is_some_and(|e| e == "olean"));
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
         if file_in_ws.starts_with(&ws_abs) || file_canon.starts_with(&ws_abs) {
@@ -2884,12 +2878,7 @@ fn run_leap_lean(
             match ws.try_plan_inner(std::slice::from_ref(&file_spec), cfg, &mut announced_resolving) {
                 Ok(mut plan) => {
                     if let Some(status) = refused(&ws, &plan) { return status; }
-                    if has_gone_source(&plan)
-                        && let Some((is_module, header)) = &raw_header
-                        && let Some(status) = over_set(&plan, *is_module, header)
-                    {
-                        return status;
-                    }
+                    if has_gone_source(&plan) && let Some((is_module, header)) = &raw_header { return over_builds(*is_module, header); }
                     let modules = plan_modules(&plan);
                     if mode == LeanInvocationMode::LakeSetup {
                         for m in &modules { plan.strip_target_weak_lean_args(m); }
@@ -2909,9 +2898,7 @@ fn run_leap_lean(
                     if let Some((is_module, header)) = &raw_header {
                         let base = load_manifest(&ws.base);
                         let imports: Vec<String> = header.iter().map(|i| i.module.clone()).filter(|m| !base.names().any(|name| name == m)).collect();
-                        if let Err(missing) = ws.plan_imports(&imports, true, cfg, &mut announced_resolving) {
-                            return without_plan(&missing, *is_module, header);
-                        }
+                        if ws.plan_imports(&imports, true, cfg, &mut announced_resolving).is_err() { return over_builds(*is_module, header); }
                     }
                     let formatted = format_resolver_output(&output);
                     let _ = std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes());
@@ -2952,9 +2939,10 @@ fn run_leap_lean(
         }
         let mut plan = match ws.plan_imports(&ws_imports, mode == LeanInvocationMode::RawLean, cfg, &mut announced_resolving) {
             Ok(plan) => plan,
-            Err(missing) => return without_plan(&missing, is_module, &imports),
+            Err(_) if mode == LeanInvocationMode::RawLean => return over_builds(is_module, &imports),
+            Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg),
         };
-        if has_gone_source(&plan) && let Some(status) = over_set(&plan, is_module, &imports) { return status; }
+        if has_gone_source(&plan) { return over_builds(is_module, &imports); }
         ws.allow(work);
         let base_set = load_manifest(&ws.base);
         let baseline = ws.baseline_modules();
@@ -2997,6 +2985,27 @@ struct OwnSet {
     _lock: Option<BuildRunLock>,
     /// The readers' lease of the workspace's set when this one reads artifacts of it.
     _lease: Option<crate::build::deps::SetLock>,
+}
+
+/// Whose build of a module `lean` finds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoundBuild {
+    /// Leap's, in the workspace's set.
+    Leap,
+    Stock,
+    /// Leap's of a dependency, in the user's cache.
+    Cached,
+}
+
+/// Why there is no set of the builds that `lean` finds for a file ([`Workspace::over_builds`]).
+enum NoBuilds {
+    /// It does not find one.
+    Missing(Box<MissingImport>),
+    /// It finds this module's of leap over another one's of stock, which leap can only follow by building the first again, and its source
+    /// is not what it was.
+    Apart(String),
+    /// Taking in stock's failed, with messages.
+    Failed,
 }
 
 /// The first import of a file that `lean` does not find.
@@ -4803,7 +4812,7 @@ impl Workspace {
         sweep_abandoned_build_dirs_in(&self.state);
         crate::build::cache::sweep_ws_kernel_staging(&crate::elab::lean_meta::cache_dir());
         // Where the workspace's set will have the modules from; a set of this command's own goes with it.
-        let making = self.own_set.borrow().is_none()
+        let making = (self.own_set.borrow().is_none() && (update_set || cfg.output == OutputMode::LakeLean))
             .then(|| crate::build::found::Making::new(&self.dir, &plan.workspace, &plan.modules, *COMMAND_BEGUN));
         // Per-invocation build directory so concurrent CLI and LSP builds never remove or overwrite each other's
         // in-flight `status.jsonl`, `artifacts/`, `lanes/`, `.targets`, or `.log`.
@@ -4914,7 +4923,6 @@ impl Workspace {
             let is_own = set_dir != self.set();
             let places = making.filter(|_| !is_own).map(|making| (making, crate::build::found::Earlier::read(&set_dir)));
             let made: rustc_hash::FxHashSet<String> = if is_own { Default::default() } else { built_raw.iter().map(|(m, _)| m.clone()).collect() };
-            // The set over stock's build starts from the workspace's.
             if is_own || !crate::build::deps::DependencySet::try_update_incremental(
                 &set_dir,
                 &base,
@@ -4926,13 +4934,20 @@ impl Workspace {
                 let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
                 let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
                 let made = self.with_earlier(&base_set, built);
-                crate::build::deps::DependencySet::update(
-                    &set_dir,
-                    &base_set,
-                    &[run_store.as_path(), user_store.as_path()],
-                    &made,
-                    &head,
-                );
+                if is_own {
+                    // It may have been a part of the workspace's set, whose artifacts it does not change.
+                    if set_dir.exists() { crate::build::deps::retire_dir(&set_dir); }
+                    crate::build::deps::DependencySet::write_from_stores(&set_dir, &base_set, &[&run_store, &user_store, &self.set().join("artifacts")], &made, &head,
+                        Some(crate::build::deps::Layers::over(&base_set))).unwrap_or_else(|e| fail(&e));
+                } else {
+                    crate::build::deps::DependencySet::update(
+                        &set_dir,
+                        &base_set,
+                        &[run_store.as_path(), user_store.as_path()],
+                        &made,
+                        &head,
+                    );
+                }
             }
             if let Some((making, earlier)) = places {
                 let base = load_manifest(&base);
@@ -5654,7 +5669,10 @@ impl Workspace {
         let script = self.work.get() == ProjectWork::MissingModules;
         let search_path = plan_olean_search_path(Some(plan), None);
         let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).filter(|m| script || !cached.contains(*m)).collect();
-        let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str()) && !m.is_ad_hoc_override()).collect();
+        // For a script stock's are taken where they are the last builds.
+        let found = script.then(|| { let _reading = self.read_set(); self.found_builds(plan) });
+        let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| names.contains(m.name.as_str())
+            && !found.as_ref().is_some_and(|found| found.has(&m.name)) && !m.is_ad_hoc_override()).collect();
         let pinned = crate::build::plan::pinned_dirs(&plan.git_checkouts, &self.dir);
         let found = crate::build::par::map(&modules, |m| {
             let olean = stock_built_olean(m, &search_path)?;
@@ -5669,7 +5687,6 @@ impl Workspace {
         let mut oleans: rustc_hash::FxHashMap<String, (PathBuf, bool)> = modules.iter().zip(found).filter_map(|(m, found)| Some((m.name.clone(), found?))).collect();
         if oleans.is_empty() { return false; }
         let taken: rustc_hash::FxHashSet<String> = if script {
-            self.own_set();
             // Those of another source, and what imports them.
             let mut old: rustc_hash::FxHashSet<&str> = oleans.iter().filter(|(_, (_, current))| !current).map(|(m, _)| m.as_str()).collect();
             loop {
@@ -6587,13 +6604,13 @@ impl Workspace {
         rows
     }
 
-    /// `built`, the modules the build made, then those of the workspace's earlier set that it did not make and that
+    /// `built`, the modules the build made, then those of the earlier set that it did not make and that
     /// are still over `base` with the same artifacts of their imports: a module built before stays importable, as the
     /// `.olean` files of Lake's earlier builds do, also when `base` holds other dependencies than the earlier set's.
     fn with_earlier(&self, base: &crate::build::deps::DependencySet, built: Vec<(String, crate::artifact::Hash)>)
         -> Vec<(String, crate::artifact::Hash)>
     {
-        let set = self.set();
+        let set = self.built_set();
         // A set a leap of another artifact format wrote has nothing this one imports.
         if !crate::build::deps::DependencySet::is_complete(&set) { return built; }
         // Check `modules.txt` before deserializing `set-index.bin`: if `built` already covers every module past the
@@ -8128,13 +8145,15 @@ impl Workspace {
         self.state.join("set")
     }
 
-    /// `f` of the workspace's set and its builds as `lean` finds them with the plan `plan`, which no build changes meanwhile: none without
-    /// a set.
-    fn with_found_builds<T>(&self, plan: &Plan, f: impl FnOnce(&Path, &crate::build::found::FoundBuilds) -> T) -> Option<T> {
-        let _reading = lock_file(&self.state.join(".set.lock"), false).ok();
-        let set = self.set();
-        if !crate::build::deps::DependencySet::is_complete(&set) { return None; }
-        Some(f(&set, &crate::build::found::FoundBuilds::read(&set, &self.dir, &plan.workspace, &plan_olean_search_path(Some(plan), None))))
+    /// The lock under which the workspace's set stays as it is.
+    fn read_set(&self) -> std::fs::File {
+        let lock = self.state.join(".set.lock");
+        lock_file(&lock, false).unwrap_or_else(|e| fail(&format!("{}: {e}", lock.display())))
+    }
+
+    /// The builds of the workspace's set as `lean` finds them with the plan `plan`.
+    fn found_builds(&self, plan: &Plan) -> crate::build::found::FoundBuilds {
+        crate::build::found::FoundBuilds::read(&self.set(), &self.dir, &plan.workspace, plan_olean_search_path(Some(plan), None))
     }
 
     /// The set that takes in what the command builds: the workspace's, or its own over stock's build.
@@ -8155,34 +8174,139 @@ impl Workspace {
         }).dir.path().to_path_buf()
     }
 
-    /// A set of the workspace's builds of `imports`, which a file imports, and of all they import: none when `lean` does not find one of
-    /// these with the plan `plan`. It is this command's own, as another command may replace the workspace's set while the file is checked.
-    fn builds_of(&self, imports: &[crate::build::plan::Import], plan: &Plan) -> Option<PathBuf> {
-        self.with_found_builds(plan, |dir, found| {
-            let (mut set, toolchain) = (crate::build::deps::DependencySet::load(dir), load_set(&self.base));
-            let modules = set.closure_over(&toolchain, imports.iter().map(|i| i.module.as_str()), |module| found.has(module))?;
-            let own = self.own_set();
+    /// A set of the builds that `lean` finds of `imports`, which a file imports, and of all they import: for each module leap's in the
+    /// workspace's set, or stock's when that is the last one ([`crate::build::found`]), and for a dependency that is not built here leap's
+    /// in the user's cache. What the sources are by now does not matter. The set is this command's own, and the workspace's is left as it
+    /// is, which another command may replace meanwhile.
+    fn over_builds(&self, imports: &[crate::build::plan::Import], cfg: BuildCfg) -> Result<PathBuf, NoBuilds> {
+        let toolchain = load_set(&self.base);
+        let below: rustc_hash::FxHashSet<&str> = toolchain.names().collect();
+        let imports: Vec<String> = imports.iter().map(|i| i.module.clone()).filter(|m| !below.contains(m.as_str())).collect();
+        if imports.is_empty() { return Ok(self.base.clone()); }
+        let headers = self.headers.replace(crate::build::plan::Headers::Builds);
+        let packages = self.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
+        let (found, set) = {
+            let _reading = self.read_set();
+            let set = crate::build::deps::DependencySet::is_complete(&self.set()).then(|| crate::build::deps::DependencySet::load(&self.set()))
+                .filter(|set| set.toolchain_key() == toolchain.toolchain_key());
+            if set.as_ref().is_some_and(|set| set.reader_lease.is_none()) { fail(&format!("{}: its readers cannot be locked", self.set().display())); }
+            (self.found_builds(&packages), set)
+        };
+        let closure = |imports: &[&String]| {
+            let imports: Vec<&str> = imports.iter().map(|i| i.as_str()).collect();
+            set.as_ref()?.closure_over(&toolchain, imports, |m| found.has(m)).ok()
+        };
+        // Those of which leap has every module.
+        let all: Vec<&String> = imports.iter().collect();
+        let whole = closure(&all);
+        let of_leap: Vec<&String> = if whole.is_some() { all } else { all.into_iter().filter(|i| closure(&[*i]).is_some()).collect() };
+        let modules = whole.or_else(|| closure(&of_leap)).unwrap_or_default();
+        let missing: Vec<String> = imports.iter().filter(|i| !of_leap.contains(i)).cloned().collect();
+        let builds = if missing.is_empty() { Default::default() } else { self.builds_below(&imports, &packages, set.as_ref(), &found, cfg)? };
+        let own = self.own_set();
+        if let Some(mut set) = set && !of_leap.is_empty() {
             set.write_part(&own, &toolchain, &modules).unwrap_or_else(|e| fail(&e));
             // The workspace's set keeps the artifacts that this one reads, whatever another command makes of it.
             if let Some(own) = self.own_set.borrow_mut().as_mut() { own._lease = set.reader_lease.take(); }
-            Some(own)
-        })?
+        }
+        if !missing.is_empty() {
+            let apart = |module: &str| NoBuilds::Apart(module.to_owned());
+            let mut plan = match (self.try_plan_inner(&missing, cfg, &mut false), missing.iter().find(|m| builds.get(*m) == Some(&FoundBuild::Leap))) {
+                (Err(_), Some(of_leap)) => return Err(apart(of_leap)),
+                (planned, _) => self.planned(planned, &missing),
+            };
+            // Leap's builds in it are made again over stock's, of the same sources.
+            for m in plan.modules.iter().filter(|m| !below.contains(m.name.as_str())) {
+                match builds.get(&m.name) {
+                    Some(FoundBuild::Leap) if !found.is_of_source(&m.name, &m.file) => return Err(apart(&m.name)),
+                    None => return Err(apart(&m.name)),
+                    _ => {}
+                }
+            }
+            self.allow(ProjectWork::MissingModules);
+            if self.build(&mut plan, &missing, cfg, true) { return Err(NoBuilds::Failed); }
+            release_loaded_sets();
+            let names = load_manifest(&own);
+            if let Some(import) = imports.iter().find(|i| !names.names().any(|name| name == i.as_str())) { return Err(apart(import)); }
+        }
+        self.headers.set(headers);
+        Ok(own)
+    }
+
+    /// Which build `lean` finds of each of `imports` and of all they import, as it comes to them: leap's have their imports in the
+    /// workspace's set `set`, stock's and those of the user's cache in a plan of the builds that are there.
+    fn builds_below(&self, imports: &[String], packages: &Plan, set: Option<&crate::build::deps::DependencySet>, found: &crate::build::found::FoundBuilds,
+        cfg: BuildCfg) -> Result<rustc_hash::FxHashMap<String, FoundBuild>, NoBuilds>
+    {
+        let toolchain = load_manifest(&self.base);
+        let toolchain: rustc_hash::FxHashSet<&str> = toolchain.names().collect();
+        let of_leap: rustc_hash::FxHashMap<&str, &crate::artifact::Header> = set.iter().flat_map(|set| &set.modules).map(|m| (m.header.module.as_str(), &m.header)).collect();
+        // Of each module planned, its imports.
+        let mut planned: rustc_hash::FxHashMap<String, Vec<String>> = Default::default();
+        // The dependencies that the user's cache has as their sources are.
+        let mut cached: rustc_hash::FxHashSet<String> = Default::default();
+        let mut plan = |targets: &[String], planned: &mut rustc_hash::FxHashMap<String, Vec<String>>, cached: &mut rustc_hash::FxHashSet<String>| {
+            let Ok(plan) = self.try_plan_inner(targets, cfg, &mut false) else { return false };
+            if plan.modules.iter().any(|m| m.package != plan.root) && self.is_dependency_built(&plan, cfg) {
+                cached.extend(plan.dependencies_unordered().iter().map(|m| m.name.clone()));
+            }
+            if let Some(baseline) = self.baseline_set(&plan) { cached.extend(load_manifest(&baseline).names().map(String::from)); }
+            planned.extend(plan.modules.into_iter().map(|m| (m.name, m.imports.into_iter().map(|i| i.module).collect())));
+            true
+        };
+        plan(imports, &mut planned, &mut cached);
+        let mut builds: rustc_hash::FxHashMap<String, FoundBuild> = Default::default();
+        let mut todo: Vec<String> = imports.iter().rev().cloned().collect();
+        while let Some(name) = todo.pop() {
+            if toolchain.contains(name.as_str()) || builds.contains_key(&name) { continue; }
+            let (build, below) = if found.has(&name) && let Some(header) = of_leap.get(name.as_str()) {
+                (FoundBuild::Leap, header.direct.iter().map(|i| i.module.clone()).collect())
+            } else {
+                let olean = found.stock(&name).filter(|olean| is_stock_build(olean));
+                if !planned.contains_key(&name) { plan(std::slice::from_ref(&name), &mut planned, &mut cached); }
+                match (olean, planned.get(&name)) {
+                    (Some(_), Some(below)) => (FoundBuild::Stock, below.clone()),
+                    // A module below it has no plan.
+                    (Some(olean), None) => match crate::elab::lean_meta::stock_header(&olean) {
+                        Ok((_, below)) => (FoundBuild::Stock, below.into_iter().map(|i| i.module).collect()),
+                        Err(_) => return Err(NoBuilds::Apart(name)),
+                    },
+                    (None, Some(below)) if cached.contains(&name) => (FoundBuild::Cached, below.clone()),
+                    _ => return Err(NoBuilds::Missing(Box::new(MissingImport {
+                        known: imports.contains(&name) && packages.workspace.module_pkg(&name).is_some(), built: imports.iter().filter(|i| **i != name).cloned().collect(),
+                        import: name, plan: packages.clone() }))),
+                }
+            };
+            todo.extend(below.into_iter().rev());
+            builds.insert(name, build);
+        }
+        Ok(builds)
+    }
+
+    /// Report `error` of `file` with the text `source`, as `lean` does one it has, with `hint` for a module that is not built: the exit
+    /// status.
+    fn report(&self, error: &NoBuilds, file: &str, source: &str, hint: &str, cfg: BuildCfg) -> i32 {
+        match error {
+            NoBuilds::Missing(missing) => self.unknown_import(missing, file, source, hint, cfg),
+            NoBuilds::Apart(module) => {
+                let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
+                println!("{file}:{line}:{col}: error: leap's build of {module} is over builds that Lake has replaced since, and its source has changed\n\n\
+                    Hint: `leap build` builds the workspace's modules.");
+                1
+            }
+            NoBuilds::Failed => 1,
+        }
     }
 
     /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
     /// would read under `lake env`: leap's in the workspace's set, stock's `.olean` on the search path, or one in a complete set
     /// of its package's modules it imports, or in the baseline the workspace selected. It need not be up to date.
     fn unbuilt_import(&self, plan: &Plan, imports: &[String], cfg: BuildCfg) -> Option<usize> {
-        let search_path = plan_olean_search_path(Some(plan), None);
-        // Of each import, whether it is leap's in the set, and else the directories that have others of its root there.
-        let in_set: Vec<Result<(), Vec<String>>> = self.with_found_builds(plan, |_, found| imports.iter()
-            .map(|i| if found.has(i) { Ok(()) } else { Err(found.dirs_with_root_of(i).to_vec()) }).collect())
-            .unwrap_or_else(|| vec![Err(Vec::new()); imports.len()]);
+        let found = { let _reading = self.read_set(); self.found_builds(plan) };
         // One of all the plan's dependencies.
         let mut baseline = None;
-        imports.iter().zip(&in_set).position(|(import, in_set)| {
-            let Err(built) = in_set else { return false };
-            if crate::build::lsp_env::find_olean(import, &search_path, built).is_some_and(|olean| olean.is_file()) { return false; }
+        imports.iter().position(|import| {
+            if found.has(import) || found.stock(import).is_some_and(|olean| olean.is_file()) { return false; }
             if !plan.modules.iter().any(|m| m.name == *import && m.package != plan.root) { return true; }
             if let Some(set) = baseline.get_or_insert_with(|| self.baseline_set(plan).map(|dir| load_manifest(&dir))) {
                 return !set.names().any(|name| name == import);
@@ -8247,7 +8371,7 @@ impl Workspace {
         let same = |name: &&str| root(name) == root(&missing.import);
         let dir = |name: &str| missing.plan.workspace.module_lean_lib_dir(name).map(str::to_owned);
         let baseline = self.baseline_modules();
-        let mut dirs = self.with_found_builds(&missing.plan, |_, found| found.dirs_with_root_of(&missing.import).to_vec()).unwrap_or_default();
+        let mut dirs = { let _reading = self.read_set(); self.found_builds(&missing.plan) }.dirs_with_root_of(&missing.import).to_vec();
         dirs.extend(missing.built.iter().chain(&baseline).map(String::as_str).filter(same).filter_map(dir));
         // Else those of the workspace's dependencies, when they are all there. This is about the error's words alone: whatever is
         // wrong with the default targets, or not there yet, is not the file's error.
@@ -9602,10 +9726,14 @@ fn prune_dep_memos(dir: &Path, keep: &Path) {
 
 /// The `.olean` that `lean` reads for `m` on `search_path`, when this Lean version wrote it: `lean` reads no other version's.
 fn stock_built_olean(m: &crate::build::plan::Module, search_path: &[String]) -> Option<PathBuf> {
-    let olean = crate::build::lsp_env::find_olean(&m.name, search_path, &[])?;
+    crate::build::lsp_env::find_olean(&m.name, search_path, &[]).filter(|olean| is_stock_build(olean))
+}
+
+/// Whether `olean` is there and of this Lean.
+fn is_stock_build(olean: &Path) -> bool {
     let mut header = [0u8; 80];
-    std::io::Read::read_exact(&mut std::fs::File::open(&olean).ok()?, &mut header).ok()?;
-    (header.starts_with(b"olean") && &header[40..80] == STOCK_GITHASH.as_bytes()).then_some(olean)
+    std::fs::File::open(olean).is_ok_and(|mut file| std::io::Read::read_exact(&mut file, &mut header).is_ok())
+        && header.starts_with(b"olean") && &header[40..80] == STOCK_GITHASH.as_bytes()
 }
 
 fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
@@ -12353,36 +12481,23 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     };
     // With a read-only home cache, a workspace's set is what the project could have written: the script runs over the
     // toolchain alone.
-    let set = workspace.filter(|_| crate::elab::lean_meta::cache_base_dir().is_none()).map(|dir| (dir, dir.join(".lake/leap/set")));
-    let lacks = |set: &Path| -> Vec<String> {
-        let set = load_manifest(set);
-        let names: rustc_hash::FxHashSet<&str> = set.names().collect();
-        imports.iter().filter(|i| !names.contains(i.module.as_str())).map(|i| i.module.clone()).collect()
+    let workspace = workspace.filter(|_| crate::elab::lean_meta::cache_base_dir().is_none());
+    let base_names = load_manifest(&toolchain);
+    let base_names: rustc_hash::FxHashSet<&str> = base_names.names().collect();
+    let base = match imports.iter().find(|i| !base_names.contains(i.module.as_str())) {
+        None => toolchain,
+        Some(import) => {
+            let Some(dir) = workspace else {
+                let message = crate::build::lsp_env::format_unknown_import(&import.module, &plan_olean_search_path(None, None), None);
+                return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
+            };
+            let ws = opened.get_or_insert_with(|| open(dir));
+            match ws.over_builds(&imports, cfg) {
+                Ok(set) => set,
+                Err(error) => return ws.report(&error, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),
+            }
+        }
     };
-    let mut base = toolchain;
-    if let Some((_, set)) = &set && crate::build::deps::DependencySet::is_complete(set) { base = set.clone(); }
-    let mut missing = lacks(&base);
-    // The missing ones alone, as a build that is there is what `lean` reads, whatever its source is by now. Then all of them if that
-    // build changed what another one imports, which the set then no longer has.
-    for whole in [false, true] {
-        let Some((dir, _)) = set.as_ref().filter(|_| !missing.is_empty()) else { break };
-        let ws = opened.get_or_insert_with(|| open(dir));
-        if whole { missing = lacks(&ws.base); }
-        let mut plan = match ws.plan_imports(&missing, true, cfg, &mut false) {
-            Ok(plan) => plan,
-            Err(missing) => return ws.unknown_import(&missing, file, &source, "Hint: `leap build` builds the workspace's modules.", cfg),
-        };
-        // Built by stock, or a dependency's modules from the cache: a set takes them in.
-        ws.allow(ProjectWork::MissingModules);
-        if ws.build(&mut plan, &missing, cfg, true) { return 1; }
-        release_loaded_sets();
-        base = ws.built_set();
-        missing = lacks(&base);
-    }
-    if let Some(import) = missing.first() {
-        let message = crate::build::lsp_env::format_unknown_import(import, &plan_olean_search_path(None, None), None);
-        return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
-    }
     let base_set = load_set(&base);
     let in_base = |name: &str| base_set.names().any(|n| n == name);
     let module = raw_lean_module_name(Path::new(file), in_base);

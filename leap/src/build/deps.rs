@@ -807,22 +807,22 @@ impl DependencySet {
             .unwrap_or_default()
     }
 
-    /// Its modules that `imports` name and all that these import, in its order, without those of the set `toolchain`: none when it
-    /// lacks one of them, `current` says of one that it is no module any more, or it does not lie over `toolchain`.
+    /// Its modules that `imports` name and all that these import, in its order, without those of the set `toolchain`, which it lies
+    /// over: else the first, as `lean` comes to it, that it lacks or of which `current` says that it is no module any more.
     pub(crate) fn closure_over<'a>(&'a self, toolchain: &DependencySet, imports: impl IntoIterator<Item = &'a str>, current: impl Fn(&str) -> bool)
-        -> Option<Vec<(String, Hash)>>
+        -> Result<Vec<(String, Hash)>, String>
     {
-        if self.toolchain_key() != toolchain.toolchain_key() { return None; }
         let below: rustc_hash::FxHashSet<&str> = toolchain.names().collect();
         let modules: rustc_hash::FxHashMap<&str, &Module> = self.modules.iter().map(|m| (m.header.module.as_str(), m)).collect();
         let mut taken: rustc_hash::FxHashSet<&str> = Default::default();
         let mut todo: Vec<&str> = imports.into_iter().collect();
+        todo.reverse();
         while let Some(name) = todo.pop() {
             if below.contains(name) || !taken.insert(name) { continue; }
-            if !current(name) { return None; }
-            todo.extend(modules.get(name)?.header.direct.iter().map(|i| i.module.as_str()));
+            let module = modules.get(name).filter(|_| current(name)).ok_or_else(|| name.to_owned())?;
+            todo.extend(module.header.direct.iter().rev().map(|i| i.module.as_str()));
         }
-        Some(self.modules.iter().filter(|m| taken.contains(m.header.module.as_str())).map(|m| (m.header.module.clone(), m.hash)).collect())
+        Ok(self.modules.iter().filter(|m| taken.contains(m.header.module.as_str())).map(|m| (m.header.module.clone(), m.hash)).collect())
     }
 
     /// The number of its first modules that are the toolchain's set: all of a toolchain's set's.
@@ -2569,9 +2569,9 @@ mod tests {
         DependencySet::update(&set_dir, &toolchain, &[&store], &[sub.clone(), other, lib.clone()], &head);
         let set = DependencySet::load(&set_dir);
         let all = |_: &str| true;
-        assert_eq!(set.closure_over(&toolchain, ["Lib"], all), Some(vec![sub.clone(), lib.clone()]));
-        assert_eq!(set.closure_over(&toolchain, ["Lib", "Gone"], all), None);
-        assert_eq!(set.closure_over(&toolchain, ["Lib"], |name| name != "Lib.Sub"), None, "one that is no module any more, below the import");
+        assert_eq!(set.closure_over(&toolchain, ["Lib"], all), Ok(vec![sub.clone(), lib.clone()]));
+        assert_eq!(set.closure_over(&toolchain, ["Lib", "Gone"], all), Err("Gone".to_owned()));
+        assert_eq!(set.closure_over(&toolchain, ["Lib"], |name| name != "Lib.Sub"), Err("Lib.Sub".to_owned()), "one that is no module any more, below the import");
         let own = dir.join("own");
         set.write_part(&own, &toolchain, &[sub.clone(), lib.clone()]).unwrap();
         let DependencySet { reader_lease: _lease, .. } = set;

@@ -2026,22 +2026,28 @@ impl WorkspaceLayout {
     /// The workspace package that owns `module` (searching each package's libraries then
     /// executable roots in `Workspace.findTargetModule?` order).
     pub fn module_pkg(&self, module: &str) -> Option<&WorkspacePkg> {
-        self.owners([module])[0].map(|k| &self.packages[k])
+        self.owners([(module, None)])[0].map(|k| &self.packages[k])
     }
 
-    /// The index of the package that owns each of `modules`, as [`WorkspaceLayout::module_pkg`] finds it.
-    pub fn owners<'a>(&self, modules: impl IntoIterator<Item = &'a str>) -> Vec<Option<usize>> {
+    /// The index of the package that owns each of `modules`: the one whose library has the source given with it, as two packages may have
+    /// a module of the name, else the first that has the module ([`WorkspaceLayout::module_pkg`]).
+    pub fn owners<'a>(&self, modules: impl IntoIterator<Item = (&'a str, Option<&'a Path>)>) -> Vec<Option<usize>> {
         let packages: Vec<_> = self.packages.iter().map(|pkg| {
-            let libraries: Vec<(Vec<Vec<&str>>, Vec<(GlobKind, Vec<&str>)>)> = self.libraries.iter().filter(|l| l.pkg_key_name == pkg.key_name)
-                .map(|l| (l.roots.iter().map(|r| split_lean_name(r)).collect(), parse_glob_metas(&l.globs))).collect();
-            let roots: Vec<&str> = self.exe_roots.iter().filter(|e| e.pkg_key_name == pkg.key_name).map(|e| e.root.as_str()).collect();
+            let libraries: Vec<_> = self.libraries.iter().filter(|l| l.pkg_key_name == pkg.key_name)
+                .map(|l| (l, l.roots.iter().map(|r| split_lean_name(r)).collect::<Vec<_>>(), parse_glob_metas(&l.globs))).collect();
+            let roots: Vec<&WorkspaceExe> = self.exe_roots.iter().filter(|e| e.pkg_key_name == pkg.key_name).collect();
             (libraries, roots)
         }).collect();
-        modules.into_iter().map(|module| {
+        modules.into_iter().map(|(module, source)| {
             let parts = split_lean_name(module);
-            packages.iter().position(|(libraries, exe_roots)| {
-                libraries.iter().any(|(roots, globs)| is_buildable_module_parts(roots, globs, &parts)) || exe_roots.contains(&module)
-            })
+            let mut owners = packages.iter().enumerate().flat_map(|(k, (libraries, exe_roots))| {
+                let of_library = libraries.iter().filter(|(_, roots, globs)| is_buildable_module_parts(roots, globs, &parts))
+                    .map(|(l, ..)| l.src_file(module));
+                of_library.chain(exe_roots.iter().filter(|e| e.root == module).map(|e| e.src_file.clone())).map(move |file| (k, file))
+            });
+            let (first, file) = owners.next()?;
+            let Some(source) = source.filter(|source| *source != file) else { return Some(first) };
+            Some(owners.find(|(_, file)| *source == *file).map_or(first, |(k, _)| k))
         }).collect()
     }
 
