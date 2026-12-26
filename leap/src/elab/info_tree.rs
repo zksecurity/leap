@@ -360,6 +360,44 @@ impl<C: Core> Elab<C> {
         self.with_saved_partial_info_context(f, Context::ParentDecl(decl))
     }
 
+    /// Begin a `withSaveInfoContext` + `withSaveParentDeclInfoContext` frame for callers that cannot pass a closure
+    /// borrowing `self` directly (such as `syntax_cmds::rules::aux_def`).
+    pub(crate) fn enter_parent_decl_info_context(&mut self) -> bool {
+        if !self.info.enabled {
+            return false;
+        }
+        self.push_info_frame();
+        true
+    }
+
+    /// Finish a frame started by [`Self::enter_parent_decl_info_context`], wrapping every recorded tree in
+    /// `Context::Command` (or `SavedCommand`) -> `Context::ParentDecl(decl)`.
+    pub(crate) fn leave_parent_decl_info_context(&mut self, entered: bool, decl: Name) -> R<()> {
+        if !entered {
+            return Ok(());
+        }
+        let trees = self.pop_info_frame();
+        let cmd_ctx = if self.info_readers > 0 {
+            match self.lean_meta_command_info_context() {
+                Some(Ok(context)) => Context::SavedCommand(context),
+                Some(Err(m)) => return Err(crate::meta::Ex::error(m)),
+                None => Context::Command,
+            }
+        } else {
+            Context::Command
+        };
+        let parent_ctx = Context::ParentDecl(decl);
+        let trees: Vec<Tree> = trees
+            .into_iter()
+            .map(|t| {
+                let inner = Tree::Context(parent_ctx.clone(), Box::new(t.substitute(&self.info.assignment)));
+                Tree::Context(cmd_ctx.clone(), Box::new(inner))
+            })
+            .collect();
+        self.info.trees.extend(trees);
+        Ok(())
+    }
+
     fn with_saved_partial_info_context<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>, c: Context) -> R<T> {
         if !self.info.enabled {
             return f(self);

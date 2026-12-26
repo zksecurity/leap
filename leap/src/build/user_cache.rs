@@ -232,6 +232,8 @@ pub(crate) struct UserCache {
     file_stamps: RwLock<Option<FileStampStore>>,
     /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
     staged: Option<PathBuf>,
+    /// The file `lean` checks ([`UserCache::for_lean_file`]).
+    lean_file: Option<PathBuf>,
 }
 
 impl Drop for UserCache {
@@ -669,6 +671,8 @@ struct RawIndexEntry {
     workspace: RawOptString,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     stand_in: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    untracked: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
     self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -684,6 +688,7 @@ pub(crate) struct CandidateEntry {
     path_dependent: bool,
     on_demand_imports: bool,
     pub(crate) from_stand_in: bool,
+    untracked: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
@@ -754,7 +759,15 @@ impl UserCache {
             stamps_dir,
             file_stamps: RwLock::new(None),
             staged: None,
+            lean_file: None,
         }
+    }
+
+    /// The cache for a command by which `lean` checks the source `file`: that file's result is one of the cache only when its
+    /// elaboration touched nothing the cache does not check ([`crate::elab::lean_meta::FileReads`]), nor stock's.
+    pub(crate) fn for_lean_file(mut self, file: Option<&Path>) -> UserCache {
+        self.lean_file = file.map(normalize_source);
+        self
     }
 
     /// The user's cache with `staged`, the index entries of a downloaded archive not yet admitted, read where its own
@@ -1112,6 +1125,9 @@ impl UserCache {
     }
 
     fn validate_candidate_ref_in(&self, cand: &CandidateEntry, canon_ws: Option<&Path>) -> Option<Entry> {
+        if (cand.untracked || cand.from_stand_in) && self.lean_file.as_ref() == Some(&cand.norm_src) {
+            return None;
+        }
         let mut stock_files = Vec::with_capacity(cand.stock_files.len());
         for (file, hash) in &cand.stock_files {
             // Verify the recorded current path directly (without canonicalizing away symlinks) so retargeting a
@@ -1188,6 +1204,7 @@ impl UserCache {
             path_dependent,
             on_demand_imports,
             from_stand_in,
+            untracked: entry.untracked == Some(true),
             stand_in,
             self_digests,
         })
@@ -1348,11 +1365,21 @@ impl UserCache {
         output::fatal(format_args!("fetch artifact into {}", target.display()), e)
     }
 
+    /// [`UserCache::record_module`] of an elaboration that touched only what the cache checks.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
+        artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path, scope: Scope, on_demand_imports: bool) -> bool
+    {
+        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, source, workspace, module_name, build, scope, on_demand_imports)
+    }
+
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
     /// module's messages `messages` and the files `reads` its elaboration read. Fails closed (returns `false` without
     /// writing an index entry) if any observed read cannot be hashed or classified safely (never drops a read). When
     /// `path_dependent` is true (or an arbitrary absolute read requires source scoping), the entry is stored under a
     /// key scoped to both the lexical source path and its canonical target, with a redirect marker at `key`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &self,
@@ -1376,10 +1403,11 @@ impl UserCache {
     /// module that learnt its checkout's path from `fileName` alone and whose build at another path decides whether it is
     /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
     /// entries of two checkouts are the same only when both read the same file of the package.
+    /// With `untracked`, its elaboration touched what the cache does not check ([`UserCache::for_lean_file`]).
     /// When `on_demand_imports` is true, the index entry records `"on_demand_imports": true` so published binary
     /// caches exclude it and its importers independently of path-dependence.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_with_interface(
+    pub(super) fn record_module(
         &self,
         module: &Hash,
         key: &Hash,
@@ -1388,6 +1416,7 @@ impl UserCache {
         artifact: &Hash,
         messages: &str,
         reads: &[ObservedRead],
+        untracked: bool,
         source: &Path,
         workspace: &Path,
         module_name: Option<&str>,
@@ -1476,7 +1505,7 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, on_demand_imports, self_digests);
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, &site, scope, on_demand_imports, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
     }
@@ -1497,12 +1526,14 @@ impl UserCache {
         artifact: &Hash,
         messages: &str,
         recorded_reads: &[serde_json::Value],
+        untracked: bool,
         site: &Site<'_>,
         scope: Scope,
         on_demand_imports: bool,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
+        if untracked { entry["untracked"] = serde_json::Value::Bool(true); }
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
             entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
         }
@@ -1904,7 +1935,7 @@ fn no_symlink_ancestors(dir: &Path, up: usize) -> bool {
 /// Compute the package source root of `source` for dotted Lean `module_name` by peeling matching trailing
 /// components (e.g. `.../mathlib/Mathlib/Data/Nat/Basic.lean` for `Mathlib.Data.Nat.Basic` yields `.../mathlib`).
 pub(crate) fn module_source_root(source: &Path, module_name: &str) -> Option<PathBuf> {
-    let parts: Vec<&str> = module_name.split('.').collect();
+    let parts: Vec<&str> = crate::name::module_parts(module_name).collect();
     if parts.is_empty() {
         return None;
     }
@@ -2921,6 +2952,7 @@ mod tests {
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
+                lean_file: None,
             };
             uc.preload_stamps(&ws);
             assert!(uc.file_stamps.read().unwrap().is_some());
@@ -2984,6 +3016,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            lean_file: None,
         };
         let build = root.join("build");
         let ws = root.join("ws");
@@ -3056,6 +3089,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            lean_file: None,
         };
         for d in [&ws.join("Pkg"), &build, &cache.store, &cache.index, &cache.modules] {
             std::fs::create_dir_all(d).unwrap();

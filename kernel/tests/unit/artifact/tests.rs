@@ -3115,3 +3115,76 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     root.name_native_module(3, "QuotC").unwrap();
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }
+
+#[test]
+fn matching_theorem_helpers_replay_with_reversed_keys() {
+    let mut producer = input();
+    let base = module(0, "Base", &[]);
+    let cp = begin(&mut producer, &base);
+    let prop = producer.t.node(Node::Sort(0));
+    let p = axiom(&mut producer, "P", prop);
+    let p = producer.t.constant(p, &[]);
+    let hp = axiom(&mut producer, "hp", p);
+    let hp = producer.t.constant(hp, &[]);
+    let ty = producer.t.node(Node::Pi(p, prop));
+    let d = axiom(&mut producer, "D", ty);
+    let d = producer.t.constant(d, &[]);
+    let var = producer.t.node(Node::Bound(0));
+    let body = producer.t.app(d, var);
+    let ty = producer.t.node(Node::Pi(p, body));
+    let f = axiom(&mut producer, "f", ty);
+    let f = producer.t.constant(f, &[]);
+    let foundation = producer.commit_module_artifact(cp, &base, Provenance::Source).unwrap();
+    let deps = [Import { module: 0, hash: foundation.hash }];
+    let helper = producer.env.name("helper");
+    let claim = producer.env.name("T");
+    let mut siblings = Vec::new();
+    let mut imports = Vec::new();
+    for (index, label) in [(1, "A"), (2, "B"), (3, "C")] {
+        let sibling = module(index, label, &deps);
+        let cp = begin(&mut producer, &sibling);
+        let name = producer.declaration_name(helper);
+        producer.declare(Declaration::Theorem {
+            signature: Signature { name, params: vec![], ty: p }, value: hp,
+        }).unwrap();
+        if index != 3 {
+            let h = producer.t.constant(name, &[]);
+            let ty = producer.t.app(d, h);
+            let value = producer.t.app(f, h);
+            let name = producer.declaration_name(claim);
+            producer.declare(Declaration::Theorem {
+                signature: Signature { name, params: vec![], ty }, value,
+            }).unwrap();
+        }
+        let section = producer.commit_module_artifact(cp, &sibling, Provenance::Source).unwrap();
+        imports.push(Import { module: index, hash: section.hash });
+        siblings.push((sibling, section));
+    }
+    let root = module(4, "Root", &imports);
+    let cp = begin(&mut producer, &root);
+    let h = producer.t.constant(producer.visible_constant(helper), &[]);
+    let ty = producer.t.app(d, h);
+    let value = producer.t.constant(producer.visible_constant(claim), &[]);
+    let name = producer.env.name("useT");
+    producer.declare(Declaration::Theorem {
+        signature: Signature { name, params: vec![], ty }, value,
+    }).unwrap();
+    let section = producer.commit_module_artifact(cp, &root, Provenance::Source).unwrap();
+
+    let mut replay = input();
+    import(&mut replay, &base, &foundation);
+    for (sibling, section) in siblings.iter().rev() {
+        import(&mut replay, sibling, section);
+    }
+    import(&mut replay, &root, &section);
+    let deps = [Import { module: 4, hash: section.hash }];
+    let user = module(5, "User", &deps);
+    for lane in [&mut producer, &mut replay] {
+        let cp = begin(lane, &user);
+        for (text, owner) in [("helper", "C"), ("T", "B"), ("useT", "Root")] {
+            let key = lane.visible_constant(lane.env.name_map()[text]);
+            assert_eq!(lane.declaration_identity(key).unwrap().module, ModuleIdentity::Native(owner));
+        }
+        lane.rollback_module_artifact(cp).unwrap();
+    }
+}

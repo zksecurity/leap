@@ -275,14 +275,15 @@ case $part in
       CARGO_TARGET_DIR=target/fixtures bash "$tree/bench/ignored-tests.sh" "$tree" "$d" "$@"
       cat "$d"/ignored/*.log >> "$out/fixtures.log" 2> /dev/null || true
       python3 - "$out/fixtures.log" "$d" <<'EOF'
-# libtest's output: each test's line (`test NAME ... ok` or FAILED), then a failed test's captured output under
+# libtest's output: each test's line (`test NAME ... ok` or FAILED; what a test's child process prints of its own, `test
+# NAME ... `, can stand before it), then a failed test's captured output under
 # `---- NAME stdout ----`, up to the next such header or the list of failures.
 import json, re, sys
 from pathlib import Path
 log, d = Path(sys.argv[1]).read_text(errors='replace').splitlines(), Path(sys.argv[2])
 results, output, current = {}, {}, None
 for line in log:
-    if m := re.fullmatch(r'test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)', line):
+    if m := re.search(r'(?:^|\.\.\. )test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)$', line):
         results[m.group(1)] = m.group(2) == 'ok'
     elif m := re.fullmatch(r'---- (\S+) stdout ----', line):
         current = output.setdefault(m.group(1), [])
@@ -315,7 +316,7 @@ import json, os, sys
 a, b = sys.argv[1:]
 lines = lambda p, drop: [json.dumps({k: v for k, v in json.loads(l).items() if k not in drop}, sort_keys=True) for l in open(p)]
 measured = {
-    'status.jsonl': ('countersSound', 'instructions', 'instructionParts', 'coreTactics', 'metaRuns', 'compileRuns', 'elaborationRuns', 'memory'),
+    'status.jsonl': ('countersSound', 'instructions', 'instructionParts', 'coreTactics', 'metaRuns', 'compileRuns', 'elaborationRuns', 'memory', 'elapsedMs'),
 }
 files = lambda d: {os.path.relpath(os.path.join(r, f), d) for r, _, fs in os.walk(d) if not os.path.relpath(r, d).startswith('deps')
                    for f in fs if f not in ('memory.json', 'memory-samples.jsonl', 'trace.jsonl', 'externs.json') and not f.endswith('.log')}

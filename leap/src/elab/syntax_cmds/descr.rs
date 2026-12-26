@@ -22,9 +22,11 @@ impl Ctx {
 }
 
 /// The term, and the left precedence when the parser is trailing (left recursive in `cat`).
-pub fn to_parser_descr<H: Host>(h: &mut H, stx: &Stx, cat: Name) -> R<(Expr, Option<u32>)> {
+/// `parser_decl` is the name of the generated `ParserDescr` definition whose body elaborates
+/// `with_annotate_term` annotations (`sepBy`, `sepBy1`, `nonReservedSymbol`, `unicodeSymbol`).
+pub fn to_parser_descr<H: Host>(h: &mut H, stx: &Stx, cat: Name, parser_decl: Name) -> R<(Expr, Option<u32>)> {
     let behavior = h.parser_scope().cats.get(&cat).map_or(Behavior::Default, |c| c.behavior);
-    let mut d = Descr { h, lhs_prec: None };
+    let mut d = Descr { h, lhs_prec: None, parser_decl: Some(parser_decl) };
     let (e, _) = d.process(stx, Ctx { cat, first: true, left_rec: true, behavior })?;
     Ok((e, d.lhs_prec))
 }
@@ -32,6 +34,7 @@ pub fn to_parser_descr<H: Host>(h: &mut H, stx: &Stx, cat: Name) -> R<(Expr, Opt
 struct Descr<'a, H: Host> {
     h: &'a mut H,
     lhs_prec: Option<u32>,
+    parser_decl: Option<Name>,
 }
 
 /// `evalPrec`/`evalPrio`: a numeral after expanding the category's macros.
@@ -110,6 +113,8 @@ impl<H: Host> Descr<'_, H> {
             }
             "Lean.Parser.Syntax.nonReserved" => {
                 let atom = self.valid_atom(&arg(stx, 1))?;
+                let c = self.mk().n("Lean.ParserDescr.nonReservedSymbol");
+                self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl);
                 let a = self.mk().str(&atom);
                 let f = self.mk().bool(false);
                 Ok((self.mk().app("Lean.ParserDescr.nonReservedSymbol", &[a, f]), 1))
@@ -118,6 +123,8 @@ impl<H: Host> Descr<'_, H> {
                 let atom = self.valid_atom(&arg(stx, 1))?;
                 let ascii = self.valid_atom(&arg(stx, 3))?;
                 let preserve = !super::is_none(self.h, &arg(stx, 4));
+                let c = self.mk().n("Lean.ParserDescr.unicodeSymbol");
+                self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl);
                 let (a, b, p) = (self.mk().str(&atom), self.mk().str(&ascii), self.mk().bool(preserve));
                 Ok((self.mk().app("Lean.ParserDescr.unicodeSymbol", &[a, b, p]), 1))
             }
@@ -125,8 +132,9 @@ impl<H: Host> Descr<'_, H> {
                 Some(new) => {
                     let new = new?;
                     let lhs_prec = self.lhs_prec;
+                    let parser_decl = self.parser_decl;
                     let (r, lhs_prec) = self.h.with_macro_stack_entry(stx, &new, |h| {
-                        let mut d = Descr { h, lhs_prec };
+                        let mut d = Descr { h, lhs_prec, parser_decl };
                         Ok((d.process(&new, ctx)?, d.lhs_prec))
                     })?;
                     self.lhs_prec = lhs_prec;
@@ -180,6 +188,9 @@ impl<H: Host> Descr<'_, H> {
         if cat != ctx.cat {
             return Ok(false);
         }
+        if let Some(cat_decl) = self.h.parser_scope().cats.get(&cat).map(|c| c.decl) {
+            self.h.add_const_term_info(stx, cat_decl, None);
+        }
         let prec = opt_prec(self.h, &arg(stx, 1))?;
         if !ctx.left_rec {
             return Err(Error::at(&arg(stx, 3), format!("invalid occurrence of `{}`, parser algorithm does not allow this form of left recursion", self.h.st_ref().names.display(cat))));
@@ -204,7 +215,11 @@ impl<H: Host> Descr<'_, H> {
 
     fn alias(&mut self, id: &Stx, args: &[Stx], ctx: Ctx) -> R<(Expr, u32)> {
         let name = self.erase(ident(id).ok_or("unsupported syntax")?);
-        let info = self.h.alias(name).unwrap_or(AliasInfo::DEFAULT);
+        let alias_info = self.h.alias(name);
+        if let Some(alias_info) = alias_info {
+            self.h.add_const_term_info(id, alias_info.decl, None);
+        }
+        let info = alias_info.unwrap_or(AliasInfo::DEFAULT);
         let mut ps = args.iter().map(|a| self.process(a, ctx.nested())).collect::<R<Vec<_>>>()?;
         if self.h.st_ref().names.display(name) == "orelse" {
             // `orelse` of a symbol: the symbol as a node with antiquotations of kind `token.sym`.
@@ -299,10 +314,12 @@ impl<H: Host> Descr<'_, H> {
                 let decl = self.h.parser_scope().cats.get(&erased).map(|c| c.decl);
                 if let Some(decl) = decl {
                     self.h.record_extra_mod_use_from_decl(decl, true)?;
+                    self.h.add_const_term_info(id_stx, decl, None);
                 }
             }
             Res::Parser(c) | Res::Descr(c) => {
                 self.h.record_extra_mod_use_from_decl(c, true)?;
+                self.h.add_const_term_info(id_stx, c, None);
                 self.h.check_deprecated_const(id_stx, c)?;
             }
             Res::Alias => {}
@@ -361,6 +378,8 @@ impl<H: Host> Descr<'_, H> {
         let trailing = !super::is_none(self.h, &arg(stx, 5));
         let t = self.mk().bool(trailing);
         let f = if one { "Lean.ParserDescr.sepBy1" } else { "Lean.ParserDescr.sepBy" };
+        let c = self.mk().n(f);
+        self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl);
         Ok((self.mk().app(f, &[p, sep_e, psep, t]), 1))
     }
 }
@@ -384,7 +403,7 @@ pub enum Resolution {
 pub fn parser_resolution<H: Host>(h: &mut H, id: &Stx) -> R<Resolution> {
     let Stx::Ident(_, _, idn, pre) = id else { return Err("unsupported syntax".into()) };
     let erased = h.st_ref().names.erase_macro_scopes(*idn);
-    let mut d = Descr { h, lhs_prec: None };
+    let mut d = Descr { h, lhs_prec: None, parser_decl: None };
     Ok(match d.resolve(id, *idn, erased, pre)? {
         Res::Category => Resolution::Category(erased),
         Res::Parser(c) | Res::Descr(c) => Resolution::Parser(c),

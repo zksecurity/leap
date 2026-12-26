@@ -466,52 +466,57 @@ pub(super) struct AuxRegistration {
     suspended: Option<decl::AuxRestore>,
 }
 
-/// The module's declarations marked `meta` (Lean's `markMeta`), with an insertion log so environment
-/// checkpoints (`save_env`/`restore_env`/`env_forward`/`replay_env`, `with_discarded_environment`) can
-/// roll back and replay marks in sync with `effects.entries`.
+/// The module's declarations marked `meta` (Lean's `markMeta`), with both layer tracking (so Lean
+/// `setEnv` restores drop marks from discarded layers) and an insertion log (so native checkpoints
+/// `save_env`/`restore_env`/`env_forward`/`replay_env` roll back and replay marks in sync with `effects.entries`).
 #[derive(Default, Clone)]
 pub struct MarkedMeta {
-    set: PersistentSet<Name>,
-    log: im::Vector<Name>,
+    committed: PersistentSet<Name>,
+    pending: LocalEntries<Name>,
 }
 
 impl MarkedMeta {
     pub fn insert(&mut self, n: Name) -> bool {
-        if self.set.insert(n).is_none() {
-            self.log.push_back(n);
-            true
-        } else {
-            false
+        self.insert_at(n, crate::record::MODULE_LAYER)
+    }
+
+    pub fn insert_at(&mut self, n: Name, layer: RecordLayer) -> bool {
+        if self.contains(&n) {
+            return false;
         }
+        self.pending.push(n, layer);
+        true
     }
 
     pub fn contains(&self, n: &Name) -> bool {
-        self.set.contains(n)
+        self.committed.contains(n) || self.pending.iter().any(|x| x == n)
     }
 
     pub fn len(&self) -> usize {
-        self.log.len()
+        self.pending.mark()
     }
 
     pub fn truncate(&mut self, len: usize) {
-        let keep = len.min(self.log.len());
-        let tail = self.log.split_off(keep);
-        for n in tail {
-            self.set.remove(&n);
-        }
+        self.pending.truncate(len);
     }
 
-    pub fn since(&self, len: usize) -> Vec<Name> {
-        if len >= self.log.len() {
-            return Vec::new();
-        }
-        self.log.clone().split_off(len).into_iter().collect()
+    pub fn since(&self, len: usize) -> LocalEntries<Name> {
+        self.pending.since(len)
     }
 
-    pub fn extend(&mut self, names: &[Name]) {
-        for &n in names {
-            self.insert(n);
+    pub fn extend(&mut self, entries: &LocalEntries<Name>) {
+        self.pending.append(entries);
+    }
+
+    pub fn select_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
+        self.pending.select_layers(visibility);
+    }
+
+    pub fn settle(&mut self) {
+        for &n in self.pending.iter() {
+            self.committed.insert(n);
         }
+        self.pending = LocalEntries::default();
     }
 }
 
@@ -596,8 +601,6 @@ pub struct Elab<C: Core> {
     pub command_pos: u32,
     /// Whether the top-level command is the end of input.
     pub end_of_input: bool,
-    /// The namespaces the current command registered that importers do not know yet.
-    pub new_namespaces: Vec<Name>,
     /// The elaboration data records the current command made, for importers (`TermElab.lean meta`'s kinds).
     pub new_entries: command::Entries,
     /// Whether commands come from a file being built (`new_file`), rather than a corpus preamble's replay, whose
@@ -767,13 +770,18 @@ pub struct Elab<C: Core> {
     /// `isBuiltinSimproc`'s answers: Lean's builtin simproc declarations, fixed once its initializers ran.
     pub builtin_simprocs: rustc_hash::FxHashMap<Name, bool>,
     pub extra_mod_uses_of: rustc_hash::FxHashMap<(Name, Name, bool, bool), std::rc::Rc<[(Name, bool, bool)]>>,
-    /// The handler declarations `expandEval` records for a tactic kind the native elaborator takes, by module, kind,
-    /// the active namespaces' hash and whether a tactic (`lean_tactic_handler`).
-    pub lean_handlers: rustc_hash::FxHashMap<(Name, Name, u64, bool), Option<(Name, bool)>>,
+    /// The handler declarations `expandEval` records for a tactic kind and whether any applicable macro
+    /// is non-core, by module, kind, the active namespaces' hash and the exporting view (`lean_tactic_handler`).
+    pub(in crate::elab) lean_handlers: rustc_hash::FxHashMap<(Name, Name, u64, bool), lean_meta::TacticHandler>,
     /// Set by `eval_native_tactic` when the native elaborator has no handler of the tactic's kind.
     pub native_tactic_unhandled: bool,
-    /// The macros of a kind that apply, by module, kind and the active namespaces' hash (`macro_candidates`).
-    pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// The macros of a kind that apply, by module, kind, the active namespaces' hash and the exporting view
+    /// (`macro_candidates`).
+    pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// Last `lend::meta_epoch()` and `MetaHost::macro_state_version` at which `lean_handlers` and
+    /// `macro_candidates_of` were synchronized.
+    pub(in crate::elab) handler_meta_epoch: u64,
+    pub(in crate::elab) handler_macro_version: u64,
     /// The entries their matcher, sparse-case and reducibility registrations replaced, restored at `reset`.
     aux_restore: Vec<AuxRegistration>,
     /// The matchers and sparse `casesOn`s the module made before the current declaration (Lean's module-local
@@ -1092,7 +1100,6 @@ impl<C: Core> Elab<C> {
             end_of_input: false,
             next_scope_id: 1,
             parser_scopes: 0,
-            new_namespaces: Vec::new(),
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,
@@ -1165,6 +1172,8 @@ impl<C: Core> Elab<C> {
             lean_handlers: Default::default(),
             native_tactic_unhandled: false,
             macro_candidates_of: Default::default(),
+            handler_meta_epoch: 0,
+            handler_macro_version: 0,
             aux_restore: Vec::new(),
             module_matchers: ModuleCache::new(&module_marks, ListKind::Matchers),
             module_aux_lemmas: ModuleCache::new(&module_marks, ListKind::Lemmas),
@@ -1250,6 +1259,9 @@ impl<C: Core> Elab<C> {
     /// Select the registrations in force from the engine journal and from uncommitted auxiliaries.
     fn select_native_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
         self.command.mod_uses.select_layers(visibility);
+        self.command.file_namespaces.select_layers(visibility);
+        self.command.extern_decls.select_layers(visibility);
+        self.command.marked_meta.select_layers(visibility);
         if self.aux_restore.is_empty() {
             self.m.select_record_layers(visibility);
             return;
@@ -1508,7 +1520,7 @@ impl<C: Core> Elab<C> {
         if self.m.occurs_mvar(id, v) {
             return false;
         }
-        self.m.set_assignment(id, v);
+        self.m.assign(id, v);
         true
     }
 
@@ -3477,7 +3489,6 @@ impl<C: Core> Elab<C> {
         if !held.aux_decls.is_empty() {
             self.m.retract_pending_decide(&[n]);
         }
-        self.unregister_name_prefixes(n);
         if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()
             && held.compile.is_empty() && held.inlines.is_empty() && held.implementations.is_empty())
             || !self.command.held_realizations.contains_key(&n)

@@ -368,6 +368,9 @@ impl<'a, H: Host> Q<'a, H> {
     pub fn quot_content_pub(&self, stx: &Stx) -> Stx {
         self.quot_content(stx)
     }
+    pub fn quot_kind_pub(&mut self, stx: &Stx) -> R<Name> {
+        self.quot_kind(stx)
+    }
     pub fn fresh_pub(&mut self, base: &str) -> Name {
         self.fresh(base)
     }
@@ -383,25 +386,63 @@ impl<'a, H: Host> Q<'a, H> {
         self.capp("MonadExcept.throw", vec![ex])
     }
 
+    /// `addNamedQuotInfo` (`Lean/Elab/Quotation.lean`): attach a synthetic `TermInfo` on the category/parser
+    /// name inside `` `(foo| ...) `` (`stx[0]` is atom ``"`(foo|"``).
+    fn add_named_quot_info(&mut self, stx: &Stx, k: Name) -> Name {
+        if stx.args().len() == 3
+            && let Stx::Atom(info, s) = &stx.args()[0]
+            && s.len() > 3
+            && let (Some(l), Some(r)) = (info.pos(), info.end())
+            && r > l + 3
+        {
+            let name = Stx::Atom(
+                crate::parse::stx::Info::Synth { pos: l + 2, end: r - 1, canonical: true },
+                s.clone(),
+            );
+            let decl = if self.h.find(k).is_some() {
+                k
+            } else {
+                let cat = self.n("Lean.Parser.Category");
+                self.h.st().names.append(cat, k)
+            };
+            self.h.add_const_term_info(&name, decl, None);
+        }
+        k
+    }
+
     /// `getQuotKind`.
     fn quot_kind(&mut self, stx: &Stx) -> R<Name> {
-        let k = self.kind(stx);
+        let stx = if stx.args().len() == 1 { arg(stx, 0) } else { stx.clone() };
+        let k = self.kind(&stx);
         Ok(match k.as_str() {
-            "Lean.Parser.Command.quot" => self.n("command"),
-            "Lean.Parser.Term.quot" => self.n("term"),
-            "Lean.Parser.Tactic.quot" => self.n("tactic"),
-            "Lean.Parser.Tactic.quotSeq" => self.n("tactic.seq"),
+            "Lean.Parser.Command.quot" => {
+                let kind = self.n("command");
+                self.add_named_quot_info(&stx, kind)
+            }
+            "Lean.Parser.Term.quot" => {
+                let kind = self.n("term");
+                self.add_named_quot_info(&stx, kind)
+            }
+            "Lean.Parser.Tactic.quot" => {
+                let kind = self.n("tactic");
+                self.add_named_quot_info(&stx, kind)
+            }
+            "Lean.Parser.Tactic.quotSeq" => {
+                let kind = self.n("tactic.seq");
+                self.add_named_quot_info(&stx, kind)
+            }
             "Lean.Parser.Term.dynamicQuot" => {
                 // `withoutExporting <| elabParserName id`.
                 let outer = self.h.set_exporting(false);
-                let r = super::descr::quot_kind_of(self.h, &arg(stx, 1));
+                let r = super::descr::quot_kind_of(self.h, &arg(&stx, 1));
                 self.h.set_exporting(outer);
                 return r;
             }
             _ => {
                 let kn = stx.node_kind().unwrap();
                 if self.h.st_ref().names.last_str(kn) == Some("quot") {
-                    self.h.st_ref().names.prefix(kn)
+                    let kind = self.h.st_ref().names.prefix(kn);
+                    self.add_named_quot_info(&stx, kind)
                 } else {
                     return Err(format!("unexpected quotation kind {k}").into());
                 }
@@ -1060,15 +1101,25 @@ impl<'a, H: Host> Q<'a, H> {
         }
     }
 
+    fn check_quot_pat_kind(&mut self, p: &Stx) -> R<()> {
+        if self.is_quot(p) {
+            self.quot_kind(p)?;
+        } else if kind_is(self.h, p, "Lean.Parser.Term.namedPattern") {
+            let inner = arg(p, 3);
+            if self.is_quot(&inner) {
+                self.quot_kind(&inner)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The alternatives `alts` compiled, one with several pattern groups as one alternative for each, with its
     /// right-hand side (`elabMatch`'s `expandMatchAlts?`, before the syntax match elaborator takes them).
     fn compile_alts(&mut self, discrs: Vec<Syntax>, alts: &[Stx]) -> R<Syntax> {
         // `getQuotKind` on every quotation pattern before compiling them.
         for alt in alts {
             for p in alt_groups(alt).iter().flatten() {
-                if self.is_quot(p) {
-                    self.quot_kind(p)?;
-                }
+                self.check_quot_pat_kind(p)?;
             }
         }
         let mut out = Vec::new();
