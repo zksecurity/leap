@@ -151,6 +151,74 @@ fn a_tasks_metavariables_keep_their_identity_when_restored() {
     check_project(&[("CompPoly", include_str!("../fixtures/task_mvar_restore.lean"))]);
 }
 
+/// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
+/// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
+/// One that catches the error of such an import is built again when the dependency has the module.
+#[test]
+fn import_modules_of_a_dependency_is_in_the_cache_entry() {
+    use std::fs;
+    let fixture = Project::temporary("import_modules_dependency");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shared_cache = root.join("shared-cache");
+    let write = |dir: &std::path::Path, value: &str| {
+        fs::create_dir_all(dir.join("Proj")).unwrap();
+        fs::create_dir_all(dir.join("dep/Dep")).unwrap();
+        for d in [dir.to_owned(), dir.join("dep")] {
+            fs::write(d.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        }
+        fs::write(dir.join("lakefile.toml"), "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n\
+            [[lean_lib]]\nname = \"Proj\"\nglobs = [\"Proj.+\"]\n").unwrap();
+        fs::write(dir.join("dep/lakefile.toml"), "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\nglobs = [\"Dep.+\"]\n").unwrap();
+        fs::write(dir.join("dep/Dep/Foo.lean"), format!("def foo : Bool := {value}\n")).unwrap();
+        fs::write(dir.join("Proj/Uses.lean"), "import Dep.Foo\ndef uses : Bool := foo\n").unwrap();
+        fs::write(dir.join("Proj/Read.lean"), "import Lean\nopen Lean\nrun_cmd do\n  \
+            let env ← importModules #[{ module := `Dep.Foo }] {}\n  \
+            let some (.defnInfo d) := env.find? `foo | throwError \"missing\"\n  \
+            unless d.value.isConstOf ``Bool.true do throwError \"foo is false\"\n").unwrap();
+    };
+    let run = |dir: &std::path::Path, targets: &[&str]| {
+        let out = run_fixture_command(Command::new(&leap).current_dir(dir).args(["--no-olean", "build"]).args(targets)
+            .env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LEAP_BUILD_CACHE", &shared_cache)
+            .env("LEAP_NATIVE", "off").env("LEAP_BUILD_LANES", "2").env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        (out.status.success(), format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    // The build that makes the dependency set loads only what a module imports; the next one has the whole set.
+    let build = |dir: &std::path::Path| {
+        let (ok, text) = run(dir, &["Proj.Uses"]);
+        assert!(ok, "the dependency:\n{text}");
+        run(dir, &[])
+    };
+    let (ws, other) = (root.join("ws"), root.join("other"));
+    write(&ws, "true");
+    let (ok, text) = build(&ws);
+    assert!(ok, "first build:\n{text}");
+    write(&other, "false");
+    let (ok, text) = build(&other);
+    assert!(!ok && text.contains("foo is false"), "another checkout, with the dependency changed:\n{text}");
+    write(&ws, "false");
+    let (ok, text) = build(&ws);
+    assert!(!ok && text.contains("foo is false"), "the same workspace, with the dependency changed:\n{text}");
+    write(&ws, "true");
+    let (ok, text) = build(&ws);
+    assert!(ok && text.contains("Workspace modules up to date"), "the dependency as it was:\n{text}");
+
+    let (lacks, has) = (root.join("lacks"), root.join("has"));
+    for (dir, imported) in [(&lacks, "Bar"), (&has, "Foo")] {
+        write(dir, "true");
+        fs::rename(dir.join("dep/Dep/Foo.lean"), dir.join(format!("dep/Dep/{imported}.lean"))).unwrap();
+        fs::write(dir.join("Proj/Uses.lean"), format!("import Dep.{imported}\ndef uses : Bool := foo\n")).unwrap();
+        fs::write(dir.join("Proj/Read.lean"), "import Lean\nopen Lean\nrun_cmd do\n  \
+            let there ← try let _ ← importModules #[{ module := `Dep.Foo }] {}; pure true catch _ => pure false\n  \
+            if there then throwError \"now it is there\"\n").unwrap();
+    }
+    let (ok, text) = build(&lacks);
+    assert!(ok, "without the dependency's module:\n{text}");
+    let (ok, text) = build(&has);
+    assert!(!ok && text.contains("now it is there"), "with the dependency's module:\n{text}");
+}
+
 /// A section variable's instance of a universe-polymorphic class is closed in the local context Lean code checks a
 /// term in with `Kernel.check`.
 #[test]

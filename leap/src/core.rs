@@ -108,6 +108,9 @@ pub trait Core: 'static {
     /// its import order (`Meta::module_import_order`). An import not among the modules, or imports that reach the
     /// build's current module, are refused. A `module` root imports at the server level when `server` holds.
     fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError>;
+    /// The modules that importing `imports` loads but the build's current module's own imports don't. An import not
+    /// among the modules is left out: it is refused ([`Core::import_root`]).
+    fn imported_outside(&self, imports: &[Name]) -> Vec<String>;
     /// The engine itself.
     fn engine(&mut self) -> &mut Meta;
     /// An engine of `of`'s names and known constants holding nothing else, to hold another engine's data while that
@@ -1025,6 +1028,17 @@ impl Core for Meta {
             name: self.st.names.module_text(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
+    }
+    fn imported_outside(&self, imports: &[Name]) -> Vec<String> {
+        let modules = self.modules.as_ref().expect("a program's imports without the build's modules");
+        let own = modules.current.map(|c| modules.loaded(c));
+        let mut outside = rustc_hash::FxHashSet::default();
+        for i in imports.iter().filter_map(|&m| modules.index(m)) {
+            outside.insert(i);
+            outside.extend(modules.loaded(i).iter());
+        }
+        outside.into_iter().filter(|&j| !own.as_ref().is_some_and(|own| own.contains(j)))
+            .map(|j| self.st.names.module_text(modules.name(j))).collect()
     }
     fn engine(&mut self) -> &mut Meta { self }
     fn vacant(of: &Meta) -> Self { Meta::vacant(of) }
