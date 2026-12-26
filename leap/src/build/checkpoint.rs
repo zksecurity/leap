@@ -4523,7 +4523,7 @@ impl<'a> Zygote<'a> {
     fn settle_waiting(&mut self, k: usize) {
         if !self.cx.artifacts.waiting[k] { return; }
         let dir = PathBuf::from(std::env::var_os(DEFER_ROOTS).expect("the indexes of names"));
-        let index = dir.join(crate::artifact::hex(blake3::hash(self.layout.names[k].as_bytes()).as_bytes()));
+        let index = of_root(&dir, &self.layout.names[k], "names");
         let (artifacts, stores) = (&self.cx.artifacts, self.cx.artifacts.stores());
         let may_wait = fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
             .and_then(|()| artifacts.closure_artifacts(k).ok_or_else(|| "an import without an artifact".to_owned()))
@@ -6654,9 +6654,30 @@ fn exact_required_mask_from(
 }
 
 /// Set for a build of a workspace's libraries, after which nothing in the same command needs its roots' artifacts: those
-/// that only import may wait for the kernel ([`waiting_roots`]). It is the directory of the indexes of their imports' names
-/// ([`super::closure_names`]).
+/// that only import may wait for the kernel ([`waiting_roots`]). It is the directory of what builds keep of them
+/// ([`of_root`]).
 pub(crate) const DEFER_ROOTS: &str = "LEAP_DEFER_ROOTS";
+
+/// What builds keep of the root `module` in `dir` ([`DEFER_ROOTS`]): the index of its imports' names
+/// ([`super::closure_names`], `names`), what it was elaborated over (`over`), that it is built, though no set has it
+/// (`waits`), and that the kernel takes it at once ([`commit_root`], `commits`).
+pub(crate) fn of_root(dir: &Path, module: &str, what: &str) -> PathBuf {
+    dir.join(format!("{}.{what}", blake3::hash(module.as_bytes()).to_hex()))
+}
+
+/// End this build, in which the root `module` waits, though it does more than import: an importer's hook at the end of the
+/// file declared something, or the file changed since [`waiting_roots`] read it. The command runs the build again, and
+/// that build and later ones have the kernel take the root, until it declares nothing ([`root_committed`]).
+pub(super) fn commit_root(module: &str) -> ! {
+    let mark = of_root(Path::new(&std::env::var_os(DEFER_ROOTS).expect("the directory of the roots")), module, "commits");
+    fs::create_dir_all(mark.parent().expect("a directory")).and_then(|()| fs::write(&mark, "")).required("write", || mark);
+    super::partial::restart_with_root(module)
+}
+
+/// The kernel took `module`, which declares nothing: it may wait from here on, if it only imports.
+pub(super) fn root_committed(module: &str) {
+    if let Some(dir) = std::env::var_os(DEFER_ROOTS) { let _ = fs::remove_file(of_root(Path::new(&dir), module, "commits")); }
+}
 
 /// The roots that wait for the kernel, where the build may defer them ([`DEFER_ROOTS`]): a module that only imports, that
 /// no module of the workspace imports, and whose artifact nothing in the build needs. The build elaborates it, and
@@ -6664,12 +6685,13 @@ pub(crate) const DEFER_ROOTS: &str = "LEAP_DEFER_ROOTS";
 fn waiting_roots(layout: &Layout, selected: &[bool], exact_all: bool, exact_required: &[bool]) -> Vec<bool> {
     let n = layout.names.len();
     let mut waiting = vec![false; n];
-    if exact_all || std::env::var_os(DEFER_ROOTS).is_none() { return waiting; }
+    let Some(dir) = std::env::var_os(DEFER_ROOTS).filter(|_| !exact_all) else { return waiting };
     let mut imported = vec![false; n];
     for imports in &layout.imports { for &(j, _) in imports { imported[j] = true; } }
     for k in layout.dep_end..n {
         waiting[k] = selected[k] && !imported[k] && !exact_required[k] && layout.oleans[k].is_none()
-            && fs::read_to_string(&layout.files[k]).is_ok_and(|text| super::plan::only_imports(&text));
+            && fs::read_to_string(&layout.files[k]).is_ok_and(|text| super::plan::only_imports(&text))
+            && !of_root(Path::new(&dir), &layout.names[k], "commits").exists();
     }
     waiting
 }

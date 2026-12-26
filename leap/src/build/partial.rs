@@ -171,10 +171,39 @@ pub(crate) fn baseline_failed(file: &Path) -> Option<String> {
     std::fs::read_to_string(baseline_mark(file)).ok()
 }
 
-/// Remove the failures' file `file` ([`EVICT_VAR`]) and its mark, at the command's end.
+/// The mark beside the failures' file `file` ([`EVICT_VAR`]) that a build ended on a root that it was to leave waiting
+/// for the kernel ([`restart_with_root`]), whose name it holds.
+fn root_mark(file: &Path) -> PathBuf {
+    let mut mark = file.as_os_str().to_owned();
+    mark.push(".root");
+    mark.into()
+}
+
+/// Whether this build may leave roots waiting for the kernel: a command runs it again if it must ([`restart_with_root`]).
+pub(crate) fn may_leave_roots() -> bool { std::env::var_os(EVICT_VAR).is_some() }
+
+/// End this build, which was to leave the root `module` waiting ([`may_leave_roots`]) and has recorded that it cannot, so
+/// that the command that started it runs it again.
+pub(crate) fn restart_with_root(module: &str) -> ! {
+    let mark = root_mark(Path::new(&std::env::var_os(EVICT_VAR).expect("a build that leaves roots is run again")));
+    std::fs::write(&mark, module).unwrap_or_else(|e| super::output::fatal(format_args!("write {}", mark.display()), e));
+    leap_sys::process::exit_now(EXIT)
+}
+
+/// The root that a build ended on ([`restart_with_root`]), if one did, whose command records its failures in `file`. The
+/// mark is then removed.
+pub(crate) fn take_root(file: &Path) -> Option<String> {
+    let mark = root_mark(file);
+    let root = std::fs::read_to_string(&mark).ok()?;
+    std::fs::remove_file(&mark).ok()?;
+    Some(root)
+}
+
+/// Remove the failures' file `file` ([`EVICT_VAR`]) and its marks, at the command's end.
 pub(crate) fn forget_failures(file: &Path) {
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_file(baseline_mark(file));
+    let _ = std::fs::remove_file(root_mark(file));
 }
 
 /// A cache failure [`fatal`] or [`refused`] recorded ([`EVICT_VAR`]).

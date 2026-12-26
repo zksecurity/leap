@@ -75,6 +75,15 @@ fn digest(parts: &[&[u8]]) -> u128 {
 /// The digest of a module's name.
 fn module_name(name: &str) -> u128 { digest(&[b"m", name.as_bytes()]) }
 
+/// What a kernel section says of its module: the sections it is over, and what it declares.
+struct Summary {
+    /// The digest of the section.
+    section: Hash,
+    imports: Vec<(String, Hash)>,
+    slots: Vec<(String, Hash)>,
+    declared: Vec<u128>,
+}
+
 /// What a kernel section has before its terms.
 struct Head<'a> {
     imports: Vec<(String, Hash)>,
@@ -223,23 +232,22 @@ fn statements(head: Head<'_>, name: impl Fn(u32, u32) -> Read<u128>, wanted: &Fx
 }
 
 /// The names of an import closure whose root may wait: for each module its name, artifact, kernel section and imports, the
-/// name of every declaration by module and row, the declarations by name, the repeated names, and the names in their
-/// statements. No name is both of the last two.
+/// name of every declaration by module and row, the declarations by name, and for each repeated name the names in its
+/// statement, none of which is repeated.
 struct Index(Vec<u8>);
 
 /// The file's first bytes, with a digest of what follows, and the length of each table.
-const INDEX_MAGIC: &[u8; 16] = b"leap-names-0001\n";
+const INDEX_MAGIC: &[u8; 16] = b"leap-names-0002\n";
 const TABLES: usize = 16 + 32;
-const FIRST: usize = TABLES + 6 * 4;
+const FIRST: usize = TABLES + 5 * 4;
 /// A module's: its name, its artifact, its kernel section, where its imports begin, where its declarations begin.
 const MODULE: usize = 16 + 32 + 32 + 4 + 4;
-const WIDTH: [usize; 6] = [MODULE, 4, 16, 24, 16, 16];
+const WIDTH: [usize; 5] = [MODULE, 4, 16, 24, 32];
 const MODULES: usize = 0;
 const IMPORTS: usize = 1;
 const DECLARED: usize = 2;
 const BY_NAME: usize = 3;
-const REPEATED: usize = 4;
-const MENTIONED: usize = 5;
+const MENTIONED: usize = 4;
 
 /// A closure's module, in the order of the index.
 struct Module { name: u128, artifact: Hash, section: Hash, imports: Vec<u32>, declared: Vec<u128> }
@@ -292,11 +300,6 @@ impl Index {
         low
     }
 
-    fn has(&self, table: usize, name: u128) -> bool {
-        let position = self.position(table, name);
-        position < self.count(table) && self.u128(self.table(table) + WIDTH[table] * position) == name
-    }
-
     /// The declarations of `name`: module and row.
     fn declarations(&self, name: u128) -> impl Iterator<Item = (u32, u32)> + '_ {
         let first = self.table(BY_NAME);
@@ -304,13 +307,15 @@ impl Index {
             .take_while(move |&entry| self.u128(entry) == name).map(|entry| (self.u32(entry + 16), self.u32(entry + 20)))
     }
 
-    /// The index of `modules`, the names in whose repeated ones' statements are `mentioned`.
-    fn write(path: &Path, modules: &[Module], mentioned: Vec<u128>) -> Read<()> {
-        let mut by_name: Vec<(u128, u32, u32)> = modules.iter().zip(0..)
-            .flat_map(|(module, m)| module.declared.iter().zip(0..).map(move |(&name, row)| (name, m, row))).collect();
-        by_name.sort_unstable();
-        let repeated: Vec<u128> = by_name.chunk_by(|a, b| a.0 == b.0).filter(|copies| copies.iter().any(|copy| copy.1 != copies[0].1)).map(|copies| copies[0].0).collect();
-        let counts = [modules.len(), modules.iter().map(|m| m.imports.len()).sum(), by_name.len(), by_name.len(), repeated.len(), mentioned.len()];
+    /// The names in statements of repeated names: each with the repeated name.
+    fn mentions(&self) -> impl Iterator<Item = (u128, u128)> + '_ {
+        let first = self.table(MENTIONED);
+        (0..self.count(MENTIONED)).map(move |i| (self.u128(first + 32 * i), self.u128(first + 32 * i + 16)))
+    }
+
+    /// The index of `modules`, whose declarations by name are `by_name`.
+    fn write(path: &Path, modules: &[Module], by_name: &[(u128, u32, u32)], mentioned: &[(u128, u128)]) -> Read<()> {
+        let counts = [modules.len(), modules.iter().map(|m| m.imports.len()).sum(), by_name.len(), by_name.len(), mentioned.len()];
         let mut bytes = Vec::with_capacity(FIRST + counts.iter().zip(WIDTH).map(|(n, width)| n * width).sum::<usize>());
         bytes.extend(INDEX_MAGIC);
         bytes.extend([0; 32]);
@@ -327,8 +332,8 @@ impl Index {
         }
         for module in modules { for import in &module.imports { bytes.extend(import.to_le_bytes()); } }
         for module in modules { for name in &module.declared { bytes.extend(name.to_le_bytes()); } }
-        for (name, module, row) in by_name { bytes.extend(name.to_le_bytes()); bytes.extend(module.to_le_bytes()); bytes.extend(row.to_le_bytes()); }
-        for name in repeated.iter().chain(&mentioned) { bytes.extend(name.to_le_bytes()); }
+        for &(name, module, row) in by_name { bytes.extend(name.to_le_bytes()); bytes.extend(module.to_le_bytes()); bytes.extend(row.to_le_bytes()); }
+        for (repeated, name) in mentioned { bytes.extend(repeated.to_le_bytes()); bytes.extend(name.to_le_bytes()); }
         let digest = *blake3::hash(&bytes[TABLES..]).as_bytes();
         bytes[16..TABLES].copy_from_slice(&digest);
         let new = path.with_extension(format!("new-{}", std::process::id()));
@@ -351,16 +356,15 @@ pub(super) fn may_wait(path: &Path, closure: &[(&str, Hash)], open: impl Fn(&Has
     let mut to_closure = vec![u32::MAX; indexed.len()];
     for (m, kept) in kept.iter().enumerate() { if let Some(kept) = kept { to_closure[*kept] = m as u32; } }
 
-    let section = |artifact: &Artifact| -> Read<(Hash, Vec<u8>)> {
-        let (_, _, hash) = artifact.place(Section::Kernel).map_err(|e| e.to_string())?;
-        Ok((hash, artifact.section(Section::Kernel).map_err(|e| e.to_string())?.to_vec()))
-    };
     let of = |module: &str| place.get(module).copied().ok_or_else(|| format!("{module} is not in the root's import closure"));
-    let sections = super::par::map(&fresh, |&m| section(&open(&closure[m].1)?)).into_iter().collect::<Read<Vec<_>>>()?;
-    let bytes: Vec<&[u8]> = sections.iter().map(|(_, bytes)| bytes.as_slice()).collect();
-    let heads = super::par::map(&bytes, |bytes| head(*bytes)).into_iter().collect::<Read<Vec<_>>>()?;
+    let summaries = super::par::map(&fresh, |&m| -> Read<Summary> {
+        let artifact = open(&closure[m].1)?;
+        let (_, _, section) = artifact.place(Section::Kernel).map_err(|e| e.to_string())?;
+        let Head { imports, slots, declared, .. } = head(artifact.section(Section::Kernel).map_err(|e| e.to_string())?)?;
+        Ok(Summary { section, imports, slots, declared })
+    }).into_iter().collect::<Read<Vec<_>>>()?;
     let read: FxHashMap<usize, usize> = fresh.iter().enumerate().map(|(i, &m)| (m, i)).collect();
-    let by_name: FxHashMap<u128, u32> = closure.iter().zip(0..).map(|(&(name, _), place)| (module_name(name), place)).collect();
+    let by_module_name: FxHashMap<u128, u32> = closure.iter().zip(0..).map(|(&(name, _), place)| (module_name(name), place)).collect();
     let mut modules: Vec<Module> = Vec::with_capacity(closure.len());
     for (m, &(name, artifact)) in closure.iter().enumerate() {
         let name = module_name(name);
@@ -369,20 +373,20 @@ pub(super) fn may_wait(path: &Path, closure: &[(&str, Hash)], open: impl Fn(&Has
                 name, artifact, section: index.hash(index.module(kept) + 48), declared: index.declared(kept).collect(),
                 // An import whose artifact changed keeps its place by its name.
                 imports: index.imports(kept).map(|j| match to_closure[j as usize] {
-                    u32::MAX => by_name.get(&index.u128(index.module(j as usize))).copied()
+                    u32::MAX => by_module_name.get(&index.u128(index.module(j as usize))).copied()
                         .ok_or_else(|| "a module's import is not in the root's import closure".to_owned()),
                     place => Ok(place),
                 }).collect::<Read<_>>()?,
             },
             _ => {
-                let i = read[&m];
-                Module { name, artifact, section: sections[i].0, declared: heads[i].declared.clone(), imports: heads[i].imports.iter().map(|(module, _)| of(module)).collect::<Read<_>>()? }
+                let summary = &summaries[read[&m]];
+                Module { name, artifact, section: summary.section, declared: summary.declared.clone(), imports: summary.imports.iter().map(|(module, _)| of(module)).collect::<Read<_>>()? }
             }
         });
     }
     // The kernel takes a section only over the very sections it was made over.
-    for head in &heads {
-        for (module, hash) in head.imports.iter().chain(&head.slots) {
+    for summary in &summaries {
+        for (module, hash) in summary.imports.iter().chain(&summary.slots) {
             if modules[of(module)? as usize].section != *hash { return Ok(false); }
         }
     }
@@ -403,31 +407,30 @@ pub(super) fn may_wait(path: &Path, closure: &[(&str, Hash)], open: impl Fn(&Has
     for &(m, row) in copies.values().flatten() { wanted.entry(m).or_default().insert(row); }
     let wanted: Vec<(u32, FxHashSet<u32>)> = wanted.into_iter().collect();
     let compared = super::par::map(&wanted, |(m, rows)| -> Read<Vec<((u32, u32), Statement)>> {
-        let reopened;
-        let bytes = match read.get(&(*m as usize)) {
-            Some(&i) => &sections[i].1,
-            None => { reopened = section(&open(&closure[*m as usize].1)?)?; &reopened.1 }
-        };
-        let head = head(bytes)?;
+        let artifact = open(&closure[*m as usize].1)?;
+        let head = head(artifact.section(Section::Kernel).map_err(|e| e.to_string())?)?;
         let slots = head.slots.iter().map(|(module, _)| of(module)).collect::<Read<Vec<u32>>>()?;
         let name = |slot: u32, row: u32| -> Read<u128> { at(&modules[*at(&slots, slot as usize)? as usize].declared, row as usize).copied() };
         Ok(statements(head, name, rows)?.into_iter().map(|(row, statement)| ((*m, row), statement)).collect())
     }).into_iter().collect::<Read<Vec<_>>>()?;
     let statement: FxHashMap<(u32, u32), Statement> = compared.into_iter().flatten().collect();
-    let mut mentioned: FxHashSet<u128> = index.iter().flat_map(|index| (0..index.count(MENTIONED)).map(|i| index.u128(index.table(MENTIONED) + 16 * i))).collect();
-    for copies in copies.values() {
+    let mut by_name: Vec<(u128, u32, u32)> = modules.iter().zip(0..)
+        .flat_map(|(module, m)| module.declared.iter().zip(0..).map(move |(&name, row)| (name, m, row))).collect();
+    by_name.sort_unstable();
+    let repeated: FxHashSet<u128> = by_name.chunk_by(|a, b| a.0 == b.0).filter(|copies| copies.iter().any(|copy| copy.1 != copies[0].1)).map(|copies| copies[0].0).collect();
+    // Of the index only names that are still repeated, and whose copies are those it compared.
+    let mut mentioned: Vec<(u128, u128)> = index.iter().flat_map(Index::mentions).filter(|(name, _)| repeated.contains(name) && !copies.contains_key(name)).collect();
+    for (&name, copies) in &copies {
         let first = &statement[&copies[0]];
         for copy in copies {
             let copy = &statement[copy];
             if !copy.theorem || copy.params != first.params || copy.ty != first.ty { return Ok(false); }
-            mentioned.extend(&copy.mentions);
         }
+        mentioned.extend(first.mentions.iter().map(|&mention| (name, mention)));
     }
-    let is_repeated = |name: &u128| copies.contains_key(name) || index.as_ref().is_some_and(|index| index.has(REPEATED, *name));
-    if mentioned.iter().any(is_repeated) { return Ok(false); }
-    let mut mentioned: Vec<u128> = mentioned.into_iter().collect();
+    if mentioned.iter().any(|(_, mention)| repeated.contains(mention)) { return Ok(false); }
     mentioned.sort_unstable();
-    Index::write(path, &modules, mentioned)?;
+    Index::write(path, &modules, &by_name, &mentioned)?;
     Ok(true)
 }
 
@@ -591,6 +594,17 @@ mod tests {
         let mut later = sources;
         later[4].2 = same;
         assert_eq!(closure.ask(&later).0, Ok(false));
+        // Without `C`, `other` is not repeated, and its statement does not matter.
+        assert_eq!(closure.ask(&[later[0], later[1], later[2], later[4]]).0, Ok(true));
+    }
+
+    #[test]
+    fn a_name_that_is_repeated_no_more_may_be_in_a_repeated_statement() {
+        let closure = Closure::new("fewer");
+        assert_eq!(closure.ask(&[BASE, ("A", &["Base"], same), ("B", &["Base"], same)]).0, Ok(true));
+        let of_it: fn(&mut Input) = |k| { let (ty, value) = (application(k, "F", "same"), application(k, "f", "same")); theorem(k, "other", ty, value); };
+        let sources: [Source; 5] = [BASE, ("A", &["Base"], same), ("B", &["Base"], |_| {}), ("C", &["Base", "A"], of_it), ("D", &["Base", "A"], of_it)];
+        assert_eq!(closure.ask(&sources).0, Ok(true));
     }
 
     #[test]

@@ -1166,6 +1166,14 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             let modules: Vec<String> = modules.iter().map(|s| s.to_string()).collect();
             let workspace = std::path::absolute(opts.workspace_dir().0).expect("the workspace's directory");
             let set = workspace.join(".lake/leap/set");
+            // The last build may have left them for whatever needs them first.
+            let waiting: Vec<String> = modules.iter().filter(|m| crate::build::of_root(&waiting_dir(&workspace.join(".lake/leap")), m, "waits").exists()).cloned().collect();
+            if !waiting.is_empty() {
+                let ws = workspace_at(&workspace);
+                let cfg = BuildCfg::new(LogStream::Other, &opts);
+                let mut plan = ws.plan(&waiting.iter().map(|m| format!("+{m}")).collect::<Vec<_>>(), cfg);
+                if ws.build(&mut plan, &waiting, cfg, true) { return 1; }
+            }
             if !std::fs::read_to_string(set.join("format")).is_ok_and(|f| f.trim() == crate::artifact::hex(&crate::artifact::toolchain())) {
                 fail(&format!("{}: no build of this leap's artifact format; run `leap build` first", set.display()));
             }
@@ -4880,6 +4888,11 @@ impl Workspace {
             let set_dir = self.built_set();
             let run_store = run_out.join("artifacts");
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
+            let waiting = waiting_modules(&run_out);
+            for root in &waiting {
+                let mark = crate::build::of_root(&waiting_dir(&self.state), root, "waits");
+                write_atomic(&mark, b"").unwrap_or_else(|e| fail(&format!("{}: {e}", mark.display())));
+            }
             let head = base.join("head.jsonl");
             // The set over stock's build starts from the workspace's.
             if set_dir != self.set() || !crate::build::deps::DependencySet::try_update_incremental(
@@ -4887,12 +4900,13 @@ impl Workspace {
                 &base,
                 &[run_store.as_path(), user_store.as_path()],
                 &built_raw,
+                &waiting,
                 &head,
             ) {
                 let base_set = load_set(&base);
                 let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
                 let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
-                let made = self.with_earlier(&base_set, built);
+                let made = self.with_earlier(&base_set, built, &waiting);
                 crate::build::deps::DependencySet::update(
                     &set_dir,
                     &base_set,
@@ -5221,11 +5235,13 @@ impl Workspace {
         };
         // A build of most modules loads most of them into the kernel anyway: its roots are committed in it.
         let few_missing = 2 * hits.len() > unbuilt.len();
-        let waiting = (cfg.defer_roots && few_missing && !is_deps && !cfg.olean_only && !matches!(exact_set, ExactSet::All)).then(|| {
+        let waiting = (cfg.defer_roots && crate::build::partial::may_leave_roots() && few_missing && !is_deps && !cfg.olean_only && !matches!(exact_set, ExactSet::All)).then(|| {
             let hit: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, ..)| m.as_str()).collect();
+            // An executable's modules are all committed.
+            let needed = if let ExactSet::Targets(roots) = &exact_set { transitive_module_closure(plan, roots) } else { Default::default() };
             let canon_ws = crate::build::user_cache::canonical_path(&self.dir);
-            WaitingRoots::new(&self.state, plan, base_view.key(), unbuilt.iter().copied().filter(|m| !hit.contains(m.name.as_str())), |m| {
-                cache.module_key_for_file(&m.file, &base_view.toolchain_key(), &m.name, settings[&m.name].get(), native_keys.get(&m.name).map(String::as_str), &canon_ws)
+            WaitingRoots::new(&self.state, plan, base_view.key(), &canon_ws, unbuilt.iter().copied().filter(|m| !hit.contains(m.name.as_str()) && !needed.contains(m.name.as_str())), |m| {
+                cache.module_and_source_key(&m.file, &base_view.toolchain_key(), &m.name, settings[&m.name].get(), native_keys.get(&m.name).map(String::as_str), &canon_ws)
             })
         });
         // Whether only roots are left that wait since an earlier build, over the very modules it had.
@@ -5459,10 +5475,7 @@ impl Workspace {
                     build.env_remove("LEAP_EXACT_TARGETS");
                 }
             }
-            match &waiting {
-                Some(waiting) => build.env(crate::build::DEFER_ROOTS, &waiting.dir),
-                None => build.env_remove(crate::build::DEFER_ROOTS),
-            };
+            if let Some(waiting) = &waiting { build.env(crate::build::DEFER_ROOTS, &waiting.dir); }
             let stand_ins_spill = if !preferred_stand_ins.is_empty() {
                 let path = out.with_extension("stand-ins");
                 let mut text = String::with_capacity(preferred_stand_ins.len() * 80);
@@ -6577,8 +6590,9 @@ impl Workspace {
 
     /// `built`, the modules the build made, then those of the workspace's earlier set that it did not make and that
     /// are still over `base` with the same artifacts of their imports: a module built before stays importable, as the
-    /// `.olean` files of Lake's earlier builds do, also when `base` holds other dependencies than the earlier set's.
-    fn with_earlier(&self, base: &crate::build::deps::DependencySet, built: Vec<(String, crate::artifact::Hash)>)
+    /// `.olean` files of Lake's earlier builds do, also when `base` holds other dependencies than the earlier set's. Of the
+    /// modules `waiting` for the kernel the earlier artifacts do not stay.
+    fn with_earlier(&self, base: &crate::build::deps::DependencySet, built: Vec<(String, crate::artifact::Hash)>, waiting: &[String])
         -> Vec<(String, crate::artifact::Hash)>
     {
         let set = self.set();
@@ -6622,6 +6636,7 @@ impl Workspace {
             base.toolchain_key(),
             &earlier_ws,
             built,
+            waiting,
         )
     }
 
@@ -8121,6 +8136,9 @@ impl Workspace {
         self.over_stock.borrow().as_ref().map_or_else(|| self.set(), |(own, _)| own.path().to_path_buf())
     }
 
+    /// Whether a build left the root `module` waiting for the kernel ([`WaitingRoots`]). The set may have it since.
+    fn waits(&self, module: &str) -> bool { crate::build::of_root(&waiting_dir(&self.state), module, "waits").exists() }
+
     /// The position in `imports`, modules outside the toolchain that a file of `plan` imports, of the first that has no build `lean`
     /// would read under `lake env`: leap's in the workspace's set, stock's `.olean` on the search path, or one in a complete set
     /// of its package's modules it imports, or in the baseline the workspace selected. It need not be up to date.
@@ -8130,7 +8148,7 @@ impl Workspace {
         // One of all the plan's dependencies.
         let mut baseline = None;
         imports.iter().position(|import| {
-            if set.as_ref().is_some_and(|set| set.names().any(|name| name == import)) { return false; }
+            if set.as_ref().is_some_and(|set| set.names().any(|name| name == import)) || self.waits(import) { return false; }
             if crate::build::lsp_env::find_olean(import, &search_path, &[]).is_some_and(|olean| olean.is_file()) { return false; }
             if !plan.modules.iter().any(|m| m.name == *import && m.package != plan.root) { return true; }
             if let Some(set) = baseline.get_or_insert_with(|| self.baseline_set(plan).map(|dir| load_manifest(&dir))) {
@@ -8576,8 +8594,9 @@ enum ExactSet {
 /// The roots of a workspace that wait for the kernel ([`crate::build::DEFER_ROOTS`]). A root that only imports is
 /// elaborated, and committed by a kernel when something first needs it. Until then it has no artifact and is in no set.
 ///
-/// For each root there is a record beside the workspace's set of what it was elaborated over, if that gave no messages: a
-/// build over the same has nothing to do for it. It vouches for nothing that a kernel checks.
+/// For each root there is a record beside the workspace's set of what it was elaborated over, if that gave no messages and
+/// depended on nothing else ([`crate::build`]'s rows say so): a build over the same has nothing to do for it. It vouches
+/// for nothing that a kernel checks.
 struct WaitingRoots {
     /// Of the records, and the indexes of names that the build keeps.
     dir: PathBuf,
@@ -8586,30 +8605,36 @@ struct WaitingRoots {
 
 struct WaitingRoot {
     module: String,
-    /// Of its source, settings and dependencies.
+    /// The digest of its source.
+    source: crate::artifact::Hash,
+    /// Of its source, settings, dependencies and path.
     key: crate::artifact::Hash,
     /// The workspace's modules that it imports, directly or not.
     closure: Vec<String>,
 }
 
+/// What a workspace's builds keep of its roots ([`crate::build::of_root`]).
+fn waiting_dir(state: &Path) -> PathBuf { state.join("waiting") }
+
 impl WaitingRoots {
-    /// Those of the modules `missing`, which the cache lacks, that no module of `plan` imports, over the dependencies
-    /// `base`. `key` is a module's in the cache.
-    fn new<'a>(state: &Path, plan: &Plan, base: crate::artifact::Hash, missing: impl Iterator<Item = &'a crate::build::plan::Module>,
-        key: impl Fn(&crate::build::plan::Module) -> Option<crate::artifact::Hash>) -> Self {
+    /// Those of the modules `missing`, which the cache lacks, that no module of `plan` imports and that Lake warns of
+    /// nothing in, over the dependencies `base`. `keys` are the digest of a module's source and its key in the cache.
+    fn new<'a>(state: &Path, plan: &Plan, base: crate::artifact::Hash, workspace: &Path, missing: impl Iterator<Item = &'a crate::build::plan::Module>,
+        keys: impl Fn(&crate::build::plan::Module) -> Option<(crate::artifact::Hash, crate::artifact::Hash)>) -> Self {
         let modules: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> = plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
         let imported: rustc_hash::FxHashSet<&str> = plan.modules.iter().flat_map(|m| m.imports.iter().map(|i| i.module.as_str())).collect();
-        let roots = missing.filter(|m| !imported.contains(m.name.as_str())).filter_map(|m| {
-            let key = *blake3::Hasher::new_derive_key("leap waiting root v1").update(&base).update(&key(m)?).finalize().as_bytes();
+        let roots = missing.filter(|m| !imported.contains(m.name.as_str()) && m.warnings.is_empty()).filter_map(|m| {
+            let (source, key) = keys(m)?;
+            let key = *blake3::Hasher::new_derive_key("leap waiting root v2").update(&base).update(&key).update(workspace.as_os_str().as_encoded_bytes()).update(b"\0").update(m.file.as_os_str().as_encoded_bytes()).finalize().as_bytes();
             let (mut left, mut closure) = (vec![m], std::collections::BTreeSet::new());
             while let Some(m) = left.pop() {
                 for import in &m.imports {
                     if let Some(m) = modules.get(import.module.as_str()) && m.package == plan.root && closure.insert(m.name.as_str()) { left.push(m); }
                 }
             }
-            Some(WaitingRoot { module: m.name.clone(), key, closure: closure.into_iter().map(str::to_owned).collect() })
+            Some(WaitingRoot { module: m.name.clone(), source, key, closure: closure.into_iter().map(str::to_owned).collect() })
         }).collect();
-        Self { dir: state.join("waiting"), roots }
+        Self { dir: waiting_dir(state), roots }
     }
 
     /// What `root` was elaborated over, given the workspace's artifacts: none if one that it imports has none.
@@ -8620,7 +8645,7 @@ impl WaitingRoots {
         Some(hasher.finalize().to_hex().to_string())
     }
 
-    fn file(&self, root: &WaitingRoot) -> PathBuf { self.dir.join(format!("{}.over", blake3::hash(root.module.as_bytes()).to_hex())) }
+    fn file(&self, root: &WaitingRoot) -> PathBuf { crate::build::of_root(&self.dir, &root.module, "over") }
 
     fn waits(&self, root: &WaitingRoot, artifacts: &rustc_hash::FxHashMap<&str, crate::artifact::Hash>) -> bool {
         Self::over(root, artifacts).is_some_and(|over| std::fs::read_to_string(self.file(root)).is_ok_and(|recorded| recorded == over))
@@ -8636,18 +8661,19 @@ impl WaitingRoots {
             .unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
     }
 
-    /// Record the roots that the build in `out` left waiting, without messages.
+    /// Record the roots that the build in `out` left waiting, without messages and from nothing but the source of their key
+    /// and their imports.
     fn record(&self, out: &Path) {
         let Ok(rows) = std::fs::read_to_string(out.join("status.jsonl")) else { return };
         let rows: Vec<serde_json::Value> = rows.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         let artifacts = rows.iter().filter_map(|row| Some((row["module"].as_str()?, crate::artifact::of_hex(row["artifact"].as_str()?).ok()?))).collect();
         for root in &self.roots {
-            let waits = rows.iter().any(|row| row["module"] == root.module.as_str() && row["waiting"] == true);
+            let waits = rows.iter().any(|row| row["module"] == root.module.as_str() && row["waiting"] == true && row["source"] == crate::artifact::hex(&root.source));
             let silent = !std::fs::metadata(out.join(format!("{}.messages", root.module))).is_ok_and(|messages| messages.len() > 0);
             let file = self.file(root);
             // Without a record the next build elaborates it again.
             let _ = match Self::over(root, &artifacts).filter(|_| waits && silent) {
-                Some(over) => std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&file, over)),
+                Some(over) => std::fs::create_dir_all(&self.dir).and_then(|()| write_atomic(&file, over.as_bytes())),
                 None => std::fs::remove_file(&file),
             };
         }
@@ -11881,7 +11907,8 @@ fn quiet_build_with_poll(
 /// the user's store, so that their modules build from source, as they would without the cache, and the command runs
 /// again. Each artifact counts once, and a run that evicts none ends the command with the failure's message, so the
 /// command ends. A build that could not restore a module while others were restored over a baseline runs again too, once,
-/// without baselines (`build::partial::restart_without_baselines`). The run shares this process's terminal and process
+/// without baselines (`build::partial::restart_without_baselines`), and a build with a root that cannot wait for the
+/// kernel, once for each (`build::partial::restart_with_root`). The run shares this process's terminal and process
 /// group, which a terminal's signal reaches whole: this process waits for the run to end on it; a signal to this process
 /// alone ends the run after a grace period, and this process's end, the run. Its exit status is the command's.
 fn rerun_past_cache_misses() -> i32 {
@@ -11897,6 +11924,7 @@ fn rerun_past_cache_misses() -> i32 {
     leap_sys::process::install_managed_child_signals();
     let mut retried = std::collections::BTreeSet::new();
     let mut without_baselines = false;
+    let mut roots = std::collections::BTreeSet::new();
     let code = loop {
         let mut run = Command::new(&exe);
         run.arg0(&arg0).args(&rest).env(crate::build::partial::EVICT_VAR, &evict);
@@ -11912,6 +11940,10 @@ fn rerun_past_cache_misses() -> i32 {
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
             without_baselines = true;
             eprintln!("the leap cache: {module} could not be restored: building again over the present artifacts");
+            continue;
+        }
+        if let Some(root) = crate::build::partial::take_root(&evict) && roots.insert(root.clone()) {
+            eprintln!("{root} does more than import: building again, with its imports checked together");
             continue;
         }
         match crate::build::partial::evict_failed(&evict, &mut retried, |line| eprintln!("{line}")) {
@@ -11982,11 +12014,21 @@ fn built_modules(out: &Path) -> Vec<(String, crate::artifact::Hash)> {
     }).collect()
 }
 
+/// The modules that the build in `out` left waiting for the kernel ([`WaitingRoots`]).
+fn waiting_modules(out: &Path) -> Vec<String> {
+    std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines().filter_map(|l| {
+        let row: serde_json::Value = serde_json::from_str(l).expect("a status row");
+        (row["waiting"] == true).then(|| row["module"].as_str().expect("a status row's module").to_owned())
+    }).collect()
+}
+
 /// `cmd`, a build of leap's own that this process starts, as a build of its own: without the variables that make a
 /// process a lane of a build (`recovery::LANE_VARIABLES`), which this process may have, as a lane or as a build over a
-/// dependency run's checkpoint store, and which would make the started build join that build.
+/// dependency run's checkpoint store, and which would make the started build join that build, and without the leave to let
+/// roots wait ([`crate::build::DEFER_ROOTS`]).
 fn own_build(cmd: &mut Command) {
     for v in crate::build::recovery::LANE_VARIABLES { cmd.env_remove(v); }
+    cmd.env_remove(crate::build::DEFER_ROOTS);
 }
 
 /// Module `module`'s `main` run from the dependency set `set` with the arguments `args` in the directory `cwd`, as its

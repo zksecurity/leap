@@ -849,8 +849,21 @@ impl UserCache {
         native_key: Option<&str>,
         canon_ws: &Path,
     ) -> Option<Hash> {
+        self.module_and_source_key(path, base, module, settings, native_key, canon_ws).map(|(_, key)| key)
+    }
+
+    /// The digest of the source `path`, and [`Self::module_key_for_file`] of it.
+    pub(crate) fn module_and_source_key(
+        &self,
+        path: &Path,
+        base: &Hash,
+        module: &str,
+        settings: &str,
+        native_key: Option<&str>,
+        canon_ws: &Path,
+    ) -> Option<(Hash, Hash)> {
         let source_digest = self.digest_for_file(path, Some(canon_ws))?;
-        Some(Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key))
+        Some((source_digest, Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key)))
     }
 
     /// The module key of module `module`, built over the toolchain's set `base` (its identity), with source `source` and
