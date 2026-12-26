@@ -5545,8 +5545,12 @@ mod tests {
             if scenario == "null" {
                 // On macOS arm64, `__PAGEZERO` maps address 0 with `PROT_NONE`, so a null deref
                 // reports `SEGV_ACCERR` (2) rather than Linux's `SEGV_MAPERR` (1).
-                let expected_code = if cfg!(target_os = "macos") { libc::SEGV_ACCERR } else { libc::SEGV_MAPERR };
-                assert!(stderr.contains(&format!("[segv] fault at 0x0 (si_code {expected_code})")), "{stderr}");
+                let expected = if cfg!(target_os = "macos") {
+                    "[segv] fault at 0x0 (si_code 2)"
+                } else {
+                    "[segv] fault at 0x0 (si_code 1)"
+                };
+                assert!(stderr.contains(expected), "{stderr}");
             }
         }
     }
