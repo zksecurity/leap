@@ -11813,7 +11813,7 @@ fn rerun_past_cache_misses() -> i32 {
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
             without_baselines = true;
-            eprintln!("the leap cache: {module} could not be restored: building again over the present artifacts");
+            eprintln!("the leap cache: {module}: building again over the present artifacts");
             continue;
         }
         match crate::build::partial::evict_failed(&evict, &mut retried, |line| eprintln!("{line}")) {
@@ -15788,6 +15788,7 @@ package dep
                 path_dependent,
                 has_external_abs: false,
                 stand_in: None,
+                no_interface: false,
                 self_digests: None,
             },
         );
@@ -16776,6 +16777,7 @@ package dep
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            no_interface: false,
             self_digests: sd,
         };
 
@@ -16958,6 +16960,7 @@ package dep
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            no_interface: false,
             self_digests: None,
         };
         let mk_mod = |name: &str, imps: &[&str]| crate::build::plan::Module {
@@ -17403,6 +17406,7 @@ package dep
             path_dependent: false,
             has_external_abs: false,
             stand_in,
+            no_interface: false,
             self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
         };
 
@@ -17590,6 +17594,7 @@ package dep
             path_dependent: false,
             has_external_abs: false,
             stand_in: Some(false),
+            no_interface: false,
             self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
         };
 
@@ -17919,6 +17924,7 @@ package dep
                 path_dependent: false,
                 has_external_abs: false,
                 stand_in,
+                no_interface: false,
                 self_digests: None,
             }
         };
