@@ -2478,13 +2478,18 @@ crate::prim! {
     /// `Child.wait (cfg : @&) (child : @&)`.
     pub(crate) fn child_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        let exit = if let Some(exit) = p.child.try_wait() {
-            exit
-        } else if crate::tasks::on_event_loop(rt) {
-            return user_fail("cannot wait for a child process on the event loop thread");
-        } else {
-            let c = p.child.clone();
-            crate::tasks::blocking(rt, move || c.wait())?
+        let exit = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => match p.child.try_wait_before(epoch) {
+                Some(exit) => exit,
+                None => return user_fail("cannot wait for a child process on the event loop thread"),
+            },
+            None => match p.child.try_wait() {
+                Some(exit) => exit,
+                None => {
+                    let c = p.child.clone();
+                    crate::tasks::blocking(rt, move || c.wait())?
+                }
+            },
         };
         match exit {
             Ok(exit) => ok(reaped(rt, p, exit)),
@@ -2496,7 +2501,11 @@ crate::prim! {
     /// `Child.tryWait (cfg : @&) (child : @&)`.
     pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        match p.child.try_wait() {
+        let exit = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => p.child.try_wait_before(epoch),
+            None => p.child.try_wait(),
+        };
+        match exit {
             None => ok(Obj::scalar(0)),
             Some(Ok(exit)) => ok(some(reaped(rt, p, exit))),
             Some(Err(e)) => fail(io_error(e, None)),
