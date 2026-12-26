@@ -443,15 +443,17 @@ impl fmt::Display for Error {
     }
 }
 impl Storage {
+    /// `e` down to `depth`, with `…` for what is deeper. Handles depend on what the process stored before, so none is
+    /// shown: a sort stands without its level.
     fn show(&self, e: Expr, depth: usize) -> String {
         if depth == 0 {
-            return format!("#{e}");
+            return "…".to_owned();
         }
         let sub = |e| self.show(e, depth - 1);
         match &self.legacy_nodes[&e] {
             Node::Bound(i) => format!("b{i}"),
             Node::Free(i) => format!("x{i}"),
-            Node::Sort(l) => format!("Sort({l})"),
+            Node::Sort(_) => "Sort".to_owned(),
             Node::Const(n, _) => self.names[n].to_string(),
             Node::App(a, b) => format!("({} {})", sub(*a), sub(*b)),
             Node::Lam(a, b) => format!("(fun {} {})", sub(*a), sub(*b)),
