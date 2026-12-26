@@ -6505,6 +6505,32 @@ impl Signature for FormatterConcat {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
 }
 
+/// `Lean.Linter.getNewDecls : Lean.Elab.InfoTree → List Lean.Name`
+pub enum LinterGetNewDecls {}
+
+impl ParamAt<0> for LinterGetNewDecls { type T = InfoTree; }
+impl Signature for LinterGetNewDecls {
+    const NAME: &'static str = "Lean.Linter.getNewDecls";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS], result: <Obj<List<Name>> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, );
+    type Result = Obj<List<Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.Linter.getDeclsByBody : Lean.Elab.InfoTree → List Lean.Name`
+pub enum LinterGetDeclsByBody {}
+
+impl ParamAt<0> for LinterGetDeclsByBody { type T = InfoTree; }
+impl Signature for LinterGetDeclsByBody {
+    const NAME: &'static str = "Lean.Linter.getDeclsByBody";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS], result: <Obj<List<Name>> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, );
+    type Result = Obj<List<Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
 /// `_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save : Lean.Syntax → Lean.Meta.Grind.EMatchTheorem → Bool → Bool → Lean.Meta.Grind.SelectM✝ Unit`
 pub enum GrindSave {}
 
