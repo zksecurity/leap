@@ -8,7 +8,7 @@
 # to each other (head first, then head second), so that a host whose load changes over the hours slows both sides of
 # one of them (verdict.py, nightly-bisect.py). Each measurement has a home and caches of its own (run.sh's). REFERENCE
 # `none`: the head's measurement alone. The checkout's target directory holds the reference's crates afterwards, but for
-# the head's two binaries put back: nothing builds the head there again, and the VM goes with the shard. The exit status is
+# the head's two binaries and their build.json put back: nothing builds the head there again, and the VM goes with the shard. The exit status is
 # the head's first measurement's.
 set -uo pipefail
 shape=$1 out=$2 reference=$3
@@ -20,7 +20,7 @@ if [ "$reference" != none ]; then
   head_bin=$(mktemp -d)
   # The reference builds in this checkout's target directory (its dependencies compiled already), from this checkout's
   # LeapMeta build, which lake brings up to the reference's; this checkout's binaries are kept aside for its repeat.
-  cp -a "$here/leap/target/measure/leap-elab" "$here/leap/target/measure/leap-launch" "$head_bin/"
+  cp -a "$here/leap/target/measure/"{leap-elab,leap-launch,build.json} "$head_bin/"
   ref_crate=$([ -f "$ref/leap/Cargo.toml" ] && echo leap || echo elab)
   # The reference's files count as changed since this checkout's build: Cargo names a crate in the shared target directory
   # by its path in the workspace and takes it for built when its files are older, though they are another revision's.
@@ -29,7 +29,7 @@ if [ "$reference" != none ]; then
      cp -a "$here/leap/lean-meta/.lake" "$ref/$ref_crate/lean-meta/" &&
      bash bench/measure-build.sh "$ref" "$here/leap/target" >> "$log" 2>&1 &&
      mkdir -p "$ref/$ref_crate/target/measure" &&
-     cp -a "$here/leap/target/measure/leap-elab" "$here/leap/target/measure/leap-launch" "$ref/$ref_crate/target/measure/"; then
+     cp -a "$here/leap/target/measure/"{leap-elab,leap-launch,build.json} "$ref/$ref_crate/target/measure/"; then
     for side in reference reference-2; do
       (cd "$ref" && bash "$here/bench/memory-milestone/run.sh" leap "$shape" "$out/$side") >> "$log" 2>&1 ||
         echo "shard-milestone.sh: the reference's measurement into $side exited $?" >> "$log"
@@ -37,7 +37,7 @@ if [ "$reference" != none ]; then
   else
     echo "shard-milestone.sh: no measured build of the reference $reference" >> "$log"
   fi
-  cp -a "$head_bin/leap-elab" "$head_bin/leap-launch" "$here/leap/target/measure/"
+  cp -a "$head_bin/"{leap-elab,leap-launch,build.json} "$here/leap/target/measure/"
   bash bench/memory-milestone/run.sh leap "$shape" "$out/repeat" >> "$log" 2>&1 ||
     echo "shard-milestone.sh: the head's repeat exited $?" >> "$log"
 fi

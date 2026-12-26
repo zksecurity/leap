@@ -69,18 +69,16 @@ lscpu > "$out/lscpu.txt"
 
 work=/var/tmp/elab-ab
 rm -rf "$work"
-mkdir -p "$work/bin" "$work/base-src" "$work/base-target"
+mkdir -p "$work/bin"
 
-# Build candidate (ensure up-to-date)
-(cd "$tree/leap" && cargo build --release -q) > "$out/build-cand.log" 2>&1
-cp "$tree/leap/target/release/leap-elab" "$work/bin/cand"
-
-# Build base from scratch with identical release profile in /var/tmp
-git -C "$tree" archive "$base" | tar -x -C "$work/base-src"
-base_crate=$([ -f "$work/base-src/leap/Cargo.toml" ] && echo leap || echo elab)
-(cd "$work/base-src/$base_crate" && CARGO_TARGET_DIR="$work/base-target" cargo build --release -q) > "$out/build-base.log" 2>&1
-cp "$work/base-target/release/leap-elab" "$work/bin/base"
-rm -rf "$work/base-src" "$work/base-target"
+# Both sides' measured builds, each in a target directory of its own.
+git clone -q --shared --no-checkout "$tree" "$work/base-src"
+git -C "$work/base-src" checkout -q --detach "$base"
+"$tree/bench/measure-build.sh" "$tree" "$work/cand-target" > "$out/build-cand.log" 2>&1
+"$tree/bench/measure-build.sh" "$work/base-src" "$work/base-target" > "$out/build-base.log" 2>&1
+python3 -B "$tree/bench/comparison.py" "$work/base-target/measure/leap-elab" "$work/cand-target/measure/leap-elab"
+for side in base cand; do cp "$work/$side-target/measure/leap-elab" "$work/bin/$side"; done
+rm -rf "$work/base-src" "$work/base-target" "$work/cand-target"
 sha256sum "$work/bin/base" "$work/bin/cand" > "$out/binaries.sha256"
 
 # Resolve published CompPoly toolchain + dependency set (identical to bench/validate-builds.sh)

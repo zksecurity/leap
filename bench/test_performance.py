@@ -1,11 +1,18 @@
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from performance import (Change, build_span, comparable_projects, compare, full_changes, full_projects, memory_baseline,
-                         memory_repeat, project_changes, regression)
+                         memory_changes, memory_repeat, project_changes, regression, unlike)
+
+
+def run_record(directory, cpus, profile='measure'):
+    """A run's cpus.txt and the record of its build."""
+    (directory / 'cpus.txt').write_text(cpus)
+    (directory / 'build.json').write_text(json.dumps({'recipe': {'profile': profile, 'flags': '-Ctarget-cpu=x86-64-v3'}}))
 
 
 def measurements(total, peak):
@@ -99,17 +106,22 @@ class PerformanceTest(unittest.TestCase):
             self.assertEqual([c.item for c in project_changes(before, after, {'comppoly'}) if regression(c)],
                              ['memory comppoly'])
 
-    def test_requires_same_cpu_and_runtime(self):
+    def test_guards_compare_on_one_cpu_and_by_builds_made_alike(self):
+        rows = {'M': measurements(100_000_000, 100)}
         with tempfile.TemporaryDirectory() as tmp:
             before, after = Path(tmp) / 'before', Path(tmp) / 'after'
-            before.mkdir()
-            after.mkdir()
-            common = 'performance-suite abc123\nnative on\nperf-comppoly CPU A, large\n'
-            (before / 'cpus.txt').write_text(common + 'perf-aeneas CPU A, large\n')
-            (after / 'cpus.txt').write_text(common + 'perf-aeneas CPU B, large\n')
+            for d in (before, after):
+                result(d / 'performance', rows, [('M', 100)])
+                shutil.copytree(d / 'performance/files/comppoly', d / 'performance/files/aeneas')
+            common = 'performance-suite abc123\nperf-comppoly CPU A, large\n'
+            run_record(before, common + 'perf-aeneas CPU A, large\n')
+            run_record(after, common + 'perf-aeneas CPU B, large\n')
             self.assertEqual(comparable_projects(before, after), {'comppoly'})
-            (after / 'cpus.txt').write_text(common.replace('native on', 'native off'))
+            self.assertEqual(unlike(before, after, 'perf-aeneas'), 'CPU model and VM size differs: CPU A, large before, CPU B, large after')
+            run_record(after, common, profile='release')
             self.assertEqual(comparable_projects(before, after), set())
+            (after / 'build.json').unlink()
+            self.assertEqual(unlike(before, after, 'perf-comppoly'), 'build unknown after')
 
     def test_full_peak_includes_incompatible_modules_and_requires_the_same_cohort(self):
         mib = 1 << 20
@@ -125,24 +137,17 @@ class PerformanceTest(unittest.TestCase):
             self.assertTrue(regression(change))
             self.assertEqual(change.increase, 50*mib)
             self.assertEqual(list(project_changes(before, after, {'comppoly'})), [])
-            # Builds in different numbers of lanes do not compare.
-            for i in range(8):
-                (after / 'files/comppoly/lanes' / str(i)).mkdir(parents=True)
-            self.assertEqual(list(full_changes(before, after, {'comppoly'})), [])
-            for i in range(8):
-                (before / 'files/comppoly/lanes' / str(i)).mkdir(parents=True)
-            self.assertEqual(len(list(full_changes(before, after, {'comppoly'}))), 2)
             result(after, {'M': rows['M']}, [('M', 280*mib)])
             self.assertEqual(list(full_changes(before, after, {'comppoly'})), [])
 
     def test_full_peak_goes_against_the_median_of_the_last_runs(self):
         gib = 1 << 30
         with tempfile.TemporaryDirectory() as tmp:
-            settings = 'target x86-64-v3\nnative on\nperformance-suite abc\nfiles-comppoly CPU A, xlarge\n'
+            settings = 'performance-suite abc\nfiles-comppoly CPU A, xlarge\n'
             def run(name, peak):
                 d = Path(tmp) / name
                 result(d, {'M': measurements(250_000_000, 100)}, [('M', peak)], cgroup=peak)
-                (d / 'cpus.txt').write_text(settings)
+                run_record(d, settings)
                 (d / 'complete.txt').write_text('files-comppoly\n')
                 (d / 'revision').write_text('r\n')
                 return d
@@ -154,6 +159,11 @@ class PerformanceTest(unittest.TestCase):
             self.assertFalse(memory_repeat(out, 'comppoly'))
             out = run('1204-0800-abcdef012', int(4.4 * gib))
             self.assertTrue(memory_repeat(out, 'comppoly'))
+            # The run just before on another CPU leaves its own history to judge the peak by.
+            run_record(Path(tmp) / '1204-0700-abcdef012', settings.replace('CPU A', 'CPU B'))
+            [change] = memory_changes(out)
+            self.assertEqual((change.item, change.before, change.after), ('project-memory comppoly', int(4.1 * gib), int(4.4 * gib)))
+            run_record(Path(tmp) / '1204-0700-abcdef012', settings)
             # Runs of another performance suite do not count.
             for i in range(1, 6):
                 (Path(tmp) / f'1204-0{i}00-abcdef012' / 'cpus.txt').write_text(settings.replace('abc', 'def'))
@@ -163,22 +173,30 @@ class PerformanceTest(unittest.TestCase):
             self.assertEqual(memory_baseline(out, 'comppoly'), 4 * gib)
             self.assertIsNone(memory_baseline(Path(tmp) / '1204-0000-abcdef012', 'comppoly'))
 
-    def test_full_peak_cross_cpu_requires_confirmation_and_both_parts_must_complete(self):
+    def test_full_builds_compare_on_one_cpu_in_as_many_lanes_by_builds_made_alike(self):
+        rows = {'M': measurements(100_000_000, 100)}
         with tempfile.TemporaryDirectory() as tmp:
             before, after = Path(tmp) / 'before', Path(tmp) / 'after'
-            before.mkdir()
-            after.mkdir()
-            settings = ('target x86-64-v3\nnative on\nperformance-suite abc\nfiles-comppoly CPU A, large\n'
-                        'files-aeneas CPU A, large\n')
-            (before / 'cpus.txt').write_text(settings)
+            settings = 'performance-suite abc\nfiles-comppoly CPU A, large\nfiles-aeneas CPU A, large\n'
+            for d in (before, after):
+                result(d, rows, [('M', 100)])
+                shutil.copytree(d / 'files/comppoly', d / 'files/aeneas')
+                run_record(d, settings)
             (before / 'complete.txt').write_text('files-comppoly\nfiles-aeneas\n')
-            (after / 'cpus.txt').write_text(settings.replace('CPU A', 'CPU B'))
             (after / 'complete.txt').write_text('files-comppoly\n')
-            self.assertEqual(full_projects(before, after), {'comppoly': False})
-            (after / 'cpus.txt').write_text(settings)
-            self.assertEqual(full_projects(before, after), {'comppoly': True})
-            (after / 'cpus.txt').write_text(settings.replace('native on', 'native off'))
-            self.assertEqual(full_projects(before, after), {})
-            (after / 'cpus.txt').write_text(settings.replace('suite abc', 'suite def'))
-            self.assertEqual(full_projects(before, after), {})
+            self.assertEqual(full_projects(before, after), {'comppoly'})
+            for other in (settings.replace('CPU A', 'CPU B'), settings.replace('suite abc', 'suite def')):
+                run_record(after, other)
+                self.assertEqual(full_projects(before, after), set())
+            run_record(after, settings, profile='release')
+            self.assertEqual(full_projects(before, after), set())
+            run_record(after, settings)
+            for i in range(8):
+                (after / 'files/comppoly/lanes' / str(i)).mkdir(parents=True)
+            self.assertEqual(unlike(before, after, 'files-comppoly'), 'lanes differs: 0 before, 8 after')
+            for i in range(8):
+                (before / 'files/comppoly/lanes' / str(i)).mkdir(parents=True)
+            self.assertEqual(full_projects(before, after), {'comppoly'})
+            result(after, rows | {'N': rows['M']}, [('M', 100)])
+            self.assertIn('modules differs', unlike(before, after, 'files-comppoly'))
 

@@ -4,7 +4,8 @@
 # one codegen unit) of leap-elab and leap-launch for x86-64-v3, into the target directory TARGET (TARGET/measure),
 # LeapMeta's lake build, and leap-elab's native library. Each step says what it runs and how it ended (build step NAME:
 # exit N after S s), so that a step that fails without a message of its own (a process killed, out of memory) still
-# names itself and its status in the build's log, and a slow build its slow step.
+# names itself and its status in the build's log, and a slow build its slow step. TARGET/measure/build.json says how the
+# binaries were made: measurements of two builds compare only when both were made alike (bench/comparison.py).
 set -u
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
 tree=$(cd "$1" && pwd) target=$2
@@ -19,6 +20,7 @@ step() {
 }
 cargo_args=(build --profile measure -q --bin leap-elab --bin leap-launch --target-dir "$target")
 flags=-Ctarget-cpu=x86-64-v3
+recipe="profile=measure flags=$flags"
 # Validation also runs this script against revisions predating the training profile.
 if [[ -d pgo ]]; then
   source pgo/profile.sh || exit 1
@@ -26,6 +28,24 @@ if [[ -d pgo ]]; then
   profile=$(pgo_profile "$target") || exit 1
   flags+=" -Cprofile-use=$profile"
 fi
+# The compiler and the training are the commit's own (rust-toolchain.toml, leap/pgo), the recipe this script's.
+record() {
+  python3 -B - "$tree" "$target/measure" "$recipe" "$(rustc -V)" <<'RECORD'
+import hashlib, json, subprocess, sys
+from pathlib import Path
+tree, measure, recipe, compiler = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+git = lambda *a: subprocess.run(['git', '-C', str(tree), *a], capture_output=True, text=True, check=True).stdout.strip()
+training = tree / 'leap/pgo/training.txt'
+(measure / 'build.json').write_text(json.dumps({
+    'commit': git('rev-parse', 'HEAD'), 'changed': bool(git('status', '--porcelain', '--', 'leap', 'kernel')),
+    'recipe': dict(x.split('=', 1) for x in recipe.split()), 'compiler': compiler,
+    'training': training.read_text().split('\n')[2] if training.is_file() else None,
+    'binaries': {b: hashlib.sha256((measure / b).read_bytes()).hexdigest() for b in ('leap-elab', 'leap-launch')},
+}, indent=1) + '\n')
+RECORD
+}
+rm -f "$target/measure/build.json"
 step cargo env RUSTFLAGS="$flags" cargo "${cargo_args[@]}" &&
   step lean-meta bash -c 'cd lean-meta && lake build -q' &&
-  step native ./native.sh "$target/measure/leap-elab"
+  step native ./native.sh "$target/measure/leap-elab" &&
+  step record record
