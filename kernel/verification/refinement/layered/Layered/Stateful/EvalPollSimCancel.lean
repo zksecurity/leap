@@ -3960,7 +3960,8 @@ private theorem l014_cancel_whnf_walk_loop_step (own : Option InputId) (x : In E
     cases Result.ok_injective finish
     exact post
   rw [hqg] at walk
-  obtain ⟨⟨engine, path, here, slow⟩, prepare, walk⟩ := bind_lift_ok walk
+  obtain ⟨branch, prepare, walk⟩ := bind_lift_ok walk
+  let engine := match branch with | .inl a => a.1 | .inr b => b.2.1
   have live : engine.aborted = false := by
     split at prepare
     · obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
@@ -3968,18 +3969,25 @@ private theorem l014_cancel_whnf_walk_loop_step (own : Option InputId) (x : In E
       · iterate 3 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
         obtain ⟨⟨filtered, _⟩, keep, prepare⟩ := bind_eq_ok prepare
         obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        obtain ⟨⟨_, after⟩, copy, prepare⟩ := bind_eq_ok prepare
-        iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        cases Result.ok_injective prepare
-        have h := Rec.nbe.Engine.whnf_walk_inner_loop0_loop0.rec_mode en.native en.wanted
-          en.aborted en.probe _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ⟨rfl, rfl, rfl, rfl⟩ keep
-        have k := Rec.nbe.region.Engine.checkpoint_region.rec_mode en.native en.wanted
-          en.aborted en.probe filtered _ _ h.1 copy
-        exact k.2.2.2.1.trans ready
+        obtain ⟨⟨moved, after⟩, copy, prepare⟩ := bind_eq_ok prepare
+        cases moved
+        case' Ok => iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
+        all_goals
+          cases Result.ok_injective prepare
+          have h := Rec.nbe.Engine.whnf_walk_inner_loop0_loop0.rec_mode en.native en.wanted
+            en.aborted en.probe _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ⟨rfl, rfl, rfl, rfl⟩ keep
+          have k := Rec.nbe.region.Engine.checkpoint_region.rec_mode en.native en.wanted
+            en.aborted en.probe filtered _ _ h.1 copy
+          exact k.2.2.2.1.trans ready
       cases Result.ok_injective prepare
       exact ready
     cases Result.ok_injective prepare
     exact ready
+  rcases branch with ⟨engine, path, here, slow⟩ | stopped
+  case inr =>
+    obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok walk
+    cases Result.ok_injective finish
+    exact .noReads (fun _ => live) same.symm
   obtain ⟨⟨r, next⟩, mid, step, walk⟩ := bind_call_ok walk
   have post : CancelMemberPost (cancelExit (resultFailed r) next) q mid :=
     (ih Engine.step.index (engine, here, true) q (r, next) mid step).2 legal live
@@ -7903,7 +7911,8 @@ private theorem l014_cancel_conv_loop0_step (own : Option InputId)
   have valid := allReplies_suffix (cut ▸ allReplies_suffix (pre ▸ legal))
   refine cancel_compose_after_false cut (paid.false_of_success cut rfl) (member_prefix consumed _ _ step) ?_
   have ready : next.aborted = false := paid.1 rfl
-  obtain ⟨⟨engine, x, y, path⟩, prepare, run⟩ := bind_lift_ok step
+  obtain ⟨branch, prepare, run⟩ := bind_lift_ok step
+  let engine := match branch with | .inl a => a.1 | .inr b => b.2.1
   have live : engine.aborted = false := by
     split at prepare
     · obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
@@ -7911,19 +7920,26 @@ private theorem l014_cancel_conv_loop0_step (own : Option InputId)
       · iterate 3 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
         obtain ⟨⟨filtered, _⟩, keep, prepare⟩ := bind_eq_ok prepare
         obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        obtain ⟨⟨_, after⟩, copy, prepare⟩ := bind_eq_ok prepare
-        iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
-        cases Result.ok_injective prepare
-        have h := Rec.nbe.Engine.conv_inner_loop0_loop0.rec_mode next.native next.wanted
-          next.aborted next.probe _ next _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-          ⟨rfl, rfl, rfl, rfl⟩ keep
-        have k := Rec.nbe.region.Engine.checkpoint_region.rec_mode next.native next.wanted
-          next.aborted next.probe filtered _ _ h.1 copy
-        exact k.2.2.2.1.trans ready
+        obtain ⟨⟨moved, after⟩, copy, prepare⟩ := bind_eq_ok prepare
+        cases moved
+        case' Ok => iterate 2 obtain ⟨_, _, prepare⟩ := bind_eq_ok prepare
+        all_goals
+          cases Result.ok_injective prepare
+          have h := Rec.nbe.Engine.conv_inner_loop0_loop0.rec_mode next.native next.wanted
+            next.aborted next.probe _ next _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+            ⟨rfl, rfl, rfl, rfl⟩ keep
+          have k := Rec.nbe.region.Engine.checkpoint_region.rec_mode next.native next.wanted
+            next.aborted next.probe filtered _ _ h.1 copy
+          exact k.2.2.2.1.trans ready
       cases Result.ok_injective prepare
       exact ready
     cases Result.ok_injective prepare
     exact ready
+  rcases branch with ⟨engine, x, y, path⟩ | stopped
+  case inr =>
+    obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
+    cases Result.ok_injective finish
+    exact .noReads (fun _ => live) same.symm
   iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨hit, _, run⟩ := bind_lift_ok run
   by_cases yes : hit = true
