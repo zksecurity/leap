@@ -1412,32 +1412,17 @@ fn lean_runs_a_script_over_builds_of_leap_and_stock() {
         assert_eq!(runs_late(bin), (Some(0), "41\n".to_owned(), String::new()), "{} {when}", bin.display());
     };
     prints_late("over a build of another source");
-    // Nor does a run over a file that is not whole yet leave anything behind, which it builds from a source with the same imports.
+    // Nor does a run over a file that is not whole leave anything behind, which is an error, as the source is another one by now.
     write("Late.lean", "import More\ndef late := more + 50\n");
     let olean = dir.join(".lake/build/lib/lean/Late.olean");
     let whole = fs::read(&olean).unwrap();
     fs::write(&olean, &whole[..1024]).unwrap();
-    runs_late(&leap);
+    for bin in [&stock, &leap] {
+        let (code, out, err) = runs_late(bin);
+        assert!(code != Some(0) && !out.contains("51"), "{}: {code:?}\n{out}\n{err}", bin.display());
+    }
     fs::write(&olean, &whole).unwrap();
     prints_late("over a file made whole");
-    // Also when the file is made whole while leap builds the source in its place, which says that it has begun and waits for that.
-    let source = fs::read_to_string(dir.join("Late.lean")).unwrap();
-    write("Late.lean", &format!("{source}#eval do\n  IO.FS.writeFile \"begun\" \"\"\n  for _ in [0:20000] do\n    \
-        if (← (IO.FS.readFile \"whole\").toBaseIO) matches .ok _ then break\n    IO.sleep 5\n"));
-    fs::write(&olean, &whole[..1024]).unwrap();
-    let aside = dir.join("Late.whole");
-    fs::write(&aside, &whole).unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(|| runs_late(&leap));
-        while !dir.join("begun").exists() {
-            assert!(!running.is_finished(), "leap did not build the source");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        fs::rename(&aside, &olean).unwrap();
-        write("whole", "");
-    });
-    prints_late("over a file made whole during a run");
-    write("Late.lean", &source);
     // A trace without a source, as of a fetched build, leaves open which it was, also when leap has built the source there is.
     build(&leap, &["env", "lean", "LateScript.lean"]);
     let trace = olean.with_extension("trace");
