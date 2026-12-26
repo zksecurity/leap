@@ -7246,6 +7246,84 @@ run_cmd do
 }
 
 #[test]
+fn run_cmd_elab_command_unused_variables_match_stock() {
+    let fixture = Project::temporary("run_cmd_unused_vars");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+
+    let src = "\
+import Lean
+open Lean Elab Command
+
+run_cmd do
+  let some x1 := some 1 | return
+  elabCommand (← `(def b1 := 1))
+
+run_cmd do
+  let some x2 := some 1 | return
+  elabCommand (← `(open Nat))
+
+run_cmd do
+  let _h : 1 = 1 := by
+    let y3 := 2
+    rfl
+  elabCommand (← `(open Nat))
+
+run_cmd do
+  let some x4 := some 1 | return
+  elabCommand (← `(open Nat))
+  elabCommand (← `(def c4 := 2))
+
+run_cmd withReader (fun ctx => { ctx with cmdPos := 0 }) do
+  elabCommand (← `(open Nat))
+
+def d5 (z5 : Nat) : IO Unit := do
+  let some x5 := some 1 | return
+  let _ : Nat := by
+    run_tac liftCommandElabM (elabCommand (← `(open Nat)))
+    exact 1
+  pure ()
+";
+    let file = root.join("RunCmdUnused.lean");
+    std::fs::write(&file, src).unwrap();
+
+    let run = |bin: &std::path::Path, args: &[&str], home: Option<&std::path::Path>| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&root)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let stock = run(&stock_lean, &["RunCmdUnused.lean"], None);
+    let leap_out = run(&leap, &["env", "lean", "RunCmdUnused.lean"], Some(&leap_home));
+    assert!(stock.status.success(), "stock failed:\n{}", String::from_utf8_lossy(&stock.stdout));
+    assert!(leap_out.status.success(), "leap failed:\n{}", String::from_utf8_lossy(&leap_out.stdout));
+    let stock_stdout = String::from_utf8_lossy(&stock.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    for var in ["x1", "x2", "y3", "x4", "z5"] {
+        assert!(stock_stdout.contains(&format!("`{var}`")), "stock missing `{var}`:\n{stock_stdout}");
+    }
+    assert!(!stock_stdout.contains("`ctx`"), "stock unexpectedly warned on `ctx`:\n{stock_stdout}");
+    assert_eq!(
+        leap_stdout, stock_stdout,
+        "leap unused-variable diagnostics after elabCommand differ from stock\nstock:\n{stock_stdout}\nleap:\n{leap_stdout}"
+    );
+}
+
+#[test]
 fn env_lean_and_build_max_errors_match_stock() {
     let fixture = Project::temporary("env_lean_max_errors");
     let root = &fixture.0;
