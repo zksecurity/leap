@@ -638,10 +638,10 @@ fn hygienic_names_take_stocks_scopes() {
         _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.29, \
         _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.5, inst._@.Aeneas.1612109336._hygCtx._hyg.52, \
         inst._@.Aeneas.2856133654._hygCtx._hyg.16, inst._@.Aeneas.3280892102._hygCtx._hyg.24, \
-        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.55, \
         inst._@.Aeneas.968124086._hygCtx._hyg.21, instImpl._@.Aeneas.1612109336._hygCtx._hyg.52, \
         instImpl._@.Aeneas.2856133654._hygCtx._hyg.16, instImpl._@.Aeneas.3280892102._hygCtx._hyg.24, \
-        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.55, \
         instImpl._@.Aeneas.968124086._hygCtx._hyg.21]";
     assert!(messages.contains(stock), "{messages}");
 }
@@ -1808,6 +1808,138 @@ declare_config_elab readBigConfig BigCfg
     assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
 }
 
+/// `x[r]` for a range `r` uses `GetElem.getElem` when `Init.Data.Slice.Notation` is not imported,
+/// and `Std.*.Sliceable.mkSlice` when it is (#795).
+#[test]
+fn range_index_without_slice_notation_matches_stock() {
+    let fixture = Project::temporary("range_index_without_slice_notation");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lean = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+
+    let no_slice_src = concat!(
+        "prelude\n",
+        "import Init.Data.Range.Polymorphic.PRange\n",
+        "import Init.GetElem\n",
+        "set_option pp.notation false\n",
+        "structure X where\n",
+        "  a : Nat\n",
+        "instance : GetElem X (Std.Rci Nat) Nat (fun _ _ => True) where\n",
+        "  getElem x _ _ := x.a\n",
+        "instance : GetElem X (Std.Rco Nat) Nat (fun _ _ => True) where\n",
+        "  getElem x _ _ := x.a\n",
+        "def readRci (x : X) : Nat := x[1...*]\n",
+        "def readRco (x : X) : Nat := x[1...2]\n",
+        "#print readRci\n",
+        "#print readRco\n",
+    );
+    let with_slice_src = concat!(
+        "prelude\n",
+        "import Init.Data.Slice.Notation\n",
+        "import Init.GetElem\n",
+        "set_option pp.notation false\n",
+        "structure X where\n",
+        "  a : Nat\n",
+        "instance : Std.Rci.Sliceable X Nat Nat where\n",
+        "  mkSlice x _ := x.a\n",
+        "def sliceRci (x : X) : Nat := x[1...*]\n",
+        "#print sliceRci\n",
+    );
+    let custom_macro_src = concat!(
+        "prelude\n",
+        "import Init.Data.Slice.Notation\n",
+        "import Init.GetElem\n",
+        "set_option pp.notation false\n",
+        "def customIndex (_ : Nat) (_ : Nat) : Nat := 99\n",
+        "macro_rules\n",
+        "  | `($x[$i]) => `(customIndex $x $i)\n",
+        "def useCustom (x : Nat) : Nat := x[1]\n",
+        "#print useCustom\n",
+    );
+
+    let init_candidates_src = concat!(
+        "import Lean.Elab.Util\n",
+        "open Lean Elab in\n",
+        "#eval show CoreM Unit from do\n",
+        "  let names := (macroAttribute.getEntries (← getEnv) `«term__[_]»).map (·.declName)\n",
+        "  IO.println s!\"INIT_GET_ELEM_MACROS:{names}\"\n",
+    );
+
+    for (name, src, expected_fn) in [
+        ("NoSlice.lean", no_slice_src, "getElem x"),
+        ("WithSlice.lean", with_slice_src, "Std.Rci.Sliceable.mkSlice"),
+        ("CustomMacro.lean", custom_macro_src, "customIndex"),
+        (
+            "InitCandidates.lean",
+            init_candidates_src,
+            "INIT_GET_ELEM_MACROS:[Std.«_aux_Init_Data_Slice_Notation___macroRules_term__[_]_1», «_aux_Init_GetElem___macroRules_term__[_]_1»]",
+        ),
+    ] {
+        let file = root.join(name);
+        std::fs::write(&file, src).unwrap();
+
+        let stock_out = run_fixture_command(
+            Command::new(&stock_lean)
+                .arg(&file)
+                .env("ELAN_HOME", &elan)
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        let stock_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&stock_out.stdout),
+            String::from_utf8_lossy(&stock_out.stderr),
+        );
+        assert!(stock_out.status.success(), "stock failed on {name}:\n{stock_text}");
+        assert!(stock_text.contains(expected_fn), "expected {expected_fn} in stock output for {name}:\n{stock_text}");
+
+        let leap_out = run_fixture_command(
+            Command::new(&leap)
+                .args(["lean", file.to_str().unwrap()])
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE"),
+        );
+        let leap_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&leap_out.stdout),
+            String::from_utf8_lossy(&leap_out.stderr),
+        );
+        assert!(leap_out.status.success(), "leap failed on {name}:\n{leap_text}");
+        let extract_prints = |text: &str| -> Vec<String> {
+            let mut out = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty()
+                    || line.starts_with("Loading ")
+                    || line.starts_with("ℹ ")
+                    || line.starts_with("✔ ")
+                    || line.starts_with("Preparing ")
+                {
+                    continue;
+                }
+                let cleaned = if let Some(rest) = line.strip_prefix("info: ")
+                    && let Some((_, body)) = rest.split_once(": ")
+                {
+                    body
+                } else {
+                    line
+                };
+                out.push(cleaned.to_owned());
+            }
+            out
+        };
+        assert_eq!(
+            extract_prints(&leap_text),
+            extract_prints(&stock_text),
+            "leap output differed from stock on {name}\nleap:\n{leap_text}\nstock:\n{stock_text}"
+        );
+    }
+}
+
 /// Native `expandDoFor` (`core_macros.rs`) matches stock Lean on all single/multi-collection,
 /// pattern, hole, proof, nested control-flow, and error forms.
 #[test]
@@ -1852,4 +1984,285 @@ fn public_section_deriving_compile_matches_stock() {
         ("Aeneas", include_str!("../fixtures/public_section_deriving_compile_handler.lean")),
         ("AeneasMeta", include_str!("../fixtures/public_section_deriving_compile_user.lean")),
     ]);
+}
+
+/// Selecting an environment whose record-layer visibility changes in an outer overlay depth replays that
+/// outer journal underneath active overlays and updates each overlay's saved pre-overlay snapshot so the
+/// visibility change persists after the overlay exits (#957).
+#[test]
+fn select_record_layers_outer_journal_matches_stock() {
+    let fixture = Project::temporary("outer_layer_select");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+    let file = root.join("OuterLayer.lean");
+    let src = r#"import Lean
+open Lean Meta Elab Command Tactic
+
+namespace OuterLayerTest
+
+class Tag (α : Type) where
+  val : Nat
+
+@[instance_reducible] def tagNat : Tag Nat := ⟨1⟩
+@[instance_reducible] def tagBool : Tag Bool := ⟨2⟩
+@[instance_reducible] def tagString : Tag String := ⟨3⟩
+@[instance_reducible] def tagInt : Tag Int := ⟨4⟩
+@[instance_reducible] def tagUnit : Tag Unit := ⟨5⟩
+
+def f (n : Nat) : Nat := n
+axiom f_eq (n : Nat) : f n = n
+def g (n : Nat) : Nat := n
+axiom g_eq (n : Nat) [Tag Nat] : g n = n
+def gStr (s : String) : String := s
+axiom gStr_eq (s : String) [Tag String] : gStr s = s
+
+def canSimpG : TermElabM Bool := do
+  let goalTy ← mkEq (mkApp (mkConst ``g) (mkNatLit 3)) (mkNatLit 3)
+  let m ← mkFreshExprMVar goalTy
+  try
+    let rem ← Tactic.run m.mvarId! (evalTactic (← `(tactic| simp [g_eq])))
+    return rem.isEmpty
+  catch _ =>
+    return false
+
+-- 1. Hide and restore a depth-0 native record layer from inside an active depth-1 `Simp.main` overlay.
+elab "test_outer_layer" : command => do
+  let envBefore ← getEnv
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagNat))
+  let envWithNat ← getEnv
+  liftTermElabM do
+    let s0 ← canSimpG
+    addInstance ``tagBool .global 1000
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methods : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          let _ ← withEnv envBefore <| Term.TermElabM.run' canSimpG
+          setEnv envBefore
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methods)
+    let sAfterHide ← canSimpG
+    addInstance ``tagBool .global 1000
+    let methods2 : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envWithNat
+          let _ ← Term.TermElabM.run' canSimpG
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methods2)
+    let sAfterRestore ← canSimpG
+    logInfo m!"outer: before={s0}, afterHide={sAfterHide}, afterRestore={sAfterRestore}"
+
+test_outer_layer
+
+-- 2. Nested `Simp.Methods` callback adding an instance before nested `Simp.simp` inside `run_meta`.
+run_meta do
+  withoutModifyingEnv do
+    let thms ← ({} : SimpTheorems).addConst ``gStr_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``gStr) (mkStrLit "hi")
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methods : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``gStr then
+          if (← synthInstance? (mkApp (mkConst ``Tag) (mkConst ``String))).isNone then
+            addInstance ``tagString .global 1000
+            let r ← Simp.simp e
+            return .done r
+        return .continue
+    }
+    let (res, _) ← Simp.main target ctx (methods := methods)
+    logInfo m!"nested: {res.expr}"
+
+def canSplitConst (declName : Name) : TermElabM Bool := do
+  let some _ := (← getEnv).find? declName | return false
+  let optNat := mkApp (mkConst ``Option [Level.zero]) (mkConst ``Nat)
+  let goalTy ← withLocalDeclD `x optNat fun x => do
+    let lhs := mkApp (mkConst declName) x
+    mkForallFVars #[x] (← mkEq lhs (mkNatLit 0))
+  let m ← mkFreshExprMVar goalTy
+  try
+    let rem ← Tactic.run m.mvarId! do
+      evalTactic (← `(tactic| intro x))
+      evalTactic (← `(tactic| unfold $(mkIdent declName)))
+      evalTactic (← `(tactic| split))
+    return rem.length == 2
+  catch _ =>
+    return false
+
+def elabCmdInMeta (stx : TSyntax `command) : MetaM Unit := do
+  let ctx : Command.Context := {
+    fileName := "<test>", fileMap := FileMap.ofString "", snap? := none, cancelTk? := none
+  }
+  let st := Command.mkState (← getEnv) {} (← getOptions)
+  let ((), st') ← ((Elab.Command.elabCommand stx).run ctx).run st
+  setEnv st'.env
+
+-- 3. Auxiliary matcher elaborated in a depth-0 layer, hidden and restored from inside an overlay, checked after exit.
+elab "test_aux_matcher_outer" : command => do
+  let envBefore ← getEnv
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagInt))
+  Elab.Command.elabCommand (← `(command|
+    def $(mkIdent `auxM1) (x : Option Nat) : Nat := match x with | some n => n + 1 | none => 0))
+  let envWithM1 ← getEnv
+  liftTermElabM do
+    let s0 ← canSplitConst `OuterLayerTest.auxM1
+    addInstance ``tagBool .global 1000
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methodsHide : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envBefore
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsHide)
+    let sAfterHide ← canSplitConst `OuterLayerTest.auxM1
+    addInstance ``tagBool .global 1000
+    let methodsRestore : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envWithM1
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsRestore)
+    let sAfterRestore ← canSplitConst `OuterLayerTest.auxM1
+    logInfo m!"aux_outer: before={s0}, afterHide={sAfterHide}, afterRestore={sAfterRestore}"
+
+test_aux_matcher_outer
+
+-- 4. Matcher registered inside overlay A outlives A, then survives a depth-0 replay inside overlay B and B's exit.
+elab "test_aux_outlives_overlay" : command => do
+  let env0 ← getEnv
+  Elab.Command.elabCommand (← `(command| attribute [instance] tagUnit))
+  liftTermElabM do
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methodsA : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          elabCmdInMeta (← `(command|
+            def $(mkIdent `auxOutlive) (x : Option Nat) : Nat := match x with | some n => n + 2 | none => 1))
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsA)
+    let sAfterA ← canSplitConst `auxOutlive
+    let methodsB : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          let _ ← withEnv env0 <| Term.TermElabM.run' canSimpG
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsB)
+    let sAfterB ← canSplitConst `auxOutlive
+    logInfo m!"aux_outlive: afterA={sAfterA}, afterB={sAfterB}"
+
+test_aux_outlives_overlay
+
+-- 5. Registration-only layer (matcher, no instance/simp records) hidden and restored from inside an overlay.
+elab "test_aux_reg_only" : command => do
+  let envBefore ← getEnv
+  Elab.Command.elabCommand (← `(command|
+    def $(mkIdent `auxRegOnly) (x : Option Nat) : Nat := match x with | some n => n + 3 | none => 2))
+  let envWithM ← getEnv
+  liftTermElabM do
+    let s0 ← canSplitConst `OuterLayerTest.auxRegOnly
+    let thms ← ({} : SimpTheorems).addConst ``f_eq
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let target := mkApp (mkConst ``f) (mkNatLit 0)
+    let baseMethods := Simp.mkDefaultMethodsCore #[]
+    let methodsHide : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envBefore
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsHide)
+    let sAfterHide ← canSplitConst `OuterLayerTest.auxRegOnly
+    let methodsRestore : Simp.Methods := { baseMethods with
+      pre := fun e => do
+        if e.isAppOf ``f then
+          setEnv envWithM
+          return .done { expr := e }
+        return .continue
+    }
+    let _ ← Simp.main target ctx (methods := methodsRestore)
+    let sAfterRestore ← canSplitConst `OuterLayerTest.auxRegOnly
+    logInfo m!"aux_reg_only: before={s0}, afterHide={sAfterHide}, afterRestore={sAfterRestore}"
+
+test_aux_reg_only
+
+end OuterLayerTest
+"#;
+    std::fs::write(&file, src).unwrap();
+
+    let mut stock_cmd = Command::new(&stock_lean);
+    stock_cmd
+        .current_dir(root)
+        .arg("OuterLayer.lean")
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "stock lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(root)
+        .args(["env", "lean", "OuterLayer.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "leap lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr)
+    );
+
+    let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    assert_eq!(leap_stdout, stock_stdout, "leap output differed from stock");
+    for expected in [
+        "outer: before=true, afterHide=false, afterRestore=true",
+        "nested: \"hi\"",
+        "aux_outer: before=true, afterHide=false, afterRestore=true",
+        "aux_outlive: afterA=true, afterB=true",
+        "aux_reg_only: before=true, afterHide=false, afterRestore=true",
+    ] {
+        assert!(
+            stock_stdout.contains(expected),
+            "missing `{expected}` in stock output:\n{stock_stdout}"
+        );
+    }
 }

@@ -1,13 +1,12 @@
 # validate-builds.sh, sourced by validate-part.sh: how validation measures the projects' full builds and their
-# performance builds (the files-P and perf-P parts). It is the measurement that validate.sh's performance-suite hash
-# covers (with the memory sampler, the guard modules and the lane count): runs measured by another version of it do not
-# compare, while changes to validate-part.sh's other parts leave the history of peak memory and span comparable.
+# performance builds (the files-P and perf-P parts). Runs measured by another version of the two do not compare
+# (comparison.py's SCRIPTS).
 # It reads validate-part.sh's tree, s, image, bin and out.
 
 declare -A checkout=([comppoly]=$s/projects/CompPoly [compstark]=$s/projects/CompStark [aeneas]=$s/aeneas-lib/backends/lean
   [strata]=$s/projects/Strata [veil]=$s/projects/veil)
-# file_build BIN P DIR [MODULE...]: BIN's file build of project P into DIR, its log in DIR.log, on CPUs 0-7 (the 8-core
-# build the span models, whatever the VM's size). The build runs in a
+# file_build BIN P DIR [MODULE...]: BIN's file build of project P into DIR, its log in DIR.log, on the CPUs BENCH_CPUS names (0-7 by
+# default: the 8-core build the span models, whatever the VM's size). The build runs in a
 # cgroup of its own (a scope of the user's systemd), from cold caches (dropped just before: the part is its VM's only
 # job), and DIR/memory.json gets the peak of the anonymous memory charged to it, the build's processes together, as
 # peakCgroup, and the peak of that anonymous memory plus the page cache the build read (every file page it fetched,
@@ -39,18 +38,16 @@ file_build() {
   [ -n "${WARM:-}" ] || { sync && echo 3 | sudo -n tee /proc/sys/vm/drop_caches > /dev/null; } ||
     { echo "build failed: the page cache could not be dropped" > "$d.log"; return 0; }
   # The build's window alone ($d.window.json, bench/window.py: its wall time, counters, CPU time and disk reads): from
-  # here, as stock-wall.py's starts after its cache drop. BENCH_WIDTH selects 8 (default, CPUs 0-7) or 16 (CPUs 0-15).
-  local width=${BENCH_WIDTH:-8} cpus
-  case $width in 8|16) ;; *) echo "build failed: unsupported BENCH_WIDTH=$width" > "$d.log"; return 1 ;; esac
-  [ "$(nproc)" -ge "$width" ] || { echo "build failed: requested $width cores, VM has $(nproc)" > "$d.log"; return 1; }
-  cpus="0-$((width - 1))"
+  # here, as stock-wall.py's starts after its cache drop.
+  local cpus=${BENCH_CPUS:-0-7}
+  python3 -B "$(dirname "$0")/window.py" --width "$cpus" > /dev/null 2> "$d.log" || { sed -i 's/^/build failed: /' "$d.log"; return 1; }
   # Whether the build read a learned startup list or recorded one ($d.startup-list, bench/startup-lists.py): a
   # first-use build's startup faults in what a learned one reads at once.
   local lists=$HOME/.cache/leap/startup-files
   python3 -B "$(dirname "$0")/startup-lists.py" snapshot "$lists" > "$d.lists-before"
   PEAK=$d.peak SAMPLER=$(dirname "$0")/cgroup-anon-peak.py XDG_RUNTIME_DIR=/run/user/$(id -u) \
     BENCH_CPUS=$cpus LEAP_TOOLCHAIN=$s/deps/leap/$name LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$image" \
-    python3 -B "$(dirname "$0")/window.py" --cpus "$cpus" "$d.window.json" taskset -c "$cpus" /usr/bin/systemd-run --user --scope --slice="$(python3 -B "$(dirname "$0")/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c \
+    python3 -B "$(dirname "$0")/window.py" --cpus "$cpus" --events instructions:u "$d.window.json" taskset -c "$cpus" /usr/bin/systemd-run --user --scope --slice="$(python3 -B "$(dirname "$0")/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c \
     'python3 -B "$SAMPLER" "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.stat" "$PEAK" & sampler=$!
      "$@"; status=$?; kill $sampler; wait $sampler; exit $status' _ \
     "$bin" build "${checkout[$p]}" "$deps" "$s/verif-elab/$p-env/modules" "$s/verif-elab/$p-env/meta" "$s/parse/stock/$p/export.jsonl" \
@@ -58,11 +55,20 @@ file_build() {
   python3 -B "$(dirname "$0")/startup-lists.py" snapshot "$lists" > "$d.lists-after"
   python3 -B "$(dirname "$0")/startup-lists.py" use "$d.lists-before" "$d.lists-after" > "$d.startup-list"
   rm -f "$d.lists-before" "$d.lists-after"
+  # leap's own record of time-shared counters is its main process's; a lane says so in the log.
+  if [ -s "$d/memory.json" ] && grep -q 'hardware counters were time-shared' "$d.log"; then
+    python3 -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); m["countersTimeShared"] = True; json.dump(m, open(p, "w"))' "$d/memory.json"
+  fi
   if [ -s "$d.peak" ] && [ -s "$d/memory.json" ]; then
     python3 -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); m["peakCgroup"], m["peakCgroupMillis"], m["peakMemory"], m["peakMemoryMillis"], m["peakMemoryAnon"], m["peakMemoryFile"], m["peakCgroupPrivate"], m["peakCgroupShmem"], m["peakCgroupMapped"] = map(int, open(sys.argv[2]).read().split()); json.dump(m, open(p, "w"))' \
       "$d/memory.json" "$d.peak"
   fi
   rm -f "$d.peak"
+}
+
+# conditions DIR: DIR/conditions.json, what another build has to have in common with the one in DIR to compare with it.
+conditions() {
+  [ ! -d "$1" ] || python3 -B "$(dirname "$0")/comparison.py" part "$bin" "$(readlink -f "$tree/leap/lean-meta/../..")" "$1"
 }
 
 # files_part P [MODULE...]: the files-P part.
@@ -93,20 +99,20 @@ files_part() {
     warm_lanes=$(find "$warm/$p-warm/lanes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' 2>/dev/null | wc -l)
     [ "$warm_lanes" -gt 0 ] || [ ! -s "$warm/$p-warm/status.jsonl" ] || warm_lanes=1
     python3 - "$dest/wall.json" "$dest.window.json" "$warm/$p-warm.window.json" \
-      "$cold_lanes" "$warm_lanes" "$("$(dirname "$0")/cpu-id.sh")" "${BENCH_WIDTH:-8}" "${LEAP_BUILD_LANES:-}" \
+      "$cold_lanes" "$warm_lanes" "$("$(dirname "$0")/cpu-id.sh")" "${LEAP_BUILD_LANES:-}" \
       "$(cat "$dest.startup-list")" "$(cat "$warm/$p-warm.startup-list" 2>/dev/null)" <<'PY'
 import json, os, sys
-path, cold, warm, lanes, warm_lanes, cpu, width, forced, startup_list, warm_startup_list = sys.argv[1:]
-width = int(width)
+path, cold, warm, lanes, warm_lanes, cpu, forced, startup_list, warm_startup_list = sys.argv[1:]
 cold = json.load(open(cold))
 warm = json.load(open(warm)) if os.path.exists(warm) else None
 json.dump({'wall': cold['wallSeconds'], 'warm': warm and warm['wallSeconds'], 'lanes': int(lanes),
            'warmLanes': int(warm_lanes) if warm else None, 'forcedLanes': bool(forced),
            'startupList': startup_list, 'warmStartupList': warm_startup_list if warm else None,
-           'width': width, 'cpus': f'0-{width - 1}', 'cpu': cpu, 'window': cold, 'warmWindow': warm}, open(path, 'w'))
+           'width': cold['cpus']['count'], 'cpus': cold['cpus']['list'], 'cpu': cpu, 'window': cold, 'warmWindow': warm}, open(path, 'w'))
 PY
   fi
   rm -f "$dest.window.json" "$dest.startup-list"
+  conditions "$dest"
   [ "${STOCK_WALL:-}" != 1 ] || python3 -B "$(dirname "$0")/stock-wall.py" "$p" "$out/files/$p.stock-wall.json" > "$out/files/$p.stock-wall.log" 2>&1 || true
 }
 
@@ -128,6 +134,7 @@ perf_part() {
   fi
   rm -rf "$warm/$p"
   file_build "$bin" "$p" "$dest" "$@"
+  conditions "$dest"
   grep -q '^file build: ' "$dest.log"
   ! grep -q '^build failed: ' "$dest.log"
 }

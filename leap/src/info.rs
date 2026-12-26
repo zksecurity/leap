@@ -205,6 +205,10 @@ impl Reducibility {
     }
 
     /// Install the local state of `reducibilityExtraExt` in the current lexical scope.
+    pub(crate) fn scope(&self) -> &RedScope {
+        &self.scope
+    }
+
     pub(crate) fn set_scope(&mut self, scope: &RedScope) -> bool {
         if std::sync::Arc::ptr_eq(&self.scope, scope) {
             return false;

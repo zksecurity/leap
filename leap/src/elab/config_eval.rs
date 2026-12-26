@@ -343,7 +343,7 @@ impl<C: Core> Elab<C> {
 
     /// `elabCommand` of a command built here; the commands after it in this one see its scoped instances.
     fn q_elab(&mut self, cmd: &Syntax) -> R<()> {
-        let mut cmd = Stx::of_syntax(cmd);
+        let mut cmd = cmd.to_stx();
         if let crate::syntax::Info::Synth { pos, end, canonical } = self.get_ref().synth_info() {
             cmd = cmd.with_ref_info(crate::parse::stx::Info::Synth { pos, end, canonical });
         }

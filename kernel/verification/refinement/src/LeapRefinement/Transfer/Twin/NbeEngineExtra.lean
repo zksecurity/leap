@@ -1018,6 +1018,15 @@ theorem nbe.Engine.absent_arguments_src {self : nbe.Engine} {n : U32} {own : Opt
       dsimp only at h ⊢
       exact (body_lift_ok h).1
 
+private theorem replaySupportBind {α β γ δ : Type} {x : Result α} {k : α → Result β}
+    {route : β → Result γ} {resume : γ → Result δ} {r : δ}
+    (value : α) (own : Option InputId) (mid : Cursor pureSignature)
+    (step : x = ok value ∧ AllReplies (LegalReply pureClosures own) mid)
+    (next : AllReplies (LegalReply pureClosures own) mid → Aeneas.Std.bind (Aeneas.Std.bind (k value) route) resume = ok r) :
+    Aeneas.Std.bind (Aeneas.Std.bind (Aeneas.Std.bind x k) route) resume = ok r := by
+  rw [step.1, bind_ok]
+  exact next step.2
+
 /-- 12a. `nbe.Engine.exact_vars_loop0_src` -/
 theorem nbe.Engine.exact_vars_loop0_src
     {self : nbe.Engine} {ret : alloc.vec.Vec (U32 × Bool)} {t : term.Terms}
@@ -1034,24 +1043,24 @@ theorem nbe.Engine.exact_vars_loop0_src
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
     {o2 : Option U32} {b4 : Bool}
-    {o3 : Option nbe.Failure} {e1 : U32}
-    {own : Option InputId} {q rest : Cursor pureSignature} {r : nbe.Store}
+    {o3 : Option nbe.Failure} {e1 : U32} {speculative : Bool} {remaining : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Sum nbe.Store nbe.Store}
     (hp : ArenaWF t.scope.packed)
     (he : ArenaWF t.scope.extra)
     (hwm : ArenaWF t.scope.wide_masks)
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars_loop0
-        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1).eval
+        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars_loop0
-        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1).entry q = ok (r, rest)) :
+        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining).entry q = ok (r, rest)) :
     nbe.Engine.exact_vars_loop0 self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3
-      b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 = ok r := by
+      b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars_loop0.eq_body] at h
   have replay :
       ArenaWF t.scope.packed → ArenaWF t.scope.extra → ArenaWF t.scope.wide_masks →
       AllReplies (LegalReply pureClosures own) q →
       nbe.Engine.exact_vars_loop0 self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 = ok r := by
+        b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining = ok r := by
     refine Body.mutual_spec
       (spec := fun (_ : Unit)
         (x : nbe.Engine × alloc.vec.Vec (U32 × Bool) × term.Terms × env.Environment ×
@@ -1065,18 +1074,18 @@ theorem nbe.Engine.exact_vars_loop0_src
           std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
           std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
           std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Option U32 × Bool ×
-          Option nbe.Failure × U32)
-        (q : Cursor pureSignature) (r : nbe.Store) _ =>
+          Option nbe.Failure × U32 × Bool × U32)
+        (q : Cursor pureSignature) (r : Sum nbe.Store nbe.Store) _ =>
         let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18,
-          a19, a20, a21, a22, a23, a24, a25, a26, threshold, region, fps, keys, closures, a27, a28, a29, a30, a31) := x
+          a19, a20, a21, a22, a23, a24, a25, a26, threshold, region, fps, keys, closures, a27, a28, a29, a30, a31, flag, left) := x
         ArenaWF a2.scope.packed → ArenaWF a2.scope.extra → ArenaWF a2.scope.wide_masks →
         AllReplies (LegalReply pureClosures own) q →
         nbe.Engine.exact_vars_loop0 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
-          a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 threshold region fps keys closures a27 a28 a29 a30 a31 = ok r)
+          a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 threshold region fps keys closures a27 a28 a29 a30 a31 flag left = ok r)
       _ ?_ () (self, ret, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3,
-        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, o2, b4, o3, e1) q r rest h
+        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, o2, b4, o3, e1, speculative, remaining) q r rest h
     intro _ ⟨self', ret', t', e', c', s', v', v1', v2', t1', t2', v3', i', b', k', cf', o', b1', n', o1',
-      i1', i2', i3', b2', a', b3', i4', v4', threshold', region', fps', keys', closures', o2', b4', o3', e1'⟩
+      i1', i2', i3', b2', a', b3', i4', v4', threshold', region', fps', keys', closures', o2', b4', o3', e1', flag', left'⟩
       callCore hcall q' r' mid' hrun hp' he' hwm' hq'
     dsimp only at hrun hp' he' hwm' ⊢
     rw [nbe.Engine.exact_vars_loop0]
@@ -1099,108 +1108,101 @@ theorem nbe.Engine.exact_vars_loop0_src
         exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' (hm1 ▸ hq')
       · replace hs1 := (evalWith_dite_neg hb5t).symm.trans hs1
         simp only [hb5t, Bool.false_eq_true, ↓reduceIte]
-        obtain ⟨v5, hv5, hs1⟩ := bind_lift_ok hs1
-        rw [hv5, bind_ok]
-        have hv5F := engine_view_fields hv5
-        obtain ⟨bits, mid0, hbits, hs1⟩ := bind_body_ok hs1
-        have hbits' := nbe.View.mask_src (hv5F.1 ▸ hp') (hv5F.1 ▸ hwm') hq' hbits
-        rw [hbits', bind_ok]
-        obtain ⟨u0, hu0⟩ := body_prefix _ _ hbits
-        have hq0 := allReplies_suffix (hu0 ▸ hq')
-        obtain ⟨s2, mid2, hs2, hs1⟩ := MBody.evalWith_bind_ok hs1
-        obtain ⟨hs1_eq, hm1⟩ := MBody.evalWith_lift_ok hs1
-        by_cases hall : (bits != scope_backend.ALL_VARIABLES) = true
-        · replace hs2 := (evalWith_dite_pos hall).symm.trans hs2
-          simp only [hall, ↓reduceIte]
-          obtain ⟨hs2_eq, hm2⟩ := MBody.evalWith_lift_ok hs2
-          rw [hs2_eq, bind_ok, hs1_eq, bind_ok]
-          have hq1 : AllReplies (LegalReply pureClosures own) mid1 := hm1 ▸ hm2 ▸ hq0
-          cases s2 with
-          | inr v6 =>
-            cases Result.ok_injective hs1_eq
-            exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
-          | inl p1 =>
-            rcases p1 with ⟨todo, vars⟩
-            dsimp! (config := {zeta := true, iota := true, proj := true}) only at hs1_eq
-            obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-            obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-            obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-            obtain ⟨⟨_, hm⟩, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-            cases Result.ok_injective hs1_eq
-            dsimp! (config := {zeta := true, iota := true, proj := true}) only
-            exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
-        · replace hs2 := (evalWith_dite_neg hall).symm.trans hs2
-          simp only [hall, Bool.false_eq_true, ↓reduceIte]
-          by_cases hready : ready = true
-          · replace hs2 := (evalWith_dite_pos hready).symm.trans hs2
-            simp only [hready, ↓reduceIte]
-            obtain ⟨v6, hv6, hs2⟩ := bind_lift_ok hs2
-            have hv6e : v6 = v5 := Result.ok_injective (hv6.symm.trans hv5)
-            rw [bind_ok]
-            obtain ⟨nv, mid3, hnv, hs2⟩ := bind_body_ok hs2
-            rw [hv6e] at hnv
-            have hnv' := nbe.View.view_node_src (hv5F.1 ▸ hp') (hv5F.1 ▸ he') hq0 hnv
-            rw [hnv', bind_ok]
-            obtain ⟨u3, hu3⟩ := body_prefix _ _ hnv
-            have hq3 := allReplies_suffix (hu3 ▸ hq0)
-            obtain ⟨hs2_eq, hm2⟩ := MBody.evalWith_lift_ok hs2
-            rw [hs2_eq, bind_ok, hs1_eq, bind_ok]
-            have hq1 : AllReplies (LegalReply pureClosures own) mid1 := hm1 ▸ hm2 ▸ hq3
+        obtain ⟨budget, hbudget, hs1⟩ := bind_lift_ok hs1
+        rw [hbudget, bind_ok]
+        obtain ⟨step, midStep, hs1, routing⟩ := MBody.evalWith_bind_ok hs1
+        obtain ⟨hroute, hmid⟩ := MBody.evalWith_lift_ok routing
+        cases budget with
+        | inr _ =>
+          obtain ⟨stopped, _⟩ := MBody.evalWith_lift_ok hs1
+          rw [stopped, bind_ok, hroute, bind_ok]
+          cases Result.ok_injective stopped
+          cases Result.ok_injective hroute
+          exact (MBody.evalWith_lift_ok hrun).1
+        | inl work =>
+          obtain ⟨todo, remaining⟩ := work
+          dsimp! (config := {zeta := true, iota := true, proj := true}) only at hs1 ⊢
+          obtain ⟨v5, hv5, hs1⟩ := bind_lift_ok hs1
+          rw [hv5, bind_ok]
+          have hv5F := engine_view_fields hv5
+          obtain ⟨bits, mid0, hbits, hs1⟩ := bind_body_ok hs1
+          have hbits' := nbe.View.mask_src (hv5F.1 ▸ hp') (hv5F.1 ▸ hwm') hq' hbits
+          rw [hbits', bind_ok]
+          obtain ⟨u0, hu0⟩ := body_prefix _ _ hbits
+          have hq0 := allReplies_suffix (hu0 ▸ hq')
+          obtain ⟨s2, mid2, hs2, hs1⟩ := MBody.evalWith_bind_ok hs1
+          obtain ⟨hs1_eq, hm1⟩ := MBody.evalWith_lift_ok hs1
+          refine replaySupportBind s2 own mid2 ?_ ?_
+          · by_cases hall : (bits != scope_backend.ALL_VARIABLES) = true
+            · replace hs2 := (evalWith_dite_pos hall).symm.trans hs2
+              simp only [hall, ↓reduceIte]
+              obtain ⟨hs2_eq, hm2⟩ := MBody.evalWith_lift_ok hs2
+              exact ⟨hs2_eq, hm2 ▸ hq0⟩
+            · replace hs2 := (evalWith_dite_neg hall).symm.trans hs2
+              simp only [hall, Bool.false_eq_true, ↓reduceIte]
+              by_cases hready : ready = true
+              · replace hs2 := (evalWith_dite_pos hready).symm.trans hs2
+                simp only [hready, ↓reduceIte]
+                obtain ⟨v6, hv6, hs2⟩ := bind_lift_ok hs2
+                have hv6e : v6 = v5 := Result.ok_injective (hv6.symm.trans hv5)
+                rw [bind_ok]
+                obtain ⟨nv, mid3, hnv, hs2⟩ := bind_body_ok hs2
+                rw [hv6e] at hnv
+                have hnv' := nbe.View.view_node_src (hv5F.1 ▸ hp') (hv5F.1 ▸ he') hq0 hnv
+                rw [hnv', bind_ok]
+                obtain ⟨u3, hu3⟩ := body_prefix _ _ hnv
+                have hq3 := allReplies_suffix (hu3 ▸ hq0)
+                obtain ⟨hs2_eq, hm2⟩ := MBody.evalWith_lift_ok hs2
+                exact ⟨hs2_eq, hm2 ▸ hq3⟩
+              · replace hs2 := (evalWith_dite_neg hready).symm.trans hs2
+                simp only [hready, Bool.false_eq_true, ↓reduceIte]
+                obtain ⟨ret2, hret2, hs2⟩ := bind_lift_ok hs2; rw [hret2, bind_ok]
+                obtain ⟨v6, hv6, hs2⟩ := bind_lift_ok hs2
+                have hv6e : v6 = v5 := Result.ok_injective (hv6.symm.trans hv5)
+                rw [bind_ok]
+                obtain ⟨nv, mid3, hnv, hs2⟩ := bind_body_ok hs2
+                rw [hv6e] at hnv
+                have hnv' := nbe.View.view_node_src (hv5F.1 ▸ hp') (hv5F.1 ▸ he') hq0 hnv
+                rw [hnv', bind_ok]
+                obtain ⟨u3, hu3⟩ := body_prefix _ _ hnv
+                have hq3 := allReplies_suffix (hu3 ▸ hq0)
+                obtain ⟨hs2_eq, hm2⟩ := MBody.evalWith_lift_ok hs2
+                exact ⟨hs2_eq, hm2 ▸ hq3⟩
+          · intro legal
+            rw [hs1_eq, bind_ok, hroute, bind_ok]
+            have hq1 : AllReplies (LegalReply pureClosures own) mid1 := hmid ▸ hm1 ▸ legal
             cases s2 with
-            | inr v6 =>
+            | inr pair =>
+              obtain ⟨_, _⟩ := pair
               cases Result.ok_injective hs1_eq
+              cases Result.ok_injective hroute
               exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
-            | inl p1 =>
-              rcases p1 with ⟨todo, vars⟩
-              dsimp! (config := {zeta := true, iota := true, proj := true}) only at hs1_eq
-              obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              obtain ⟨⟨_, hm⟩, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              cases Result.ok_injective hs1_eq
-              dsimp! (config := {zeta := true, iota := true, proj := true}) only
-              exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
-          · replace hs2 := (evalWith_dite_neg hready).symm.trans hs2
-            simp only [hready, Bool.false_eq_true, ↓reduceIte]
-            obtain ⟨ret2, hret2, hs2⟩ := bind_lift_ok hs2; rw [hret2, bind_ok]
-            obtain ⟨v6, hv6, hs2⟩ := bind_lift_ok hs2
-            have hv6e : v6 = v5 := Result.ok_injective (hv6.symm.trans hv5)
-            rw [bind_ok]
-            obtain ⟨nv, mid3, hnv, hs2⟩ := bind_body_ok hs2
-            rw [hv6e] at hnv
-            have hnv' := nbe.View.view_node_src (hv5F.1 ▸ hp') (hv5F.1 ▸ he') hq0 hnv
-            rw [hnv', bind_ok]
-            obtain ⟨u3, hu3⟩ := body_prefix _ _ hnv
-            have hq3 := allReplies_suffix (hu3 ▸ hq0)
-            obtain ⟨hs2_eq, hm2⟩ := MBody.evalWith_lift_ok hs2
-            rw [hs2_eq, bind_ok, hs1_eq, bind_ok]
-            have hq1 : AllReplies (LegalReply pureClosures own) mid1 := hm1 ▸ hm2 ▸ hq3
-            cases s2 with
-            | inr v6 =>
-              cases Result.ok_injective hs1_eq
-              exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
-            | inl p1 =>
-              rcases p1 with ⟨todo, vars⟩
-              dsimp! (config := {zeta := true, iota := true, proj := true}) only at hs1_eq
-              obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              obtain ⟨⟨_, hm⟩, -, hs1_eq⟩ := bind_eq_ok hs1_eq
-              cases Result.ok_injective hs1_eq
-              dsimp! (config := {zeta := true, iota := true, proj := true}) only
-              exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
+            | inl vars =>
+              obtain ⟨width, -, hs1_eq⟩ := bind_eq_ok hs1_eq
+              cases width with
+              | inr _ =>
+                cases Result.ok_injective hs1_eq
+                cases Result.ok_injective hroute
+                exact (MBody.evalWith_lift_ok hrun).1
+              | inl _ =>
+                iterate 3 obtain ⟨_, -, hs1_eq⟩ := bind_eq_ok hs1_eq
+                obtain ⟨⟨_, hm⟩, -, hs1_eq⟩ := bind_eq_ok hs1_eq
+                cases Result.ok_injective hs1_eq
+                cases Result.ok_injective hroute
+                dsimp! (config := {zeta := true, iota := true, proj := true}) only
+                exact hcall () _ _ _ _ (MBody.evalWith_call_ok hrun) hp' he' hwm' hq1
   exact replay hp he hwm hq
 
 /-- 12b. `nbe.Engine.exact_vars_src` -/
-theorem nbe.Engine.exact_vars_src {self : nbe.Engine} {e : U32} {own : Option InputId}
+theorem nbe.Engine.exact_vars_src {self : nbe.Engine} {e : U32} {speculative : Bool} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : nbe.Engine}
     (hp : ArenaWF self.t.scope.packed)
     (he : ArenaWF self.t.scope.extra)
     (hwm : ArenaWF self.t.scope.wide_masks)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars self e).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars self e).entry q = ok (r, rest)) :
-    nbe.Engine.exact_vars self e = ok r := by
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars self e speculative).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars self e speculative).entry q = ok (r, rest)) :
+    nbe.Engine.exact_vars self e speculative = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars.eq_body] at h
   unfold nbe.Engine.exact_vars
   obtain ⟨b, hb, h⟩ := body_bind_lift_ok h; rw [hb, bind_ok]
@@ -1216,15 +1218,15 @@ theorem nbe.Engine.exact_vars_src {self : nbe.Engine} {e : U32} {own : Option In
     rw [hl', bind_ok]
     exact (body_lift_ok h).1
 
-private theorem engine_exact_vars_t {self self' : nbe.Engine} {e : U32}
-    (h : nbe.Engine.exact_vars self e = ok self') : self'.t = self.t := by
+private theorem engine_exact_vars_t {self self' : nbe.Engine} {e : U32} {speculative : Bool}
+    (h : nbe.Engine.exact_vars self e speculative = ok self') : self'.t = self.t := by
   unfold nbe.Engine.exact_vars at h
   obtain ⟨b, -, h⟩ := bind_eq_ok h
   split at h
   · cases Result.ok_injective h; rfl
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h; rfl
+    obtain ⟨out, -, h⟩ := bind_eq_ok h
+    cases out <;> cases Result.ok_injective h <;> rfl
 
 /-- 12c. `nbe.Engine.sparse_key_src` -/
 theorem nbe.Engine.sparse_key_src {self : nbe.Engine} {env1 : nbe.EnvId} {e : U32}
@@ -1306,27 +1308,53 @@ theorem nbe.Engine.fast_key_env_slow_src {self : nbe.Engine} {env1 : nbe.EnvId} 
       simp only [hgt, ↓reduceIte]
       obtain ⟨b, hb, h⟩ := body_bind_lift_ok h; rw [hb, bind_ok]
       obtain ⟨complete, hcomp, h⟩ := body_bind_lift_ok h; rw [hcomp, bind_ok]
-      by_cases hct : complete = true
-      · replace h := (body_dite_pos hct).symm.trans h
-        simp only [hct, ↓reduceIte]
-        by_cases hle : node.len ≤ 128#u32
-        · replace h := (body_dite_pos hle).symm.trans h
-          simp only [hle, ↓reduceIte]
-          obtain ⟨pk, hpk, h⟩ := body_bind_lift_ok h; rw [hpk, bind_ok]
-          obtain ⟨b1, hb1, h⟩ := body_bind_lift_ok h; rw [hb1, bind_ok]
-          by_cases hb1t : b1 = true
-          · replace h := (body_dite_pos hb1t).symm.trans h
-            simp only [hb1t, ↓reduceIte]
-            exact nbe.Engine.sparse_key_src hp he hwm hq3 h
-          · replace h := (body_dite_neg hb1t).symm.trans h
-            simp only [hb1t, Bool.false_eq_true, ↓reduceIte]
-            exact (body_lift_ok h).1
-        · replace h := (body_dite_neg hle).symm.trans h
-          simp only [hle, ↓reduceIte]
-          exact (body_lift_ok h).1
-      · replace h := (body_dite_neg hct).symm.trans h
-        simp only [hct, Bool.false_eq_true, ↓reduceIte]
-        exact nbe.Engine.sparse_key_src hp he hwm hq3 h
+      obtain ⟨pk, hpk, h⟩ := body_bind_lift_ok h; rw [hpk, bind_ok]
+      obtain ⟨binder, hbinder, h⟩ := body_bind_lift_ok h; rw [hbinder, bind_ok]
+      obtain ⟨route, mid4, choose, h⟩ := body_bind_ok h
+      by_cases full : complete = true
+      · replace choose := (body_dite_pos full).symm.trans choose
+        simp only [full, ↓reduceIte]
+        by_cases deep : node.len > 128#u32
+        · replace choose := (body_dite_pos deep).symm.trans choose
+          simp only [deep, ↓reduceIte]
+          by_cases isBinder : binder = true
+          · replace choose := (body_dite_pos isBinder).symm.trans choose
+            simp only [isBinder, ↓reduceIte]
+            obtain ⟨next, mid5, walk, choose⟩ := body_bind_ok choose
+            have hw := nbe.Engine.exact_vars_src hp he hwm hq3 walk
+            obtain ⟨selected, same⟩ := body_lift_ok choose
+            rw [hw, bind_ok, selected, bind_ok]
+            obtain ⟨_, _, selected⟩ := bind_eq_ok selected
+            split at selected
+            · cases Result.ok_injective selected
+              obtain ⟨_, suffix⟩ := body_prefix _ _ walk
+              have hq4 := allReplies_suffix (suffix ▸ hq3)
+              have ht := engine_exact_vars_t hw
+              replace h := (body_dite_pos full).symm.trans h
+              replace h := (body_dite_pos isBinder).symm.trans h
+              exact nbe.Engine.sparse_key_src (ht ▸ hp) (ht ▸ he) (ht ▸ hwm) (same ▸ hq4) h
+            · cases Result.ok_injective selected
+              exact (body_lift_ok h).1
+          · replace choose := (body_dite_neg isBinder).symm.trans choose
+            simp only [isBinder, Bool.false_eq_true, ↓reduceIte, bind_ok]
+            cases Result.ok_injective (body_lift_ok choose).1
+            replace h := (body_dite_pos full).symm.trans h
+            exact (body_lift_ok ((body_dite_neg isBinder).symm.trans h)).1
+        · replace choose := (body_dite_neg deep).symm.trans choose
+          simp only [deep, ↓reduceIte, bind_ok]
+          obtain ⟨selected, same⟩ := body_lift_ok choose
+          cases Result.ok_injective selected
+          replace h := (body_dite_pos full).symm.trans h
+          by_cases isBinder : binder = true
+          · simp only [isBinder, ↓reduceIte]
+            exact nbe.Engine.sparse_key_src hp he hwm (same ▸ hq3) ((body_dite_pos isBinder).symm.trans h)
+          · simp only [isBinder, Bool.false_eq_true, ↓reduceIte]
+            exact (body_lift_ok ((body_dite_neg isBinder).symm.trans h)).1
+      · replace choose := (body_dite_neg full).symm.trans choose
+        simp only [full, Bool.false_eq_true, ↓reduceIte, bind_ok]
+        obtain ⟨selected, same⟩ := body_lift_ok choose
+        cases Result.ok_injective selected
+        exact nbe.Engine.sparse_key_src hp he hwm (same ▸ hq3) ((body_dite_neg full).symm.trans h)
 
 /-- 12e. `nbe.Engine.fast_key_env_inline_src` -/
 theorem nbe.Engine.fast_key_env_inline_src {self : nbe.Engine} {env1 : nbe.EnvId} {e : U32}

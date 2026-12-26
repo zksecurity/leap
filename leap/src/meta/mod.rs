@@ -1992,6 +1992,10 @@ pub struct Meta {
     next_state_id: u64,
     /// Results of `instantiate_mvars` by term, with the assignment and undo epochs they were computed in.
     imv_memo: memo::ImvMemo,
+    /// Outer-normalized, unresolvable delayed-pending metavariables, valid while `undo_epoch`
+    /// matches and no trail entry since `trail_len` modifies a metavariable in `[min_mvar, max_mvar]`
+    /// (or any level metavariable when `has_lmvar` holds).
+    pub(super) pending_norm: FxHashMap<u32, inst::PendingNorm>,
     /// Changes on every change of the assignments other than a new assignment: undoing, overwriting, or a
     /// change from outside. Between two values of `undo_epoch` assignments only grow.
     pub undo_epoch: u64,
@@ -2057,8 +2061,12 @@ pub struct Meta {
     /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
     /// its layer: what the native run itself added, which stays when the overlay's entries go.
     pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
-    /// Top-level simp-only overlay state, lazily promoted on any non-overlay mutation.
-    pub(crate) simp_only_overlay: Option<localinst::SimpOnlyOverlay>,
+    /// Pre-overlay snapshots and applied payloads for each full or promoted overlay (`Core::enter_entries`),
+    /// so `select_record_layers` can replay outer journals underneath active overlays. Unpromoted top-level
+    /// simp-only overlays live in `simp_only_overlay` and are moved into `open_overlays[0]` on promotion.
+    pub(crate) open_overlays: crate::shared::Shared<Vec<layers::OpenOverlay>>,
+    /// Top-level simp-only overlay state, lazily promoted into `open_overlays[0]` on any non-overlay mutation.
+    pub(crate) simp_only_overlay: Option<localinst::LightSaved>,
     /// The environment layer of the records taken now, and whether the layer has taken one.
     pub record_layer: crate::record::RecordLayer,
     pub layer_used: bool,
@@ -2322,6 +2330,7 @@ impl Meta {
             next_state_id: 1,
             // These integer tables also use epoch zero for empty entries.
             imv_memo,
+            pending_norm: FxHashMap::default(),
             undo_epoch,
             undo_floors: Vec::new(),
             whnf_memo,
@@ -2356,6 +2365,7 @@ impl Meta {
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
+            open_overlays: Default::default(),
             overlay_touched: Vec::new(),
             simp_only_overlay: None,
             record_layer: crate::record::MODULE_LAYER,
@@ -2458,6 +2468,7 @@ impl Meta {
         self.whnf_memo.clear();
         self.infer_memo.clear();
         self.imv_memo.clear(self.imv_epoch(), self.undo_epoch);
+        crate::shared::clear_map(&mut self.pending_norm);
         self.view_epoch += 1;
         self.stashed_views = [None, None, None];
         self.zeta_delta = true;
