@@ -213,9 +213,10 @@ case $part in
       (cd "$tree/leap" && cargo test --release -q --test checkpoints --lib --bins --target-dir target/fixtures -- --list &&
         cargo test --release -q --manifest-path lean-rt/Cargo.toml --target-dir target/fixtures -- --list) 2> /dev/null |
         sed -n 's/: test$//p' | sort -u > "$d/tests.txt"
-      tmp=/tmp/leap-fixtures-part
+      # In the home, where the tests' workspaces can link the shared data's toolchain set (bench/gate/checkpoints.sh).
+      tmp=$HOME/.cache/fx-part
       rm -rf "$tmp"
-      mkdir "$tmp"
+      mkdir -p "$tmp"
       # The part's process tree ends with it: a test that hung, or a child a test forked and left behind, would outlive
       # its runner, keep the VM busy (vm-busy.sh) and hold its memory. Every process running one of the suite's binaries
       # (target/fixtures, by its real path, as /proc has it: a tree's target is a link on a validation VM) goes when the
