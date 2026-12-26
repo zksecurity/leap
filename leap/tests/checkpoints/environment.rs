@@ -3978,6 +3978,25 @@ fn lsp_edited_elaborators_run_their_current_code() {
     );
 }
 
+/// In the editor too, an elaborator that a project registers for the end of the file runs after each edit (#1023).
+#[test]
+fn lsp_elaborators_of_the_end_of_the_file_run_after_each_edit() {
+    let fixture = Project::temporary("lsp_end_of_file");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let project = root.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_end_of_file.py"]).arg(&leap).arg(&project)
+        .env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET").env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
 /// A caught `Kernel.Exception` from a refused inductive declaration carries the provisional
 /// constants the kernel installed before refusing (the inductive type and any nested auxiliary
 /// types), while the live environment after catch stays rolled back.
