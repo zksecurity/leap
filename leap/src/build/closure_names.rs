@@ -568,8 +568,8 @@ mod tests {
         let ask = |a: fn(&mut Input), b: fn(&mut Input)| closure.ask(&[BASE, ("A", &["Base"], a), ("B", &["Base"], b)]);
         assert_eq!(ask(same, |_| {}), (Ok(true), 3));
         assert_eq!(ask(same, |_| {}), (Ok(true), 0));
-        // `B` changed, and `A`, which has the name too, is read for its statement.
-        assert_eq!(ask(same, same), (Ok(true), 2));
+        // `B` changed, and is opened again, like `A`, which has the name too, for its statement.
+        assert_eq!(ask(same, same), (Ok(true), 3));
         // A refused root leaves the index as it was.
         let clash: fn(&mut Input) = |k| { let p = constant(k, "P"); axiom(k, "same", p); };
         assert_eq!(ask(same, clash).0, Ok(false));
