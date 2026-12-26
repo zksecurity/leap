@@ -103,7 +103,7 @@ elab "count_matchers " d:ident expected:num : command => do
 count_matchers backed 1
 count_matchers rolledBack 1
 run_cmd do
-  let mut n := 0
+  let mut n : Nat := 0
   for i in [1:4] do for j in [1:4] do
     let name := (`backed).str s!"match_{i}_{j}"
     unless (← getEnv).contains name do
