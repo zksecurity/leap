@@ -11,7 +11,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
    names another commit; the CHANGELOG has a section whose heading lists each TAG; and the lists of releases (step 5) can be made.
 2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
-   SHA256SUMS of the tarballs; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+   leap-TAG-PLATFORM.debug and SHA256SUMS of both files for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
 3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
 4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
@@ -23,7 +23,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 
 Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
 the same, by the SHA-256 GitHub records; a draft is made again. Run again with the builds of a platform that the public TAGs
-lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and its line to their SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
+lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and their checksums to SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -73,9 +73,11 @@ class Release:
     def suffix(self, platform: str) -> str:
         return "" if platform == "linux-x86_64" else f"-{platform}"
 
+    def downloads(self, platform: str) -> list[str]:
+        return [f"leap-{self.tag}-{platform}.{ext}" for ext in ("tar.gz", "debug")]
+
     def files(self, platform: str) -> list[str]:
-        """PLATFORM's own files, its tarball last."""
-        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), f"leap-{self.tag}-{platform}.tar.gz"]
+        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), *self.downloads(platform)]
 
 
 def sha256(path: Path) -> str:
@@ -165,17 +167,26 @@ def check(release: Release) -> None:
     notes(release)
     for platform, build in release.builds.items():
         name = f"leap-{release.revision[:10]}-{platform}"
-        if (build / "SHA256SUMS").read_text() != f"{sha256(build / f'{name}.tar.gz')}  {name}.tar.gz\n":
-            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz")
-        with tarfile.open(build / f"{name}.tar.gz") as tar:
+        archive, debug = build / f"{name}.tar.gz", build / f"{name}.debug"
+        if not debug.is_file():
+            raise Refused(f"{build} lacks {debug.name}")
+        digest = sha256(debug)
+        if (build / "SHA256SUMS").read_text() != f"{sha256(archive)}  {archive.name}\n{digest}  {debug.name}\n":
+            raise Refused(f"{build}'s SHA256SUMS is not of its {archive.name} and {debug.name}")
+        with tarfile.open(archive) as tar:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
-            recorded = json.loads((build / "build.json").read_text())["binaries"]
+            record = json.loads((build / "build.json").read_text())
+            recorded = record["binaries"]
             for binary in ("leap-elab", "leap-launch"):
                 packed = tar.extractfile(f"{name}/bin/{binary}")
                 if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
                     raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
+        info = record.get("debug", {})
+        if (info.get("sha256") != digest or info.get("size") != debug.stat().st_size or
+                not info.get("buildId") or info["buildId"] != recorded["leap-elab"].get("buildId")):
+            raise Refused(f"{build}'s build.json does not match {debug.name} to leap-elab")
     profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if profile.returncode:
@@ -200,6 +211,7 @@ def make(release: Release, out: Path) -> None:
                 subprocess.run(["gzip", "-n"], stdin=tar.stdout, stdout=f, check=True)
                 if tar.wait():
                     raise Refused(f"packing {name} failed")
+            shutil.copyfile(build / f"{source}.debug", out / f"{name}.debug")
             suffix = release.suffix(platform)
             shutil.copy(metadata, out / f"metadata{suffix}.json")
             shutil.copy(build / "build.json", out / f"build{suffix}.json")
@@ -208,8 +220,8 @@ def make(release: Release, out: Path) -> None:
 
 
 def sums(release: Release, out: Path, platforms: list[str]) -> str:
-    """The SHA256SUMS of RELEASE's tarballs of PLATFORMS in OUT."""
-    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.files(p)[-1:])
+    """The SHA256SUMS of RELEASE's downloads of PLATFORMS in OUT."""
+    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.downloads(p))
 
 
 def state(tag: str) -> str:

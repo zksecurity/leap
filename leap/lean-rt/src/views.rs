@@ -42432,6 +42432,76 @@ impl Obj<FormatterState> {
     pub fn into_mut(self) -> FormatterStateMut { FormatterStateMut(self.unshared_obj()) }
 }
 
+/// `_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State`
+pub enum GrindSelectState {}
+
+impl Shape for GrindSelectState {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 2, size } if size >= 24 => { todo.push::<Array<Any>>(o, 0); todo.push::<Array<GrindEMatchTheorem>>(o, 1); Ok(()) }
+            c => Err(crate::verified::bad_shape("a _private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State", c)),
+        }
+    }
+}
+
+impl Erasable for GrindSelectState {}
+
+impl<'a> Ref<'a, GrindSelectState> {
+    /// `suggestions : Array Lean.Meta.Tactic.TryThis.Suggestion`
+    #[inline(always)]
+    pub fn suggestions(self) -> Ref<'a, Array<Any>> { unsafe { self.obj_field(0, 2, 0) } }
+    /// `thms : Array Lean.Meta.Grind.EMatchTheorem`
+    #[inline(always)]
+    pub fn thms(self) -> Ref<'a, Array<GrindEMatchTheorem>> { unsafe { self.obj_field(0, 2, 1) } }
+}
+
+impl Obj<GrindSelectState> {
+    /// `_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State.mk`
+    pub fn new(suggestions: Obj<Array<Any>>, thms: Obj<Array<GrindEMatchTheorem>>) -> Self {
+        let mut o = Obj::ctor::<2>(0, [suggestions.erase_any(), thms.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct GrindSelectStateMut(Obj<GrindSelectState>);
+
+impl GrindSelectStateMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, GrindSelectState> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<GrindSelectState> { self.0 }
+    /// `suggestions : Array Lean.Meta.Tactic.TryThis.Suggestion`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_suggestions(&mut self, v: Obj<Array<Any>>) -> Obj<Array<Any>> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `suggestions : Array Lean.Meta.Tactic.TryThis.Suggestion`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_suggestions(&mut self, f: impl FnOnce(Obj<Array<Any>>) -> Obj<Array<Any>>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `suggestions : Array Lean.Meta.Tactic.TryThis.Suggestion`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_suggestions<E>(mut self, f: impl FnOnce(Obj<Array<Any>>) -> Result<Obj<Array<Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_suggestions(&mut self, v: Obj<Array<Any>>) { self.0.set_field(0, v.erase_any()) }
+    /// `thms : Array Lean.Meta.Grind.EMatchTheorem`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_thms(&mut self, v: Obj<Array<GrindEMatchTheorem>>) -> Obj<Array<GrindEMatchTheorem>> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `thms : Array Lean.Meta.Grind.EMatchTheorem`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_thms(&mut self, f: impl FnOnce(Obj<Array<GrindEMatchTheorem>>) -> Obj<Array<GrindEMatchTheorem>>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `thms : Array Lean.Meta.Grind.EMatchTheorem`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_thms<E>(mut self, f: impl FnOnce(Obj<Array<GrindEMatchTheorem>>) -> Result<Obj<Array<GrindEMatchTheorem>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_thms(&mut self, v: Obj<Array<GrindEMatchTheorem>>) { self.0.set_field(1, v.erase_any()) }
+}
+
+impl Obj<GrindSelectState> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> GrindSelectStateMut { GrindSelectStateMut(self.unshared_obj()) }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -43026,4 +43096,5 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "String.Slice.mk", cidx: 0, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Lean.Syntax.Traverser.mk", cidx: 0, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Lean.PrettyPrinter.Formatter.State.mk", cidx: 0, size: 3, usize: 0, ssize: 3 },
+    Layout { name: "_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
 ];
