@@ -4001,7 +4001,7 @@ impl<C: Core> Meta<C> {
         match scopes.get() {
             None => scope_frame.restore(rt.elab()),
             Some(scopes) => {
-                scopes::enter_final(rt, scopes);
+                scopes::enter_final(rt, env1.erase(), scopes);
                 let applied = scopes::set_native(rt, scopes).map_err(tr).and_then(|r| r.map_err(|e| format!("{e:?}")));
                 if let Err(error) = applied {
                     return failed(rt, scope_frame, error);
