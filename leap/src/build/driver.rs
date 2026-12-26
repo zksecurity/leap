@@ -1398,6 +1398,13 @@ fn build_with(
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
             Status::Blocked { by: layout.names[j].clone() }
+        } else if let Some(import) = layout.missing.get(&k) {
+            // Lean's error, where it reports one of a header.
+            let source = std::fs::read(&layout.files[k]).map(|b| crlf_to_lf(decode_lossy_utf8(&b)).to_string()).unwrap_or_default();
+            let (line, column) = super::plan::line_col(&source, crate::parse::module::raw_header_start_pos(&source));
+            let message = super::lsp_env::format_import_not_found(import, &cx.search_path, &[]);
+            publish_messages(&cx.out, top_out, m, &format!("{line}:{column}: error: {message}\n"));
+            Status::Failed { stage: "imports", command: None, line: Some(line), kind: None, reason: format!("it imports {import}, which no package has") }
         } else if let Some(reason) = &cx.unloaded {
             // A direct worker without a kernel cannot install even a cache hit.
             Status::Failed { stage: "check", command: None, line: None, kind: None, reason: reason.clone() }
