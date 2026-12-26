@@ -24,11 +24,16 @@ fn main() {
         .unwrap_or_else(|e| panic!("ar rcs libcadical_glue.a: {e}"));
     assert!(st.success(), "archiving libcadical_glue.a");
 
-    for (src_rel, dst_name) in [
-        ("lib/lean/libcadical.a", "libcadical.a"),
-        ("lib/libc++.a", "libc++.a"),
-        ("lib/libc++abi.a", "libc++abi.a"),
-    ] {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let macos = target_os == "macos";
+
+    let mut static_libs = vec![("lib/lean/libcadical.a", "libcadical.a")];
+    if !macos {
+        static_libs.push(("lib/libc++.a", "libc++.a"));
+        static_libs.push(("lib/libc++abi.a", "libc++abi.a"));
+    }
+    for (src_rel, dst_name) in static_libs {
         let src = tc.join(src_rel);
         std::fs::copy(&src, out.join(dst_name)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
         println!("cargo:rerun-if-changed={}", src.display());
@@ -36,16 +41,20 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out.display());
     // rust-lld, which links on x86-64, takes a symbol from an archive wherever the archive is. GNU ld, which links on
-    // aarch64, only from one after its use: there libuv, which leap-sys uses too, whose archive comes after lean-rt's, is
-    // linked whole, and the archives CaDiCaL's glue uses stay out of lean-rt's own, which comes before the glue, and
-    // follow the glue in this order.
-    let gnu_ld = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "aarch64";
+    // Linux aarch64, only from one after its use: there libuv, which leap-sys uses too, whose archive comes after
+    // lean-rt's, is linked whole, and the archives CaDiCaL's glue uses stay out of lean-rt's own, which comes before
+    // the glue, and follow the glue in this order. On macOS, Apple ld64 links system libc++ dynamically.
+    let gnu_ld = target_arch == "aarch64" && target_os == "linux";
     println!("cargo:rustc-link-lib=static{}=uv", if gnu_ld { ":+whole-archive" } else { "" });
     println!("cargo:rustc-link-lib=static:+whole-archive=cadical_glue");
     let unbundled = if gnu_ld { ":-bundle" } else { "" };
     println!("cargo:rustc-link-lib=static{unbundled}=cadical");
-    println!("cargo:rustc-link-lib=static{unbundled}=c++");
-    println!("cargo:rustc-link-lib=static{unbundled}=c++abi");
+    if macos {
+        println!("cargo:rustc-link-lib=dylib=c++");
+    } else {
+        println!("cargo:rustc-link-lib=static{unbundled}=c++");
+        println!("cargo:rustc-link-lib=static{unbundled}=c++abi");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", uv.display());
     println!("cargo:rerun-if-changed={}", leanrt.display());

@@ -464,23 +464,38 @@ pub fn decls_eligible<H: Host>(rt: &Rt<H>, decls: &[Ref<'_, crate::views::IrDecl
 
 /// The process's resident bytes.
 pub fn resident() -> usize {
-    std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<usize>().ok()).unwrap_or(0) * leap_sys::mmap::page_size()
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<usize>().ok()).unwrap_or(0) * leap_sys::mmap::page_size()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
 }
 
 /// The resident bytes of the mappings of the file `lib` (native code and data the run touched).
 pub fn mapped_resident(lib: &std::path::Path) -> usize {
-    let name = lib.canonicalize().unwrap_or(lib.to_path_buf()).display().to_string();
-    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
-    let mut ours = false;
-    let mut kb = 0;
-    for l in smaps.lines() {
-        if let Some(first) = l.split_whitespace().next() && first.contains('-') && !first.ends_with(':') {
-            ours = l.ends_with(&name);
-        } else if ours && let Some(v) = l.strip_prefix("Rss:") {
-            kb += v.trim().trim_end_matches(" kB").trim().parse::<usize>().unwrap_or(0);
+    #[cfg(target_os = "linux")]
+    {
+        let name = lib.canonicalize().unwrap_or(lib.to_path_buf()).display().to_string();
+        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
+        let mut ours = false;
+        let mut kb = 0;
+        for l in smaps.lines() {
+            if let Some(first) = l.split_whitespace().next() && first.contains('-') && !first.ends_with(':') {
+                ours = l.ends_with(&name);
+            } else if ours && let Some(v) = l.strip_prefix("Rss:") {
+                kb += v.trim().trim_end_matches(" kB").trim().parse::<usize>().unwrap_or(0);
+            }
         }
+        kb * 1024
     }
-    kb * 1024
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = lib;
+        0
+    }
 }
 
 /// What [`Rt::load_native`] did.

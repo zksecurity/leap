@@ -604,10 +604,25 @@ pub enum IpAddr {
 
 impl SockAddr {
     pub fn v4(addr: in_addr, port: u16) -> Self {
-        SockAddr::V4(sockaddr_in { sin_family: AF_INET as libc::sa_family_t, sin_port: port.to_be(), sin_addr: addr, sin_zero: [0; 8] })
+        SockAddr::V4(sockaddr_in {
+            #[cfg(target_os = "macos")]
+            sin_len: size_of::<sockaddr_in>() as u8,
+            sin_family: AF_INET as libc::sa_family_t,
+            sin_port: port.to_be(),
+            sin_addr: addr,
+            sin_zero: [0; 8],
+        })
     }
     pub fn v6(addr: in6_addr, port: u16) -> Self {
-        SockAddr::V6(sockaddr_in6 { sin6_family: AF_INET6 as libc::sa_family_t, sin6_port: port.to_be(), sin6_flowinfo: 0, sin6_addr: addr, sin6_scope_id: 0 })
+        SockAddr::V6(sockaddr_in6 {
+            #[cfg(target_os = "macos")]
+            sin6_len: size_of::<sockaddr_in6>() as u8,
+            sin6_family: AF_INET6 as libc::sa_family_t,
+            sin6_port: port.to_be(),
+            sin6_flowinfo: 0,
+            sin6_addr: addr,
+            sin6_scope_id: 0,
+        })
     }
     /// The address and its port.
     pub fn parts(&self) -> (IpAddr, u16) {

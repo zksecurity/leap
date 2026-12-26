@@ -3,6 +3,19 @@
 // A forked build worker starts its own counts (the parent's stay with the parent), and a process that ends at once
 // (_exit, which runs no exit handlers) writes its counts first.
 
+#ifdef __APPLE__
+#include <dlfcn.h>
+
+void leap_profile_after_fork(void) {
+    void (*reset)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "__llvm_profile_reset_counters");
+    if (reset) reset();
+}
+
+void leap_profile_flush(void) {
+    int (*write_file)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "__llvm_profile_write_file");
+    if (write_file) write_file();
+}
+#else
 extern int __llvm_profile_write_file(void) __attribute__((weak));
 extern void __llvm_profile_reset_counters(void) __attribute__((weak));
 
@@ -13,3 +26,4 @@ void leap_profile_after_fork(void) {
 void leap_profile_flush(void) {
     if (__llvm_profile_write_file) __llvm_profile_write_file();
 }
+#endif

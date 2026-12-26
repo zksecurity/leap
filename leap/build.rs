@@ -70,9 +70,13 @@ fn main() {
     // A build's native libraries link C code compiled against Lean's `lean.h`: it calls the runtime's C ABI
     // (`lean_rt::capi`) and mimalloc, which resolve against the executable's exports when the library is loaded, as do
     // the C definitions of `@[export]` declarations (`leap_call_export`).
-    println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=lean_*");
-    println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=mi_*");
-    println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=leap_call_export");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-export_dynamic");
+    } else {
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=lean_*");
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=mi_*");
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=leap_call_export");
+    }
     let mut hash = blake3::Hasher::new();
     for path in ["build.rs", "Cargo.toml", "Cargo.lock", "src",
         "leap-sys/build.rs", "leap-sys/Cargo.toml", "leap-sys/src",

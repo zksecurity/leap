@@ -334,10 +334,14 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     let fixed = if prefix == 0 && base != 0 && base.is_multiple_of(page) { base } else { 0 };
     // SAFETY: `fd` is an open file descriptor; `mmap` establishes a process-lifetime mapping.
     unsafe {
+        #[cfg(target_os = "linux")]
+        let fixed_flags = flags | libc::MAP_FIXED_NOREPLACE;
+        #[cfg(not(target_os = "linux"))]
+        let fixed_flags = flags;
         let mut map_begin = if fixed == 0 {
             libc::MAP_FAILED
         } else {
-            libc::mmap(fixed as *mut libc::c_void, map_len, prot, flags | libc::MAP_FIXED_NOREPLACE, fd, map_off as libc::off_t)
+            libc::mmap(fixed as *mut libc::c_void, map_len, prot, fixed_flags, fd, map_off as libc::off_t)
         };
         if map_begin == libc::MAP_FAILED || map_begin as usize != fixed {
             if map_begin != libc::MAP_FAILED {
@@ -2034,9 +2038,14 @@ mod tests {
         let mut name_of = |f: usize| { assert_eq!(f, 7); name.borrow().erase() };
         // Mapped elsewhere than its base, so that the closure's fields are relocated too.
         unsafe {
+            #[cfg(target_os = "linux")]
+            let blocker_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+            #[cfg(not(target_os = "linux"))]
+            let blocker_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
             let blocker = libc::mmap(0x5a5a_4000_0000 as *mut libc::c_void, 1 << 16, libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE, -1, 0);
-            Compactor::new(0x5a5a_4000_0000, Vec::new()).save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut name_of)).unwrap();
+                blocker_flags, -1, 0);
+            assert_ne!(blocker, libc::MAP_FAILED);
+            Compactor::new(blocker as usize, Vec::new()).save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut name_of)).unwrap();
             drop(closure);
             let image = read(&path, &[]).unwrap();
             assert_ne!(image.begin, image.base);

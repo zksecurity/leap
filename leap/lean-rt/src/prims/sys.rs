@@ -556,7 +556,12 @@ konst_str!(
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancExtraFlags`.
-    leanc_extra_flags, " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden"
+    leanc_extra_flags,
+    if cfg!(target_os = "macos") {
+        " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fvisibility=hidden"
+    } else {
+        " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden"
+    }
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancInternalFlags`.
@@ -564,12 +569,23 @@ konst_str!(
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getBuiltinInternalLinkerFlags`.
-    internal_linker_flags, "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld"
+    internal_linker_flags,
+    if cfg!(target_os = "macos") {
+        "--sysroot ROOT -L ROOT/lib -L ROOT/lib/libc -fuse-ld=lld"
+    } else {
+        "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld"
+    }
 );
 crate::prim! {
     /// `Lean.Compiler.FFI.getBuiltinLinkerFlags (linkStatic)`.
     pub(crate) fn linker_flags(rt, link_static: u8) -> Obj {
-        Ok(Obj::string(if link_static != 0 {
+        Ok(Obj::string(if cfg!(target_os = "macos") {
+            if link_static != 0 {
+                "  -lleancpp -lInit -lStd -lLean -lleanrt -lcadical -lc++ -lLake -lLeanExport -lgmp -luv -lssl -lcrypto -Wl,-dead_strip"
+            } else {
+                "  -lcadical -lc++ -lLake_shared -Wl,-undefined,dynamic_lookup -Wl,-no_fixup_chains -lgmp -luv -lssl -lcrypto -Wl,-dead_strip"
+            }
+        } else if link_static != 0 {
             "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
         } else {
             "  -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"

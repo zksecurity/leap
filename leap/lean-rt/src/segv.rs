@@ -40,6 +40,9 @@ pub(crate) fn install(rt: *const (), names: fn(*const ()) -> String) {
         action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
         libc::sigemptyset(&mut action.sa_mask);
         assert_eq!(libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut()), 0, "installing the SIGSEGV handler");
+        #[cfg(target_os = "macos")]
+        // On Apple silicon, faulting on a `PROT_NONE` stack guard page raises `SIGBUS`.
+        assert_eq!(libc::sigaction(libc::SIGBUS, &action, std::ptr::null_mut()), 0, "installing the SIGBUS handler");
     });
     if FRAMES.get().1.is_none() {
         unsafe {
@@ -58,14 +61,26 @@ pub(crate) fn install(rt: *const (), names: fn(*const ()) -> String) {
 /// thread's guard size reaches (at least a page), since whether the guard is inside the reported stack varies.
 fn thread_guard() -> (usize, usize) {
     unsafe {
-        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
-        assert_eq!(libc::pthread_getattr_np(libc::pthread_self(), &mut attr), 0, "the thread's stack");
-        let (mut low, mut size, mut guard) = (std::ptr::null_mut::<c_void>(), 0usize, 0usize);
-        libc::pthread_attr_getstack(&attr, &mut low, &mut size);
-        libc::pthread_attr_getguardsize(&attr, &mut guard);
-        libc::pthread_attr_destroy(&mut attr);
-        let guard = guard.max(libc::sysconf(libc::_SC_PAGESIZE) as usize);
-        (low as usize - guard, low as usize + guard)
+        #[cfg(target_os = "macos")]
+        let (low, guard) = {
+            let me = libc::pthread_self();
+            let top = libc::pthread_get_stackaddr_np(me) as usize;
+            let size = libc::pthread_get_stacksize_np(me);
+            let low = top.saturating_sub(size);
+            let guard = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            (low, guard)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (low, guard) = {
+            let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+            assert_eq!(libc::pthread_getattr_np(libc::pthread_self(), &mut attr), 0, "the thread's stack");
+            let (mut low, mut size, mut guard) = (std::ptr::null_mut::<c_void>(), 0usize, 0usize);
+            libc::pthread_attr_getstack(&attr, &mut low, &mut size);
+            libc::pthread_attr_getguardsize(&attr, &mut guard);
+            libc::pthread_attr_destroy(&mut attr);
+            (low as usize, guard.max(libc::sysconf(libc::_SC_PAGESIZE) as usize))
+        };
+        (low - guard, low + guard)
     }
 }
 
@@ -107,7 +122,7 @@ fn write_stderr(bytes: &[u8]) {
     unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr() as *const c_void, bytes.len()) };
 }
 
-extern "C" fn handler(_: libc::c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     use std::fmt::Write as _;
     let (code, addr) = unsafe { ((*info).si_code, (*info).si_addr() as usize) };
     // A positive code is a fault the kernel raised; a signal another process sent has none.
@@ -118,11 +133,19 @@ extern "C" fn handler(_: libc::c_int, info: *mut libc::siginfo_t, context: *mut 
         let mut line = Line::new();
         let _ = write!(line, "[segv] fault at {addr:#x} (si_code {code})");
         line.write();
-        let registers = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
-        #[cfg(target_arch = "x86_64")]
-        let ip = registers.gregs[libc::REG_RIP as usize] as usize;
-        #[cfg(target_arch = "aarch64")]
-        let ip = registers.pc as usize;
+        let ip = unsafe {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            { (*(context as *const libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RIP as usize] as usize }
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            { (*(context as *const libc::ucontext_t)).uc_mcontext.pc as usize }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                // Darwin arm64 ABI: `ucontext_t.uc_mcontext` is at byte offset 48, and
+                // `__darwin_mcontext64.__ss.__pc` is at byte offset 272 (16-byte `__es` + 32 8-byte regs).
+                let mctx = *(context as *const u8).add(48).cast::<*const u8>();
+                if mctx.is_null() { 0 } else { *mctx.add(272).cast::<usize>() }
+            }
+        };
         let mut found: libc::Dl_info = unsafe { std::mem::zeroed() };
         let mut line = Line::new();
         let _ = write!(line, "[segv] ip {ip:#x} = ");
@@ -138,7 +161,7 @@ extern "C" fn handler(_: libc::c_int, info: *mut libc::siginfo_t, context: *mut 
         if overflow { unsafe { libc::abort() }; }
     }
     unsafe {
-        libc::signal(libc::SIGSEGV, libc::SIG_DFL);
-        libc::raise(libc::SIGSEGV);
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
     }
 }

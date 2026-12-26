@@ -57,13 +57,17 @@ impl<T: Copy> Drop for MapAllocation<T> {
 impl<T: Copy> MapAllocation<T> {
     fn reserve(cap: usize) -> Arc<Self> {
         let bytes = cap.checked_mul(size_of::<T>()).expect("mapped array size");
+        #[cfg(target_os = "linux")]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         // SAFETY: an anonymous private mapping, owned by the allocation; pages are committed when written.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 bytes,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                flags,
                 -1,
                 0,
             )
@@ -113,7 +117,11 @@ impl<T: Copy> MapAllocation<T> {
             let begin = min_byte.div_ceil(page) * page;
             let end = end_byte.div_ceil(page) * page;
             if begin < end {
-                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, libc::MADV_DONTNEED);
+                #[cfg(target_os = "macos")]
+                let advice = libc::MADV_FREE_REUSABLE;
+                #[cfg(not(target_os = "macos"))]
+                let advice = libc::MADV_DONTNEED;
+                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, advice);
                 assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
             }
             page
@@ -126,6 +134,7 @@ impl<T: Copy> MapAllocation<T> {
 #[inline]
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) { return 16384; }
     static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PAGE.get_or_init(|| {
         const AT_PAGESZ: usize = 6;
@@ -167,7 +176,7 @@ pub fn resident_pages(map: &memmap2::Mmap) -> io::Result<(usize, Vec<bool>)> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "mapping not page-aligned"));
         }
         flags.resize(map.len().div_ceil(page), 0u8);
-        (page, libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), flags.as_mut_ptr()))
+        (page, libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), flags.as_mut_ptr().cast()))
     };
     if rc != 0 {
         return Err(io::Error::last_os_error());
@@ -640,6 +649,10 @@ impl PublishedStrTable {
 /// and copies the 4 KiB page it writes, so it holds no more memory; ranges with absent pages stay as they are, so that
 /// collapsing them does not make their holes resident. On a host with larger pages than 4 KiB, whose huge pages are
 /// larger too, the heap stays as it is.
+#[cfg(not(target_os = "linux"))]
+pub fn collapse_heap() {}
+
+#[cfg(target_os = "linux")]
 pub fn collapse_heap() {
     if page_size() != 4096 {
         return;

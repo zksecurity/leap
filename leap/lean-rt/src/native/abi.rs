@@ -428,6 +428,7 @@ enum Advice { ReadOnTouch, ReleaseCode }
 
 /// Advise the segments of the permanently loaded native library containing `addr`.
 fn advise_library(addr: usize, advice: Advice) {
+    #[cfg(target_os = "linux")]
     unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, data: *mut libc::c_void) -> libc::c_int {
         // SAFETY: `dl_iterate_phdr` passes a loaded object's program headers and our live request.
         // Leap links position-independent code with self-relative references. Only whole pages
@@ -454,9 +455,70 @@ fn advise_library(addr: usize, advice: Advice) {
             1
         }
     }
-    let mut request = (addr, advice);
-    // SAFETY: `each` borrows the request only during this synchronous traversal.
-    unsafe { libc::dl_iterate_phdr(Some(each), std::ptr::from_mut(&mut request).cast()) };
+    // SAFETY: Linux synchronously borrows `request` for `dl_iterate_phdr`. macOS uses `dladdr` to locate
+    // the loaded Mach-O `mach_header_64` at `dli_fbase` and walks its `ncmds` load commands in read-only
+    // mapped memory; whole pages of file-backed read-execute segments can be advised or released.
+    #[allow(deprecated)]
+    unsafe {
+        #[cfg(target_os = "linux")]
+        {
+            let mut request = (addr, advice);
+            libc::dl_iterate_phdr(Some(each), std::ptr::from_mut(&mut request).cast());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut info: libc::Dl_info = std::mem::zeroed();
+            if libc::dladdr(addr as *const libc::c_void, &mut info) == 0 || info.dli_fbase.is_null() {
+                return;
+            }
+            let base = info.dli_fbase as *const u8;
+            let hdr = &*(base as *const libc::mach_header_64);
+            if hdr.magic != libc::MH_MAGIC_64 {
+                return;
+            }
+            let page = leap_sys::mmap::page_size();
+            let cmds_start = base.add(size_of::<libc::mach_header_64>());
+            let cmds_end = cmds_start.add(hdr.sizeofcmds as usize);
+            let mut slide: isize = 0;
+            let mut cur = cmds_start;
+            for _ in 0..hdr.ncmds {
+                if cur.add(size_of::<libc::load_command>()) > cmds_end { break; }
+                let lc = &*(cur as *const libc::load_command);
+                if lc.cmdsize == 0 || cur.add(lc.cmdsize as usize) > cmds_end { break; }
+                if lc.cmd == libc::LC_SEGMENT_64 && (lc.cmdsize as usize) >= size_of::<libc::segment_command_64>() {
+                    let seg = &*(cur as *const libc::segment_command_64);
+                    if seg.fileoff == 0 && seg.filesize > 0 {
+                        slide = (base as usize).wrapping_sub(seg.vmaddr as usize) as isize;
+                        break;
+                    }
+                }
+                cur = cur.add(lc.cmdsize as usize);
+            }
+            let mut cur = cmds_start;
+            for _ in 0..hdr.ncmds {
+                if cur.add(size_of::<libc::load_command>()) > cmds_end { break; }
+                let lc = &*(cur as *const libc::load_command);
+                if lc.cmdsize == 0 || cur.add(lc.cmdsize as usize) > cmds_end { break; }
+                if lc.cmd == libc::LC_SEGMENT_64 && (lc.cmdsize as usize) >= size_of::<libc::segment_command_64>() {
+                    let seg = &*(cur as *const libc::segment_command_64);
+                    if seg.vmsize == 0 { cur = cur.add(lc.cmdsize as usize); continue; }
+                    let start = (seg.vmaddr as usize).wrapping_add(slide as usize);
+                    let (begin, end, mode) = match advice {
+                        Advice::ReadOnTouch => (start & !(page - 1), start + seg.vmsize as usize, libc::MADV_RANDOM),
+                        Advice::ReleaseCode => {
+                            if seg.initprot & (libc::VM_PROT_EXECUTE | libc::VM_PROT_WRITE) != libc::VM_PROT_EXECUTE {
+                                cur = cur.add(lc.cmdsize as usize);
+                                continue;
+                            }
+                            (start.next_multiple_of(page), (start + seg.filesize as usize) & !(page - 1), libc::MADV_DONTNEED)
+                        }
+                    };
+                    if begin < end { libc::madvise(begin as *mut libc::c_void, end - begin, mode); }
+                }
+                cur = cur.add(lc.cmdsize as usize);
+            }
+        }
+    }
 }
 
 /// A validated, slice-backed view of one module [`Desc`] inside a permanently loaded native library.

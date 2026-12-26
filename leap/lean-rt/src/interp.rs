@@ -392,11 +392,10 @@ pub(crate) struct Stack {
 impl Stack {
     pub(crate) fn new() -> Stack {
         let cap = if cfg!(miri) { 1usize << 16 } else { 1usize << 27 };
-        let flags = if cfg!(miri) {
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS
-        } else {
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE
-        };
+        #[cfg(all(target_os = "linux", not(miri)))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(any(not(target_os = "linux"), miri))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         // SAFETY: anonymous private mapping of `cap * 8` bytes; checked against `MAP_FAILED` below.
         let base = unsafe { libc::mmap(std::ptr::null_mut(), cap * 8, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
         assert!(base != libc::MAP_FAILED, "reserving the interpreter's stack");
@@ -410,9 +409,13 @@ impl Stack {
     pub(crate) fn release(&mut self) {
         self.top = 0;
         if !self.base.is_null() {
+            #[cfg(all(not(miri), target_os = "macos"))]
+            let advice = libc::MADV_FREE_REUSABLE;
+            #[cfg(all(not(miri), not(target_os = "macos")))]
+            let advice = libc::MADV_DONTNEED;
             #[cfg(not(miri))]
             // SAFETY: `self.base..self.base + self.cap * 8` is our exclusive `mmap` reservation with no live frames (`top == 0`).
-            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, libc::MADV_DONTNEED) };
+            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, advice) };
         }
     }
     /// A frame of `n` variables.

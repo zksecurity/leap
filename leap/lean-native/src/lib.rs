@@ -153,7 +153,16 @@ pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), St
     let bin = tools();
     let obj = object(&bin, &code.ll, &code.key, dir)?;
     let tmp = lib.with_extension(format!("so.tmp{}", std::process::id()));
-    run(Command::new(bin.join("rust-lld")).args(["-flavor", "gnu", "-shared", "--strip-all", "-o"]).arg(&tmp).arg(&obj))?;
+    let mut cmd = Command::new(bin.join("rust-lld"));
+    #[cfg(target_os = "macos")]
+    cmd.args([
+        "-flavor", "darwin", "-dylib", "-arch", "arm64",
+        "-platform_version", "macos", "14.0", "14.0",
+        "-undefined", "dynamic_lookup", "-S", "-x", "-o",
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cmd.args(["-flavor", "gnu", "-shared", "--strip-all", "-o"]);
+    run(cmd.arg(&tmp).arg(&obj))?;
     std::fs::rename(&tmp, lib).map_err(|e| e.to_string())
 }
 
@@ -244,27 +253,38 @@ pub fn compiler_id() -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const OPT: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC_FAST: &[&str] = &["-O1", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/x86_64-unknown-linux-gnu/bin";
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const OPT: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC_FAST: &[&str] = &["-O1", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-unknown-linux-gnu/bin";
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const OPT: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LLC: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LLC_FAST: &[&str] = &["-O1", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LLC_INDEX: &[&str] = &["-O0", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-apple-darwin/bin";
 
 fn has_llvm_tools(dir: &Path) -> bool {
     dir.join("opt").is_file() && dir.join("llc").is_file() && dir.join("rust-lld").is_file()
@@ -334,7 +354,17 @@ pub fn link(bin: &Path, work: &Path, symbols: &[String], prims: &[(String, Strin
     let index = ll.with_extension("o");
     compile_llc(bin, LLC_INDEX, &ll, &index)?;
     let tmp = lib.with_extension(format!("so.tmp{}-{n}", std::process::id()));
-    run(Command::new(bin.join("rust-lld")).args(["-flavor", "gnu", "-shared", "--gc-sections"]).args((!profile).then_some("--strip-all")).arg("-o").arg(&tmp).arg(&index).args(objects))?;
+    let mut cmd = Command::new(bin.join("rust-lld"));
+    #[cfg(target_os = "macos")]
+    {
+        cmd.args(["-flavor", "darwin", "-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0", "14.0", "-dead_strip"]);
+        if !profile {
+            cmd.args(["-S", "-x"]);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    cmd.args(["-flavor", "gnu", "-shared", "--gc-sections"]).args((!profile).then_some("--strip-all"));
+    run(cmd.arg("-o").arg(&tmp).arg(&index).args(objects))?;
     std::fs::rename(&tmp, lib).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&index);
     Ok(())

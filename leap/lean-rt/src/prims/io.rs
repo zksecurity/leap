@@ -1343,7 +1343,11 @@ crate::prim! {
 }
 /// Whether `stream` is of a directory, which opens for reading like a file.
 fn is_directory(stream: &Stream) -> bool {
-    std::fs::metadata(format!("/proc/self/fd/{}", stream.fileno())).is_ok_and(|m| m.is_dir())
+    #[cfg(target_os = "macos")]
+    let path = format!("/dev/fd/{}", stream.fileno());
+    #[cfg(not(target_os = "macos"))]
+    let path = format!("/proc/self/fd/{}", stream.fileno());
+    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// Tell the capture of handle `h`, when it is of a large file, of an operation on it. One after the bucket that observes

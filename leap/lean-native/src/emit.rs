@@ -3971,7 +3971,7 @@ done:
 "#, TAG = layout::TAG, CS_SZ = layout::CS_SZ, OTHER = layout::OTHER)
         )
     };
-    out.push_str(&PRELUDE.replace("TARGET_TRIPLE", lean_rt::TARGET_TRIPLE).replace("FREE_CALL", &free_call).replace("FREE_SMALL_DEF", &free_small_def));
+    out.push_str(&PRELUDE.replace("TARGET_TRIPLE", lean_rt::NATIVE_TRIPLE).replace("FREE_CALL", &free_call).replace("FREE_SMALL_DEF", &free_small_def));
     out.push_str("@modidx = internal global i64 0, align 8\n\n");
     for (sym, arity) in &externs {
         let _ = writeln!(out, "declare hidden tailcc i64 {sym}(ptr{}{})", ", i64".repeat(*arity), if tail_padded(1 + *arity) { ", i64" } else { "" });
@@ -4166,26 +4166,30 @@ ask:
     // and slots/literals when a module's code first runs (`lean_lazy`). Inline-primitive rules are deduplicated
     // across the library in `emit_index` (`lean_load`). Every reference is a self-relative offset so loading
     // performs zero dynamic relocations.
+    #[cfg(target_os = "macos")]
+    let (sec_load, sec_funs, sec_lazy) = ("__DATA_CONST,__lean_load", "__DATA_CONST,__lean_funs", "__DATA_CONST,__lean_lazy");
+    #[cfg(not(target_os = "macos"))]
+    let (sec_load, sec_funs, sec_lazy) = ("lean_load", "lean_funs", "lean_lazy");
     let cstr = |out: &mut String, id: &str, bytes: &[u8], section: &str| {
         let _ = writeln!(out, "@{id} = private unnamed_addr constant [{} x i8] c\"{}\", section \"{section}\", align 1", bytes.len(), bytes_lit(bytes));
     };
-    cstr(&mut out, "mod.name", &encode_name(name), "lean_load");
-    cstr(&mut out, "mod.hash", image_hash, "lean_load");
+    cstr(&mut out, "mod.name", &encode_name(name), sec_load);
+    cstr(&mut out, "mod.hash", image_hash, sec_load);
     for (k, s) in slots.slots.iter().enumerate() {
         // A name in the module's image is read there.
         let at = s.name.borrow().addr().wrapping_sub(image.0);
         let bytes = if at < image.1 { encode_image_slot_name(at as u64) } else { encode_slot_name_of(s.name.borrow()) };
-        cstr(&mut out, &format!("slot.name.{k}"), &bytes, "lean_lazy");
+        cstr(&mut out, &format!("slot.name.{k}"), &bytes, sec_lazy);
     }
     for (j, (kind, s)) in lits.items.iter().enumerate() {
-        if *kind != 2 { cstr(&mut out, &format!("lit.{j}"), s.as_bytes(), "lean_lazy"); }
+        if *kind != 2 { cstr(&mut out, &format!("lit.{j}"), s.as_bytes(), sec_lazy); }
     }
     // Arrays of self-relative offsets (`lean_rt::native::rel`): the offset of a field is its target's address minus its own.
     let rel = |target: &str, at: String| format!("i64 sub (i64 ptrtoint (ptr {target} to i64), i64 ptrtoint (ptr {at} to i64))");
     let nf = funs.len();
     if matches!(source, Source::Declarations) {
         for (i, f) in funs.iter().enumerate() {
-            cstr(&mut out, &format!("fun.name.{i}"), &encode_name(f.4.borrow()), "lean_funs");
+            cstr(&mut out, &format!("fun.name.{i}"), &encode_name(f.4.borrow()), sec_funs);
         }
     }
     let rel32 = |target: &str, at: String| format!("i32 trunc (i64 sub (i64 ptrtoint (ptr {target} to i64), i64 ptrtoint (ptr {at} to i64)) to i32)");
@@ -4200,13 +4204,13 @@ ask:
             let nparams_flags = nparams_u32 | if called_directly.contains(me) { lean_rt::native::FUN_DESC_DIRECT } else { 0 };
             format!("{fty} {{ i32 {decl}, i32 {nparams_flags}, {}, {}, {fname} }}", rel32(sym, at(2)), rel32(&format!("@entry.{nparams}"), at(3)))
         }).collect();
-        let _ = writeln!(out, "@funs = private constant [{nf} x {fty}] [{}], section \"lean_funs\"", fun_entries.join(", "));
+        let _ = writeln!(out, "@funs = private constant [{nf} x {fty}] [{}], section \"{sec_funs}\"", fun_entries.join(", "));
     }
     if nslots > 0 {
         let stubs: Vec<String> = slots.slots.iter().enumerate().map(|(k, s)| if s.arity.is_some() {
             rel(&symbol_of(&name_string(s.name.borrow()), "#stub"), format!("getelementptr ([{nslots} x i64], ptr @slot.stubs, i64 0, i64 {k})"))
         } else { "i64 0".into() }).collect();
-        let _ = writeln!(out, "@slot.stubs = private constant [{nslots} x i64] [{}], section \"lean_lazy\"", stubs.join(", "));
+        let _ = writeln!(out, "@slot.stubs = private constant [{nslots} x i64] [{}], section \"{sec_lazy}\"", stubs.join(", "));
     }
     let nl = lits.items.len();
     let lty = "{ i64, i64, i64 }";
@@ -4216,7 +4220,7 @@ ask:
             let bytes = if *kind == 2 { "i64 0".to_string() } else { rel(&format!("@lit.{j}"), format!("getelementptr ([{nl} x {lty}], ptr @lits, i64 0, i64 {j}, i32 1)")) };
             format!("{lty} {{ i64 {kind}, {bytes}, i64 {len} }}")
         }).collect();
-        let _ = writeln!(out, "@lits = private constant [{nl} x {lty}] [{}], section \"lean_lazy\"", lit_entries.join(", "));
+        let _ = writeln!(out, "@lits = private constant [{nl} x {lty}] [{}], section \"{sec_lazy}\"", lit_entries.join(", "));
     }
     if layout.profile && nf > 0 {
         let _ = writeln!(out, "@hits = internal global [{nf} x i8] zeroinitializer");
@@ -4232,19 +4236,23 @@ ask:
     let f_hits = if layout.profile && nf > 0 { rel("@hits", at_desc(9)) } else { "i64 0".into() };
     let _ = writeln!(
         out,
-        "@{symbol} = hidden constant {dty} {{ {f_index}, {f_name}, {f_hash}, i64 {nf}, {f_funs}, i64 {nslots}, {f_stubs}, i64 {nl}, {f_lits}, {f_hits} }}, section \"lean_load\""
+        "@{symbol} = hidden constant {dty} {{ {f_index}, {f_name}, {f_hash}, i64 {nf}, {f_funs}, i64 {nslots}, {f_stubs}, i64 {nl}, {f_lits}, {f_hits} }}, section \"{sec_load}\""
     );
     EmittedModule { ll: out, prims }
 }
 
 /// The LLVM IR of a library's index of the module descriptors `symbols` and deduplicated inline-primitive rules `prims`.
 pub fn emit_index(symbols: &[String], prims: &[(String, String)]) -> String {
-    let mut out = format!("target triple = \"{}\"\n", lean_rt::TARGET_TRIPLE);
+    #[cfg(target_os = "macos")]
+    let sec_load = "__DATA_CONST,__lean_load";
+    #[cfg(not(target_os = "macos"))]
+    let sec_load = "lean_load";
+    let mut out = format!("target triple = \"{}\"\n", lean_rt::NATIVE_TRIPLE);
     for s in symbols {
         let _ = writeln!(out, "@{s} = external hidden constant i8");
     }
     let cstr = |out: &mut String, id: &str, bytes: &[u8]| {
-        let _ = writeln!(out, "@{id} = private unnamed_addr constant [{} x i8] c\"{}\", section \"lean_load\", align 1", bytes.len(), bytes_lit(bytes));
+        let _ = writeln!(out, "@{id} = private unnamed_addr constant [{} x i8] c\"{}\", section \"{sec_load}\", align 1", bytes.len(), bytes_lit(bytes));
     };
     let n = symbols.len();
     let rel = |target: &str, at: String| format!("i64 sub (i64 ptrtoint (ptr {target} to i64), i64 ptrtoint (ptr {at} to i64))");
@@ -4253,7 +4261,7 @@ pub fn emit_index(symbols: &[String], prims: &[(String, String)]) -> String {
         let entries: Vec<String> = symbols.iter().enumerate().map(|(i, s)| {
             rel(&format!("@{s}"), format!("getelementptr ([{n} x i64], ptr @modules, i64 0, i64 {i})"))
         }).collect();
-        let _ = writeln!(out, "@modules = private constant [{n} x i64] [{}], section \"lean_load\"", entries.join(", "));
+        let _ = writeln!(out, "@modules = private constant [{n} x i64] [{}], section \"{sec_load}\"", entries.join(", "));
         rel("@modules", format!("getelementptr ({ity}, ptr @{}, i32 0, i32 2)", lean_rt::native::INDEX_SYMBOL))
     } else {
         "i64 0".into()
@@ -4269,14 +4277,14 @@ pub fn emit_index(symbols: &[String], prims: &[(String, String)]) -> String {
             let at = |f: u32| format!("getelementptr ([{np} x {pty}], ptr @prims, i64 0, i64 {i}, i32 {f})");
             format!("{pty} {{ {}, {} }}", rel(&format!("@prim.{i}"), at(0)), rel(&format!("@prim.rule.{i}"), at(1)))
         }).collect();
-        let _ = writeln!(out, "@prims = private constant [{np} x {pty}] [{}], section \"lean_load\"", prim_entries.join(", "));
+        let _ = writeln!(out, "@prims = private constant [{np} x {pty}] [{}], section \"{sec_load}\"", prim_entries.join(", "));
         rel("@prims", format!("getelementptr ({ity}, ptr @{}, i32 0, i32 4)", lean_rt::native::INDEX_SYMBOL))
     } else {
         "i64 0".into()
     };
     let _ = writeln!(
         out,
-        "@{} = constant {ity} {{ i64 {}, i64 {n}, {mods_rel}, i64 {np}, {prims_rel} }}, section \"lean_load\"",
+        "@{} = constant {ity} {{ i64 {}, i64 {n}, {mods_rel}, i64 {np}, {prims_rel} }}, section \"{sec_load}\"",
         lean_rt::native::INDEX_SYMBOL,
         lean_rt::native::VERSION
     );

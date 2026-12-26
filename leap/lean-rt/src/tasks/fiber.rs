@@ -18,8 +18,12 @@ pub struct Stack {
 impl Stack {
     pub fn new() -> Stack {
         let size = STACK_BYTES + GUARD_BYTES;
+        #[cfg(target_os = "linux")]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         let base = unsafe {
-            libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0)
+            libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0)
         };
         assert!(base != libc::MAP_FAILED, "reserving a fiber's stack");
         unsafe { libc::mprotect(base, GUARD_BYTES, libc::PROT_NONE) };
@@ -38,7 +42,11 @@ impl Stack {
     pub fn release(&self, keep_top: bool) {
         let kept = if keep_top { (32usize << 10).next_multiple_of(leap_sys::mmap::page_size()) } else { 0 };
         let discard = STACK_BYTES - kept;
-        unsafe { libc::madvise(self.base.add(GUARD_BYTES) as *mut libc::c_void, discard, libc::MADV_DONTNEED) };
+        #[cfg(target_os = "macos")]
+        let advice = libc::MADV_FREE_REUSABLE;
+        #[cfg(not(target_os = "macos"))]
+        let advice = libc::MADV_DONTNEED;
+        unsafe { libc::madvise(self.base.add(GUARD_BYTES) as *mut libc::c_void, discard, advice) };
     }
 }
 
