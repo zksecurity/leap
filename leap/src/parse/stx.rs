@@ -44,7 +44,7 @@ impl IdentRaw {
     pub fn slice<'a>(&'a self, src: &'a str) -> &'a str {
         match self {
             Self::Text(t) => t,
-            Self::Span(a, b) => src.get(*a as usize..*b as usize).unwrap_or(""),
+            Self::Span(a, b) => &src[*a as usize..*b as usize],
         }
     }
 }
@@ -80,8 +80,8 @@ impl Stx {
             Stx::Node(i, k, a) => Syntax::with_info(Node::Node(*k, a.iter().map(Stx::to_syntax).collect()), *i),
         }
     }
-    /// Lean's `Syntax.structEq`: equal up to source information, identifiers by value and preresolved names (not
-    /// by their source text, which the tree does not keep).
+    /// Structural equality up to source information: compares identifiers by value and preresolved
+    /// names, ignoring `rawVal` spelling (stock `Syntax.structEq` compares `rawVal` by content).
     pub fn struct_eq(&self, o: &Stx) -> bool {
         match (self, o) {
             (Stx::Missing, Stx::Missing) => true,

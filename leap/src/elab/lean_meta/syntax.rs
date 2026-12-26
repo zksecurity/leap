@@ -519,18 +519,19 @@ pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::
     }
 }
 
-/// The `rawVal` of an identifier of name `n` without source text (the name's text as a substring), memoized by name
-/// in a direct-mapped table: the identifiers Lean code receives repeat a few names many times.
-fn ident_raw<C: Core>(h: &mut MetaHost<C>, n: Name) -> Obj<lean::SubstringRaw> {
-    let slot = (n.0.wrapping_mul(0x9E37_79B9) >> (u32::BITS - NAME_MEMO_BITS)) as usize;
-    if let (memo, Some(raw)) = &h.ident_raws[slot] && *memo == n.0 {
+/// The `rawVal` of an identifier of name `n` without source text (`default_ident_raw`), memoized by
+/// unscoped base name in a direct-mapped table.
+pub(super) fn ident_raw<C: Core>(h: &mut MetaHost<C>, n: Name) -> Obj<lean::SubstringRaw> {
+    let base = h.elab_held().m.st_ref().names.erase_macro_scopes(n);
+    let slot = (base.0.wrapping_mul(0x9E37_79B9) >> (u32::BITS - NAME_MEMO_BITS)) as usize;
+    if let (memo, Some(raw)) = &h.ident_raws[slot] && *memo == base.0 {
         return raw.clone();
     }
-    let text = h.elab_held().m.st_ref().names.display(n);
+    let text = crate::syntax::default_ident_raw(&h.elab_held().m.st_ref().names, base);
     let len = text.len();
     let raw = super::handles::uncounted(|| Obj::<lean::SubstringRaw>::new(Obj::string_of(&text), Obj::small(0), Obj::small(len)));
-    if h.elab_held().m.st_ref().names.is_stable(n) {
-        h.ident_raws[slot] = (n.0, Some(raw.clone()));
+    if h.elab_held().m.st_ref().names.is_stable(base) {
+        h.ident_raws[slot] = (base.0, Some(raw.clone()));
     }
     raw
 }
@@ -541,7 +542,7 @@ pub fn of_lean<C: Core>(h: &mut MetaHost<C>, o: Ref<'_>) -> R<Stx> {
 }
 
 /// Decode an identifier's `rawVal` substring: returns `None` when it matches the default recovered text (`Info::Orig`
-/// span into `source_addr`, or plain un-scoped display matching `pretty::names::to_string`), else the explicit slice.
+/// span into `source_addr`, or `default_ident_raw` for synthetic identifiers), else the explicit slice.
 pub(super) fn decode_ident_raw<C: Core>(
     h: &mut MetaHost<C>,
     info: Info,
@@ -558,11 +559,10 @@ pub(super) fn decode_ident_raw<C: Core>(
     let a = (start as usize).min(s.len());
     let b = (stop as usize).min(s.len());
     let slice = if a <= b && s.is_char_boundary(a) && s.is_char_boundary(b) { &s[a..b] } else { "" };
-    if !matches!(info, Info::Orig { .. }) {
-        let names = &h.elab_held().m.st_ref().names;
-        if !names.has_macro_scopes(n) && slice == names.display(n) && crate::pretty::names::to_string(names, n) == slice {
-            return Ok(None);
-        }
+    if !matches!(info, Info::Orig { .. })
+        && crate::syntax::is_default_ident_raw(&h.elab_held().m.st_ref().names, n, slice)
+    {
+        return Ok(None);
     }
     Ok(Some(std::sync::Arc::from(slice)))
 }

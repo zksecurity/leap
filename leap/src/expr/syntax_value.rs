@@ -158,7 +158,7 @@ impl Tree {
                 } else if let Info::Orig { pos, end, .. } = stx.1 {
                     span(pos, end)
                 } else {
-                    let source: Arc<str> = names.display(*n).into();
+                    let source: Arc<str> = crate::syntax::default_ident_raw(names, *n).into();
                     Substring {
                         start: 0,
                         end: source.len(),
@@ -200,7 +200,11 @@ impl Tree {
                     .collect();
                 let raw_text = match info {
                     Source::Original(_, pos, _, end) if raw.start == *pos && raw.end == *end => None,
-                    _ => Some(Arc::from(raw.text(sources))),
+                    Source::Original(..) => Some(Arc::from(raw.text(sources))),
+                    _ => {
+                        let text = raw.text(sources);
+                        (!crate::syntax::is_default_ident_raw(names, n, text)).then(|| Arc::from(text))
+                    }
                 };
                 (info, Node::Ident(n, IdentMeta::new(ps, raw_text)))
             }

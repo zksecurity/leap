@@ -18,6 +18,34 @@ pub struct IdentExtra {
     pub raw: Option<Arc<str>>,
 }
 
+/// Default `rawVal` text for a synthetic identifier without stored spelling: `Name.toString` of the
+/// name with macro scopes erased (matching stock quotations and `IdentRaw` fallbacks).
+pub fn default_ident_raw(names: &Names, n: Name) -> String {
+    crate::pretty::names::to_string(names, names.erase_macro_scopes(n))
+}
+
+/// Whether `raw` equals [`default_ident_raw`]`(names, n)`, avoiding allocation for single-component names.
+pub fn is_default_ident_raw(names: &Names, n: Name, raw: &str) -> bool {
+    let base = names.erase_macro_scopes(n);
+    if !base.is_anon()
+        && names.prefix(base).is_anon()
+        && let crate::name::Part::Str(sym) = names.part(base)
+    {
+        let s = names.sym_str(sym);
+        if raw == s {
+            let mut chars = s.chars();
+            if chars.next().is_some_and(crate::parse::chars::is_id_first)
+                && chars.all(crate::parse::chars::is_id_rest)
+            {
+                return true;
+            }
+        } else if !raw.starts_with('«') {
+            return false;
+        }
+    }
+    crate::pretty::names::to_string(names, base) == raw
+}
+
 /// Optional per-identifier metadata (preresolved names and/or explicit `rawVal` text when not recovered from
 /// `Info::Orig`). Keeps `Node` at 32 bytes with zero heap allocation for ordinary parsed identifiers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

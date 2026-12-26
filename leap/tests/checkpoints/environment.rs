@@ -7901,6 +7901,22 @@ run_cmd do
   )
   elabCommand cmd
 
+-- Native macro expansion carrying a nested quotation (`native_macro.rs`).
+macro "mkNested" : command => `(def nestedMacroQuot : MacroM Term := `(a))
+mkNested
+
+-- Native notation expansion carrying a nested quotation (`stx_tmpl.rs`).
+set_option quotPrecheck false in
+notation "notatQuot" => `(a)
+def nestedNotationQuot : MacroM Term := notatQuot
+
+-- `mkIdent` of a scoped name keeps its macro scopes in `rawVal` in stock Lean.
+run_cmd do
+  let sc ← liftMacroM (MonadQuotation.addMacroScope `scopedMk)
+  let id := mkIdent sc
+  let cmd ← `(def mkIdentScopedQuot : MacroM Term := `($id))
+  elabCommand cmd
+
 run_cmd do
   let rec findStrs : Expr → List String
     | .lit (.strVal s) => [s]
@@ -7912,7 +7928,7 @@ run_cmd do
     | .proj _ _ e => findStrs e
     | _ => []
   let env ← getEnv
-  for target in [`nestedQuot, `nestedGuillemet, `customRawQuot] do
+  for target in [`nestedQuot, `nestedGuillemet, `customRawQuot, `nestedMacroQuot, `nestedNotationQuot, `mkIdentScopedQuot] do
     let found := env.constants.map₂.toList.filterMap fun (n, ci) =>
       if n.eraseMacroScopes == target then some (findStrs ci.value!) else none
     logInfo m!"CHECK:{target}={found}"
@@ -7951,7 +7967,7 @@ run_cmd do
 
     let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
-    assert_eq!(stock_out.matches("CHECK:").count(), 4, "expected 4 CHECK outputs from stock:\n{stock_out}");
+    assert_eq!(stock_out.matches("CHECK:").count(), 7, "expected 7 CHECK outputs from stock:\n{stock_out}");
     assert_eq!(
         leap_out, stock_out,
         "synthetic identifier rawVal differs from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"

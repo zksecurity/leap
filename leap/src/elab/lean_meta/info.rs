@@ -889,11 +889,10 @@ impl Conv {
                 let sub = if let Some(text) = meta.raw_val() {
                     Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(text.len()))
                 } else {
-                    let (a, b) = match s.1 {
-                        crate::syntax::Info::Orig { pos, end, .. } => (pos, end),
-                        _ => (0, 0),
-                    };
-                    parser::substring(rt.host.source.borrow(), a, b)
+                    match s.1 {
+                        crate::syntax::Info::Orig { pos, end, .. } => parser::substring(rt.host.source.borrow(), pos, end),
+                        _ => syntax::ident_raw(&mut rt.host, *n),
+                    }
                 };
                 let val = syntax::lean_name_owned(&mut rt.host, *n);
                 Obj::<lean::Syntax>::ident(info, sub, val, parser::encode_preresolved(&mut rt.host, meta.pre()))

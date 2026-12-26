@@ -638,7 +638,7 @@ impl<'a, H: Host> Q<'a, H> {
                         self.h.source()[*a as usize..*b as usize].to_string()
                     }
                     crate::parse::stx::IdentRaw::Span(..) => {
-                        crate::pretty::names::to_string(&self.h.st_ref().names, *val)
+                        crate::syntax::default_ident_raw(&self.h.st_ref().names, *val)
                     }
                 };
                 // Without hygiene: no macro scope, and only the identifier's own preresolution.
