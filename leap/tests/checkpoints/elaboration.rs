@@ -1808,6 +1808,138 @@ declare_config_elab readBigConfig BigCfg
     assert_eq!(leap_defs, stock_defs, "config_eval derived instance order differed from stock");
 }
 
+/// `x[r]` for a range `r` uses `GetElem.getElem` when `Init.Data.Slice.Notation` is not imported,
+/// and `Std.*.Sliceable.mkSlice` when it is (#795).
+#[test]
+fn range_index_without_slice_notation_matches_stock() {
+    let fixture = Project::temporary("range_index_without_slice_notation");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lean = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+
+    let no_slice_src = concat!(
+        "prelude\n",
+        "import Init.Data.Range.Polymorphic.PRange\n",
+        "import Init.GetElem\n",
+        "set_option pp.notation false\n",
+        "structure X where\n",
+        "  a : Nat\n",
+        "instance : GetElem X (Std.Rci Nat) Nat (fun _ _ => True) where\n",
+        "  getElem x _ _ := x.a\n",
+        "instance : GetElem X (Std.Rco Nat) Nat (fun _ _ => True) where\n",
+        "  getElem x _ _ := x.a\n",
+        "def readRci (x : X) : Nat := x[1...*]\n",
+        "def readRco (x : X) : Nat := x[1...2]\n",
+        "#print readRci\n",
+        "#print readRco\n",
+    );
+    let with_slice_src = concat!(
+        "prelude\n",
+        "import Init.Data.Slice.Notation\n",
+        "import Init.GetElem\n",
+        "set_option pp.notation false\n",
+        "structure X where\n",
+        "  a : Nat\n",
+        "instance : Std.Rci.Sliceable X Nat Nat where\n",
+        "  mkSlice x _ := x.a\n",
+        "def sliceRci (x : X) : Nat := x[1...*]\n",
+        "#print sliceRci\n",
+    );
+    let custom_macro_src = concat!(
+        "prelude\n",
+        "import Init.Data.Slice.Notation\n",
+        "import Init.GetElem\n",
+        "set_option pp.notation false\n",
+        "def customIndex (_ : Nat) (_ : Nat) : Nat := 99\n",
+        "macro_rules\n",
+        "  | `($x[$i]) => `(customIndex $x $i)\n",
+        "def useCustom (x : Nat) : Nat := x[1]\n",
+        "#print useCustom\n",
+    );
+
+    let init_candidates_src = concat!(
+        "import Lean.Elab.Util\n",
+        "open Lean Elab in\n",
+        "#eval show CoreM Unit from do\n",
+        "  let names := (macroAttribute.getEntries (← getEnv) `«term__[_]»).map (·.declName)\n",
+        "  IO.println s!\"INIT_GET_ELEM_MACROS:{names}\"\n",
+    );
+
+    for (name, src, expected_fn) in [
+        ("NoSlice.lean", no_slice_src, "getElem x"),
+        ("WithSlice.lean", with_slice_src, "Std.Rci.Sliceable.mkSlice"),
+        ("CustomMacro.lean", custom_macro_src, "customIndex"),
+        (
+            "InitCandidates.lean",
+            init_candidates_src,
+            "INIT_GET_ELEM_MACROS:[Std.«_aux_Init_Data_Slice_Notation___macroRules_term__[_]_1», «_aux_Init_GetElem___macroRules_term__[_]_1»]",
+        ),
+    ] {
+        let file = root.join(name);
+        std::fs::write(&file, src).unwrap();
+
+        let stock_out = run_fixture_command(
+            Command::new(&stock_lean)
+                .arg(&file)
+                .env("ELAN_HOME", &elan)
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        let stock_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&stock_out.stdout),
+            String::from_utf8_lossy(&stock_out.stderr),
+        );
+        assert!(stock_out.status.success(), "stock failed on {name}:\n{stock_text}");
+        assert!(stock_text.contains(expected_fn), "expected {expected_fn} in stock output for {name}:\n{stock_text}");
+
+        let leap_out = run_fixture_command(
+            Command::new(&leap)
+                .args(["lean", file.to_str().unwrap()])
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE"),
+        );
+        let leap_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&leap_out.stdout),
+            String::from_utf8_lossy(&leap_out.stderr),
+        );
+        assert!(leap_out.status.success(), "leap failed on {name}:\n{leap_text}");
+        let extract_prints = |text: &str| -> Vec<String> {
+            let mut out = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty()
+                    || line.starts_with("Loading ")
+                    || line.starts_with("ℹ ")
+                    || line.starts_with("✔ ")
+                    || line.starts_with("Preparing ")
+                {
+                    continue;
+                }
+                let cleaned = if let Some(rest) = line.strip_prefix("info: ")
+                    && let Some((_, body)) = rest.split_once(": ")
+                {
+                    body
+                } else {
+                    line
+                };
+                out.push(cleaned.to_owned());
+            }
+            out
+        };
+        assert_eq!(
+            extract_prints(&leap_text),
+            extract_prints(&stock_text),
+            "leap output differed from stock on {name}\nleap:\n{leap_text}\nstock:\n{stock_text}"
+        );
+    }
+}
+
 /// Native `expandDoFor` (`core_macros.rs`) matches stock Lean on all single/multi-collection,
 /// pattern, hole, proof, nested control-flow, and error forms.
 #[test]
