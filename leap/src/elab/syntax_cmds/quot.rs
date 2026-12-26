@@ -806,7 +806,9 @@ impl<'a, H: Host> Q<'a, H> {
             for g in alt.arg(1).args().iter().filter(|g| g.atom_val().is_none()) {
                 for p in g.args().iter().filter(|p| p.atom_val().is_none()) {
                     let p = p.to_stx();
-                    self.check_quot_pat_kind(&p)?;
+                    if self.is_quot(&p) {
+                        self.quot_kind(&p)?;
+                    }
                 }
             }
         }
@@ -985,18 +987,6 @@ impl<'a, H: Host> Q<'a, H> {
                 _ => Err(format!("match (syntax) : unexpected pattern kind {}", self.kind(p)).into()),
             },
         }
-    }
-
-    fn check_quot_pat_kind(&mut self, p: &Stx) -> R<()> {
-        if self.is_quot(p) {
-            self.quot_kind(p)?;
-        } else if kind_is(self.h, p, "Lean.Parser.Term.namedPattern") {
-            let inner = arg(p, 3);
-            if self.is_quot(&inner) {
-                self.quot_kind(&inner)?;
-            }
-        }
-        Ok(())
     }
 }
 

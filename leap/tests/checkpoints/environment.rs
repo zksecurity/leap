@@ -7519,6 +7519,18 @@ fn quotation_and_syntax_match_macro_scopes_match_stock() {
     let source = r#"import Lean
 open Lean Elab Command
 
+open Lean.Parser.Term in
+set_option trace.extraModUses true in
+def namedDynQuot : Syntax → Option Syntax
+  | alt@`(matchAltExpr| | $_,* => $_) => some alt
+  | _ => none
+
+open Lean.Parser.Term in
+set_option trace.extraModUses true in
+def directDynQuot : Syntax → Bool
+  | `(matchAltExpr| | $_,* => $_) => true
+  | _ => false
+
 def quoted : Nat → MacroM Term := fun _ => `(a)
 
 def twoQuoted : MacroM (TSyntax `term × TSyntax `term) := do
