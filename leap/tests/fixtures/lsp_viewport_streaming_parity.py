@@ -246,8 +246,10 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
 
         client.wait_for_diagnostics(main_uri, 3)
 
-        # 4. semanticTokens/full interrupted by a didChange must return a non-error partial
-        #    SemanticTokens result (not ContentModified) and arm workspace/semanticTokens/refresh.
+        # 4. semanticTokens/full interrupted by a didChange:
+        #    Stock returns a partial SemanticTokens result and arms workspace/semanticTokens/refresh;
+        #    Leap answers ContentModified (-32801) to avoid synchronous prefix tokenisation on the
+        #    elaboration thread (#943) while still arming workspace/semanticTokens/refresh.
         srv_mark_v4 = len(client.server_requests)
         v4_src = v2_fast_src.replace(FAST_TAIL, SLOW_TAIL.replace("20000", "20001"), 1)
         client.did_change(main_uri, 4, [{"text": v4_src}])
@@ -261,7 +263,10 @@ def collect(label: str, cmd: list[str], extra_env: dict[str, str] | None = None)
             },
         )
         r_sf = client.await_response("textDocument/semanticTokens/full", id_sf, q_sf)
-        assert "error" not in r_sf and isinstance((r_sf.get("result") or {}).get("data"), list), (label, r_sf)
+        if label == "stock":
+            assert "error" not in r_sf and isinstance((r_sf.get("result") or {}).get("data"), list), (label, r_sf)
+        else:
+            assert (r_sf.get("error") or {}).get("code") == -32801, (label, r_sf)
         saw_sem_refresh = wait_server_request(client, "workspace/semanticTokens/refresh", srv_mark_v4, timeout=5.0)
         client.wait_for_diagnostics(main_uri, 5)
 

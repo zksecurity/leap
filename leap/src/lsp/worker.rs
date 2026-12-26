@@ -1916,19 +1916,16 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     ));
                                 }
                             } else if req.method == "textDocument/semanticTokens/full" {
-                                // Stock `SemanticHighlighting.lean:937` + `Requests.lean:178`
-                                // returns the pre-edit finished prefix on edit cancellation and
-                                // arms `workspace/semanticTokens/refresh` rather than returning
-                                // `ContentModified`.
-                                let _ = dispatch_worker_request(
-                                    session.as_mut(),
-                                    &file_map,
-                                    &mut imports,
-                                    &io_out,
+                                // Answer `ContentModified` rather than tokenising the finished
+                                // prefix synchronously on the elaboration thread (which would
+                                // delay the new version on large files, tracked in #943), and
+                                // still arm `workspace/semanticTokens/refresh` so the client
+                                // re-requests tokens for the new version.
+                                let _ = io_out.write_msg(&Message::error(
                                     req.id,
-                                    &req.method,
-                                    &req.params_json,
-                                );
+                                    ErrorCode::ContentModified,
+                                    "File changed.",
+                                ));
                                 refresh_tracker
                                     .borrow_mut()
                                     .on_response_sent(&req.method, false, now);
@@ -3219,7 +3216,8 @@ mod tests {
                         send_response(id, Ok(resp));
                     }
                     // Now queue semanticTokens/full and inlayHint, followed by didChange(v2):
-                    // both must return partial responses rather than ContentModified.
+                    // inlayHint returns shifted oldInlayHints, while semanticTokens/full returns
+                    // ContentModified (#943) and still arms workspace/semanticTokens/refresh.
                     tx_elab.send(WorkerEvent::Request {
                         id: RequestId::Int(107),
                         method: "textDocument/semanticTokens/full".into(),
@@ -3272,11 +3270,19 @@ mod tests {
         );
 
         let msgs = read_all_messages(&buf);
-        for id in [101, 102, 103, 104, 105, 106, 107, 108, 109] {
+        for id in [101, 102, 103, 104, 105, 106, 108, 109] {
             assert!(
                 msgs.iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(rid), .. } if *rid == id)),
                 "expected ok response (not ContentModified) for request {id}, got {msgs:?}"
             );
         }
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                Message::ResponseError { id: RequestId::Int(107), code, .. }
+                    if *code == ErrorCode::ContentModified as i32
+            )),
+            "expected ContentModified for pending semanticTokens/full on didChange (#943), got {msgs:?}"
+        );
     }
 }
