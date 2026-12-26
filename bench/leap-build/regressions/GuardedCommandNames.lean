@@ -590,7 +590,7 @@ names_in_other_context
 
 /-! Lean code can set any macro scope. -/
 
-elab "report_scope" : command => logInfo m!"{← getCurrMacroScope}, {(← get).nextMacroScope}"
+elab "report_scope" : command => do logInfo m!"{← getCurrMacroScope}, {(← get).nextMacroScope}"
 /-- Runs `c` from the next macro scope `next`. -/
 def runFrom (next : Nat) (c : Syntax) : CommandElabM Unit := do
   modify fun s => { s with nextMacroScope := next }
@@ -598,45 +598,43 @@ def runFrom (next : Nat) (c : Syntax) : CommandElabM Unit := do
   logInfo m!"{(← get).nextMacroScope}"
 
 /--
-error: elaboration function for `commandReport_scope` has not been implemented
+info: 1, 2
 ---
 info: 2
 -/
 #guard_msgs in
 run_cmd runFrom 1 (← `(report_scope))
 /--
-error: elaboration function for `commandReport_scope` has not been implemented
+info: 0, 1
 ---
 info: 1
 -/
 #guard_msgs in
 run_cmd runFrom 0 (← `(report_scope))
 /--
-error: elaboration function for `commandReport_scope` has not been implemented
+info: 9223372036854775808, 9223372036854775809
 ---
 info: 9223372036854775809
 -/
 #guard_msgs in
 run_cmd runFrom 9223372036854775808 (← `(report_scope))
 /--
-error: elaboration function for `commandReport_scope` has not been implemented
+info: 9223372036854775806, 9223372036854775807
 ---
 info: 9223372036854775807
 -/
 #guard_msgs in
 run_cmd runFrom 9223372036854775806 (← `(report_scope))
-macro "scoped_definition" : command => `(def scoped := 1)
+macro "scoped_definition" : command => `(def numbered := 1)
 /--
-error: elaboration function for `commandScoped_definition` has not been implemented
+info: 9223372036854775905
 ---
-info: 9223372036854775901
----
-info: []
+info: [[9223372036854775901]]
 -/
 #guard_msgs in
 run_cmd do
   runFrom 9223372036854775900 (← `(scoped_definition))
-  let names := (← getEnv).constants.map₂.toList.map (·.1) |>.filter (·.eraseMacroScopes == `scoped)
+  let names := (← getEnv).constants.map₂.toList.map (·.1) |>.filter (·.eraseMacroScopes == `numbered)
   logInfo m!"{names.map fun n => (extractMacroScopes n).scopes}"
 /--
 info: [9223372036854775810], 9223372036854775839
