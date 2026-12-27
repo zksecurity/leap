@@ -233,8 +233,8 @@ pub(crate) struct UserCache {
     modules: PathBuf,
     stamps_dir: Option<PathBuf>,
     file_stamps: RwLock<Option<FileStampStore>>,
-    /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
-    staged: Option<PathBuf>,
+    /// The indices of what is being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
+    staged: Vec<PathBuf>,
     /// The files of artifacts that this one's caller checked outside the store ([`UserCache::with_staged`]).
     checked: FxHashMap<Hash, PathBuf>,
     /// The file `lean` checks ([`UserCache::for_lean_file`]).
@@ -800,7 +800,7 @@ impl UserCache {
             modules,
             stamps_dir,
             file_stamps: RwLock::new(None),
-            staged: None,
+            staged: Vec::new(),
             checked: Default::default(),
             lean_file: None,
             set: Mutex::new(None),
@@ -840,11 +840,11 @@ impl UserCache {
     /// The user's cache with `staged`, the index entries of a downloaded archive not yet admitted, read where its own
     /// index has none: what a lookup of the archive's package's modules finds once it is admitted, from which `leap cache
     /// get` computes the keys it admits. It keeps no file stamps.
-    pub(crate) fn with_staged(staged: PathBuf, checked: &[(Hash, PathBuf)]) -> UserCache {
+    pub(crate) fn with_staged(staged: &[PathBuf], checked: &[(Hash, PathBuf)]) -> UserCache {
         let mut cache = UserCache::open();
         cache.checked = checked.iter().cloned().collect();
         cache.stamps_dir = None;
-        cache.staged = Some(staged);
+        cache.staged = staged.to_vec();
         cache
     }
 
@@ -1360,10 +1360,10 @@ impl UserCache {
         let name = crate::artifact::hex(key);
         let local = self.read_index.join(&name);
         // An archive's staged entry is read where the cache has none.
-        let path = match self.staged.as_ref().map(|dir| dir.join(&name)).filter(|staged| staged.exists()) {
-            Some(staged) if !local.exists() => staged,
+        let path = match self.staged.iter().map(|dir| dir.join(&name)).find(|staged| staged.exists()) {
             _ if local.exists() => local,
-            _ => IN_PLACE.lock().expect("what is aside").entries.get(key).cloned().unwrap_or(local),
+            Some(staged) => staged,
+            None => IN_PLACE.lock().expect("what is aside").entries.get(key).cloned().unwrap_or(local),
         };
         match std::fs::read_to_string(&path) {
             Ok(text) => Some((path, text)),
@@ -2778,7 +2778,7 @@ mod tests {
                 read_modules: root.join("modules"),
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
-                staged: None,
+                staged: Vec::new(),
             checked: Default::default(),
                 lean_file: None,
                 set: std::sync::Mutex::new(None),
@@ -2846,7 +2846,7 @@ mod tests {
             read_modules: root.join("modules"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
-            staged: None,
+            staged: Vec::new(),
             checked: Default::default(),
             lean_file: None,
             set: std::sync::Mutex::new(None),
@@ -2923,7 +2923,7 @@ mod tests {
             read_modules: root.join("modules"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
-            staged: None,
+            staged: Vec::new(),
             checked: Default::default(),
             lean_file: None,
             set: std::sync::Mutex::new(None),

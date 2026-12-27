@@ -7601,7 +7601,7 @@ impl Workspace {
             staged.admit_artifacts(&cache, |m| own.contains(m))?;
             // A staging of the derived pack alone holds no entries to compute keys for.
             let keys = if staged.index_keys().is_empty() { Default::default() } else {
-                plans.iter().flat_map(|(plan, native_keys)| self.package_index_keys(plan, native_keys, package, staged.index(), &[])).collect()
+                plans.iter().flat_map(|(plan, native_keys)| self.package_index_keys(plan, native_keys, package, &[staged.index()], &[])).collect()
             };
             staged.admit(&cache, &keys)
         };
@@ -7613,7 +7613,7 @@ impl Workspace {
                 if let Some(home) = crate::elab::lean_meta::cache_base_dir() {
                     return aside_in_place(key, &home, crate::artifact::run_asides(), |m| own.contains(m))
                         .and_then(|aside| aside.map(|aside| {
-                            let keys = self.package_index_keys(plan.0, plan.1, package, aside.index.clone(), &aside.artifacts);
+                            let keys = self.package_index_keys(plan.0, plan.1, package, &aside.index, &aside.artifacts);
                             aside.admit(&keys)
                         }).transpose())
                         .transpose().map(|admitted| (package.clone(), admitted));
@@ -7757,7 +7757,7 @@ impl Workspace {
     /// this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
     /// other packages as the user's cache has them and the package's own as the archive's entries resolve them.
     fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, package: &str,
-        index: PathBuf, checked: &[(crate::artifact::Hash, PathBuf)]) -> std::collections::HashSet<crate::artifact::Hash>
+        index: &[PathBuf], checked: &[(crate::artifact::Hash, PathBuf)]) -> std::collections::HashSet<crate::artifact::Hash>
     {
         let closure = self.package_closure(plan, package);
         let deps = plan.dependencies();

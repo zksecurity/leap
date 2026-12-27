@@ -421,21 +421,21 @@ pub fn partial_record(cache: &Path, hash: &Hash) -> PathBuf {
 pub const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
 
 /// Names the directories of what downloads set aside in the read-only home cache of a run ([`RUN_CACHE_DIR`], set with it),
-/// so that every process of the run finds a module aside in the same one ([`aside_of`]): their manifests' keys, joined.
+/// so that every process of the run finds a module aside in the same one ([`aside_in`]): their names, joined.
 pub const RUN_ASIDES: &str = "LEAP_RUN_ASIDES";
 
 /// How many of them a run names, the first in order: an environment variable has room for more.
 const MOST_ASIDES: usize = 1500;
 
 /// What [`RUN_ASIDES`] says for the home cache `home`: what downloads set aside in it for the active Lean patch version
-/// (`build::dependency_cache`: `downloads/VERSION/KEY.aside`), in order.
+/// (`build::dependency_cache`: `downloads/VERSION/KEY.N.aside`), in order. Each comes there whole and gets no artifact after.
 pub fn asides(home: &Path) -> String {
     let Ok(entries) = std::fs::read_dir(home.join("downloads").join(lean_rt::patches::active().version)) else { return String::new() };
-    let mut keys: Vec<String> = entries.flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".aside").filter(|key| of_hex(key).is_ok()).map(String::from)).collect();
-    keys.sort();
-    keys.truncate(MOST_ASIDES);
-    keys.join(":")
+    let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.strip_suffix(".aside").and_then(|name| name.split_once('.')).is_some_and(|(key, _)| of_hex(key).is_ok())).collect();
+    names.sort();
+    names.truncate(MOST_ASIDES);
+    names.join(":")
 }
 
 /// The directory among `asides` (as [`asides`] gives them) in the home cache `home` that a run finds the artifact `hash` in: the
@@ -443,7 +443,7 @@ pub fn asides(home: &Path) -> String {
 pub fn aside_in(home: &Path, asides: &str, hash: &Hash) -> Option<PathBuf> {
     let downloads = home.join("downloads").join(lean_rt::patches::active().version);
     let rel = path(Path::new("artifacts"), hash);
-    asides.split(':').filter(|key| !key.is_empty()).map(|key| downloads.join(format!("{key}.aside"))).find(|dir| dir.join(&rel).is_file())
+    asides.split(':').filter(|name| !name.is_empty()).map(|name| downloads.join(name)).find(|dir| dir.join(&rel).is_file())
 }
 
 /// The asides this run named when it began ([`RUN_ASIDES`]): none in a run whose home cache can be written, nor before it began.
