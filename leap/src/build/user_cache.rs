@@ -3118,7 +3118,7 @@ mod tests {
             ObservedRead { import_check, ..cwd_read(&ws, "App.lean") }
         };
         let record = |key: Hash, imported: bool| cache.record(&key, &key, &art, "", &[check(imported)], &src, &ws, &build, false);
-        let found = |key: Hash| cache.lookup(&key, &src, &ws).is_some();
+        let found = |key: Hash| cache.lookup_in(&key, &src, &ws, false).is_some();
         let (yes, no) = ([1; 32], [2; 32]);
         root_file("import App.A\n");
         assert!(record(yes, true) && !record(no, false));
