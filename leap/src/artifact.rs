@@ -420,28 +420,48 @@ pub fn partial_record(cache: &Path, hash: &Hash) -> PathBuf {
 /// setting: a run sets it, and one that finds it set uses that cache.
 pub const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
 
-/// The directories of what downloads set aside in the user's cache `cache` for the active Lean patch version, in order
-/// (`build::dependency_cache`: `downloads/VERSION/KEY.aside`).
-pub fn asides(cache: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(cache.join("downloads").join(lean_rt::patches::active().version)) else { return Vec::new() };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "aside")).collect();
-    dirs.sort();
-    dirs
+/// Names the directories of what downloads set aside in the read-only home cache of a run ([`RUN_CACHE_DIR`], set with it),
+/// so that every process of the run finds a module aside in the same one ([`aside_of`]): their manifests' keys, joined.
+pub const RUN_ASIDES: &str = "LEAP_RUN_ASIDES";
+
+/// How many of them a run names, the first in order: an environment variable has room for more.
+const MOST_ASIDES: usize = 1500;
+
+/// What [`RUN_ASIDES`] says for the home cache `home`: what downloads set aside in it for the active Lean patch version
+/// (`build::dependency_cache`: `downloads/VERSION/KEY.aside`), in order.
+pub fn asides(home: &Path) -> String {
+    let Ok(entries) = std::fs::read_dir(home.join("downloads").join(lean_rt::patches::active().version)) else { return String::new() };
+    let mut keys: Vec<String> = entries.flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".aside").filter(|key| of_hex(key).is_ok()).map(String::from)).collect();
+    keys.sort();
+    keys.truncate(MOST_ASIDES);
+    keys.join(":")
 }
 
-/// In a run that caches apart from its read-only home cache, where the home cache has aside `rel`, a file of the cache named by an artifact's
-/// hash. The run has the hashes of modules aside from the index entries it checked (`build::dependency_cache::InPlace::admit`).
-pub fn aside_file(rel: &Path) -> Option<PathBuf> {
-    std::env::var_os(RUN_CACHE_DIR)?;
-    asides(&user_cache()).into_iter().map(|d| d.join(rel)).find(|p| p.is_file())
+/// The directory among `asides` (as [`asides`] gives them) in the home cache `home` that a run finds the artifact `hash` in: the
+/// first that has it. What a run takes from aside is checked in that directory (`build::dependency_cache::aside_in_place`).
+pub fn aside_in(home: &Path, asides: &str, hash: &Hash) -> Option<PathBuf> {
+    let downloads = home.join("downloads").join(lean_rt::patches::active().version);
+    let rel = path(Path::new("artifacts"), hash);
+    asides.split(':').filter(|key| !key.is_empty()).map(|key| downloads.join(format!("{key}.aside"))).find(|dir| dir.join(&rel).is_file())
 }
 
-/// The user's cache's record of the partial artifact `hash`, or, in a run that caches apart from a read-only one, the record beside the artifact
-/// that a download set aside there ([`aside_file`]).
+/// The asides this run named when it began ([`RUN_ASIDES`]): none in a run whose home cache can be written, nor before it began.
+pub fn run_asides() -> &'static str {
+    static NAMED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    match NAMED.get() {
+        Some(named) => named,
+        None => std::env::var(RUN_ASIDES).map_or("", |named| NAMED.get_or_init(|| named)),
+    }
+}
+
+/// The user's cache's record of the partial artifact `hash`: beside the artifact in the store, or, when the store has no such
+/// artifact and a download set it aside, beside it there ([`aside_in`]).
 pub fn record_path(hash: &Hash) -> PathBuf {
-    let path = partial_record(&user_cache(), hash);
-    if path.exists() { return path; }
-    aside_file(&partial_record(Path::new(""), hash)).unwrap_or(path)
+    let cache = user_cache();
+    let asides = run_asides();
+    let aside = !asides.is_empty() && !path(&cache.join("artifacts"), hash).exists();
+    partial_record(&aside.then(|| aside_in(&cache, asides, hash)).flatten().unwrap_or(cache), hash)
 }
 
 /// Where the file of the artifact `hash` ends when it is partial: the cut the user's cache records for it. A partial

@@ -3719,6 +3719,13 @@ impl Drop for JoinOnDrop {
     }
 }
 
+/// Why a workspace's native libraries were not made ([`Workspace::try_natives`]).
+enum NativesFailure {
+    /// A job of the resolver's failed: its output, as it is shown.
+    Job(String),
+    Link(String),
+}
+
 impl Workspace {
     fn new(dir: PathBuf) -> Workspace {
         std::sync::LazyLock::force(&COMMAND_BEGUN);
@@ -5071,8 +5078,8 @@ impl Workspace {
             plan.targets.iter().filter_map(|t| t.exe.as_ref().map(|e| e.root.clone())).collect()
         } else { Vec::new() };
         let mut dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
-        if !cfg.no_cache && !cfg.olean_only {
-            if over.is_some() && dep_count == 0 {
+        if !cfg.olean_only {
+            if dep_count == 0 && (over.is_some() || cfg.no_cache) {
                 // What it takes is there.
             } else if dep_count == 0 {
                 // A workspace that imports none of its dependency packages yet has them ready for when it does.
@@ -5082,7 +5089,7 @@ impl Workspace {
                 let what = dependencies_label(&dep_mods);
                 drop(dep_mods);
                 match self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), cfg) {
-                    crate::build::dependency_cache::Got::Missing => log_line(cfg, &format!("{what} not in the leap cache")),
+                    crate::build::dependency_cache::Got::Missing => if !cfg.no_cache { log_line(cfg, &format!("{what} not in the leap cache")); },
                     crate::build::dependency_cache::Got::Had => {}
                     crate::build::dependency_cache::Got::Unpacked { .. } => {
                         dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
@@ -6554,10 +6561,21 @@ impl Workspace {
     /// library and merging results into `.lake/leap/natives.json`. In a command that runs no jobs, those linked last
     /// ([`Workspace::natives_as_linked`]).
     fn natives(&self, plan: &Plan, cfg: BuildCfg) -> Vec<crate::build::plan::NativeFile> {
+        self.try_natives(plan, cfg).unwrap_or_else(|e| match e {
+            NativesFailure::Job(output) => {
+                std::io::Write::write_all(&mut std::io::stderr(), output.as_bytes()).expect("print the resolver's output");
+                exit_clean(1)
+            }
+            NativesFailure::Link(e) => fail(&e),
+        })
+    }
+
+    /// [`Workspace::natives`], or why a library did not build or link: for a caller that can do without them.
+    fn try_natives(&self, plan: &Plan, cfg: BuildCfg) -> Result<Vec<crate::build::plan::NativeFile>, NativesFailure> {
         if plan.natives.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        if !self.runs_jobs() { return self.natives_as_linked(plan).0; }
+        if !self.runs_jobs() { return Ok(self.natives_as_linked(plan).0); }
         let inline = self.inline_natives.borrow_mut().take();
         let has_inline_for = |n: &crate::build::plan::Natives| {
             inline.as_ref().is_some_and(|rows| {
@@ -6591,25 +6609,25 @@ impl Workspace {
         if !inline_targets.is_empty()
             && let Some(rows) = inline.as_deref()
         {
-            for r in self.link_natives_of_targets(&inline_targets, rows) {
+            for r in self.link_natives_of_targets(&inline_targets, rows).map_err(NativesFailure::Link)? {
                 resolved.insert((r.package.clone(), r.library.clone()), r);
             }
         }
         if !to_build.is_empty() {
             log_progress(cfg, "Building native libraries...");
-            let built = self.build_natives(&to_build, &plan.git_checkouts, cfg);
-            for r in self.link_natives_of_targets(&to_build, &built) {
+            let built = self.build_natives(&to_build, &plan.git_checkouts, cfg).map_err(NativesFailure::Job)?;
+            for r in self.link_natives_of_targets(&to_build, &built).map_err(NativesFailure::Link)? {
                 resolved.insert((r.package.clone(), r.library.clone()), r);
             }
         }
-        plan.natives
+        Ok(plan.natives
             .iter()
             .map(|n| {
                 resolved
                     .remove(&(n.package.clone(), n.library.clone()))
                     .unwrap_or_else(|| fail(&format!("missing native mapping for {} {}", n.package, n.library)))
             })
-            .collect()
+            .collect())
     }
 
     /// Prepare a Lake sysroot under `.lake/leap` (`bin/lean` -> leap, `include/lean` headers) atomically and return
@@ -6739,13 +6757,13 @@ impl Workspace {
 
     /// Lake's build of the libraries in `targets` ([`Workspace::natives`]), using per-invocation temp files and
     /// immediately seeding per-library `.lake/leap/natives-check/` entries inline so the next edit or sibling switch
-    /// avoids spawning a separate `LakeOptions natives-check` process.
+    /// avoids spawning a separate `LakeOptions natives-check` process. The output of a build that failed, as it is shown.
     fn build_natives(
         &self,
         targets: &[&crate::build::plan::Natives],
         checkouts: &[(String, PathBuf)],
         cfg: BuildCfg,
-    ) -> Vec<BuiltNative> {
+    ) -> Result<Vec<BuiltNative>, String> {
         let tag = unique_suffix();
         let list = self.state.join(format!("natives-list-{tag}.txt"));
         let built = self.state.join(format!("natives-built-{tag}.json"));
@@ -6861,14 +6879,14 @@ impl Workspace {
                 self.store_lake_configs(&githash);
             }
         }
-        if !output.is_empty() && (code != 0 || cfg.show_info()) {
+        if code != 0 { return Err(format_resolver_output(&output)); }
+        if !output.is_empty() && cfg.show_info() {
             let formatted = format_resolver_output(&output);
             match cfg.stream {
-                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).expect("print the resolver's output"),
+                LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).expect("print the resolver's output"),
                 _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).expect("print the resolver's output"),
             }
         }
-        if code != 0 { exit_clean(1); }
         if let Some(mut ws_obs) = observed
             && let Ok(nc_bytes) = std::fs::read(&check_out)
             && let Ok(nc_rows) = serde_json::from_slice::<Vec<CheckedNative>>(&nc_bytes)
@@ -6915,8 +6933,8 @@ impl Workspace {
                 Self::store_native_check_snapshots(&nc_entry, &ws_obs, &base_snap, &rows);
             }
         }
-        serde_json::from_str(&std::fs::read_to_string(&built).unwrap_or_else(|e| fail(&format!("{}: {e}", built.display()))))
-            .unwrap_or_else(|e| fail(&format!("{}: {e}", built.display())))
+        Ok(serde_json::from_str(&std::fs::read_to_string(&built).unwrap_or_else(|e| fail(&format!("{}: {e}", built.display()))))
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", built.display()))))
     }
 
     /// Link each library in `targets` from `built` with coherent input verification through publication,
@@ -6926,20 +6944,20 @@ impl Workspace {
         &self,
         targets: &[&crate::build::plan::Natives],
         built: &[BuiltNative],
-    ) -> Vec<crate::build::plan::NativeFile> {
-        let rows: Vec<crate::build::plan::NativeFile> = targets.iter().map(|n| {
+    ) -> Result<Vec<crate::build::plan::NativeFile>, String> {
+        let rows = targets.iter().map(|n| {
             let b = built.iter().find(|b| b.package == n.package && b.library == n.library)
                 .unwrap_or_else(|| fail(&format!("the resolver built no natives of {} {}", n.package, n.library)));
             let objects: Vec<PathBuf> = b.objects.iter().map(|p| self.dir.join(p)).collect();
             let libraries: Vec<PathBuf> = b.libraries.iter().map(|p| self.dir.join(p)).collect();
             let (file, hash, inputs) = if !objects.is_empty() || !libraries.is_empty() {
                 let (lib, hex, inputs) = link_natives(&objects, &libraries)
-                    .unwrap_or_else(|e| fail(&format!("linking natives of {} {}: {e}", n.package, n.library)));
+                    .map_err(|e| format!("linking natives of {} {}: {e}", n.package, n.library))?;
                 (Some(lib), hex, inputs)
             } else {
                 (None, String::new(), Vec::new())
             };
-            crate::build::plan::NativeFile {
+            Ok(crate::build::plan::NativeFile {
                 package: n.package.clone(),
                 library: n.library.clone(),
                 modules: n.modules.clone(),
@@ -6947,8 +6965,8 @@ impl Workspace {
                 hash,
                 inputs,
                 trace: Some(b.trace.clone()),
-            }
-        }).collect();
+            })
+        }).collect::<Result<Vec<_>, String>>()?;
         let path = self.state.join("natives.json");
         let _lock = lock_file(&self.state.join(".natives.lock"), true)
             .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".natives.lock").display())));
@@ -7453,7 +7471,8 @@ impl Workspace {
         if let Some((set, _)) = sets_over(base).find(|(_, modules)| is_it(modules)) { return Some(set); }
         let set = match plan.closure(&refs.roots) {
             Some(_) => self.reconstruct_set(plan, native_keys, package, refs),
-            None => self.roots_plan(package, &refs.roots, cfg).and_then(|(plan, keys)| self.reconstruct_set(&plan, &keys, package, refs)),
+            None => self.roots_plan(package, &refs.roots, cfg)
+                .and_then(|plan| self.reconstruct_set(&plan, &self.available_native_keys(&plan), package, refs)),
         }.and_then(|set| {
             if crate::artifact::hex(&set.key) == refs.set { Ok(set) } else { Err("the dependency set of the derived files is not the one its packages' artifacts make here".into()) }
         });
@@ -7582,18 +7601,19 @@ impl Workspace {
             staged.admit_artifacts(&cache, |m| own.contains(m))?;
             // A staging of the derived pack alone holds no entries to compute keys for.
             let keys = if staged.index_keys().is_empty() { Default::default() } else {
-                plans.iter().flat_map(|(plan, native_keys)| self.package_index_keys(plan, native_keys, package, staged.index())).collect()
+                plans.iter().flat_map(|(plan, native_keys)| self.package_index_keys(plan, native_keys, package, staged.index(), &[])).collect()
             };
             staged.admit(&cache, &keys)
         };
-        // What a download set aside of the packages, as far as the plan has it, each after those it depends on.
+        // What an earlier download set aside of the packages, as far as the plan has it, each after those it depends on. It needs
+        // nothing of the server.
         let admit_aside = |packages: &[(String, crate::artifact::Hash)], plan: (&Plan, &Keys)| -> Vec<(String, Result<Got, String>)> {
             packages.iter().filter_map(|(package, key)| {
                 let own = own_modules(package, &[plan]);
                 if let Some(home) = crate::elab::lean_meta::cache_base_dir() {
-                    return aside_in_place(key, &home, |m| own.contains(m))
+                    return aside_in_place(key, &home, crate::artifact::run_asides(), |m| own.contains(m))
                         .and_then(|aside| aside.map(|aside| {
-                            let keys = self.package_index_keys(plan.0, plan.1, package, aside.index.clone());
+                            let keys = self.package_index_keys(plan.0, plan.1, package, aside.index.clone(), &aside.artifacts);
                             aside.admit(&keys)
                         }).transpose())
                         .transpose().map(|admitted| (package.clone(), admitted));
@@ -7606,11 +7626,18 @@ impl Workspace {
             }).collect()
         };
         for (package, key, fetched) in downloads {
+            for (package, admitted) in admit_aside(&[(package.clone(), key)], (plan, native_keys)) { came(&package, admitted, false); }
             match fetched {
                 Fetched::Staged(mut staged) => {
                     // The plan of the derived files' roots, when the workspace's own lacks a module of them.
                     let mut wide = staged.derived_roots().filter(|roots| plan.closure(roots).is_none())
-                        .map(|roots| self.roots_plan(&package, roots, cfg));
+                        .map(|roots| self.roots_plan(&package, roots, cfg).and_then(|plan| {
+                            // Their native libraries, some of which no module of the workspace takes: without them the workspace has
+                            // the package, and not what the build derived.
+                            self.try_natives(&plan, cfg).map_err(|e| format!("the native libraries of its other modules: {}", match e { NativesFailure::Job(e) | NativesFailure::Link(e) => e }))?;
+                            let keys = self.available_native_keys(&plan);
+                            Ok((plan, keys))
+                        }));
                     if let Some(Ok((wide, keys))) = &wide {
                         let packages: Vec<_> = self.archive_keys(plan).into_iter().map(|(p, k, _)| (p, k)).collect();
                         for (package, admitted) in admit_aside(&packages, (wide, keys)) { came(&package, admitted, false); }
@@ -7638,10 +7665,7 @@ impl Workspace {
                     drop(staged);
                     came(&package, admitted, downloaded);
                 }
-                Fetched::Had => {
-                    came(&package, Ok(Got::Had), false);
-                    for (package, admitted) in admit_aside(&[(package.clone(), key)], (plan, native_keys)) { came(&package, admitted, false); }
-                }
+                Fetched::Had => came(&package, Ok(Got::Had), false),
                 Fetched::Missing => {}
             }
         }
@@ -7712,24 +7736,28 @@ impl Workspace {
     }
 
     /// The plan of the modules `roots` of the dependency package `top`, with the native libraries that the modules of their closure
-    /// take built, and its native fingerprints, which those modules' keys take.
-    fn roots_plan(&self, top: &str, roots: &[String], cfg: BuildCfg) -> Result<(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>), String> {
+    /// take.
+    fn roots_plan(&self, top: &str, roots: &[String], cfg: BuildCfg) -> Result<Plan, String> {
         let targets: Vec<String> = roots.iter().map(|r| format!("@{top}/+{r}")).collect();
         let mut plan = self.try_plan_inner(&targets, cfg, &mut true, false)
             .map_err(|_| format!("the roots {} are no modules of {top}'s", roots.join(", ")))?;
         let modules: rustc_hash::FxHashSet<String> = plan.dependencies().into_iter().map(|m| m.name.clone()).collect();
         plan.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)));
-        self.natives(&plan, cfg);
-        let (rows, verified) = self.available_natives(&plan);
-        let native_keys = plan.native_fingerprints(&rows, &verified);
-        Ok((plan, native_keys))
+        Ok(plan)
     }
 
-    /// The keys under which an archive of the dependency package `package`, its index entries in `index`, may enter the user's cache: those
+    /// The native fingerprints of `plan`'s modules, which their keys take, of the native libraries that are built.
+    fn available_native_keys(&self, plan: &Plan) -> std::collections::HashMap<String, crate::build::plan::NativeKey> {
+        let (rows, verified) = self.available_natives(plan);
+        plan.native_fingerprints(&rows, &verified)
+    }
+
+    /// The keys under which an archive of the dependency package `package`, its index entries in `index` and those of its artifacts that
+    /// are not in the store in the files `checked`, may enter the user's cache: those
     /// this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
     /// other packages as the user's cache has them and the package's own as the archive's entries resolve them.
     fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, package: &str,
-        index: PathBuf) -> std::collections::HashSet<crate::artifact::Hash>
+        index: PathBuf, checked: &[(crate::artifact::Hash, PathBuf)]) -> std::collections::HashSet<crate::artifact::Hash>
     {
         let closure = self.package_closure(plan, package);
         let deps = plan.dependencies();
@@ -7737,7 +7765,7 @@ impl Workspace {
             deps.iter().copied().filter(|m| m.package.as_deref().is_some_and(|p| closure.contains(p))).collect();
         let own: std::collections::HashSet<&str> =
             modules.iter().filter(|m| m.package.as_deref() == Some(package)).map(|m| m.name.as_str()).collect();
-        let cache = crate::build::user_cache::UserCache::with_staged(index);
+        let cache = crate::build::user_cache::UserCache::with_staged(index, checked);
         let no_stand_ins = rustc_hash::FxHashMap::default();
         cached_prefix(&cache, crate::build::deps::SetView::Manifest(&load_manifest(&self.base)), &modules, &plan.settings(), native_keys, &self.dir, None, true, true, false, &no_stand_ins)
             .into_iter().filter(|(name, ..)| own.contains(name.as_str())).map(|(_, key, _, _)| key).collect()
@@ -9055,8 +9083,8 @@ fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, graph: cr
 {
     use crate::build::dependency_cache::Fetched;
     // A run that caches apart from the read-only home cache takes cached modules from the home cache alone: an archive
-    // unpacked into its own cache would never be read.
-    let home = crate::elab::lean_meta::cache_base_dir();
+    // unpacked into its own cache would never be read. One that may not download takes what is there.
+    let home = crate::elab::lean_meta::cache_base_dir().or_else(|| cfg.no_cache.then(crate::elab::lean_meta::cache_dir));
     let others = keys.iter().filter(|(_, _, top)| !top).count();
     let (ended, others_ended) = std::sync::mpsc::channel::<()>();
     let mut others_ended = Some(others_ended);
@@ -11926,6 +11954,7 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
     let [out] = args else { fail("expected `bundle-programs DIR`") };
     // Capture against the bundle's own caches, even when the caller overrides HOME's defaults.
     leap_sys::process::remove_env_var("LEAP_RUN_CACHE_DIR");
+    leap_sys::process::remove_env_var(crate::artifact::RUN_ASIDES);
     leap_sys::process::remove_env_var("LEAP_BUILD_CACHE");
     let out = std::path::absolute(out).unwrap_or_else(|e| fail(&format!("{out}: {e}")));
     // Remove a partial bundle only when this invocation created the output directory.

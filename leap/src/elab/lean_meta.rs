@@ -5980,6 +5980,7 @@ pub(crate) fn claim_workspace(workspace: &std::path::Path) -> Result<(), String>
     let Some(home) = read_only_home()? else { return Ok(()) };
     let dir = make_run_cache(&home, &workspace)
         .map_err(|e| format!("{} is read-only and no cache could be made in {}/.lake/leap: {e}", home.display(), workspace.display()))?;
+    leap_sys::process::set_env_var(crate::artifact::RUN_ASIDES, crate::artifact::asides(&home));
     leap_sys::process::set_env_var(RUN_CACHE_DIR, &dir);
     Ok(())
 }
@@ -6013,6 +6014,7 @@ pub(crate) fn prepare_script_cache() -> Result<(), String> {
     leap_sys::process::remove_dir_at_exit(dir.clone());
     let made = RUN_CACHE_LINKED.iter().try_for_each(|sub| link_tree(&home.join(sub), &dir.join(sub)));
     made.map_err(|e| format!("{} is read-only and no cache could be made in {}: {e}", home.display(), dir.display()))?;
+    leap_sys::process::set_env_var(crate::artifact::RUN_ASIDES, crate::artifact::asides(&home));
     leap_sys::process::set_env_var(RUN_CACHE_DIR, &dir);
     Ok(())
 }

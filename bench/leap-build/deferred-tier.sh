@@ -578,6 +578,21 @@ importing
 leap build Later > "$work/later.log" 2>&1 || { cat "$work/later.log" >&2; fail "later: the build that imports the module failed with the server down"; }
 grep -q "Built Later" "$work/later.log" && ! grep -q "Built Base\|Built Dep\|downloaded\|warning: the leap cache" "$work/later.log" || { cat "$work/later.log" >&2; fail "later: the module did not come from aside, or not silently"; }
 [ "$(indexed)" = "1 of 1" ] || fail "later: the module is not in the cache's index after the build that took it"
+# Another workspace that imports what is aside, of base alone: base is its top package, whose archive it has, and it asks for what the
+# build derived from base's modules, which no manifest names. What is aside needs no answer of the server's, nor a build that may ask.
+for offline in "" --offline; do
+  consumer "alone$offline"
+  importing
+  alone=$work/$consumer-ws/alone
+  mkdir "$alone"
+  cp "$repo/bench/leap-build/root/lean-toolchain" "$alone/"
+  printf 'import Lake\nopen Lake DSL\n\npackage alone\n\nrequire base from git "%s" @ "main"\n\n@[default_target]\nlean_lib Alone\n' "$work/base" > "$alone/lakefile.lean"
+  printf 'import Base.More\n\ntheorem Alone.more : Base.one + 1 = 2 := Base.more\n' > "$alone/Alone.lean"
+  (cd "$alone" && exec -a lake "$leap" update) > "$work/alone-update.log" 2>&1 || { cat "$work/alone-update.log" >&2; fail "alone: lake update failed"; }
+  (cd "$alone" && leap build $offline) > "$work/alone.log" 2>&1 || { cat "$work/alone.log" >&2; fail "alone: the build $offline failed"; }
+  grep -q "Built Alone" "$work/alone.log" && ! grep -q "Built Base\|warning: the leap cache: base: .*index entry" "$work/alone.log" \
+    || { cat "$work/alone.log" >&2; fail "alone: the module did not come from aside in a build $offline"; }
+done
 # A home that cannot be written, as an agent's sandbox has it: the build caches in the workspace and reads the module where it lies.
 # read_only [0|1]: the home cache read-only, or as it was.
 read_only() { if [ "$1" = 1 ]; then chmod -R a-w "$HOME/.cache/leap"; else chmod -R u+w "$HOME/.cache/leap"; fi; }
