@@ -9496,13 +9496,14 @@ fn an_import_added_to_a_library_root_keeps_modules_that_ask_for_their_own() {
     // The function as Mathlib has it.
     write("Check.lean", r##"import Lean
 open Lean
-def Mathlib.Linter.isInLibraryRoot (modName : Name) : IO Bool := do
-  let rootPath := (modName.getRoot.toString : System.FilePath).addExtension "lean"
+def Mathlib.Linter.isInLibraryRoot (rootPath : System.FilePath) (modName : Name) : IO Bool := do
   if ← rootPath.pathExists then
     let res ← parseImports' (← IO.FS.readFile rootPath) ""
     return res.imports.any (·.module == modName)
   else return false
-elab "#in_root" : command => do logInfo m!"{← getMainModule} in root: {← Mathlib.Linter.isInLibraryRoot (← getMainModule)}"
+elab "#in_root" : command => do
+  let some dir := (System.FilePath.mk (← getFileName)).parent | throwError "no root"
+  logInfo m!"{← getMainModule} in root: {← Mathlib.Linter.isInLibraryRoot (dir.withExtension "lean") (← getMainModule)}"
 elab "#root_length" : command => do logInfo m!"length: {(← IO.FS.readFile "App.lean").length}"
 "##);
     let root_file = |modules: &[&str]| write("App.lean", &modules.iter().map(|m| format!("import App.{m}\n")).collect::<String>());
