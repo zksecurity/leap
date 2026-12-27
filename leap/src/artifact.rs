@@ -416,13 +416,21 @@ pub fn partial_record(cache: &Path, hash: &Hash) -> PathBuf {
     cache.join("partial").join(format!("{}.json", hex(hash)))
 }
 
+/// The user's cache's record of the partial artifact `hash`, or, in a run that caches apart from a read-only one, the record beside the artifact
+/// that a download set aside there (`build::dependency_cache::aside_file`).
+pub fn record_path(hash: &Hash) -> PathBuf {
+    let path = partial_record(&user_cache(), hash);
+    if path.exists() { return path; }
+    crate::build::dependency_cache::aside_file(&partial_record(Path::new(""), hash)).unwrap_or(path)
+}
+
 /// Where the file of the artifact `hash` ends when it is partial: the cut the user's cache records for it. A partial
 /// artifact is a prefix of its file, which the record admits wherever the prefix lies (the user's store, a build's, a
 /// dependency set's); none for an artifact the cache has no record of.
 pub fn recorded_cut(hash: &Hash) -> Result<Option<usize>, String> {
     #[derive(serde::Deserialize)]
     struct Cut { cut: u64 }
-    let path = partial_record(&user_cache(), hash);
+    let path = record_path(hash);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

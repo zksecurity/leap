@@ -7414,7 +7414,10 @@ impl Workspace {
             past.is_some_and(|past| crate::artifact::hex(&crate::build::deps::DependencySet::key_of(base.modules.iter().map(|m| &m.hash).chain(&past))) == refs.set)
         };
         if let Some((set, _)) = sets_over(base).find(|(_, modules)| is_it(modules)) { return Some(set); }
-        let set = self.reconstruct_set(plan, native_keys, package, refs, cfg).and_then(|set| {
+        let set = match plan.closure(&refs.roots) {
+            Some(_) => self.reconstruct_set(plan, native_keys, package, refs),
+            None => self.roots_plan(package, &refs.roots, cfg).and_then(|(plan, keys)| self.reconstruct_set(&plan, &keys, package, refs)),
+        }.and_then(|set| {
             if crate::artifact::hex(&set.key) == refs.set { Ok(set) } else { Err("the dependency set of the derived files is not the one its packages' artifacts make here".into()) }
         });
         let set = match set {
@@ -7505,66 +7508,103 @@ impl Workspace {
     }
 
     /// Admit the downloaded archives `downloads` ([`download_archives`]), a package's after those it depends on, each
-    /// its artifacts of its package's modules alone and its index entries under the keys of those modules
-    /// ([`Workspace::package_index_keys`]), saying what came: `Unpacked` when an archive came, `Had` when none did but the
-    /// user's cache had one, `Missing` when none was there. An archive with an artifact of another module, or an entry
-    /// under another key, is refused, with a warning.
+    /// its artifacts of the workspace's modules of its package and their index entries under the keys of those modules
+    /// ([`Workspace::package_index_keys`]), saying what came: `Unpacked` when an archive came or some of what an earlier one set
+    /// aside, `Had` when none did but the user's cache had one, `Missing` when none was there. An entry of the workspace's
+    /// module under another key refuses its archive, with a warning. The other modules' artifacts and entries stay aside, for a
+    /// workspace that imports them.
+    ///
+    /// The top package's derived files are of the closure of the roots its manifest names. For a workspace that imports less, the
+    /// modules of that closure are admitted as its own are, under one plan of the roots.
     fn admit_archives(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>,
-        downloads: impl IntoIterator<Item = (String, crate::build::dependency_cache::Fetched)>, cfg: BuildCfg) -> crate::build::dependency_cache::Got
+        downloads: impl IntoIterator<Item = (String, crate::artifact::Hash, crate::build::dependency_cache::Fetched)>, cfg: BuildCfg)
+        -> crate::build::dependency_cache::Got
     {
-        use crate::build::dependency_cache::{Fetched, Got};
+        use crate::build::dependency_cache::{Fetched, Got, Staged, aside_in_place, take_aside};
         let cache = crate::elab::lean_meta::cache_dir();
         let mut got = Got::Missing;
-        for (package, fetched) in downloads {
+        let mut came = |package: &str, admitted: Result<Got, String>, downloaded: bool| match admitted {
+            Ok(Got::Unpacked { bytes, modules }) => {
+                if downloaded { log_line(cfg, &format!("downloaded {package} ({modules} modules, {} MB) from the leap cache", bytes / 1_000_000)); }
+                got = match got {
+                    Got::Unpacked { bytes: b, modules: m } => Got::Unpacked { bytes: b + bytes, modules: m + modules },
+                    _ => Got::Unpacked { bytes, modules },
+                };
+            }
+            Ok(Got::Had) => if matches!(got, Got::Missing) { got = Got::Had },
+            Ok(Got::Missing) => {}
+            Err(e) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
+        };
+        type Keys = std::collections::HashMap<String, String>;
+        let own_modules = |package: &str, plans: &[(&Plan, &Keys)]| -> std::collections::HashSet<String> {
+            plans.iter().flat_map(|(plan, _)| plan.dependencies()).filter(|m| m.package.as_deref() == Some(package)).map(|m| m.name.clone()).collect()
+        };
+        let admit = |package: &str, staged: &mut Staged, plans: &[(&Plan, &Keys)]| -> Result<Got, String> {
+            let own = own_modules(package, plans);
+            staged.leave_out(|m| own.contains(m));
+            staged.admit_artifacts(&cache, |m| own.contains(m))?;
+            // A staging of the derived pack alone holds no entries to compute keys for.
+            let keys = if staged.index_keys().is_empty() { Default::default() } else {
+                plans.iter().flat_map(|(plan, native_keys)| self.package_index_keys(plan, native_keys, package, staged.index())).collect()
+            };
+            staged.admit(&cache, &keys)
+        };
+        // What a download set aside of the packages, as far as the plan has it, each after those it depends on.
+        let admit_aside = |packages: &[(String, crate::artifact::Hash)], plan: (&Plan, &Keys)| -> Vec<(String, Result<Got, String>)> {
+            packages.iter().filter_map(|(package, key)| {
+                let own = own_modules(package, &[plan]);
+                if let Some(home) = crate::elab::lean_meta::cache_base_dir() {
+                    return aside_in_place(key, &home, |m| own.contains(m))
+                        .and_then(|aside| aside.map(|aside| {
+                            let keys = self.package_index_keys(plan.0, plan.1, package, aside.index.clone());
+                            aside.admit(&keys)
+                        }).transpose())
+                        .transpose().map(|admitted| (package.clone(), admitted));
+                }
+                match take_aside(key, &cache, |m| own.contains(m)) {
+                    Ok(None) => None,
+                    Ok(Some(mut staged)) => Some((package.clone(), admit(package, &mut staged, &[plan]))),
+                    Err(e) => Some((package.clone(), Err(e))),
+                }
+            }).collect()
+        };
+        for (package, key, fetched) in downloads {
             match fetched {
                 Fetched::Staged(mut staged) => {
-                    // The package's default targets' plan, with its native libraries built, when the workspace's plan
-                    // lacks modules the archive holds.
-                    let mut whole = None;
-                    let admitted = (|| -> Result<Got, String> {
-                        let own_modules = |plan: &Plan| -> std::collections::HashSet<String> {
-                            plan.dependencies().iter().filter(|m| m.package.as_deref() == Some(package.as_str())).map(|m| m.name.clone()).collect()
-                        };
-                        let mut own = own_modules(plan);
-                        if staged.modules().any(|m| !own.contains(m)) {
-                            let (all, _) = whole.get_or_insert_with(|| self.package_plan(&package, cfg));
-                            own.extend(own_modules(all));
-                        }
-                        staged.admit_artifacts(&cache, |m| own.contains(m))?;
-                        // A staging of the derived pack alone holds no entries to compute keys for.
-                        let keys = if staged.index_keys().is_empty() { Default::default() } else {
-                            self.package_index_keys(plan, native_keys, &package, &staged, &mut whole, cfg)
-                        };
-                        let got = staged.admit(&cache, &keys)?;
+                    // The plan of the derived files' roots, when the workspace's own lacks a module of them.
+                    let mut wide = staged.derived_roots().filter(|roots| plan.closure(roots).is_none())
+                        .map(|roots| self.roots_plan(&package, roots, cfg));
+                    if let Some(Ok((wide, keys))) = &wide {
+                        let packages: Vec<_> = self.archive_keys(plan).into_iter().map(|(p, k, _)| (p, k)).collect();
+                        for (package, admitted) in admit_aside(&packages, (wide, keys)) { came(&package, admitted, false); }
+                    }
+                    let mut plans = vec![(plan, native_keys)];
+                    if let Some(Ok((wide, keys))) = &wide { plans.push((wide, keys)); }
+                    let admitted = admit(&package, &mut staged, &plans).map(|got| {
                         // What the build derived from the dependency set, of the top package, once the package is admitted:
                         // one that does not come leaves the package's admission as it is.
                         // The derived image is slim over this binary's toolchain image: a release bundles it, and a
                         // home of another binary makes it when it has none.
                         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-                        match staged.admit_derived(&cache, |refs| self.reconstruct_set(plan, native_keys, &package, refs, cfg),
-                            || toolchain_startup_snapshots(&self.base, &home)) {
+                        match staged.admit_derived(&cache, |refs| match wide.take().transpose()? {
+                                Some((wide, keys)) => self.reconstruct_set(&wide, &keys, &package, refs),
+                                None => self.reconstruct_set(plan, native_keys, &package, refs),
+                            }, || toolchain_startup_snapshots(&self.base, &home)) {
                             Some(Ok(bytes)) => log_line(cfg, &format!("downloaded what a build derived from {package}'s dependency set ({} MB) from the leap cache", bytes / 1_000_000)),
                             Some(Err(e)) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
                             None => {}
                         }
-                        Ok(got)
-                    })();
+                        got
+                    });
                     // The derived packs' download, whose progress bar may still be drawing, ends before what came is said.
+                    let downloaded = staged.downloaded();
                     drop(staged);
-                    match admitted {
-                        Ok(Got::Unpacked { bytes, modules }) => {
-                            log_line(cfg, &format!("downloaded {package} ({modules} modules, {} MB) from the leap cache", bytes / 1_000_000));
-                            got = match got {
-                                Got::Unpacked { bytes: b, modules: m } => Got::Unpacked { bytes: b + bytes, modules: m + modules },
-                                _ => Got::Unpacked { bytes, modules },
-                            };
-                        }
-                        Ok(Got::Had) => if matches!(got, Got::Missing) { got = Got::Had },
-                        Ok(Got::Missing) => {}
-                        Err(e) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
-                    }
+                    came(&package, admitted, downloaded);
                 }
-                Fetched::Had => if matches!(got, Got::Missing) { got = Got::Had },
+                Fetched::Had => {
+                    came(&package, Ok(Got::Had), false);
+                    for (package, admitted) in admit_aside(&[(package.clone(), key)], (plan, native_keys)) { came(&package, admitted, false); }
+                }
                 Fetched::Missing => {}
             }
         }
@@ -7581,29 +7621,15 @@ impl Workspace {
 
     /// The dependency set that `refs`, what the top package `top`'s manifest names its build derived from, is over, made
     /// here ([`crate::build::dependency_cache::VerifiedSet`]): the toolchain's set, then the closure of the roots `refs`
-    /// names, each a module of `top`, as the workspace's plan has it when it holds them and a plan of them otherwise, in
-    /// canonical order, each with the artifact the user's cache holds under the key this workspace computes for it, which
+    /// names, each a module of `top`, as the plan `plan`, which holds them, has it, in canonical order, each with the artifact the user's cache holds under the key this workspace computes for it, which
     /// takes the native libraries built here. Refused when a root is no module of `top`'s or a module of the closure has
     /// no artifact in the cache.
     fn reconstruct_set(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, top: &str,
-        refs: &crate::build::dependency_cache::DerivedRefs, cfg: BuildCfg) -> Result<crate::build::dependency_cache::VerifiedSet, String>
+        refs: &crate::build::dependency_cache::DerivedRefs) -> Result<crate::build::dependency_cache::VerifiedSet, String>
     {
         use crate::artifact::Section;
         if refs.roots.is_empty() { return Err("a dependency set of no roots".into()); }
-        let roots_plan;
-        let roots_keys;
-        let (plan, native_keys, closure) = match plan.closure(&refs.roots) {
-            Some(closure) => (plan, native_keys, closure),
-            None => {
-                let targets: Vec<String> = refs.roots.iter().map(|r| format!("@{top}/+{r}")).collect();
-                roots_plan = self.try_plan_inner(&targets, cfg, &mut true, false)
-                    .map_err(|_| format!("the roots {} are no modules of {top}'s", refs.roots.join(", ")))?;
-                let (rows, verified) = self.available_natives(&roots_plan);
-                roots_keys = roots_plan.native_fingerprints(&rows, &verified);
-                let closure = roots_plan.closure(&refs.roots).ok_or_else(|| format!("the roots {} are no dependency modules", refs.roots.join(", ")))?;
-                (&roots_plan, &roots_keys, closure)
-            }
-        };
+        let closure = plan.closure(&refs.roots).ok_or_else(|| format!("the roots {} are no dependency modules", refs.roots.join(", ")))?;
         if let Some(r) = closure.iter().find(|m| refs.roots.contains(&m.name) && m.package.as_deref() != Some(top)) {
             return Err(format!("the root {}: a module of {}, not {top}'s", r.name, r.package.as_deref().unwrap_or("no package")));
         }
@@ -7638,7 +7664,7 @@ impl Workspace {
         let toolchain_len = toolchain.modules.len();
         let mut authority = Vec::new();
         for (m, (name, _, entry, _)) in closure.iter().zip(hits) {
-            let path = crate::artifact::path(user.store(), &entry.artifact);
+            let path = user.artifact(&entry.artifact);
             let a = crate::artifact::Artifact::map(&path, &entry.artifact).map_err(|e| format!("module {name}: {e}"))?;
             add(&name, entry.artifact, path, &a.header, a.directory())?;
             if m.package.as_deref() == Some(top) { authority.push(entry.artifact); }
@@ -7648,46 +7674,36 @@ impl Workspace {
         Ok(crate::build::dependency_cache::VerifiedSet { key, toolchain: toolchain_len, toolchain_artifacts, modules, authority })
     }
 
-    /// The keys under which the archive `staged` of the dependency package `package` may enter the user's cache: those
-    /// this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
-    /// other packages as the user's cache has them and the package's own as the archive's entries resolve them. The
-    /// modules are the workspace's of the package, and when the archive holds more of them, those of its default
-    /// targets (`@PACKAGE`): `whole`, their plan and native fingerprints ([`Workspace::package_plan`]), made when first
-    /// needed.
-    fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, package: &str,
-        staged: &crate::build::dependency_cache::Staged, whole: &mut Option<(Plan, std::collections::HashMap<String, String>)>,
-        cfg: BuildCfg) -> std::collections::HashSet<crate::artifact::Hash>
-    {
-        let keys_of = |plan: &Plan, native_keys: &std::collections::HashMap<String, String>| -> std::collections::HashSet<crate::artifact::Hash> {
-            let closure = self.package_closure(plan, package);
-            let deps = plan.dependencies();
-            let modules: Vec<&crate::build::plan::Module> =
-                deps.iter().copied().filter(|m| m.package.as_deref().is_some_and(|p| closure.contains(p))).collect();
-            let own: std::collections::HashSet<&str> =
-                modules.iter().filter(|m| m.package.as_deref() == Some(package)).map(|m| m.name.as_str()).collect();
-            let cache = crate::build::user_cache::UserCache::with_staged(staged.index());
-            let no_stand_ins = rustc_hash::FxHashMap::default();
-            cached_prefix(&cache, crate::build::deps::SetView::Manifest(&load_manifest(&self.base)), &modules, &plan.settings(), native_keys, &self.dir, None, true, true, false, &no_stand_ins)
-                .into_iter().filter(|(name, ..)| own.contains(name.as_str())).map(|(_, key, _, _)| key).collect()
-        };
-        let mut keys = keys_of(plan, native_keys);
-        if staged.index_keys().iter().any(|key| !keys.contains(key)) {
-            let (all, all_native_keys) = whole.get_or_insert_with(|| self.package_plan(package, cfg));
-            keys.extend(keys_of(all, all_native_keys));
-        }
-        keys
+    /// The plan of the modules `roots` of the dependency package `top`, with the native libraries that the modules of their closure
+    /// take built, and its native fingerprints, which those modules' keys take.
+    fn roots_plan(&self, top: &str, roots: &[String], cfg: BuildCfg) -> Result<(Plan, std::collections::HashMap<String, String>), String> {
+        let targets: Vec<String> = roots.iter().map(|r| format!("@{top}/+{r}")).collect();
+        let mut plan = self.try_plan_inner(&targets, cfg, &mut true, false)
+            .map_err(|_| format!("the roots {} are no modules of {top}'s", roots.join(", ")))?;
+        let modules: rustc_hash::FxHashSet<String> = plan.dependencies().into_iter().map(|m| m.name.clone()).collect();
+        plan.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)));
+        self.natives(&plan, cfg);
+        let (rows, verified) = self.available_natives(&plan);
+        let native_keys = plan.native_fingerprints(&rows, &verified);
+        Ok((plan, native_keys))
     }
 
-    /// The plan of the dependency package `package`'s default targets (`@PACKAGE`), with the native libraries its
-    /// modules take built, and its native fingerprints, which its modules' keys take.
-    fn package_plan(&self, package: &str, cfg: BuildCfg) -> (Plan, std::collections::HashMap<String, String>) {
-        let mut all = self.plan(&[format!("@{package}")], cfg);
-        let modules: rustc_hash::FxHashSet<String> = all.dependencies().into_iter().map(|m| m.name.clone()).collect();
-        all.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)));
-        self.natives(&all, cfg);
-        let (rows, verified) = self.available_natives(&all);
-        let native_keys = all.native_fingerprints(&rows, &verified);
-        (all, native_keys)
+    /// The keys under which an archive of the dependency package `package`, its index entries in `index`, may enter the user's cache: those
+    /// this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
+    /// other packages as the user's cache has them and the package's own as the archive's entries resolve them.
+    fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, package: &str,
+        index: PathBuf) -> std::collections::HashSet<crate::artifact::Hash>
+    {
+        let closure = self.package_closure(plan, package);
+        let deps = plan.dependencies();
+        let modules: Vec<&crate::build::plan::Module> =
+            deps.iter().copied().filter(|m| m.package.as_deref().is_some_and(|p| closure.contains(p))).collect();
+        let own: std::collections::HashSet<&str> =
+            modules.iter().filter(|m| m.package.as_deref() == Some(package)).map(|m| m.name.as_str()).collect();
+        let cache = crate::build::user_cache::UserCache::with_staged(index);
+        let no_stand_ins = rustc_hash::FxHashMap::default();
+        cached_prefix(&cache, crate::build::deps::SetView::Manifest(&load_manifest(&self.base)), &modules, &plan.settings(), native_keys, &self.dir, None, true, true, false, &no_stand_ins)
+            .into_iter().filter(|(name, ..)| own.contains(name.as_str())).map(|(_, key, _, _)| key).collect()
     }
 
     /// The packages, with their revisions, that the dependency package `package`'s own manifest pins: those it
@@ -8994,7 +9010,7 @@ impl Workspace {
 /// The top package's download also brings what its build derived from the dependency set, for a workspace of the
 /// dependency modules `graph`.
 fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, graph: crate::build::dependency_cache::DependencyGraph, cfg: BuildCfg)
-    -> impl Iterator<Item = (String, crate::build::dependency_cache::Fetched)>
+    -> impl Iterator<Item = (String, crate::artifact::Hash, crate::build::dependency_cache::Fetched)>
 {
     use crate::build::dependency_cache::Fetched;
     // A run that caches apart from the read-only home cache takes cached modules from the home cache alone: an archive
@@ -9003,7 +9019,7 @@ fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, graph: cr
     let others = keys.iter().filter(|(_, _, top)| !top).count();
     let (ended, others_ended) = std::sync::mpsc::channel::<()>();
     let mut others_ended = Some(others_ended);
-    let downloads: Vec<std::thread::JoinHandle<(String, Fetched)>> = keys.into_iter().map(|(package, key, top)| {
+    let downloads: Vec<std::thread::JoinHandle<(String, crate::artifact::Hash, Fetched)>> = keys.into_iter().map(|(package, key, top)| {
         let home = home.clone();
         let ended = (!top).then(|| ended.clone());
         let others_ended = top.then(|| others_ended.take().expect("one top package"));
@@ -9029,7 +9045,7 @@ fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, graph: cr
                 }
             };
             if let Some(ended) = ended { let _ = ended.send(()); }
-            (package, fetched)
+            (package, key, fetched)
         })
     }).collect();
     drop(ended);

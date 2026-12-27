@@ -387,6 +387,12 @@ pub(crate) fn record(cache: &Path, hash: &Hash) -> Result<Option<Record>, String
     serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The record of the artifact `hash`, partial in the user's cache or, of a run that caches apart from it, aside there ([`crate::artifact::record_path`]).
+pub(crate) fn record_here(hash: &Hash) -> Result<Option<Record>, String> {
+    let path = crate::artifact::record_path(hash);
+    record(path.parent().and_then(Path::parent).expect("a cache's record"), hash)
+}
+
 /// A name for a file written beside its place in `dir` and renamed into it, of the artifact `hash`: one of its own in
 /// this process, so that two writers of the same artifact never share one.
 fn temp(dir: &Path, what: &str, hash: &Hash) -> PathBuf {
@@ -743,6 +749,11 @@ pub(crate) mod tests {
 
     /// [`artifact`] with the ColdEntries section `cold`, which its deferred part holds.
     pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash {
+        artifact_of("P", store, records, cold)
+    }
+
+    /// [`artifact_with`] of the module `module`.
+    pub(in crate::build) fn artifact_of(module: &str, store: &Path, records: &[u8], cold: &[u8]) -> Hash {
         let mut st = Store::empty();
         let (name, proof) = (st.names.of("thm"), st.names.of("proof"));
         let c = Const { name, lparams: vec![], ty: st.prop(), unsafe_: false, kind: Kind::Thm { value: st.cnst(proof, &[]).into(), all: Block::Alone } };
@@ -752,7 +763,7 @@ pub(crate) mod tests {
             kind: Kind::Def { value: st.nat_lit(0), hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false },
         };
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
-        let header = crate::artifact::Header { module: "P".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
+        let header = crate::artifact::Header { module: module.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::artifact::store(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
     }

@@ -1631,7 +1631,7 @@ fn resolve_artifact_path(stores: &[&Path], hash: &Hash) -> PathBuf {
             return p;
         }
     }
-    crate::artifact::path(stores[0], hash)
+    super::dependency_cache::aside_file(&crate::artifact::path(Path::new("artifacts"), hash)).unwrap_or_else(|| crate::artifact::path(stores[0], hash))
 }
 
 /// Put the user's cache's artifact in the place of each of `given_up` in the set `dir`, whose update lock the caller holds,

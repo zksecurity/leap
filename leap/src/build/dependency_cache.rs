@@ -237,8 +237,12 @@ pub(crate) fn toolchain_image(root: &Path, toolchain: &Hash) -> Option<(PathBuf,
 /// The artifacts the server's manifest of `key` brought into the user's cache `cache`, which a `get` unpacked
 /// (`downloads/VERSION/KEY`): none when it did not.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
-    let marker = download_marker(cache, key);
-    let text = match std::fs::read_to_string(&marker) {
+    marked(&download_marker(cache, key))
+}
+
+/// The artifacts that the marker `marker` names.
+fn marked(marker: &Path) -> Result<Vec<Hash>, String> {
+    let text = match std::fs::read_to_string(marker) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", marker.display())),
@@ -291,7 +295,8 @@ struct StagedArtifact {
 /// A downloaded manifest with its packs, each checked against its SHA-256, its artifacts against their hashes and its
 /// index entries for their form, beside the user's cache, not yet in it: its artifacts enter first
 /// ([`Staged::admit_artifacts`]), then its index entries ([`Staged::admit`]), and after them the pack of what the build
-/// derived from the dependency set ([`Staged::admit_derived`]).
+/// derived from the dependency set ([`Staged::admit_derived`]). Modules that the workspace does not import are set aside
+/// ([`Staged::leave_out`]) for a build that does ([`take_aside`]), which checks them as this checks the others.
 pub(crate) struct Staged {
     url: String,
     staging: PathBuf,
@@ -300,6 +305,10 @@ pub(crate) struct Staged {
     entries: Vec<PathBuf>,
     artifacts: Vec<StagedArtifact>,
     artifacts_admitted: bool,
+    /// The artifacts of modules left out, which [`Staged::admit`] sets aside with their index entries.
+    left_out: Vec<StagedArtifact>,
+    /// Whether this is of what an earlier download set aside.
+    from_aside: bool,
     bytes: u64,
     marker: PathBuf,
     /// Whether the user's cache had the manifest's packages already.
@@ -382,8 +391,28 @@ impl Staged {
     }
 
     /// The modules of the packs' artifacts, as their headers, which their hashes bind, name them.
+    #[cfg(test)]
     pub(crate) fn modules(&self) -> impl Iterator<Item = &str> {
         self.artifacts.iter().map(|a| a.module.as_str())
+    }
+
+    /// Whether this came from the server now, not from what an earlier download set aside.
+    pub(crate) fn downloaded(&self) -> bool { !self.from_aside }
+
+    /// The roots of the dependency set that the manifest's derived files, asked for, are of.
+    pub(crate) fn derived_roots(&self) -> Option<&[String]> {
+        match &self.derived {
+            DerivedDownload::Staged(refs, ..) => Some(&refs.roots),
+            _ => None,
+        }
+    }
+
+    /// Leave out the artifacts of the modules that `owns` does not hold: they stay out of the cache's store and index, and
+    /// [`Staged::admit`] sets them aside.
+    pub(crate) fn leave_out(&mut self, owns: impl Fn(&str) -> bool) {
+        let (kept, left) = std::mem::take(&mut self.artifacts).into_iter().partition(|a| owns(&a.module));
+        self.artifacts = kept;
+        self.left_out.extend::<Vec<_>>(left);
     }
 
     /// Admit the packs' artifacts into the user's cache `cache`, which content-addresses them: refused whole, none
@@ -401,18 +430,61 @@ impl Staged {
 
     /// Admit the manifest's index entries into the user's cache `cache`, its artifacts there ([`Staged::admit_artifacts`]),
     /// and record it: refused whole when it has an index entry under a key outside `keys`, which its caller computed for
-    /// the package's own modules. `Had` when the cache had the manifest's packages already.
+    /// the package's own modules, but for the entries of the artifacts left out ([`Staged::leave_out`]), which are set aside
+    /// with them. `Had` when the cache had the manifest's packages already.
     pub(crate) fn admit(&mut self, cache: &Path, keys: &std::collections::HashSet<Hash>) -> Result<Got, String> {
         assert!(self.artifacts_admitted, "a manifest's artifacts admitted before its entries");
         if self.had { return Ok(Got::Had); }
-        if let Some(key) = self.index_keys().iter().find(|k| !keys.contains(*k)) {
-            return Err(format!("{}: an index entry under {}, not a key of the package's own modules", self.url, crate::artifact::hex(key)));
+        let mut aside: std::collections::HashMap<Hash, Vec<Hash>> = self.left_out.iter().map(|a| (a.hash, Vec::new())).collect();
+        let mut entries = Vec::new();
+        for (key, rel) in self.index_keys().into_iter().zip(std::mem::take(&mut self.entries)) {
+            if keys.contains(&key) { entries.push(rel); continue; }
+            let of = entry_artifact(&self.staging.join("files").join(&rel))?;
+            let Some(of_left_out) = aside.get_mut(&of) else {
+                return Err(format!("{}: an index entry under {}, not a key of the package's own modules", self.url, crate::artifact::hex(&key)));
+            };
+            of_left_out.push(key);
         }
+        self.entries = entries;
+        // Aside before the marker says that the cache has the manifest.
+        if !self.from_aside { self.set_aside(&aside)?; }
         admit_entries(&self.entries, &self.staging.join("files"), cache)?;
         // The marker names the manifest and the artifacts it brought, which `get --full` completes.
-        let artifacts: String = self.artifacts.iter().map(|a| format!("{}\n", crate::artifact::hex(&a.hash))).collect();
+        let mut artifacts = if self.from_aside { marked(&self.marker)? } else { Vec::new() };
+        for a in &self.artifacts {
+            if !artifacts.contains(&a.hash) { artifacts.push(a.hash); }
+        }
+        let artifacts: String = artifacts.iter().map(|h| format!("{}\n", crate::artifact::hex(h))).collect();
         write_marker(&self.staging, &self.marker, &format!("{}\n{artifacts}", self.url))?;
         Ok(Got::Unpacked { bytes: self.bytes, modules: self.artifacts.len() })
+    }
+
+    /// Keep what was left out in `downloads/VERSION/KEY.aside` ([`take_aside`]): each artifact with its record and the index entries
+    /// `entries` names for it, laid out as the user's cache is. One there already stays: what each download of a manifest admits
+    /// and what it sets aside are the whole manifest.
+    fn set_aside(&self, entries: &std::collections::HashMap<Hash, Vec<Hash>>) -> Result<(), String> {
+        let to = self.marker.with_extension("aside");
+        if self.left_out.is_empty() || to.exists() { return Ok(()); }
+        let dir = self.staging.join("aside");
+        let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+        for d in ["artifacts", "partial", "index"] { std::fs::create_dir_all(dir.join(d)).map_err(|e| failed(&dir, e))?; }
+        let mut modules = Vec::new();
+        for a in &self.left_out {
+            if let Some(record) = &a.record { super::partial::write(&dir, &a.hash, record)?; }
+            std::fs::rename(a.root.join(&a.rel), dir.join(&a.rel)).map_err(|e| failed(&a.rel, e))?;
+            let keys: Vec<String> = entries[&a.hash].iter().map(|k| crate::artifact::hex(k)).collect();
+            for key in &keys {
+                std::fs::rename(self.index().join(key), dir.join("index").join(key)).map_err(|e| failed(&dir.join("index").join(key), e))?;
+            }
+            modules.push(AsideModule { module: a.module.clone(), artifact: crate::artifact::hex(&a.hash), keys });
+        }
+        let path = dir.join(ASIDE);
+        std::fs::write(&path, serde_json::to_vec(&Aside { url: self.url.clone(), modules }).expect("what is aside")).map_err(|e| failed(&path, e))?;
+        match std::fs::rename(&dir, &to) {
+            // Another download of the manifest set its own aside meanwhile.
+            Err(_) if to.join(ASIDE).exists() => Ok(()),
+            r => r.map_err(|e| failed(&to, e)),
+        }
     }
 
     /// Admit what the build derived from its dependency set into the user's cache `cache`, after the package
@@ -464,6 +536,177 @@ impl Staged {
             false => Some(Err(format!("{}: {}", self.url, failed.join("; ")))),
         }
     }
+}
+
+/// The list of what a download set aside, in its directory.
+const ASIDE: &str = "aside.json";
+
+/// What a download of a manifest set aside ([`Staged::set_aside`]): the manifest's URL, and the modules. It says what to take;
+/// what is taken is checked as a download's is ([`check_aside`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Aside {
+    url: String,
+    modules: Vec<AsideModule>,
+}
+
+/// A module aside: its artifact, and the keys of its index entries.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AsideModule {
+    module: String,
+    artifact: String,
+    keys: Vec<String>,
+}
+
+/// What the user's cache `cache` has aside of the manifest of `key`, as far as `wants` holds its modules and the cache's index lacks
+/// them: the directory and those modules. None when that is nothing.
+fn wanted_aside(key: &Hash, cache: &Path, wants: impl Fn(&str) -> bool) -> Result<Option<(PathBuf, Aside)>, String> {
+    let dir = download_marker(cache, key).with_extension("aside");
+    let list = dir.join(ASIDE);
+    let text = match std::fs::read(&list) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", list.display())),
+    };
+    let mut aside: Aside = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", list.display()))?;
+    // Each file is named by a hash, and lies in the directory.
+    let named = |name: &String| crate::artifact::of_hex(name).is_ok_and(|h| crate::artifact::hex(&h) == *name);
+    if !aside.modules.iter().all(|m| named(&m.artifact) && m.keys.iter().all(named)) { return Err(format!("{}: a file not named by a hash", list.display())); }
+    aside.modules.retain(|m| wants(&m.module) && m.keys.iter().any(|k| !cache.join("index").join(k).exists()));
+    Ok((!aside.modules.is_empty()).then_some((dir, aside)))
+}
+
+/// The artifacts of the modules `modules` that lie in `root`, laid out as the user's cache is, each checked as a download's is
+/// ([`stage_pack`]): against its hash, a prefix against its hash and its record; and of the module that the list names.
+fn check_aside(root: &Path, modules: &[AsideModule]) -> Result<Vec<StagedArtifact>, String> {
+    super::par::map(modules, |m| {
+        let hash = crate::artifact::of_hex(&m.artifact)?;
+        let rel = crate::artifact::path(Path::new("artifacts"), &hash);
+        let failed = |e: String| format!("{}: {e}", root.join(&rel).display());
+        let record = super::partial::record(root, &hash)?;
+        let module = match &record {
+            None => {
+                let a = crate::artifact::Artifact::open(&root.join("artifacts"), &hash).map_err(|e| failed(e.to_string()))?;
+                a.verify().map_err(failed)?;
+                a.header.module.clone()
+            }
+            Some(record) => {
+                let bytes = std::fs::read(root.join(&rel)).map_err(|e| failed(e.to_string()))?;
+                super::partial::check_prefix(&bytes, &hash, record).map_err(failed)?;
+                crate::artifact::Artifact::head(&bytes).map_err(failed)?.module
+            }
+        };
+        if module != m.module { return Err(failed(format!("an artifact of {module}, not {}", m.module))); }
+        Ok(StagedArtifact { root: root.to_path_buf(), rel, hash, module, record })
+    }).into_iter().collect()
+}
+
+/// What the user's cache `cache` has aside of the manifest of `key` of the modules that `wants` holds and the cache's index lacks,
+/// staged for admission as a download is: none when that is nothing.
+pub(crate) fn take_aside(key: &Hash, cache: &Path, wants: impl Fn(&str) -> bool) -> Result<Option<Staged>, String> {
+    let Some((dir, aside)) = wanted_aside(key, cache, wants)? else { return Ok(None) };
+    remove_abandoned_downloads(cache);
+    let staging = tempdir(cache, "download")?;
+    leap_sys::process::remove_dir_at_exit(staging.clone());
+    let staged = (|| {
+        // Linked: admission renames a file into the cache, where none is written again.
+        let link = |from: PathBuf, to: PathBuf| std::fs::create_dir_all(to.parent().expect("a staging directory"))
+            .and_then(|()| std::fs::hard_link(&from, &to)).map_err(|e| format!("{}: {e}", from.display()));
+        let root = staging.join("aside");
+        let mut entries = Vec::new();
+        for m in &aside.modules {
+            let hash = crate::artifact::of_hex(&m.artifact)?;
+            for file in [crate::artifact::path(Path::new("artifacts"), &hash), crate::artifact::partial_record(Path::new(""), &hash)] {
+                // An artifact that came whole has no record; one that is gone is told by its check.
+                if dir.join(&file).exists() { link(dir.join(&file), root.join(&file))?; }
+            }
+            for key in &m.keys {
+                let rel = Path::new("index").join(key);
+                link(dir.join(&rel), staging.join("files").join(&rel))?;
+                entries.push(rel);
+            }
+        }
+        Ok((entries, check_aside(&root, &aside.modules)?))
+    })();
+    match staged {
+        Ok((entries, artifacts)) => Ok(Some(Staged {
+            url: aside.url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), from_aside: true,
+            bytes: 0, marker: download_marker(cache, key), had: false, derived: DerivedDownload::NotAsked,
+        })),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            Err(e)
+        }
+    }
+}
+
+/// What the read-only home cache `home` of a run that caches apart from it has aside of the manifest of `key` of the modules that
+/// `wants` holds and its index lacks, read in place, as the run reads the home cache itself: nothing of it passes through the run's own cache,
+/// which the project can write. Each artifact is checked as [`take_aside`] checks it, and the entries are found by the run
+/// ([`super::user_cache::UserCache`]) once [`InPlace::admit`] has checked their keys.
+pub(crate) fn aside_in_place(key: &Hash, home: &Path, wants: impl Fn(&str) -> bool) -> Result<Option<InPlace>, String> {
+    let Some((dir, aside)) = wanted_aside(key, home, wants)? else { return Ok(None) };
+    // A prefix's Constants section is bound by its record alone, which counts from its own package's manifest: the run finds an artifact
+    // by its hash, so another package's record of it must say the same.
+    let claims = |dir: &Path, hash: &Hash| super::partial::record(dir, hash).map(|r| r.map(|r| (r.cut, r.prefix, r.suffix, r.cold_exts)));
+    for a in check_aside(&dir, &aside.modules)? {
+        for other in asides(home).iter().filter(|d| d.join(&a.rel).exists()) {
+            if claims(other, &a.hash)? != claims(&dir, &a.hash)? {
+                return Err(format!("{}: another artifact than in {}", other.join(&a.rel).display(), dir.display()));
+            }
+        }
+    }
+    Ok(Some(InPlace { url: aside.url, index: dir.join("index"), modules: aside.modules }))
+}
+
+/// Modules aside in the read-only home cache, their artifacts checked ([`aside_in_place`]).
+pub(crate) struct InPlace {
+    url: String,
+    /// The directory of their index entries.
+    pub index: PathBuf,
+    modules: Vec<AsideModule>,
+}
+
+impl InPlace {
+    /// Let this process find the modules' index entries: refused whole when one is under a key outside `keys`, which its caller computed
+    /// for the package's own modules, as [`Staged::admit`] refuses it.
+    pub(crate) fn admit(self, keys: &std::collections::HashSet<Hash>) -> Result<Got, String> {
+        let mut entries = Vec::new();
+        for m in &self.modules {
+            for name in &m.keys {
+                let key = crate::artifact::of_hex(name)?;
+                let path = self.index.join(name);
+                if !keys.contains(&key) || crate::artifact::hex(&entry_artifact(&path)?) != m.artifact {
+                    return Err(format!("{}: an index entry under {name}, not a key of the package's own modules", self.url));
+                }
+                entries.push((key, path));
+            }
+        }
+        super::user_cache::find_in_place(entries);
+        Ok(Got::Unpacked { bytes: 0, modules: self.modules.len() })
+    }
+}
+
+/// The directories of what downloads set aside in the user's cache `cache`, for the active Lean patch version, in order.
+fn asides(cache: &Path) -> Vec<PathBuf> {
+    let dir = download_marker(cache, &[0; 32]);
+    let Ok(entries) = std::fs::read_dir(dir.parent().expect("the downloads' directory")) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "aside")).collect();
+    dirs.sort();
+    dirs
+}
+
+/// In a run that caches apart from its read-only home cache, where the home cache has aside `rel`, a file of the cache named by an artifact's
+/// hash. The run has the hashes of modules aside from the index entries that [`InPlace::admit`] checked.
+pub(crate) fn aside_file(rel: &Path) -> Option<PathBuf> {
+    let home = crate::elab::lean_meta::cache_base_dir()?;
+    asides(&home).into_iter().map(|d| d.join(rel)).find(|p| p.is_file())
+}
+
+/// The artifact that the index entry in the file `path` names.
+fn entry_artifact(path: &Path) -> Result<Hash, String> {
+    let entry: serde_json::Value = std::fs::read(path).map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_slice(&text).map_err(|e| e.to_string())).map_err(|e| format!("{}: {e}", path.display()))?;
+    entry["artifact"].as_str().and_then(|h| crate::artifact::of_hex(h).ok()).ok_or_else(|| format!("{}: not an index entry", path.display()))
 }
 
 /// Whether the user's snapshot cache `root` has the kernel image of the dependency set `set` (its key) complete.
@@ -724,7 +967,7 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
     })();
     match result {
         Ok(Some((entries, artifacts, bytes, derived))) => Ok(Fetched::Staged(Staged {
-            url, staging, entries, artifacts, artifacts_admitted: false, bytes, marker, had, derived,
+            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), from_aside: false, bytes, marker, had, derived,
         })),
         Ok(None) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1541,6 +1784,88 @@ pub(super) mod tests {
             assert!(download_from(&serve(out), &[8; 32], &into, Some(&other_graph()), false, || {}).is_err(), "{name}");
             assert!(!into.join("index").join(&name).exists(), "{name}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module left out enters neither the store nor the index and stays aside, with its record; it is taken once, for who wants it,
+    /// under the checks of a download: its bytes against its hash, its entry's key against the caller's. The marker then names it too.
+    #[test]
+    fn what_is_left_out_is_taken_from_aside_when_wanted() {
+        let root = std::env::temp_dir().join(format!("leap-dependency-cache-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, out, key) = (root.join("from"), root.join("out"), [7; 32]);
+        let [p, q] = ["P", "Q"].map(|m| super::super::partial::tests::artifact_of(m, &from.join("artifacts"), b"records", &[4; 5000]));
+        let files = [p, q].map(|h| crate::artifact::path(Path::new("artifacts"), &h));
+        let (id, _) = write_pack(&from, &files, &out, 2).unwrap();
+        let (of_p, of_q) = ([1u8; 32], [2u8; 32]);
+        let index = [(of_p, p), (of_q, q)].iter().map(|(k, h)| (crate::artifact::hex(k), entry(h))).collect();
+        write_manifest(&key, &Manifest { packs: vec![id], index, derived: None }, &out).unwrap();
+        let server = serve(out.clone());
+        let indexed = |cache: &Path, k: &Hash| cache.join("index").join(crate::artifact::hex(k)).exists();
+        let admit = |cache: &Path, mut staged: Staged, module: &str, keys: &[Hash]| {
+            staged.leave_out(|m| m == module);
+            staged.admit_artifacts(cache, |m| m == module)?;
+            staged.admit(cache, &keys.iter().copied().collect())
+        };
+        let get = |cache: &Path| match download_from(&server, &key, cache, None, false, || {}).unwrap() {
+            Fetched::Staged(staged) => admit(cache, staged, "P", &[of_p]),
+            _ => panic!("not staged"),
+        };
+        let cache = root.join("cache");
+        assert!(matches!(get(&cache), Ok(Got::Unpacked { modules: 1, .. })));
+        assert!(cache.join(&files[0]).exists() && indexed(&cache, &of_p));
+        assert!(!cache.join(&files[1]).exists() && !indexed(&cache, &of_q) && !crate::artifact::partial_record(&cache, &q).exists());
+        assert_eq!(admitted(&cache, &key).unwrap(), [p]);
+        assert!(take_aside(&key, &cache, |m| m == "P").unwrap().is_none());
+        assert!(take_aside(&[8; 32], &cache, |_| true).unwrap().is_none());
+        // Under a key that is not the caller's for it, it does not enter the index.
+        let staged = take_aside(&key, &cache, |m| m == "Q").unwrap().unwrap();
+        assert!(!staged.downloaded());
+        assert!(admit(&cache, staged, "Q", &[of_p]).is_err());
+        assert!(!indexed(&cache, &of_q));
+        let staged = take_aside(&key, &cache, |m| m == "Q").unwrap().unwrap();
+        assert!(matches!(admit(&cache, staged, "Q", &[of_q]), Ok(Got::Unpacked { bytes: 0, modules: 1 })));
+        assert!(cache.join(&files[1]).exists() && indexed(&cache, &of_q));
+        let record = super::super::partial::record(&cache, &q).unwrap().expect("a prefix with its record");
+        assert!(record.deferred.url.starts_with(&server), "{}", record.deferred.url);
+        assert_eq!(admitted(&cache, &key).unwrap(), [p, q]);
+        assert!(take_aside(&key, &cache, |_| true).unwrap().is_none());
+        assert!(std::fs::read_dir(&cache).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".download-")));
+        // Other bytes than its hash's, a list that names another place, or none that reads, are refused.
+        let damaged = root.join("damaged");
+        get(&damaged).unwrap();
+        let aside = download_marker(&damaged, &key).with_extension("aside");
+        let text = std::fs::read_to_string(aside.join(ASIDE)).unwrap();
+        for bad in [text.replace(&crate::artifact::hex(&q), "../x"), text.replace(&crate::artifact::hex(&of_q), "/x"), text.replace("\"Q\"", "\"P\""), "{}".to_string()] {
+            std::fs::write(aside.join(ASIDE), bad).unwrap();
+            assert!(take_aside(&key, &damaged, |_| true).is_err());
+        }
+        std::fs::write(aside.join(ASIDE), text).unwrap();
+        let artifact = aside.join(&files[1]);
+        let mut bytes = std::fs::read(&artifact).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(&artifact, bytes).unwrap();
+        assert!(take_aside(&key, &damaged, |_| true).is_err());
+        assert!(aside_in_place(&key, &damaged, |_| true).is_err());
+        // Read in place, it is checked alike, and nothing in the cache changes; another manifest's aside with another record of the
+        // artifact refuses it.
+        let home = root.join("home");
+        get(&home).unwrap();
+        let in_place = || aside_in_place(&key, &home, |m| m == "Q");
+        assert!(aside_in_place(&key, &home, |m| m == "P").unwrap().is_none());
+        assert!(in_place().unwrap().unwrap().admit(&[of_p].into()).is_err());
+        assert!(matches!(in_place().unwrap().unwrap().admit(&[of_q].into()), Ok(Got::Unpacked { bytes: 0, modules: 1 })));
+        assert!(!home.join(&files[1]).exists() && !indexed(&home, &of_q));
+        let (own, other) = (download_marker(&home, &key).with_extension("aside"), download_marker(&home, &[9; 32]).with_extension("aside"));
+        let mut record = super::super::partial::record(&own, &q).unwrap().unwrap();
+        std::fs::create_dir_all(other.join("artifacts")).unwrap();
+        std::fs::copy(own.join(&files[1]), other.join(&files[1])).unwrap();
+        super::super::partial::write(&other, &q, &record).unwrap();
+        assert!(in_place().is_ok());
+        record.prefix = record.suffix.clone();
+        super::super::partial::write(&other, &q, &record).unwrap();
+        assert!(in_place().is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

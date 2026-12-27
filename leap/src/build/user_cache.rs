@@ -743,6 +743,15 @@ enum StandInLookup {
     Miss,
 }
 
+/// The index entries of the read-only home cache that lie aside and this process found to be its workspace's modules'
+/// ([`crate::build::dependency_cache::InPlace::admit`]), by key.
+static IN_PLACE: Mutex<std::collections::BTreeMap<Hash, PathBuf>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Let the lookups of this process find `entries`, each a key with its index entry's file, where the index has none.
+pub(crate) fn find_in_place(entries: Vec<(Hash, PathBuf)>) {
+    IN_PLACE.lock().expect("the entries aside").extend(entries);
+}
+
 impl UserCache {
     pub(crate) fn open() -> UserCache {
         UserCache::open_in(crate::elab::lean_meta::cache_dir(), crate::elab::lean_meta::cache_base_dir())
@@ -984,6 +993,14 @@ impl UserCache {
         &self.read_store
     }
 
+    /// The file of the artifact `hash`: in the store, or, in a run that caches apart from its read-only home cache, aside there
+    /// ([`crate::build::dependency_cache::aside_file`]).
+    pub(crate) fn artifact(&self, hash: &Hash) -> PathBuf {
+        let stored = crate::artifact::path(&self.read_store, hash);
+        if stored.exists() { return stored; }
+        crate::build::dependency_cache::aside_file(&crate::artifact::path(Path::new("artifacts"), hash)).unwrap_or(stored)
+    }
+
     /// Look up `key` for `source` in `workspace`: prefers Leap's own source-built entry (portable or
     /// source-path-scoped), and when `!leap_only` falls back to a workspace-, source-, and stock-file-scoped
     /// `.olean` conversion (`Origin::StandIn`) so unknown stock provenance never leaks across checkouts, distinct
@@ -1215,7 +1232,7 @@ impl UserCache {
         }
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let stored = crate::artifact::path(&self.read_store, &artifact);
+        let stored = self.artifact(&artifact);
         if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
@@ -1289,7 +1306,8 @@ impl UserCache {
         // the archive replaces with it ([`yields_to`]).
         let path = match self.staged.as_ref().map(|dir| dir.join(&name)).filter(|staged| staged.exists()) {
             Some(staged) if !local.exists() || yields_to(&local, &staged) => staged,
-            _ => local,
+            _ if local.exists() => local,
+            _ => IN_PLACE.lock().expect("the entries aside").get(key).cloned().unwrap_or(local),
         };
         match std::fs::read_to_string(&path) {
             Ok(text) => Some((path, text)),
@@ -1391,7 +1409,7 @@ impl UserCache {
 
     /// The store's artifact `artifact` in the build's store `build` as well.
     pub(crate) fn fetch(&self, artifact: &Hash, build: &Path) {
-        let (source, target) = (crate::artifact::path(&self.read_store, artifact), crate::artifact::path(build, artifact));
+        let (source, target) = (self.artifact(artifact), crate::artifact::path(build, artifact));
         let Err(e) = link(&source, &target) else { return };
         // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
         if let Err(unreadable) = std::fs::File::open(&source) {
@@ -2128,7 +2146,7 @@ pub(crate) fn stand_in(cache: &UserCache, entry: &Entry) -> bool {
 }
 
 fn leap_built_artifact(cache: &UserCache, artifact: &Hash) -> bool {
-    let path = crate::artifact::path(cache.store(), artifact);
+    let path = cache.artifact(artifact);
     crate::artifact::Artifact::map(&path, artifact).and_then(|a| {
         let own = a.header.origin != crate::artifact::Origin::StandIn;
         Ok(own && a.manifest()?.iter().all(|i| !i.stand_in))

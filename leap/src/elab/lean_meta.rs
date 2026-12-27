@@ -7778,7 +7778,7 @@ fn artifact_image_with(
             }
             let (name, path, hash, directory) = (module.to_string(), d.path.clone(), d.hash, d.directory.clone());
             // The partial artifact's record names the extensions its cold entries hold, as its module data does.
-            let exts = crate::build::partial::record(&crate::artifact::user_cache(), &d.hash).unwrap_or_else(|cause| {
+            let exts = crate::build::partial::record_here(&d.hash).unwrap_or_else(|cause| {
                 crate::build::partial::fatal(&crate::build::partial::CacheError { artifact: d.hash, module: Some(module.to_string()), theorem: None, cause })
             }).and_then(|r| r.cold_exts);
             static COLD_FP_HASHER: std::sync::LazyLock<blake3::Hasher> =
