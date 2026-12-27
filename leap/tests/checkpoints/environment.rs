@@ -9409,3 +9409,55 @@ fn lsp_files_opened_together_each_open_over_their_own_imports() {
     let leap_manifest = fs::read_to_string(root.join("leap/lake-manifest.json")).expect("leap wrote lake-manifest.json");
     assert!(serde_json::from_str::<serde_json::Value>(&leap_manifest).is_ok(), "invalid leap manifest: {leap_manifest}");
 }
+
+/// Mathlib's header linter asks in every module whether the library's root file imports it (#547): an import added there builds
+/// the new module and the root alone. A module whose answer changes is built again, as is one that read more of the file.
+#[test]
+fn an_import_added_to_a_library_root_keeps_modules_that_ask_for_their_own() {
+    use std::fs;
+    let fixture = Project::temporary("library_root_imports");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let app = root.join("app");
+    let write = |file: &str, text: &str| { let file = app.join(file); fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(file, text).unwrap(); };
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write("lakefile.toml", "name = \"app\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n[[lean_lib]]\nname = \"Check\"\n");
+    // The function as Mathlib has it.
+    write("Check.lean", r##"import Lean
+open Lean
+def Mathlib.Linter.isInLibraryRoot (modName : Name) : IO Bool := do
+  let rootPath := (modName.getRoot.toString : System.FilePath).addExtension "lean"
+  if ← rootPath.pathExists then
+    let res ← parseImports' (← IO.FS.readFile rootPath) ""
+    return res.imports.any (·.module == modName)
+  else return false
+elab "#in_root" : command => do logInfo m!"{← getMainModule} in root: {← Mathlib.Linter.isInLibraryRoot (← getMainModule)}"
+elab "#root_length" : command => do logInfo m!"length: {(← IO.FS.readFile "App.lean").length}"
+"##);
+    let root_file = |modules: &[&str]| write("App.lean", &modules.iter().map(|m| format!("import App.{m}\n")).collect::<String>());
+    for module in ["A", "B", "New"] { write(&format!("App/{module}.lean"), "import Check\n#in_root\n"); }
+    write("App/Reads.lean", "import Check\n#in_root\n#root_length\n");
+    // The modules built, and what they say.
+    let build = || -> (Vec<String>, String) {
+        let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(["build", "App", "App.A"]).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", root.join("cache")).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{text}");
+        let mut built: Vec<String> = text.lines().filter_map(|l| l.split_once("Built ")).map(|(_, m)| m.split_whitespace().next().unwrap().to_owned()).collect();
+        built.sort();
+        (built, text)
+    };
+    root_file(&["A", "B", "Reads"]);
+    let (built, text) = build();
+    assert_eq!(built, ["App", "App.A", "App.B", "App.Reads", "Check"], "{text}");
+    assert!(text.contains("App.A in root: true"), "{text}");
+    root_file(&["A", "B", "Reads", "New"]);
+    let (built, text) = build();
+    assert_eq!(built, ["App", "App.New", "App.Reads"], "{text}");
+    assert!(text.contains("App.A in root: true"), "{text}");
+    root_file(&["B", "Reads", "New"]);
+    let (built, text) = build();
+    assert_eq!(built, ["App", "App.A", "App.Reads"], "{text}");
+    assert!(text.contains("App.A in root: false"), "{text}");
+}

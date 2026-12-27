@@ -240,6 +240,16 @@ pub struct ObservedRead {
     pub source_relative: bool,
     #[serde(skip)]
     pub redirected_from: Option<std::path::PathBuf>,
+    /// All that Lean learnt from the file, when that is less than its contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_check: Option<ImportCheck>,
+}
+
+/// Whether the header of a Lean file, which can be missing, imports the module `module`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct ImportCheck {
+    pub module: String,
+    pub imported: bool,
 }
 
 /// What Lean code observed of the world outside the process, through the primitives that read it: each path made
@@ -581,6 +591,15 @@ impl Observed {
         self.captured.clear();
     }
 
+    /// The one file read, when nothing else was observed.
+    pub fn only_read(&self) -> Option<&ObservedRead> {
+        let [read] = self.read_details.iter().collect::<Vec<_>>()[..] else { return None };
+        let path = std::collections::BTreeSet::from([read.abs.clone()]);
+        let rest = Observed { read: self.read.difference(&path).cloned().collect(), stat: self.stat.difference(&path).cloned().collect(),
+            read_details: Default::default(), ..self.clone() };
+        rest.is_empty().then_some(read)
+    }
+
     /// Whether this observation bucket has no recorded events at all.
     pub fn is_empty(&self) -> bool {
         self.read.is_empty()
@@ -742,6 +761,19 @@ impl Io {
         self.source_relative_read = false;
         self.capture_values = false;
         obs
+    }
+    /// Observe what follows apart from the recording in progress, which this gives, if there is one ([`Self::rejoin`]).
+    pub fn observe_apart(&mut self) -> Option<Observed> {
+        if self.observed_frozen || self.capture_values { return None; }
+        self.observed.as_mut().map(std::mem::take)
+    }
+    /// End what [`Self::observe_apart`] began: the recording `before` goes on, with what was observed since, which `see`
+    /// can change first.
+    pub fn rejoin(&mut self, mut before: Observed, see: impl FnOnce(&mut Observed)) {
+        let mut since = self.observed.take().unwrap_or_default();
+        see(&mut since);
+        before.extend_from(since);
+        self.observed = Some(before);
     }
     /// Forget that a clock was read: by the build itself, not by the module's code.
     pub fn forget_clock(&mut self) {
@@ -1187,7 +1219,7 @@ crate::prim! {
             let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
             observe(rt, |o| {
                 o.read.insert(abs.clone());
-                o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
+                o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from, import_check: None });
             });
         }
         if mode != 0 {
@@ -1836,7 +1868,7 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
                     observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
+                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from, import_check: None });
                     });
                 } else {
                     observe(rt, |o| {
@@ -1859,7 +1891,7 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
                     observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
+                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from, import_check: None });
                     });
                 } else {
                     observe(rt, |o| {

@@ -134,7 +134,38 @@ lean_rt::prim! {
     }
 }
 
+/// The check of Mathlib's header linter whether the root file of the module's library imports the module. Every module it
+/// lints asks this, so an artifact that depended on the root file's contents would be stale with each import added there.
+const LIBRARY_ROOT_CHECK: &str = "Mathlib.Linter.isInLibraryRoot";
+
+/// [`LIBRARY_ROOT_CHECK`], on its module's name: its own code runs, and the artifact depends on the answer alone when the code
+/// read nothing but one file, whose imports give that answer.
+fn library_root_check<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    let Some(module) = rt.object_arg(a, 0).and_then(|n| n.downcast::<lean::Name>().ok()).map(crate::name::lean_module_text) else {
+        return rt.fallback(a);
+    };
+    let Some(before) = rt.io.observe_apart() else { return rt.fallback(a) };
+    let values = a.iter().enumerate().map(|(k, &w)| rt.object_arg(a, k)
+        .map_or(lean_rt::typed::Value::Scalar(w), |o| lean_rt::typed::Value::Obj(o.to_owned()))).collect();
+    let out = rt.call_ir_values(rt.current(), values);
+    let answer = out.as_ref().ok().map(|o| o.borrow()).filter(|o| o.obj_tag() == 0 && o.field(0).is_scalar()).map(|o| o.field(0).unbox() != 0);
+    rt.io.rejoin(before, |seen| {
+        let (Some(imported), Some(read)) = (answer, seen.only_read().cloned()) else { return };
+        let imports = match std::fs::read_to_string(&read.abs) {
+            Ok(text) => crate::build::plan::parse_imports(&text).ok().map(|(_, imports)| imports.iter().any(|i| i.module == module)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        };
+        if imports == Some(imported) {
+            let import_check = Some(lean_rt::prims::io::ImportCheck { module, imported });
+            seen.read_details = std::collections::BTreeSet::from([lean_rt::prims::io::ObservedRead { import_check, ..read }]);
+        }
+    });
+    out.map(|o| o.into_raw() as u64)
+}
+
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.over(LIBRARY_ROOT_CHECK, library_root_check, lean_rt::interp::Own::Borrow);
     rt.over_sig(native_parser_fn::<C>());
     rt.over_sig(parse_imports::<C>());
 }

@@ -14,7 +14,7 @@ use super::output;
 use crate::artifact::Hash;
 use crate::build::plan_cache::Stamp;
 use lean_rt::prims::io::ObservedRead;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock, atomic::{AtomicU64, Ordering}};
@@ -236,6 +236,8 @@ pub(crate) struct UserCache {
     lean_file: Option<PathBuf>,
     /// The dependency set the lookups are over ([`UserCache::over`]).
     set: Mutex<Option<LookupSet>>,
+    /// The modules that the header of the Lean file of this digest imports ([`UserCache::imports_module`]).
+    header_imports: Mutex<Option<(Hash, FxHashSet<String>)>>,
 }
 
 /// A dependency set that modules are looked up over: its directory, and its modules' artifacts once an entry asks.
@@ -768,6 +770,7 @@ impl UserCache {
             modules,
             stamps_dir,
             file_stamps: RwLock::new(None),
+            header_imports: Default::default(),
             staged: None,
             lean_file: None,
             set: Mutex::new(None),
@@ -874,6 +877,20 @@ impl UserCache {
     fn verify_blake3(&self, path: &Path, expected_hex: &str, canon_ws: Option<&Path>) -> bool {
         let Ok(expected) = crate::artifact::of_hex(expected_hex) else { return false };
         self.verify_blake3_hash(path, &expected, canon_ws)
+    }
+
+    /// Whether the header of the Lean file `file` imports `module`, as `Lean.parseImports'` reads it: a missing file imports
+    /// nothing, and this gives none for a header with an error. The imports of the last file asked for are kept.
+    fn imports_module(&self, file: &Path, module: &str, canon_ws: Option<&Path>) -> Option<bool> {
+        if std::fs::metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { return Some(false); }
+        let digest = self.digest_for_file(file, canon_ws)?;
+        let mut kept = self.header_imports.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(&*kept, Some((of, _)) if *of == digest) {
+            let text = std::fs::read(file).ok().filter(|bytes| *blake3::hash(bytes).as_bytes() == digest).and_then(|bytes| String::from_utf8(bytes).ok())?;
+            let (_, imports) = crate::build::plan::parse_imports(&text).ok()?;
+            *kept = Some((digest, imports.into_iter().map(|i| i.module).collect()));
+        }
+        kept.as_ref().map(|(_, imports)| imports.contains(module))
     }
 
     /// Compute a module's key from `path`, reusing the workspace's settled `(lstat, stat) -> blake3`
@@ -1374,6 +1391,10 @@ impl UserCache {
                 _ => return None,
             };
             match hash {
+                Some(hash) if let Some(check) = import_check_of(hash) => {
+                    if self.imports_module(&file, &check.module, canon_ws) != Some(check.imported) { return None; }
+                    if file.exists() { reads.push(file); } else { missing_reads.push(file); }
+                }
                 Some(hash) => {
                     if !self.verify_blake3(&file, hash, canon_ws) {
                         return None;
@@ -1521,14 +1542,17 @@ impl UserCache {
                     ("abs", clean_abs.clone(), clean_abs)
                 }
             };
-            let hash: Option<String> = match std::fs::metadata(&check_path) {
+            let hash: Option<String> = if let Some(check) = &read.import_check {
+                if self.imports_module(&check_path, &check.module, Some(&canon_ws)) != Some(check.imported) { return false; }
+                Some(import_check_text(check))
+            } else { match std::fs::metadata(&check_path) {
                 Ok(meta) if meta.is_file() => match std::fs::read(&check_path) {
                     Ok(bytes) => Some(blake3::hash(&bytes).to_hex().to_string()),
                     Err(_) => return false,
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 _ => return false,
-            };
+            } };
             recorded_reads.push(serde_json::json!({
                 "kind": kind,
                 "path": stored_path.to_string_lossy(),
@@ -1918,6 +1942,17 @@ impl<'a> Site<'a> {
     }
 }
 
+/// What an index entry has in place of a file's digest when the module's elaboration learnt only the answer to `check`.
+fn import_check_text(check: &lean_rt::prims::io::ImportCheck) -> String {
+    format!("{}{}", if check.imported { "imports:" } else { "lacks import:" }, check.module)
+}
+
+/// The import check that the text `hash` of an index entry stands for, unless it is a digest.
+fn import_check_of(hash: &str) -> Option<lean_rt::prims::io::ImportCheck> {
+    let (module, imported) = hash.strip_prefix("imports:").map(|m| (m, true)).or_else(|| hash.strip_prefix("lacks import:").map(|m| (m, false)))?;
+    Some(lean_rt::prims::io::ImportCheck { module: module.to_owned(), imported })
+}
+
 /// Whether two index entries of a module have the same artifact, messages and reads (in any order).
 fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     let reads = |e: &serde_json::Value| {
@@ -2056,7 +2091,7 @@ pub(crate) fn canonicalize_sources(sources: &[&Path]) -> Vec<(PathBuf, PathBuf)>
     }
     let norms: Vec<PathBuf> = super::par::map(sources, |p| normalize_source(p));
     let mut unique_parents: Vec<&Path> = Vec::new();
-    let mut seen_parents: rustc_hash::FxHashSet<&[u8]> = rustc_hash::FxHashSet::default();
+    let mut seen_parents: FxHashSet<&[u8]> = FxHashSet::default();
     for norm in &norms {
         if let Some((parent, _, _)) = split_normal(norm)
             && seen_parents.insert(parent.as_os_str().as_encoded_bytes())
@@ -2212,15 +2247,15 @@ mod tests {
     use super::{Hash, ObservedRead, Scope, UserCache, yields_to};
 
     fn src_read(path: std::path::PathBuf) -> ObservedRead {
-        ObservedRead { raw: path.clone(), abs: path, source_relative: true, redirected_from: None }
+        ObservedRead { raw: path.clone(), abs: path, source_relative: true, redirected_from: None, import_check: None }
     }
 
     fn cwd_read(ws: &std::path::Path, rel: &str) -> ObservedRead {
-        ObservedRead { raw: std::path::PathBuf::from(rel), abs: ws.join(rel), source_relative: false, redirected_from: None }
+        ObservedRead { raw: std::path::PathBuf::from(rel), abs: ws.join(rel), source_relative: false, redirected_from: None, import_check: None }
     }
 
     fn abs_read(path: std::path::PathBuf) -> ObservedRead {
-        ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None }
+        ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None, import_check: None }
     }
 
     /// A run that caches apart from its read-only home cache finds entries there alone: an index entry, artifact or
@@ -2395,7 +2430,7 @@ mod tests {
             for (c, file, content) in [("a", "d", "one"), ("bb", file, content)] {
                 std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
                 let path = ws(c).join("Pkg").join(file);
-                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None, import_check: None };
                 assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }));
                 assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
             }
@@ -2410,7 +2445,7 @@ mod tests {
             for c in ["a", "bb"] {
                 let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
                 std::fs::write(&path, "one").unwrap();
-                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None, import_check: None };
                 assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
             }
             // Kept to its path for good: a marker that no build elsewhere verifies.
@@ -2848,6 +2883,7 @@ mod tests {
             abs: ws_real.join("sub/data.txt"),
             source_relative: false,
             redirected_from: None,
+            import_check: None,
         };
         let cd_pos_key = [50; 32];
         assert!(
@@ -2861,6 +2897,7 @@ mod tests {
             abs: ws_real.join("sub/missing-opt.txt"),
             source_relative: false,
             redirected_from: None,
+            import_check: None,
         };
         let cd_abs_key = [52; 32];
         assert!(
@@ -2875,6 +2912,7 @@ mod tests {
             abs: std::path::PathBuf::from("data.txt"),
             source_relative: false,
             redirected_from: None,
+            import_check: None,
         };
         assert!(!cache.record(&[54; 32], &[55; 32], &art, "", &[unknown_cwd_read], &src_real, &ws_real, &build, false));
 
@@ -2984,6 +3022,7 @@ mod tests {
                 read_modules: root.join("modules"),
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
+                header_imports: Default::default(),
                 staged: None,
                 lean_file: None,
                 set: std::sync::Mutex::new(None),
@@ -3036,6 +3075,65 @@ mod tests {
 
     /// Regular-file `metadata`/`pathExists` probes invalidate on deletion and restoration while preserving warm hits,
     /// and replacing a probed file with a directory misses lookup and fails closed on record.
+    /// An entry whose module asked only whether a file imports it is found as long as the answer is the same: also over another
+    /// text of the file, and over none when it isn't imported. A header with an error answers nothing.
+    #[test]
+    fn an_import_check_holds_over_other_texts_of_the_file() {
+        let root = std::env::temp_dir().join(format!("leap-user-cache-imports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let cache = UserCache {
+            store: root.join("artifacts"),
+            index: root.join("index"),
+            modules: root.join("modules"),
+            read_store: root.join("artifacts"),
+            read_index: root.join("index"),
+            read_modules: root.join("modules"),
+            stamps_dir: None,
+            file_stamps: std::sync::RwLock::new(None),
+            header_imports: Default::default(),
+            staged: None,
+            lean_file: None,
+            set: std::sync::Mutex::new(None),
+        };
+        let build = root.join("build");
+        let ws = root.join("ws");
+        for dir in [&cache.store, &cache.index, &cache.modules, &build, &ws.join("App")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let write_art = |bytes: &[u8]| {
+            let h = *blake3::hash(bytes).as_bytes();
+            let p = crate::artifact::path(&build, &h);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+            h
+        };
+        let art = write_art(b"artifact-a");
+        let src = ws.join("App/A.lean");
+        std::fs::write(&src, "").unwrap();
+        let root_file = |text: &str| std::fs::write(ws.join("App.lean"), text).unwrap();
+        let check = |imported: bool| {
+            let import_check = Some(lean_rt::prims::io::ImportCheck { module: "App.A".into(), imported });
+            ObservedRead { import_check, ..cwd_read(&ws, "App.lean") }
+        };
+        let record = |key: Hash, imported: bool| cache.record(&key, &key, &art, "", &[check(imported)], &src, &ws, &build, false);
+        let found = |key: Hash| cache.lookup(&key, &src, &ws).is_some();
+        let (yes, no) = ([1; 32], [2; 32]);
+        root_file("import App.A\n");
+        assert!(record(yes, true) && !record(no, false));
+        assert!(found(yes));
+        root_file("import App.A\nimport App.B\n");
+        assert!(found(yes));
+        root_file("import App.B\n-- import App.A\n");
+        assert!(!found(yes) && record(no, false) && found(no));
+        root_file("import App.A\nimport «\n");
+        assert!(!found(yes) && !found(no));
+        std::fs::remove_file(ws.join("App.lean")).unwrap();
+        assert!(!found(yes) && found(no));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn metadata_probe_existing_deleted_restored_and_dir_fail_closed() {
         let root = std::env::temp_dir().join(format!("leap-user-cache-meta-{}", std::process::id()));
@@ -3051,6 +3149,7 @@ mod tests {
             read_modules: root.join("modules"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
+            header_imports: Default::default(),
             staged: None,
             lean_file: None,
             set: std::sync::Mutex::new(None),
@@ -3127,6 +3226,7 @@ mod tests {
             read_modules: root.join("modules"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
+            header_imports: Default::default(),
             staged: None,
             lean_file: None,
             set: std::sync::Mutex::new(None),
