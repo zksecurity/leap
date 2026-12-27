@@ -6985,7 +6985,7 @@ impl Workspace {
         }
         let bytes = serde_json::to_vec(&persisted).expect("serialize natives.json");
         write_atomic(&path, &bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
-        rows
+        Ok(rows)
     }
 
     /// `built`, the modules the build made, then those of the earlier set that it did not make and that

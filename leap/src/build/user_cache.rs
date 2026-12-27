@@ -801,6 +801,7 @@ impl UserCache {
             stamps_dir,
             file_stamps: RwLock::new(None),
             staged: None,
+            checked: FxHashMap::default(),
             lean_file: None,
             set: Mutex::new(None),
         }
@@ -2778,6 +2779,7 @@ mod tests {
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
+            checked: FxHashMap::default(),
                 lean_file: None,
                 set: std::sync::Mutex::new(None),
             };
@@ -2845,6 +2847,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            checked: FxHashMap::default(),
             lean_file: None,
             set: std::sync::Mutex::new(None),
         };
@@ -2921,6 +2924,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            checked: FxHashMap::default(),
             lean_file: None,
             set: std::sync::Mutex::new(None),
         };
