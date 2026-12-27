@@ -184,7 +184,9 @@ no_cache_failure() {
 }
 # rebuilt LOG WHAT: LOG tells of an evicted artifact of WHAT, which builds from source, and of no cache failure.
 rebuilt() {
-  grep "the leap cache: " "$1" | grep -q -- "$2.*building it from source" || { cat "$1" >&2; fail "$1 tells of no artifact of $2 building from source"; }
+  local cache_lines
+  cache_lines=$(grep "the leap cache: " "$1" || true)
+  grep -q -- "$2.*building it from source" <<< "$cache_lines" || { cat "$1" >&2; fail "$1 tells of no artifact of $2 building from source"; }
   no_cache_failure "$1"
 }
 # messages LOG FILE: the Lean messages LOG has of FILE.
@@ -498,7 +500,8 @@ for p in base dep; do
   # A pack the server has already, by its content, is the same: the release cache shares it.
   cp -al --update=none "$work/baseline-out/$p"/*/"$(basename "$format")"/. "$format/"
 done
-! find "$work/baseline-out" -path '*/manifests/*' | grep -q . || fail "baseline: the producer's baseline wrote ordinary manifests"
+baseline_manifests=$(find "$work/baseline-out" -path '*/manifests/*')
+[ -z "$baseline_manifests" ] || fail "baseline: the producer's baseline wrote ordinary manifests"
 python3 -c 'import json, sys; sys.exit(not all(m["native"].startswith("v:") for m in json.load(open(sys.argv[1]))["modules"]))' "$work/baseline-out/dep.baseline.json" ||
   fail "baseline: the key of dep's baseline takes no verified native fingerprint of each of its modules"
 # Publishing (release/cache-publish.sh, ROLE baseline): a baseline twice goes up as itself; another manifest under its key

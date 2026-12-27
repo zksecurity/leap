@@ -32,7 +32,7 @@ fn cmp_copy_rank(names: &crate::name::Names, modules: &Modules, rank: &[u32], a:
 
 /// Among repeated copies of a constant, pick the visible one that stands in `visible`: whole beats axiom,
 /// breaking ties by [`cmp_copy_rank`].
-fn select_visible_copy(
+pub(super) fn select_visible_copy(
     names: &crate::name::Names,
     modules: &Modules,
     visible: &ModuleSet,

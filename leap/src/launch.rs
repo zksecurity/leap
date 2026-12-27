@@ -51,9 +51,7 @@ pub fn run_program_with_env(exe: &Path, args: &[String], env: &[(String, Option<
     let set = program_set(exe, &toolchain, &payload.modules, payload.base);
     crate::cli::use_toolchain(&toolchain_dir);
     let exe = std::path::absolute(exe).expect("an absolute path");
-    let (code, _, output) = crate::cli::run_main_with_env(&set, &payload.root, args, &exe, &std::env::current_dir().expect("the current directory"), env);
-    std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the program's output");
-    code
+    crate::cli::run_main_attached(&set, &payload.root, args, &exe, &std::env::current_dir().expect("the current directory"), env)
 }
 
 /// The dependency set of `modules` (a `modules.txt`, the toolchain set's modules first), its first `base_layer` the set the

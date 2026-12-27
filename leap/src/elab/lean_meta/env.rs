@@ -1731,6 +1731,8 @@ pub struct Exts {
     pub(in crate::elab::lean_meta) lazy_tries: super::simp::trie::lazy::LazyTries,
     /// Two-level lazy-bucket cache for `Lean.Meta.LibrarySearch`.
     pub(super) library_search: Option<super::library_search::LibrarySearchCache>,
+    /// Two-level lazy-bucket cache for `Lean.Meta.Rewrites`.
+    pub(super) rewrites: Option<super::library_search::RewritesCache>,
     /// The extensions in `base` that are not persistent (their state is their initial state).
     pub initial: Shared<rustc_hash::FxHashSet<usize>>,
     /// Extension states adjusted for the replay declaration's visibility, rebuilt between declarations.
@@ -1942,6 +1944,7 @@ impl Exts {
         self.decl_entries_memo_key = None;
         std::mem::forget(std::mem::take(&mut self.decl_entries_memo));
         std::mem::forget(self.library_search.take());
+        std::mem::forget(self.rewrites.take());
     }
 
     fn clear_decl_entries_cache(&mut self) {
@@ -12228,6 +12231,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_keyed:
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
+    rt.host.exts.rewrites = None;
     rt.host.exts.module_error = None;
     rt.host.grind_simprocs.clear();
     if super::file_build() { rt.host.exts.realizations.forget_imported(); }
@@ -12306,6 +12310,7 @@ fn enter_module_resolved<C: Core>(
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
+    rt.host.exts.rewrites = None;
     rt.host.exts.module_error = missing;
     rt.host.parsing.clear_input_cache();
     let same_order = *rt.host.exts.order == compact_order;

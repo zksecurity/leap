@@ -4625,6 +4625,24 @@ impl Signature for LibrarySearchGetStarLemmas {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
 }
 
+/// `Lean.Meta.Rewrites.rwFindDecls : Lean.Meta.LazyDiscrTree.ModuleDiscrTreeRef (Prod Lean.Name Lean.Meta.Rewrites.RwDirection) → Lean.Expr → Lean.Meta.MetaM (Array (Prod Lean.Name (Prod Bool Nat)))`
+pub enum RewritesFindDecls {}
+
+impl ParamAt<0> for RewritesFindDecls { type T = StRef<LazyDiscrTree<Prod<Name, Any>>>; }
+impl ParamAt<1> for RewritesFindDecls { type T = Expr; }
+impl ParamAt<2> for RewritesFindDecls { type T = MetaContext; }
+impl ParamAt<3> for RewritesFindDecls { type T = StRef<MetaState>; }
+impl ParamAt<4> for RewritesFindDecls { type T = CoreContext; }
+impl ParamAt<5> for RewritesFindDecls { type T = StRef<CoreState>; }
+impl Signature for RewritesFindDecls {
+    const NAME: &'static str = "Lean.Meta.Rewrites.rwFindDecls";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<StRef<LazyDiscrTree<Prod<Name, Any>>>> as Param>::PASS, <Obj<Expr> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Array<Prod<Name, Prod<Any, Nat>>>>> as Give>::PASS };
+    type Params<'a> = (Obj<StRef<LazyDiscrTree<Prod<Name, Any>>>>, Obj<Expr>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Array<Prod<Name, Prod<Any, Nat>>>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), ) }
+}
+
 /// `Lean.NameMap.insert : {α : Type} → Lean.NameMap α → Lean.Name → α → Std.TreeMap Lean.Name α Lean.Name.quickCmp`
 pub enum NameMapInsert {}
 

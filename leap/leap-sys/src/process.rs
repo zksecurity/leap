@@ -327,10 +327,20 @@ pub fn wait_status(raw: i32) -> ExitStatus {
     ExitStatus::from_raw(raw)
 }
 
-/// Duplicate descriptor `oldfd` onto `newfd`.
+/// Duplicate descriptor `oldfd` onto `newfd`, which the programs started from now on inherit.
 pub fn dup2(oldfd: i32, newfd: i32) -> Result<(), i32> {
-    // SAFETY: POSIX `dup2` operates only on integer file descriptors.
-    if unsafe { libc::dup2(oldfd, newfd) } < 0 { Err(errno()) } else { Ok(()) }
+    duplicate(oldfd, newfd, false)
+}
+
+/// Duplicate descriptor `oldfd` onto another one, `newfd`, which no program inherits.
+pub fn dup2_cloexec(oldfd: i32, newfd: i32) -> Result<(), i32> {
+    duplicate(oldfd, newfd, true)
+}
+
+fn duplicate(oldfd: i32, newfd: i32, cloexec: bool) -> Result<(), i32> {
+    // SAFETY: `dup2` and `dup3` operate only on integer file descriptors.
+    let made = unsafe { if cloexec { libc::dup3(oldfd, newfd, libc::O_CLOEXEC) } else { libc::dup2(oldfd, newfd) } };
+    if made < 0 { Err(errno()) } else { Ok(()) }
 }
 
 fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) -> bool {

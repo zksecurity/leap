@@ -828,7 +828,9 @@ def build_shard(work, targets, checkpoints, results):
                     rf, ef = build / f'{row["module"]}.run', build / f'{row["module"]}.run-exit'
                     if runs and ef.is_file():
                         with open(rf, newline='', errors='replace') as f:
-                            run = (normalize_measurements(f.read()), ef.read_text().strip())
+                            # `signal N` is 128 + N in a shell, whose status Lean's tests expect.
+                            ended = re.sub(r'^signal (\d+)$', lambda n: str(128 + int(n[1])), ef.read_text().strip())
+                            run = (normalize_measurements(f.read()), ended)
         shutil.rmtree(build, ignore_errors=True)
         if checkpoints:
             logfile.unlink()

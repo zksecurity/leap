@@ -69,7 +69,9 @@ perf_stat() { perf stat -e instructions:u,instructions:k,cycles:u,cycles:k,task-
 # counts FILE: the counts perf stat wrote to FILE, as JSON.
 counts() {
   # A count perf time-shared with other events (its running share below 100%) undercounts.
-  if grep -E ",(instructions|cycles):[uk]," "$1" | cut -d, -f5 | grep -qv "^100[.]00\$"; then
+  local shares
+  shares=$(grep -E ",(instructions|cycles):[uk]," "$1" | cut -d, -f5 || true)
+  if [ -n "$shares" ] && grep -qv "^100[.]00\$" <<< "$shares"; then
     echo "Counters time-shared in $1" >&2; return 1
   fi
   local instructions kernel cpu cycles_user cycles_kernel

@@ -75,9 +75,10 @@ expect hit "nothing changed after a miss"
 # for a target that does not import the package. The diff is not a plan input.
 checkout=$PWD/.lake/packages/gdep
 check_warning() {
-  local want=$1
+  local want=$1 ctx
+  ctx=$(grep -FxA1 "warning: gdep: repository has local changes:" "$work/build.log" || true)
   if [ "$(grep -cF 'repository has local changes:' "$work/build.log" || true)" != "$want" ] ||
-     { [ "$want" = 1 ] && ! grep -FxA1 "warning: gdep: repository has local changes:" "$work/build.log" | grep -Fxq "  $checkout"; }; then
+     { [ "$want" = 1 ] && ! grep -Fxq "  $checkout" <<< "$ctx"; }; then
     cat "$work/build.log" >&2
     exit 1
   fi

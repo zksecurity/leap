@@ -200,8 +200,11 @@ mod tests {
         let rec = slot.read().expect("stamp hit");
         assert_eq!(rec.artifact, artifact);
         assert!(rec.c_stamp.is_some());
-        // Modifying module.c changes its stamp and fails digest validation.
+        // Modifying module.c changes its stamp and fails digest validation. The file system's clock can stand still between
+        // two writes, so the time is set.
         std::fs::write(slot.path(), "int main(void) { return 1; }\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options().append(true).open(slot.path()).unwrap().set_modified(later).unwrap();
         assert!(slot.read().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }

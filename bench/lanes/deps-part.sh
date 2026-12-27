@@ -36,7 +36,8 @@ ln -sfn "${toolchain:-$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapm
 rm -rf "$w" "$w".measure-* "$out/$part"
 mkdir -p "$out/$part"
 # leap: leap-seed.sh over DEPS; OUT/leap gets its log, its leapmeta part's summary and statuses as the other parts', and
-# the set only when leap-seed.sh succeeded, which tags it last.
+# the set only when leap-seed.sh succeeded, which tags it last, and
+# executable-tables.diff, what the release's tables for native executables lack or have too much for it (executable-tables.sh), empty when they fit.
 if [ "$part" = leap ]; then
   status=0
   bash bench/lanes/leap-seed.sh "$w" "$deps" > "$out/$part/log" 2>&1 || status=$?
@@ -50,6 +51,8 @@ if [ "$part" = leap ]; then
     cp "$f" "$out/$part/packages/$(basename "$(dirname "$f")")/"
   done
   [ "$status" != 0 ] || cp -a "$w/leapmeta/set" "$out/$part/set"
+  # What the next release would refuse, for the host to report: the set is as good without it.
+  [ "$status" != 0 ] || bash bench/lanes/executable-tables.sh "$out/$part/set" > "$out/$part/executable-tables.diff" 2>&1 || true
   rm -rf "$w"
   exit $status
 fi

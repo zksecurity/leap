@@ -30,52 +30,80 @@ fn internal_message(e: &leap_kernel::error::Error) -> Option<String> {
     matches!(e, leap_kernel::error::Error::Internal(_)).then(|| format!("unexpected internal error: kernel: {e}"))
 }
 
-/// Sparse pages split between base (`< PERSIST_BASE`) and persisted (`>= PERSIST_BASE`) segments
-/// so persisted IDs never allocate an 8 MiB gap table.
+/// A kernel handle per term in each populated page. A term far from the start of the segment
+/// needs one page of handles and the directory up to that page.
 #[derive(Default)]
-struct ExprMemo {
-    base_pages: Vec<Option<Box<[kt::Expr; 1024]>>>,
-    persist_pages: Vec<Option<Box<[kt::Expr; 1024]>>>,
-}
+struct ExprPages(Vec<Option<Box<[kt::Expr; 1024]>>>);
 
-impl ExprMemo {
+impl ExprPages {
     const EMPTY: kt::Expr = u32::MAX;
 
     #[inline(always)]
-    fn split(e: Expr) -> (bool, usize, usize) {
+    fn get(&self, off: usize) -> Option<kt::Expr> {
+        let h = self.0.get(off >> 10)?.as_ref()?[off & 1023];
+        (h != Self::EMPTY).then_some(h)
+    }
+
+    #[inline]
+    fn insert(&mut self, off: usize, h: kt::Expr) {
+        debug_assert_ne!(h, Self::EMPTY);
+        let pi = off >> 10;
+        if pi >= self.0.len() {
+            self.0.resize_with(pi + 1, || None);
+        }
+        self.0[pi].get_or_insert_with(|| Box::new([Self::EMPTY; 1024]))[off & 1023] = h;
+    }
+
+    fn remove(&mut self, off: usize) {
+        self.0[off >> 10].as_mut().unwrap()[off & 1023] = Self::EMPTY;
+    }
+
+    fn record_binders(&self, base: u32, ours: &mut FxHashMap<kt::Expr, Expr>) {
+        for (i, page) in self.0.iter().enumerate() {
+            for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
+                if h != Self::EMPTY {
+                    ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
+                }
+            }
+        }
+    }
+}
+
+/// Split base and persisted segments so persisted IDs never allocate an 8 MiB gap table.
+#[derive(Default)]
+struct ExprMemo {
+    base_pages: ExprPages,
+    persist_pages: ExprPages,
+}
+
+impl ExprMemo {
+    #[inline(always)]
+    fn split(e: Expr) -> (bool, usize) {
         if e.0 >= crate::expr::PERSIST_BASE {
-            let off = (e.0 - crate::expr::PERSIST_BASE) as usize;
-            (true, off >> 10, off & 1023)
+            (true, (e.0 - crate::expr::PERSIST_BASE) as usize)
         } else {
-            let off = e.0 as usize;
-            (false, off >> 10, off & 1023)
+            (false, e.0 as usize)
         }
     }
 
     #[inline(always)]
     fn get(&self, e: Expr) -> Option<kt::Expr> {
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &self.persist_pages } else { &self.base_pages };
-        let page = pages.get(pi)?.as_ref()?;
-        let h = page[slot];
-        (h != Self::EMPTY).then_some(h)
+        pages.get(off)
     }
 
     #[inline]
     fn insert(&mut self, e: Expr, h: kt::Expr) {
-        debug_assert_ne!(h, Self::EMPTY);
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &mut self.persist_pages } else { &mut self.base_pages };
-        if pi >= pages.len() {
-            pages.resize_with(pi + 1, || None);
-        }
-        pages[pi].get_or_insert_with(|| Box::new([Self::EMPTY; 1024]))[slot] = h;
+        pages.insert(off, h);
     }
 
     fn remove(&mut self, e: Expr) {
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &mut self.persist_pages } else { &mut self.base_pages };
-        pages[pi].as_mut().unwrap()[slot] = Self::EMPTY;
+        pages.remove(off);
     }
 }
 
@@ -88,6 +116,8 @@ pub struct ToKernel {
     local_exprs: FxHashMap<Expr, kt::Expr>,
     /// Generation-stamped dense memo for local declaration terms (`e.0 - local_base < LOCAL_DENSE_LIMIT`).
     local_dense: Vec<(u32, kt::Expr)>,
+    /// Larger local offsets, relative to the end of the dense prefix. Dropped at each generation change.
+    local_tail: ExprPages,
     local_gen: u32,
     local_base: u32,
     name_log: Vec<Name>,
@@ -124,6 +154,7 @@ impl ToKernel {
 
     #[inline]
     fn bump_local_gen(&mut self) {
+        if !self.local_tail.0.is_empty() { self.local_tail = ExprPages::default(); }
         self.local_gen = self.local_gen.wrapping_add(1);
         if self.local_gen == 0 {
             self.local_dense.clear();
@@ -221,10 +252,10 @@ impl ToKernel {
     }
 
     #[inline(always)]
-    fn local_dense_idx(st: &Store, e: Expr) -> Option<usize> {
+    fn local_idx(st: &Store, e: Expr) -> Option<usize> {
         let base = st.ex.base_len();
         let off = e.0.checked_sub(base)? as usize;
-        (off < crate::expr::LOCAL_CAP && off < Self::LOCAL_DENSE_LIMIT).then_some(off)
+        (off < crate::expr::LOCAL_CAP).then_some(off)
     }
 
     #[inline]
@@ -235,7 +266,10 @@ impl ToKernel {
                     if self.local_exprs.is_empty() { None } else { self.local_exprs.get(&e).copied() }
                 });
             }
-            if self.local_gen != 0 && self.local_base == st.ex.base_len() && let Some(idx) = Self::local_dense_idx(st, e) {
+            if self.local_gen != 0 && self.local_base == st.ex.base_len() && let Some(idx) = Self::local_idx(st, e) {
+                if idx >= Self::LOCAL_DENSE_LIMIT {
+                    return self.local_tail.get(idx - Self::LOCAL_DENSE_LIMIT);
+                }
                 if let Some(&(g, h)) = self.local_dense.get(idx) && g == self.local_gen {
                     return Some(h);
                 }
@@ -252,11 +286,15 @@ impl ToKernel {
                 self.expr_log.push(e);
                 return;
             }
-            if !st.ex.is_lasting(e) && let Some(idx) = Self::local_dense_idx(st, e) {
+            if !st.ex.is_lasting(e) && let Some(idx) = Self::local_idx(st, e) {
                 let base = st.ex.base_len();
                 if self.local_gen == 0 || self.local_base != base {
                     self.bump_local_gen();
                     self.local_base = base;
+                }
+                if idx >= Self::LOCAL_DENSE_LIMIT {
+                    self.local_tail.insert(idx - Self::LOCAL_DENSE_LIMIT, h);
+                    return;
                 }
                 if idx >= self.local_dense.len() {
                     self.local_dense.resize(idx + 1, (0, 0));
@@ -667,21 +705,15 @@ impl ToKernel {
             ours.entry(h).or_insert(x);
         }
         if self.local_gen != 0 {
+            self.local_tail.record_binders(self.local_base + Self::LOCAL_DENSE_LIMIT as u32, &mut ours);
             for (idx, &(g, h)) in self.local_dense.iter().enumerate() {
                 if g == self.local_gen {
                     ours.entry(h).or_insert(Expr(self.local_base + idx as u32));
                 }
             }
         }
-        for (base, pages) in [(0u32, &self.exprs.base_pages), (crate::expr::PERSIST_BASE, &self.exprs.persist_pages)] {
-            for (i, page) in pages.iter().enumerate() {
-                for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
-                    if h != ExprMemo::EMPTY {
-                        ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
-                    }
-                }
-            }
-        }
+        self.exprs.base_pages.record_binders(0, &mut ours);
+        self.exprs.persist_pages.record_binders(crate::expr::PERSIST_BASE, &mut ours);
         let binders = |h: kt::Expr| {
             let mut x = *ours.get(&h)?;
             while let E::MData(_, y) = st.get(x) {
@@ -2235,6 +2267,39 @@ mod kernel_query_tests {
         let body = m.st.lam(Name::ANON, BI::Default, x, x);
         let value = m.st.lam(Name::ANON, BI::Default, p, body);
         Const { name, lparams: vec![], ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }
+    }
+
+    #[test]
+    fn conversion_memo_pages_are_local_to_a_generation() {
+        let mut st = Store::empty();
+        let mut to = ToKernel::new();
+        let cp = to.checkpoint();
+        let base = st.ex.base_len();
+        let start = base + ToKernel::LOCAL_DENSE_LIMIT as u32;
+        let last = base + crate::expr::LOCAL_CAP as u32 - 1;
+        let offsets = [start - 1, start, start + 1023, start + 1024, last];
+        for (h, x) in offsets.into_iter().enumerate() {
+            to.put(&st, Expr(x), h as u32);
+        }
+        assert_eq!(to.local_tail.0.iter().flatten().count(), 3);
+        assert!(to.local_exprs.is_empty());
+        assert_eq!(to.get(&st, Expr(start + 1)), None);
+        assert_eq!(to.get(&st, Expr(last - 1024)), None);
+        let mut ours = FxHashMap::default();
+        to.local_tail.record_binders(start, &mut ours);
+        for (h, x) in offsets.into_iter().enumerate() {
+            assert_eq!(to.get(&st, Expr(x)), Some(h as u32));
+            if x >= start { assert_eq!(ours[&(h as u32)], Expr(x)); }
+        }
+        to.rollback(cp);
+        for x in offsets { assert_eq!(to.get(&st, Expr(x)), None); }
+        to.put(&st, Expr(start), 5);
+        to.rename(st.names.of("a"), st.names.of("b"));
+        assert_eq!(to.get(&st, Expr(start)), None);
+        to.put(&st, Expr(start), 6);
+        assert_eq!(to.get(&st, Expr(start)), Some(6));
+        to.reset();
+        assert_eq!(to.get(&st, Expr(start)), None);
     }
 
     #[test]

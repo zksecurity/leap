@@ -1400,6 +1400,13 @@ fn build_with(
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
             Status::Blocked { by: layout.names[j].clone() }
+        } else if let Some(import) = layout.missing.get(&k) {
+            // Lean's error, where it reports one of a header.
+            let source = std::fs::read(&layout.files[k]).map(|b| crlf_to_lf(decode_lossy_utf8(&b)).to_string()).unwrap_or_default();
+            let (line, column) = super::plan::line_col(&source, crate::parse::module::raw_header_start_pos(&source));
+            let message = super::lsp_env::format_import_not_found(import, &cx.search_path, &[]);
+            publish_messages(&cx.out, top_out, m, &format!("{line}:{column}: error: {message}\n"));
+            Status::Failed { stage: "imports", command: None, line: Some(line), kind: None, reason: format!("it imports {import}, which no package has") }
         } else if let Some(reason) = &cx.unloaded {
             // A direct worker without a kernel cannot install even a cache hit.
             Status::Failed { stage: "check", command: None, line: None, kind: None, reason: reason.clone() }
@@ -4255,8 +4262,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             });
             break;
         }
-        if Frontend::is_eoi(&cx.ps, &stx) {
-            flush_pending_lint!();
+        let is_eoi = Frontend::is_eoi(&cx.ps, &stx);
+        if is_eoi { flush_pending_lint!(); }
+        if is_eoi && !e.has_end_of_input_elaborator(&stx) {
             e.enter_top_level_command(&stx, &fe.file.src);
             e.end_of_input = true;
             let eoi = stx.to_syntax();
@@ -4373,6 +4381,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         crate::tactic_dump::enter_command(e, &top_ref);
         e.enter_top_level_command(&stx, &fe.file.src);
+        e.end_of_input = is_eoi;
         e.suppress_elab_errors = stx.has_missing() && e.scope_option("showPartialSyntaxErrors").as_deref() != Some("true");
         // The command, then those it elaborates next (a deriving handler's), each in the scope the ones before leave.
         let cmd = crate::elab::command::HandlerCommand::Elaborate(stx.clone());
@@ -6947,10 +6956,11 @@ enum App {
 }
 
 /// Run module `m`'s `main` with the shell arguments `args` (`--run-main`) in a child process forked from the build,
-/// as its own program: its standard output and error, both, in OUT/M.run, its exit status in OUT/M.run-exit (128
-/// plus the signal that ended it, as a shell reports it; a trap of the runtime's instead: `trap: MESSAGE`), and what
-/// it observed outside the process in OUT/M.observed when its `main` returned (`lean_meta::run_main`). The process
-/// exit, panic or crash of a program ends the child alone. The program's executable (`IO.appPath`) is `app`'s.
+/// as its own program: its standard output and error, both, in OUT/M.run, or where the build's caller has them go
+/// (`super::program_streams`); its exit status in OUT/M.run-exit (`signal N` when a signal ended it, `trap: MESSAGE` for a
+/// trap of the runtime's), and what it observed outside the process in OUT/M.observed when its `main` returned
+/// (`lean_meta::run_main`). The process exit, panic or crash of a program ends the child alone. The program's executable
+/// (`IO.appPath`) is `app`'s.
 fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -6966,7 +6976,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             let script = format!(
                 "#!/bin/sh\nout=$(mktemp -d) || exit 1\n{} \"$out\" {} --run-main \"$@\" > \"$out/build.log\" 2>&1\n\
                  cat \"$out\"/{m}.run 2> /dev/null\ncode=$(cat \"$out\"/{m}.run-exit 2> /dev/null)\nrm -rf \"$out\"\n\
-                 case $code in ''|trap*) exit 1 ;; esac\nexit \"$code\"\n",
+                 case $code in ''|trap*) exit 1 ;; signal*) exit $((128 + ${{code#signal }})) ;; esac\nexit \"$code\"\n",
                 words(&rerun.0), words(&rerun.1));
             std::fs::write(&exe, script).expect("the program's executable");
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("make the program's executable executable");
@@ -6987,8 +6997,10 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             // spawned by the running program writes diagnostics to the build log, never into `M.run`.
             use std::os::fd::AsFd;
             let build_stderr = std::io::stderr().as_fd().try_clone_to_owned().ok();
-            let _ = leap_sys::process::dup2(output.as_raw_fd(), 1);
-            let _ = leap_sys::process::dup2(output.as_raw_fd(), 2);
+            if !super::program_streams::attach() {
+                let _ = leap_sys::process::dup2(output.as_raw_fd(), 1);
+                let _ = leap_sys::process::dup2(output.as_raw_fd(), 2);
+            }
             if let Some(fd) = build_stderr {
                 crate::kernel::worker::set_worker_stderr(fd);
             }
@@ -7006,9 +7018,13 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
         Ok(Some(child)) => {
             let status = leap_sys::process::wait(child)
                 .unwrap_or_else(|e| panic!("wait for the run of {m}'s main: {}", std::io::Error::from_raw_os_error(e)));
-            let code = if libc::WIFSIGNALED(status) { 128 + libc::WTERMSIG(status) } else { libc::WEXITSTATUS(status) };
             if !exit_file.exists() {
-                std::fs::write(&exit_file, format!("{code}\n")).expect("the run's exit status");
+                let ended = if libc::WIFSIGNALED(status) {
+                    format!("signal {}\n", libc::WTERMSIG(status))
+                } else {
+                    format!("{}\n", libc::WEXITSTATUS(status))
+                };
+                std::fs::write(&exit_file, ended).expect("the run's exit status");
             }
         }
     }

@@ -49,9 +49,35 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
 (proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\n")
+# Unsafe definitions, two mutual ones and one alone, among safe ones and theorems about them, and an importer whose proofs name
+# what follows them.
+(proj / "Proj/Unsafe.lean").write_text("""module
+public import Proj.Base
+@[expose] public def before (n : Nat) : Nat := n + exposed
+mutual
+public unsafe def ping (n : Nat) : Nat := if n = 0 then before 0 else pong (n - 1)
+public unsafe def pong (n : Nat) : Nat := if n = 0 then before 1 else ping (n - 1)
+end
+public unsafe def alone (n : Nat) : Nat := if n = 0 then ping 0 else alone (n - 1)
+@[implemented_by ping] public opaque pinged (n : Nat) : Nat
+public inductive Kind where | one | two (k : Kind)
+public theorem after : before 1 = 43 := rfl
+""")
+(proj / "Proj/Above.lean").write_text("module\npublic import Proj.Unsafe\npublic theorem above (h : Kind.two .one = .two .one) : before 1 = 43 := (fun _ => after) h\n")
+# Unsafe definitions a program puts in one declaration though none names another, which their bodies don't tell.
+(proj / "Proj/Block.lean").write_text("""module
+public import Proj.Base
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd liftCoreM do
+  let all := [`blockOne, `blockTwo, `blockThree]
+  addDecl <| .mutualDefnDecl <| all.map fun name =>
+    { name, levelParams := [], type := mkConst ``Nat, value := mkConst ``exposed, hints := .opaque, safety := .unsafe, all }
+public theorem after_block : 1 + 1 = 2 := rfl
+""")
 (proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
 KERNEL = 5
-importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses"]
+importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses", "Proj.Unsafe", "Proj.Above", "Proj.Block"]
 
 def build(label):
     env = dict(os.environ, LEAP_EXACT_SET="1")

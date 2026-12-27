@@ -296,6 +296,7 @@ Lean.Kernel.check as KernelCheck
 Lean.runInit as RunInit
 Lean.Meta.LibrarySearch.libSearchFindDecls as LibrarySearchFindDecls
 Lean.Meta.LibrarySearch.getStarLemmas as LibrarySearchGetStarLemmas
+Lean.Meta.Rewrites.rwFindDecls as RewritesFindDecls
 Lean.NameMap.insert as NameMapInsert
 Lean.NameSet.insert as NameSetInsert
 Lean.NameSet.append as NameSetAppend

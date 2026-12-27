@@ -785,6 +785,16 @@ fn library_search_reuses_the_imported_tree_across_queries() {
     check_project(&[("CompPoly", include_str!("../fixtures/library_search_queries.lean"))]);
 }
 
+/// `Rewrites.rwFindDecls` and `rw?` match stock Lean across `Eq`, `Iff`, equational lemmas (`eq_1`),
+/// reducible aliases, projections, name/deprecated filters, local+imported order, and repeated queries.
+#[test]
+fn rewrites_search_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/rewrites_search_import.lean")),
+        ("AeneasMeta", include_str!("../fixtures/rewrites_search_queries.lean")),
+    ]);
+}
+
 /// `solve_by_elim` matches stock Lean on elaborating failing lemma terms, `(config := ...)` resetting
 /// earlier options, scope-dependent enum names like bare `default`, and multiple `@[symm]` lemmas.
 #[test]

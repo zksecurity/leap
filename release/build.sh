@@ -126,7 +126,8 @@ for tool in opt llc rust-lld; do
   done <<< "$resolved"
 done
 for tool in opt llc rust-lld; do
-  ! ldd "$root/sysroot/$tools/$tool" | grep -q 'not found' || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
+  tool_libs=$(ldd "$root/sysroot/$tools/$tool")
+  ! grep -q 'not found' <<< "$tool_libs" || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
 done
 
 # The commands: symlinks to bin/leap-elab, which dispatches on argv[0] and resolves its own release root

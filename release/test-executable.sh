@@ -66,7 +66,7 @@ LEAN
 build() { "$leap" --offline -j 2 build "$@"; }
 run() { "$leap" --offline -j 2 exe hello "$@"; }
 file=.lake/build/bin/hello
-launcher() { tail -c8 "$file" | grep -qFx LEAPEXE1; }
+launcher() { tail -c8 "$file" | grep -Fx LEAPEXE1 >/dev/null; }
 build Greetings
 test ! -e .lake/leap/executables
 run one | grep -Fx 'hello one'
@@ -331,6 +331,89 @@ LEAN
   grep -F 'may load modules at run time' legacy_loader.log
   launcher
   test "$("$file")" = legacy-loader
+)
+
+# Multiple executables in one workspace share compiled library `.c.o.export` objects,
+# and a library compiled under a `module` root (unchecked `meta` import) still refuses
+# a legacy consumer without recompiling the shared object.
+mkdir "$work/multi_exe"
+cp lean-toolchain "$work/multi_exe/"
+(
+  cd "$work/multi_exe"
+  cat >lakefile.toml <<'TOML'
+name = "multi_exe"
+[[lean_lib]]
+name = "Shared"
+[[lean_lib]]
+name = "MetaLoader"
+[[lean_exe]]
+name = "exe_a"
+root = "MainA"
+[[lean_exe]]
+name = "exe_b"
+root = "MainB"
+[[lean_exe]]
+name = "mod_exe"
+root = "MainMod"
+[[lean_exe]]
+name = "leg_exe"
+root = "MainLeg"
+TOML
+  echo 'def msg := "shared-v1"' > Shared.lean
+  printf '%s\n' 'import Shared' 'def main : IO Unit := IO.println ("A:" ++ msg)' > MainA.lean
+  printf '%s\n' 'import Shared' 'def main : IO Unit := IO.println ("B:" ++ msg)' > MainB.lean
+  build exe_a
+  file=.lake/build/bin/exe_a
+  if launcher; then echo 'expected native exe_a' >&2; exit 1; fi
+  test "$("$file")" = 'A:shared-v1'
+  shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.c.o.export"
+  test -f "$shared_o"
+  stamp1=$(stat -c'%i %Y %y' "$shared_o")
+  build exe_b
+  file=.lake/build/bin/exe_b
+  if launcher; then echo 'expected native exe_b' >&2; exit 1; fi
+  test "$("$file")" = 'B:shared-v1'
+  test "$(stat -c'%i %Y %y' "$shared_o")" = "$stamp1"
+  echo 'def msg := "shared-v2"' > Shared.lean
+  build exe_a
+  file=.lake/build/bin/exe_a
+  test "$("$file")" = 'A:shared-v2'
+  stamp2=$(stat -c'%i %Y %y' "$shared_o")
+  test "$stamp2" != "$stamp1"
+  build exe_b
+  file=.lake/build/bin/exe_b
+  test "$("$file")" = 'B:shared-v2'
+  test "$(stat -c'%i %Y %y' "$shared_o")" = "$stamp2"
+
+  cat >MetaLoader.lean <<'LEAN'
+module
+public meta import Lean.Environment
+public meta def loadNothing : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+public def loaderMsg : String := "shared-meta-loader"
+LEAN
+  cat >MainMod.lean <<'LEAN'
+module
+public meta import MetaLoader
+public def main : IO Unit := IO.println "mod-ok"
+LEAN
+  cat >MainLeg.lean <<'LEAN'
+import MetaLoader
+def main : IO Unit := IO.println loaderMsg
+LEAN
+  build mod_exe
+  file=.lake/build/bin/mod_exe
+  if launcher; then echo 'expected native mod_exe' >&2; exit 1; fi
+  test "$("$file")" = mod-ok
+  meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.c.o.export"
+  test -f "$meta_o"
+  meta_stamp=$(stat -c'%i %Y %y' "$meta_o")
+  build leg_exe >leg_loader.log 2>&1 || { cat leg_loader.log; exit 1; }
+  grep -F 'may load modules at run time' leg_loader.log
+  file=.lake/build/bin/leg_exe
+  launcher
+  test "$("$file")" = shared-meta-loader
+  test "$(stat -c'%i %Y %y' "$meta_o")" = "$meta_stamp"
 )
 
 # A module file with `meta import Lean` compiles natively without runtime Lean imports.

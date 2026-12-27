@@ -1770,3 +1770,106 @@ theorem useDepPickHCongrThm (a b : Nat) (ha : a = a) (hb : b = b) (hab : a = b) 
         ("CompPoly", consumer),
     ]);
 }
+
+/// A realization adopted from an imported module's hidden copy keeps that module in `module_of`,
+/// so `core_env_hides` must still inspect the rolled-back `Core.State` environment (both on the
+/// main engine and inside a forked engine such as `isolated_scope` / proof tasks). When Lean code
+/// realizes and adopts a `congr_simp` inside a failing `try`, rolls back `Core.State.env`, and
+/// requests it again within the same Lean frame, the realization must replay into `Core.State.env`
+/// so `finish_environment` does not hold it and drop its `CongrKinds` record.
+#[test]
+fn adopted_realization_replays_after_tactic_rollback() {
+    let base = r#"module
+public section
+def depPick (n : Nat) (_h : n = n) : Prop := n = 0
+def depPickForked (n : Nat) (_h : n = n) : Prop := n = 0
+"#;
+    let mid = r#"module
+public import CompPoly.Fields.BLS12_377
+public section
+theorem midRealize (n : Nat) (h : n + 0 = n + 0) :
+    depPick (n + 0) h → depPick n rfl := by
+  simp only [Nat.add_zero]
+  intro hp; exact hp
+
+theorem midRealizeForked (n : Nat) (h : n + 0 = n + 0) :
+    depPickForked (n + 0) h → depPickForked n rfl := by
+  simp only [Nat.add_zero]
+  intro hp; exact hp
+"#;
+    let inter = r#"module
+public import CompPoly.Fields.BLS12_377
+import CompPoly.Fields.BLS12_381
+public section
+def interDummy : Nat := 0
+"#;
+    let leaf = r#"module
+public import CompPoly.Fields.BLS12_377
+public import CompPoly.Fields.BN254
+public meta import Lean.Elab.Command
+public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.CongrTheorems
+public section
+
+open Lean Elab Tactic in
+elab "try_fail_then_succeed" : tactic => do
+  let s ← saveState
+  try
+    evalTactic (← `(tactic| simp only [Nat.add_zero] at $(mkIdent `h_step):ident))
+    throwError "forced rollback"
+  catch _ =>
+    s.restore
+  let envAfterRestore ← getEnv
+  logInfo m!"after_restore={envAfterRestore.contains `depPick.congr_simp (skipRealize := true)}"
+  evalTactic (← `(tactic| simp only [Nat.add_zero]))
+  let env ← getEnv
+  logInfo m!"after_ok={env.contains `depPick.congr_simp (skipRealize := true)}"
+
+set_option linter.unusedVariables false in
+theorem leafUse (n : Nat) (h : n + 0 = n + 0) (h_step : depPick (n + 0) h) :
+    depPick (n + 0) h → depPick n rfl := by
+  try_fail_then_succeed
+  intro hp; exact hp
+
+def forkedOwner : Nat := 0
+
+open Lean Meta in
+run_meta do
+  enableRealizationsForConst ``forkedOwner
+  realizeConst ``forkedOwner `forkedOwner.probe do
+    withoutExporting do
+      let s ← saveState
+      try
+        let _ ← MetaM.run' do
+          let some _ ← mkCongrSimpForConst? ``depPickForked [] | failure
+        throwError "forced rollback"
+      catch _ =>
+        s.restore
+      let envAfterRestore ← getEnv
+      if envAfterRestore.contains `depPickForked.congr_simp (skipRealize := true) then
+        throwError "forked_after_restore unexpectedly true"
+      let _ ← MetaM.run' do
+        let some _ ← mkCongrSimpForConst? ``depPickForked [] | failure
+      let env ← getEnv
+      if !(env.contains `depPickForked.congr_simp (skipRealize := true)) then
+        throwError "forked_after_ok unexpectedly false"
+    addDecl (.axiomDecl {
+      name := `forkedOwner.probe
+      levelParams := []
+      type := .const ``Nat []
+      isUnsafe := false
+    })
+  let env ← getEnv
+  logInfo m!"forked_probe={env.contains `forkedOwner.probe (skipRealize := true)}"
+"#;
+    let project = check_project(&[
+        ("CompPoly.Fields.BLS12_377", base),
+        ("CompPoly.Fields.BLS12_381", mid),
+        ("CompPoly.Fields.BN254", inter),
+        ("CompPoly", leaf),
+    ]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert!(messages.contains("after_restore=false"), "{messages}");
+    assert!(messages.contains("after_ok=true"), "{messages}");
+    assert!(messages.contains("forked_probe=true"), "{messages}");
+}

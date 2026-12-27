@@ -145,6 +145,8 @@ pub(crate) fn lsp_phase(name: &str) {
 
 /// Snapshot captured at a command boundary (index 0 = post-header, index i+1 = after command i).
 struct CommandSnapshot {
+    /// Whether the command ends the file (`Frontend::is_terminal`): what comes after it is no command's.
+    terminal: bool,
     /// Byte offset where the command ended (including trailing whitespace: `fe.file.pos`).
     raw_end: usize,
     /// Byte offset where the command's last token ended (`stx.tail_pos()`), or `raw_end` for post-header.
@@ -365,15 +367,18 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
-/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`): under the first directory of
-/// `search_path` that has anything of the module's root, or would have, were leap's builds in `.olean` files (`built`).
+/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`).
 pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
-    let root = crate::name::module_parts(module).next().unwrap_or(module);
-    let dir = search_path.iter().find(|dir| {
-        Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.contains(dir)
-    })?;
+    let dir = find_root(crate::name::module_parts(module).next().unwrap_or(module), search_path, built)?;
     // Lean's `/` on paths: an entry that ends in one keeps it.
     Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+}
+
+/// Where Lean looks for the modules of the root `root` (`findRootWithExt`): the first directory of `search_path` that has anything of
+/// it, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
+    search_path.iter().map(String::as_str)
+        .find(|dir| Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.iter().any(|b| b == dir))
 }
 
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
@@ -495,7 +500,7 @@ fn build_session_layout(
         module: module_flags,
         deps,
         dep_end: deps,
-        unbuildable: FxHashMap::default(),
+        unbuildable: FxHashMap::default(), missing: Default::default(),
         oleans: vec![None; sourceless.len()],
         sourceless,
     })
@@ -1014,7 +1019,7 @@ fn base_layout(base: &DependencySet) -> Layout {
         module: vec![false; deps],
         deps,
         dep_end: deps,
-        unbuildable: FxHashMap::default(),
+        unbuildable: FxHashMap::default(), missing: Default::default(),
         sourceless: vec![false; deps],
         oleans: vec![None; deps],
         names,
@@ -1438,6 +1443,7 @@ impl LspSession {
         lsp_phase("open: header snapshot");
         let aliases = cx.ps.alias_info.clone();
         let snap0 = CommandSnapshot {
+            terminal: false,
             raw_end: header_end,
             token_end: header_end,
             elab: cx.e.save_command_snapshot(),
@@ -1666,7 +1672,8 @@ impl LspSession {
                 let mut keep = 0usize;
                 for i in 1..self.snapshots.len() {
                     let s = &self.snapshots[i];
-                    if s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
+                    // Nothing goes on after a command that ends the file.
+                    if !s.terminal && s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
                         keep = i;
                     } else {
                         break;
@@ -1973,6 +1980,81 @@ impl LspSession {
             };
         }
 
+        // Wait for all that the kernel has to check at the end of the file: the imports, the declarations it hasn't got
+        // yet and the refusals that no command has reported. The messages of those, and the diagnostics at `$at` of
+        // what failed.
+        macro_rules! finish_kernel {
+            ($at:expr, $heap_start:expr) => {{
+                let mut msgs: Vec<Rc<LogMessage>> = Vec::new();
+                let mut diags: Vec<LeanDiagnostic> = Vec::new();
+                if let Some(kernel) = self.cx.e.m.kernel.as_mut()
+                    && kernel.has_pending_imports()
+                {
+                    let t_k0 = log_startup.then(std::time::Instant::now);
+                    if let Err(err) = kernel.flush_imports() {
+                        diags.push(fatal_header_diagnostic(
+                            file_map,
+                            $at,
+                            format!("kernel import flush: {err}"),
+                        ));
+                    }
+                    if let Some(t0) = t_k0 {
+                        t_kern_ns += t0.elapsed().as_nanos();
+                    }
+                }
+                if !self.cx.e.m.kernel_pending.is_empty() {
+                    drain_pending_kernel!();
+                    let t_k0 = log_startup.then(std::time::Instant::now);
+                    let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
+                    if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
+                        diags.push(fatal_header_diagnostic(file_map, $at, reason));
+                    } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
+                        let last_snap = self.snapshots.len().saturating_sub(1);
+                        pending_kernel.push(Some(kernel), $heap_start, PendingKernel {
+                            snap_idx: last_snap,
+                            cmd_start: $at,
+                            env_len: self.cx.e.m.env.len(),
+                            extra_names,
+                            lint: None,
+                        });
+                    }
+                    if let Some(t0) = t_k0 {
+                        t_kern_ns += t0.elapsed().as_nanos();
+                    }
+                }
+                drain_pending_kernel!();
+                // Drain any remaining unowned kernel refusals at end of file.
+                if let Some(kernel) = &mut self.cx.e.m.kernel {
+                    if let Err(reason) = kernel.finish() {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
+                        diags.push(fatal_header_diagnostic(file_map, $at, reason));
+                    } else {
+                        let stray = kernel.take_refusals();
+                        if !stray.is_empty() {
+                            let consts_before = self.consts.len();
+                            msgs.extend(
+                                self.cx
+                                    .e
+                                    .report_kernel_refusals_messages(stray, &mut self.consts),
+                            );
+                            let removed = consts_before.saturating_sub(self.consts.len());
+                            if removed > 0
+                                && let Some(last) = self.snapshots.last_mut()
+                            {
+                                last.consts_len = last.consts_len.saturating_sub(removed);
+                            }
+                        }
+                    }
+                }
+                (msgs, diags)
+            }};
+        }
+
         macro_rules! earliest_unlinted_snap {
             () => {{
                 let first_import = pending_import_lints.front().map(|p| p.snap_idx);
@@ -2118,7 +2200,7 @@ impl LspSession {
             let (parse_msgs, _) = self.cx.e.take_command_messages();
             cmd_msgs.extend(parse_msgs);
 
-            if is_eoi {
+            if is_eoi && !self.cx.e.has_end_of_input_elaborator(&stx) {
                 service_coop!(eof);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
@@ -2151,70 +2233,9 @@ impl LspSession {
                         interrupted_request: None,
                     };
                 }
-                if let Some(kernel) = self.cx.e.m.kernel.as_mut()
-                    && kernel.has_pending_imports()
-                {
-                    let t_k0 = log_startup.then(std::time::Instant::now);
-                    if let Err(err) = kernel.flush_imports() {
-                        extra_diags.push(fatal_header_diagnostic(
-                            file_map,
-                            cmd_start,
-                            format!("kernel import flush: {err}"),
-                        ));
-                    }
-                    if let Some(t0) = t_k0 {
-                        t_kern_ns += t0.elapsed().as_nanos();
-                    }
-                }
-                if !self.cx.e.m.kernel_pending.is_empty() {
-                    drain_pending_kernel!();
-                    let t_k0 = log_startup.then(std::time::Instant::now);
-                    let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
-                    if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
-                        if let Some(last) = self.snapshots.last_mut() {
-                            last.kernel_checked = false;
-                        }
-                        extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
-                    } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
-                        let last_snap = self.snapshots.len().saturating_sub(1);
-                        pending_kernel.push(Some(kernel), heap_start, PendingKernel {
-                            snap_idx: last_snap,
-                            cmd_start,
-                            env_len: self.cx.e.m.env.len(),
-                            extra_names,
-                            lint: None,
-                        });
-                    }
-                    if let Some(t0) = t_k0 {
-                        t_kern_ns += t0.elapsed().as_nanos();
-                    }
-                }
-                drain_pending_kernel!();
-                // Drain any remaining unowned kernel refusals at end of file.
-                if let Some(kernel) = &mut self.cx.e.m.kernel {
-                    if let Err(reason) = kernel.finish() {
-                        if let Some(last) = self.snapshots.last_mut() {
-                            last.kernel_checked = false;
-                        }
-                        extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
-                    } else {
-                        let stray = kernel.take_refusals();
-                        if !stray.is_empty() {
-                            let consts_before = self.consts.len();
-                            cmd_msgs.extend(
-                                self.cx
-                                    .e
-                                    .report_kernel_refusals_messages(stray, &mut self.consts),
-                            );
-                            let removed = consts_before.saturating_sub(self.consts.len());
-                            if removed > 0
-                                && let Some(last) = self.snapshots.last_mut()
-                            {
-                                last.consts_len = last.consts_len.saturating_sub(removed);
-                            }
-                        }
-                    }
-                }
+                let (kernel_msgs, kernel_diags) = finish_kernel!(cmd_start, heap_start);
+                cmd_msgs.extend(kernel_msgs);
+                extra_diags.extend(kernel_diags);
                 check_internal_failure!();
                 let mut diags =
                     messages_to_diagnostics(&cmd_msgs, file_map, self.silent_diagnostic_support);
@@ -2244,6 +2265,7 @@ impl LspSession {
             let mut cmd_const_names: Vec<crate::name::Name> = Vec::new();
             let mut captured_lint: Option<crate::elab::lean_meta::PendingCommandLint> = None;
             self.cx.e.enter_top_level_command(&stx, &self.fe.file.src);
+            self.cx.e.end_of_input = is_eoi;
             self.cx.e.suppress_elab_errors = stx.has_missing()
                 && self.cx.e.scope_option("showPartialSyntaxErrors").as_deref() != Some("true");
 
@@ -2573,6 +2595,7 @@ impl LspSession {
                 captured_lint.is_some() || !extra_names.is_empty()
             };
             let snap = CommandSnapshot {
+                terminal,
                 raw_end: cmd_raw_end,
                 token_end: cmd_token_end,
                 elab: self.cx.e.save_command_snapshot(),
@@ -2634,6 +2657,15 @@ impl LspSession {
             if terminal {
                 flush_import_lints!(true);
                 drain_pending_kernel!();
+                let (msgs, extra) = finish_kernel!(cmd_start, heap_start);
+                check_internal_failure!();
+                let mut diags = messages_to_diagnostics(&msgs, file_map, self.silent_diagnostic_support);
+                diags.extend(extra);
+                if !diags.is_empty() {
+                    emit(ElaborateEvent::Diagnostics { diagnostics: diags.clone(), is_incremental: true });
+                    self.snapshots[new_snap_idx].diagnostics.extend(diags);
+                    self.cached_doc = None;
+                }
                 break;
             }
         }

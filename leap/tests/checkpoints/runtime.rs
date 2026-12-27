@@ -2500,3 +2500,37 @@ fn lean_githash_and_lake_env_match_stock() {
         assert_eq!(String::from_utf8_lossy(&run_exe.stdout), "app=43\n");
     }
 }
+
+/// The programs that a user starts (an executable, also by `lake exe`, and `lean --run`) have the caller's standard streams,
+/// so a program that answers line by line works in a pipe and in a terminal, as in stock (#1056).
+#[test]
+fn programs_have_the_callers_standard_streams() {
+    use std::fs;
+    let fixture = Project::temporary("program_streams");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    for name in ["lean", "lake"] { std::os::unix::fs::symlink(&leap, shims.join(name)).unwrap(); }
+    for (name, bin) in [("stock", stock), ("leap", shims)] {
+        let ws = root.join(name);
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        // leap runs an executable that supports the interpreter in its launcher.
+        fs::write(ws.join("lakefile.toml"), "name = \"talk\"\n[[lean_exe]]\nname = \"talk\"\nroot = \"Talk\"\nsupportInterpreter = true\n").unwrap();
+        fs::write(ws.join("Talk.lean"), include_str!("../fixtures/program_streams.lean")).unwrap();
+        let run = |command: &mut Command| {
+            if name == "leap" { command.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", run_cache()); }
+            let out = run_fixture_command(command.current_dir(&ws).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            assert!(out.status.success(), "{name}:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        };
+        let (lean, lake) = (bin.join("lean").display().to_string(), bin.join("lake").display().to_string());
+        run(Command::new(&lake).args(["build", "talk"]));
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/program_streams.py");
+        for program in [vec![".lake/build/bin/talk"], vec![&lake, "exe", "talk"], vec![&lean, "--run", "Talk.lean"]] {
+            run(Command::new("python3").args(["-B", script]).args(program));
+        }
+    }
+}

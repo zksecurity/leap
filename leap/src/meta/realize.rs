@@ -490,7 +490,14 @@ impl Meta {
         let (visible, loaded) = (modules.visible(r), modules.loaded(r));
         let import_all_modules = modules.view(&visible).into_iter()
             .filter_map(|(n, _)| (n != root && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
-        let rank = modules.import_rank(r).into();
+        let rank: std::sync::Arc<[u32]> = modules.import_rank(r).into();
+        // Of a name that several modules declare, the root has the constant of its own imports.
+        let copies: Vec<usize> = self.env.repeated()
+            .filter_map(|(_, copies)| super::visible::select_visible_copy(&self.st.names, modules, &visible, &rank, copies)).collect();
+        let current = self.env.revision();
+        for i in copies { self.env.point(i); }
+        let revision = self.env.revision();
+        self.env.select(current);
         // The constants Lean code adds to the environment are the root's, which its view sees.
         let mut root_modules = modules.clone();
         root_modules.current = Some(r);
@@ -501,7 +508,7 @@ impl Meta {
         let trie = info.inst_trie.clone();
         let parameters = self.xcands.parameters(info.instances.len());
         Environment {
-            exporting: false, revision: self.env.revision(), constants: self.env.len(),
+            exporting: false, revision, constants: self.env.len(),
             visible_constants: Some(visible.clone()),
             registrations: self.xcache.registrations(), parameters, local, info, modules: Some(root_modules),
             wf: self.env.tables.wf.clone(), wf_multi: self.env.tables.wf_multi.clone(),

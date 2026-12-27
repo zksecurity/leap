@@ -492,11 +492,13 @@ Lean.Meta.LazyDiscrTree.createTreeCtx as lazy_discr_create_tree_ctx
 Lean.Meta.LazyDiscrTree.addConstImportData as lazy_discr_add_const_import_data
 Lean.Meta.LazyDiscrTree.PreDiscrTree.toLazy as lazy_discr_pre_to_lazy
 Lean.Meta.LazyDiscrTree.extractKeys as lazy_discr_extract_keys
+Lean.Meta.LazyDiscrTree.dropKeys as lazy_discr_drop_keys
 Lean.Meta.LazyDiscrTree.getMatch as lazy_discr_get_match
 Lean.Meta.LazyDiscrTree.createModuleDiscrTree as lazy_discr_create_module_tree
 Lean.Meta.LazyDiscrTree.Cache.empty as lazy_discr_cache_empty
 Lean.Meta.LazyDiscrTree.instInhabitedPreDiscrTree as lazy_discr_pre_empty
 Lean.Meta.LibrarySearch.droppedKeys as library_search_dropped_keys
+Lean.Meta.Rewrites.droppedKeys as rewrites_dropped_keys
 Lean.Compiler.LCNF.Code.inferType as lcnf_code_infer_type
 Lean.Compiler.LCNF.mkForallParams as lcnf_mk_forall_params
 Lean.Compiler.LCNF.Decl.isTemplateLike as lcnf_decl_is_template_like
