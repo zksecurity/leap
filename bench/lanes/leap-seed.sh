@@ -21,7 +21,20 @@ if not (s.get('complete') and s.get('compatibleOnOwnImports') == s.get('expected
     sys.exit(f'LeapMeta not compatible: {s}')
 PY
 # The set holds every artifact its manifest names: LEAN's are linked into its store beside LeapMeta's.
-cp -al --update=none "$lean/artifacts/." "$out/leapmeta/set/artifacts/"
+python3 - "$lean/artifacts" "$out/leapmeta/set/artifacts" <<'PY'
+import os, sys
+src_root, dst_root = sys.argv[1], sys.argv[2]
+if not os.path.isdir(src_root):
+    sys.exit(f"leap-seed.sh: missing artifacts directory: {src_root}")
+for dirpath, _, filenames in os.walk(src_root):
+    rel = os.path.relpath(dirpath, src_root)
+    dst_dir = dst_root if rel == '.' else os.path.join(dst_root, rel)
+    os.makedirs(dst_dir, exist_ok=True)
+    for name in filenames:
+        target = os.path.join(dst_dir, name)
+        if not os.path.lexists(target):
+            os.link(os.path.join(dirpath, name), target)
+PY
 python3 -B "$tree/bench/leapmeta-key.py" rev HEAD > "$out/leapmeta/set/leapmeta-key"
 python3 -B "$tree/bench/leapmeta-key.py" core HEAD > "$out/leapmeta/set/core-key"
 git -C "$tree" rev-parse HEAD > "$out/leapmeta/set/leapmeta-revision"

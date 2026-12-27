@@ -61,22 +61,53 @@ fn format_digest() -> blake3::Hash {
 /// A test checks it against [`format_digest`].
 pub const FORMAT_DIGEST: &str = "3a3678012fa81aa71ab6d0fdf028e9644c5e72711a069ad0c99cd9f5061491df";
 
-/// The toolchain identity every kernel section of the build names and every dependency set records: its format's
-/// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
-/// server directory (`build::dependency_cache`) of one architecture is another's, whatever they hold.
+/// Derive the toolchain identity for a format digest on `(os, arch)`.
+fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {
+    if os == "linux" {
+        if arch == "x86_64" { return *digest; }
+        let mut h = blake3::Hasher::new_derive_key("leap artifact format of an architecture");
+        h.update(digest);
+        h.update(arch.as_bytes());
+        return *h.finalize().as_bytes();
+    }
+    let mut h = blake3::Hasher::new_derive_key("leap artifact format of a platform");
+    h.update(digest);
+    h.update(os.as_bytes());
+    h.update(b"-");
+    h.update(arch.as_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// The toolchain identity every kernel section of the build names and every dependency set records: on Linux, its
+/// format's digest on x86-64 and that digest keyed with the architecture on other Linux architectures; on non-Linux
+/// platforms, keyed with `OS-ARCH` (e.g. `macos-aarch64`), so that no artifact, set or server directory
+/// (`build::dependency_cache`) of one platform is another's, whatever they hold.
 pub fn toolchain() -> Hash {
     let digest = format_digest();
-    if cfg!(target_arch = "x86_64") { return *digest.as_bytes(); }
-    let mut h = blake3::Hasher::new_derive_key("leap artifact format of an architecture");
-    h.update(digest.as_bytes());
-    h.update(std::env::consts::ARCH.as_bytes());
-    *h.finalize().as_bytes()
+    if cfg!(target_os = "linux") {
+        if cfg!(target_arch = "x86_64") { return *digest.as_bytes(); }
+        return toolchain_for(digest.as_bytes(), "linux", std::env::consts::ARCH);
+    }
+    toolchain_for(digest.as_bytes(), std::env::consts::OS, std::env::consts::ARCH)
 }
 
 #[test]
 fn the_format_digest_is_recorded() {
     let digest = format_digest().to_hex().to_string();
     assert_eq!(FORMAT_DIGEST, digest, "FORMAT changed: set FORMAT_DIGEST to {digest}");
+}
+
+#[test]
+fn toolchain_key_preserves_linux_values_and_separates_platforms() {
+    let sample = [0x42u8; 32];
+    let linux_x86_64 = toolchain_for(&sample, "linux", "x86_64");
+    let linux_aarch64 = toolchain_for(&sample, "linux", "aarch64");
+    let macos_aarch64 = toolchain_for(&sample, "macos", "aarch64");
+    // Pin both Linux values and macOS aarch64 as fixed bytes so existing caches cannot drift silently.
+    assert_eq!(hex(&linux_x86_64), "4242424242424242424242424242424242424242424242424242424242424242");
+    assert_eq!(hex(&linux_aarch64), "4f192130357ccd5d7b1f0268cb277894a040cedd7b545b86da51353f6092c9e4");
+    assert_eq!(hex(&macos_aarch64), "24b6370cd66418708f7f54df94bc784b2fb8071cec4c0c51f3e137daeebebdcd");
+    assert_eq!(toolchain(), toolchain_for(format_digest().as_bytes(), std::env::consts::OS, std::env::consts::ARCH));
 }
 
 /// Check the fixture bytes of `encoding` against [`FORMAT`].

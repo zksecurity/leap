@@ -506,7 +506,7 @@ mod tests {
                 roots.push(mk_proj(rt, names[0].clone(), Obj::small(0), roots[last].clone()).unwrap());
                 let ordinary = roots.clone();
                 for e in ordinary {
-                    let native = super::super::super::handles::to_expr(&mut rt.host, e.borrow().erase()).unwrap();
+                    let native = super::super::super::handles::to_expr_closed(&mut rt.host, e.borrow().erase()).unwrap();
                     roots.push(expr(&mut rt.host, native));
                 }
                 for (p, q) in [(0, 1), (1, 2), (0, 0)] {

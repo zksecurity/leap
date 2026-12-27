@@ -212,7 +212,9 @@ pub struct CommandRoots {
     pub(super) branch_only_realized: PersistentSet<Name>,
     /// The module's private realizations the public view finds through `allRealizations` only: `addDecl` leaves
     /// them out of the public `asyncConstsMap` collection.
-    pub(super) private_realizations: PersistentSet<Name>,
+    /// Each with the constant of the module that it is realized for, whose realization context can export it; none when
+    /// that is an imported constant.
+    pub(super) private_realizations: PersistentMap<Name, Option<Name>>,
     /// The realizations a restore of the environment took back and no request realized again since: the restored
     /// environment lacks them, so the next request realizes them again (Lean's realization context hands back their
     /// constants and the environment takes them anew).
@@ -241,7 +243,7 @@ pub struct CommandRoots {
     /// The module's constants with a realization context (`enableRealizationsForConst`), from where Lean's elaborators
     /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
     /// have constants realized for them.
-    pub(super) realizations_enabled: PersistentMap<Name, usize>,
+    pub(super) realizations_enabled: PersistentMap<Name, RealizationsEnabled>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
     /// stay memoized and return to the module when a request replays them into its environment.
     pub(super) held_realizations: PersistentMap<Name, HeldRealization>,
@@ -249,6 +251,48 @@ pub struct CommandRoots {
     /// of each: a realization lives in the context of its constant, and leaves with it.
     pub(super) realized_for: PersistentMap<Name, Vec<(Option<usize>, RealizationOwner)>>,
     pub(super) realizations_of: PersistentMap<Name, Vec<Name>>,
+}
+
+/// The realization contexts of the constants of one name.
+#[derive(Clone)]
+pub(super) struct RealizationsEnabled {
+    /// The place of the first in the order the constants got theirs.
+    pub(super) at: usize,
+    contexts: Vec<RealizationOptions>,
+}
+
+/// What the realization context of one declaration keeps of its options.
+#[derive(Clone, Copy)]
+struct RealizationOptions {
+    /// The declaration's installation, none when it got the context before it was installed.
+    installation: Option<usize>,
+    /// The length of the environment then: a declaration installed later has no lower index.
+    env_len: usize,
+    /// `backward.privateInPublic`, under which private realizations are exported.
+    private_in_public: bool,
+}
+
+impl RealizationsEnabled {
+    pub(super) fn new(at: usize) -> Self { Self { at, contexts: Vec::new() } }
+
+    fn options(&self, installation: Option<usize>) -> Option<&RealizationOptions> {
+        self.contexts.iter().rfind(|c| installation.is_some() && c.installation == installation)
+            .or_else(|| self.contexts.iter().filter(|c| c.installation.is_none() && installation.is_none_or(|i| c.env_len <= i))
+                .max_by_key(|c| c.env_len))
+    }
+
+    /// Enable realizations for the declaration at `installation`, which keeps the context it has.
+    pub(super) fn enable(&mut self, installation: Option<usize>, env_len: usize, private_in_public: bool) {
+        if installation.is_some() && self.options(installation).is_some() { return; }
+        // Those of an environment at least as long are of attempts it no longer has.
+        self.contexts.retain(|c| installation.is_some() || c.installation.is_some() || c.env_len < env_len);
+        self.contexts.push(RealizationOptions { installation, env_len, private_in_public });
+    }
+
+    /// `backward.privateInPublic` in the context of the declaration at `installation`.
+    pub(super) fn private_in_public(&self, installation: Option<usize>) -> bool {
+        self.options(installation).is_some_and(|c| c.private_in_public)
+    }
 }
 
 /// Metadata attached to constants in the environment. A file starts with the
@@ -400,6 +444,28 @@ mod tests {
     }
 
     #[test]
+    fn realization_options_belong_to_a_declaration_of_the_name() {
+        let mut enabled = RealizationsEnabled::new(0);
+        // An abandoned attempt at 10, then one that is installed at 12, after an auxiliary of its own.
+        enabled.enable(None, 10, true);
+        assert!(enabled.private_in_public(None));
+        enabled.enable(None, 11, false);
+        assert!(!enabled.private_in_public(None));
+        assert!(!enabled.private_in_public(Some(12)));
+        // The first declaration was installed at 10 and can be selected again.
+        assert!(enabled.private_in_public(Some(10)));
+        // An installed declaration keeps its context.
+        enabled.enable(Some(12), 20, true);
+        assert!(!enabled.private_in_public(Some(12)));
+        enabled.enable(Some(9), 20, true);
+        enabled.enable(Some(9), 21, false);
+        assert!(enabled.private_in_public(Some(9)));
+        // An attempt at the same place replaces the one before it.
+        enabled.enable(None, 11, true);
+        assert!(enabled.private_in_public(Some(12)));
+    }
+
+    #[test]
     fn a_late_proof_does_not_hide_the_owners_module_use() {
         let mut uses = super::ModUses::default();
         let key = (Name(1), false, false);
@@ -534,7 +600,7 @@ mod tests {
         live.decl_refs.insert(decl, site(12));
         live.marked_meta.insert(decl);
         live.definitions.height_overrides.insert((decl, Name::ANON), 3);
-        live.realizations_enabled.insert(decl, 0);
+        live.realizations_enabled.insert(decl, RealizationsEnabled::new(0));
         live.realization_offsets.insert(decl, (1, 2));
         let lint = live.clone();
         let restart = elab.save_command_snapshot();

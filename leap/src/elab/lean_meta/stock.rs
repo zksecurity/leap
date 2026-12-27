@@ -95,7 +95,7 @@ pub(crate) fn compiler_uses<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_, lean::ModuleD
 }
 
 fn expr<C: Core>(h: &mut H<C>, e: Ref<lean::Expr>) -> Result<crate::expr::Expr, String> {
-    super::handles::to_expr(h, e.erase()).map_err(|t| t.0)
+    super::handles::to_expr_closed(h, e.erase()).map_err(|t| t.0)
 }
 
 /// The constants named `names` of the module whose `.olean` part `d` is: each its constant, none when `d` has none of

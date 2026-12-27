@@ -302,7 +302,7 @@ impl<C: Core> Elab<C> {
             // (such as `congr_simp`) for earlier cliques.
             for action in &group.realizations {
                 if let Enable(name) = *action {
-                    self.enable_realization_context(name);
+                    self.enable_realization_context(name, self.m.opts().private_in_public);
                 }
             }
             group.compile_end = self.compile_queue.len();

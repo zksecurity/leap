@@ -702,8 +702,19 @@ def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
 cache so `workspaceMeta`, `natives`, and `natives-check` all execute native builds and freshness checks
 with the same workspace configuration while loading the workspace under the shared toolchain prefix and
 ambient process environment. -/
-unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath) : IO Workspace := do
+unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath)
+    (sdkLibDir? : Option System.FilePath := none) : IO Workspace := do
   let install ← LeanInstall.get nativesSysroot (collocated := true)
+  let install := match sdkLibDir? with
+    | some dir =>
+      if !install.customCc then
+        let extra := #["-L", dir.toString]
+        { install with
+          ccLinkStaticFlags := install.ccLinkStaticFlags ++ extra
+          ccLinkSharedFlags := install.ccLinkSharedFlags ++ extra }
+      else
+        install
+    | none => install
   return { ws with lakeEnv := { ws.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
 
 /-- Lake owns the object and executable traces. The C sources are checked side
@@ -717,6 +728,7 @@ private structure ExecutableBuild where
   jobs : Nat
   checkOnly : Bool
   checker : System.FilePath
+  sdkLibDir : Option System.FilePath := none
   deriving FromJson
 
 private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild)
@@ -797,7 +809,7 @@ unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Un
       unless [Lake.Module.oFacet, Lake.Module.coFacet, Lake.Module.oExportFacet, Lake.Module.coExportFacet].contains facet.name do
         return ← refuse s!"{name} uses the custom native facet {facet.name}"
   let uncheckedObjs ← IO.mkRef (∅ : Std.HashSet System.FilePath)
-  let ws ← executableWorkspace (← withNativesSysroot ws kit) cfg uncheckedObjs
+  let ws ← executableWorkspace (← withNativesSysroot ws kit cfg.sdkLibDir) cfg uncheckedObjs
   let job := buildExecutable kit cfg uncheckedObjs exe
   if cfg.checkOnly then
     if ← ws.checkNoBuild job then

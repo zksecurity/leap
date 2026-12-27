@@ -320,6 +320,13 @@ cd "$work/custom"
 expect miss "cold lakefile.lean custom target (no manifest)" --
 test -f lake-manifest.json || { echo "plan-cache: cold custom build wrote no lake-manifest.json" >&2; exit 1; }
 test "$(wc -l < .lake/build/stamp.txt)" = 1 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: cold build must run inline custom target once" >&2; exit 1; }
+# The first load observes Lake creating the dependency's .lake directory. A
+# second load with the trace already in place would never probe this path.
+python3 - .lake/leap/plans/*/observed.json <<'PY'
+import json, sys
+[entry] = sys.argv[1:]
+assert any(p.endswith("/util/.lake") for p in json.load(open(entry))["stat"])
+PY
 expect hit "noop lakefile.lean custom target after manifest creation" --
 test "$(wc -l < .lake/build/stamp.txt)" = 2 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: noop build must run custom target" >&2; exit 1; }
 line1=$(sed -n '1p' .lake/build/stamp.txt)

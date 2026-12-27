@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 use crate::elab::Elab;
 use crate::elab::lean_meta::lend::Lend as _;
-use super::handles::{self, expr, level, to_expr, to_level};
+use super::handles::{self, expr, level, to_expr_closed, to_level};
 use super::{MetaHost, state, terms};
 use crate::core::Core;
 use crate::expr::{E, Expr};
@@ -840,10 +840,9 @@ fn enter_aux_decls<C: Core>(rt: &mut Rt<H<C>>, mctx: Ref<'_, lean::MetaContext>)
     Ok(before)
 }
 
-/// The engine term of Lean code's `o` (borrowed) in the current context (`in_context`).
+/// The engine term of Lean code's `o` (borrowed) in the current context (`handles::to_expr_here`).
 pub(super) fn to_expr_here<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_, lean::Expr>) -> R<Expr> {
-    let e = to_expr(&mut rt.host, o.erase())?;
-    Ok(in_context(rt, e))
+    handles::to_expr_here(&mut rt.host, o.erase())
 }
 
 
@@ -1868,7 +1867,7 @@ fn synth_instance_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, max: R
     // while keeping their fvars in `lctx` (where `ty` and metavariables may still reference them).
     let mut lean_insts: Vec<(crate::name::Name, u32)> = Vec::new();
     for inst in m.ctx.local_instances().iter() {
-        let fv = entered_try!(rt, old, to_expr(&mut rt.host, inst.fvar().erase()));
+        let fv = entered_try!(rt, old, to_expr_closed(&mut rt.host, inst.fvar().erase()));
         let cls = super::syntax::native_name_ref(&mut rt.host, inst.class_name());
         let st = rt.elab().m.st_ref();
         let E::FVar(x) = st.get(fv) else {
@@ -2522,7 +2521,7 @@ fn find_of<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, e: Ref<'_, lean::Expr>, ext: 
         }
         return terms::find(rt, e, p, ext);
     }
-    let e_native = to_expr(&mut rt.host, e.erase())?;
+    let e_native = to_expr_closed(&mut rt.host, e.erase())?;
     if let Some(pred) = fast_pred {
         let bit = 1u16 << (pred as u8);
         let shared = e.is_shared();
@@ -5167,7 +5166,7 @@ mod expression_tests {
                 });
                 // A handle to a from the first context is also a valid Lean term in the second.
                 state::to_ctx_typed(rt, vars[0].borrow()).unwrap();
-                let original = to_expr(&mut rt.host, var.borrow().erase()).unwrap();
+                let original = to_expr_closed(&mut rt.host, var.borrow().erase()).unwrap();
                 let handle = lean_expr(&mut rt.host, original);
                 assert!(handle.borrow().is_external());
                 // LocalDecl.setNondep changes a while retaining both dependents by pointer.
@@ -5210,7 +5209,7 @@ mod expression_tests {
                     }
                     // Types and let values both refer to the current declaration of a.
                     let c = state::to_ctx_typed(rt, ctx.borrow().lctx()).unwrap();
-                    let xv = to_expr(&mut rt.host, xvar.borrow().erase()).unwrap();
+                    let xv = to_expr_closed(&mut rt.host, xvar.borrow().erase()).unwrap();
                     let xv = rt.elab().m.fvars_in_context(c, xv);
                     let a = rt.elab().m.fvars_in_context(c, original);
                     let idx = rt.elab().m.fvar_id(xv);
@@ -5697,7 +5696,7 @@ mod expression_tests {
                 }
                 let mut invalid = Obj::ctor(tags::BVAR as u8, [Obj::scalar(wide)], 8);
                 invalid.set_scalar_field::<u64>(1, 0, 1 << 44);
-                assert!(matches!(handles::to_expr(&mut rt.host, invalid.borrow()), Err(Trap(message)) if message == "too many bound variables"));
+                assert!(matches!(handles::to_expr_closed(&mut rt.host, invalid.borrow()), Err(Trap(message)) if message == "too many bound variables"));
                 let invalid = invalid.borrow().downcast::<lean::Expr>().expect("a bound variable");
                 assert!(!terms::has_loose_bvar(rt, invalid, 0).unwrap());
                 assert!(terms::lift(rt, invalid, 0, 1).unwrap().borrow().same(invalid));

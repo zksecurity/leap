@@ -140,10 +140,14 @@ pub struct Targets<'a> {
     pub app_path: Option<&'a std::path::Path>,
     /// `--lean-file FILE`: the source FILE is one that `lean` checks ([`user_cache::UserCache::for_lean_file`]).
     pub lean_file: Option<&'a std::path::Path>,
+    /// `--no-user-cache`: disable reading and writing `~/.cache/leap` (used by `lean --setup`).
+    pub no_user_cache: bool,
+    /// `--load-dynlib FILE`: extra dynamic libraries loaded globally before elaboration (`lean --setup`).
+    pub dynlibs: Vec<std::path::PathBuf>,
 }
 
 pub fn targets(rest: &[String]) -> Targets<'_> {
-    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None };
+    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, no_user_cache: false, dynlibs: Vec::new() };
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -154,6 +158,8 @@ pub fn targets(rest: &[String]) -> Targets<'_> {
             "--startup-only" => { t.startup_only = true; i += 1; }
             "--app-path" => { t.app_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--lean-file" => { t.lean_file = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--no-user-cache" => { t.no_user_cache = true; i += 1; }
+            "--load-dynlib" => { t.dynlibs.push(std::path::PathBuf::from(&rest[i + 1])); i += 2; }
             "--targets-file" => {
                 let text = std::fs::read_to_string(&rest[i + 1])
                     .unwrap_or_else(|e| panic!("{}: {e}", rest[i + 1]));

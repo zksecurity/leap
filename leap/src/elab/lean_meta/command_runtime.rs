@@ -710,12 +710,12 @@ mod tests {
                     let root = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
                     let untouched = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
                     // Native use: the decoded term.
-                    let e = handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap();
+                    let e = handles::to_expr_closed(&mut layer.rt.host, root.borrow()).unwrap();
                     assert_eq!(layer.rt.elab().m.st.get(e), E::App(f, a));
                     // Lean's observation: the genuine `Expr`, its fields the term's and its data a handle's of it.
                     assert_eq!(handles::case_tag(&mut layer.rt, root.borrow()).unwrap(), handles::tags::APP);
                     let fun = handles::proj(&mut layer.rt, root.borrow(), 0).unwrap();
-                    assert_eq!(handles::to_expr(&mut layer.rt.host, fun).unwrap(), f);
+                    assert_eq!(handles::to_expr_closed(&mut layer.rt.host, fun).unwrap(), f);
                     let handle = handles::expr(&mut layer.rt.host, e);
                     assert_eq!(handles::expr_data(&mut layer.rt, root.borrow()).unwrap(),
                         handles::expr_data(&mut layer.rt, handle.borrow()).unwrap());
@@ -730,7 +730,7 @@ mod tests {
                     assert_eq!(handles::case_tag(&mut layer.rt, frozen.borrow()).unwrap(), handles::tags::APP);
                     for (i, term) in [f, a].into_iter().enumerate() {
                         let child = handles::proj(&mut layer.rt, frozen.borrow(), i).unwrap();
-                        assert_eq!(handles::to_expr(&mut layer.rt.host, child).unwrap(), term);
+                        assert_eq!(handles::to_expr_closed(&mut layer.rt.host, child).unwrap(), term);
                     }
                     // Under a persistent parent, as a value the command worker receives.
                     let parent = lean_rt::obj::Obj::ctor(0, [root.clone(), untouched.clone()], 0);
@@ -755,12 +755,12 @@ mod tests {
                         let untouched = parent.field(1);
                         let tag = handles::case_tag(&mut layer.rt, untouched).unwrap();
                         let fun = handles::proj(&mut layer.rt, untouched, 0).unwrap();
-                        let fun = handles::to_expr(&mut layer.rt.host, fun).unwrap();
-                        let t1 = handles::to_expr(&mut layer.rt.host, untouched).unwrap();
+                        let fun = handles::to_expr_closed(&mut layer.rt.host, fun).unwrap();
+                        let t1 = handles::to_expr_closed(&mut layer.rt.host, untouched).unwrap();
                         // The root read in the producer: native use, then Lean's observation.
-                        let t0 = handles::to_expr(&mut layer.rt.host, parent.field(0)).unwrap();
+                        let t0 = handles::to_expr_closed(&mut layer.rt.host, parent.field(0)).unwrap();
                         let fun0 = handles::proj(&mut layer.rt, parent.field(0), 0).unwrap();
-                        let fun0 = handles::to_expr(&mut layer.rt.host, fun0).unwrap();
+                        let fun0 = handles::to_expr_closed(&mut layer.rt.host, fun0).unwrap();
                         drop(layer);
                         let name = |x| match e.m.st.get(x) { E::Const(n, _) => e.m.st.names.display(n), n => format!("{n:?}") };
                         let app = |t| match e.m.st.get(t) { E::App(f, a) => (name(f), name(a)), n => panic!("an application, not {n:?}") };
@@ -818,16 +818,16 @@ mod tests {
                 let root = {
                     let mut layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
                     let root = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
-                    let e = handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap();
+                    let e = handles::to_expr_closed(&mut layer.rt.host, root.borrow()).unwrap();
                     assert_eq!(e, value, "the declaration's own term, not a second id of it");
-                    assert_eq!(handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap(), value);
+                    assert_eq!(handles::to_expr_closed(&mut layer.rt.host, root.borrow()).unwrap(), value);
                     root
                 };
                 // The declaration's terms dropped: the root's term is decoded again, not the dropped one.
                 main.m.st.ex.rewind();
                 {
                     let mut layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
-                    let e = handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap();
+                    let e = handles::to_expr_closed(&mut layer.rt.host, root.borrow()).unwrap();
                     let st = &layer.rt.elab().m.st;
                     let head = |t| match st.get(t) { crate::expr::E::App(f, _) => match st.get(f) {
                         crate::expr::E::Const(n, _) => st.names.display(n), n => format!("{n:?}") }, n => format!("{n:?}") };

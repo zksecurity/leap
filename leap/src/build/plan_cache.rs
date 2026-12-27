@@ -662,6 +662,49 @@ pub(crate) fn snapshot_from_observed(o: &Observed, given: &[(&str, String)]) -> 
     Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, metas: Some(LookedAt::captured(o)) })
 }
 
+/// On a missing configuration trace, Lake.importConfigFile calls IO.FS.createDirAll
+/// on the package's .lake directory. Its isDir probe is internal to creating the
+/// directory. Keep the resulting directory as a plan input only when no other
+/// observation could depend on its absence.
+pub(crate) fn refresh_config_dir(o: &mut Observed, dir: &Path, trace: &Path) {
+    let cap = &mut o.captured;
+    if !cap.created_after_probe.contains(dir) || cap.stat.get(trace) != Some(&0) || !cap.changed_paths.contains(trace)
+        || !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    {
+        return;
+    }
+    // Lake resolves package paths, but a lakefile can observe the same directory
+    // through a symlink or a path containing "..". Only Lake's own stat may match.
+    let Ok(real) = std::fs::canonicalize(dir) else { return };
+    let other = o.stat.iter().filter(|p| p.as_path() != dir)
+        .chain(&o.read).chain(&o.lstat).chain(&o.real).chain(&o.listed);
+    for p in other {
+        let path = match std::fs::canonicalize(p) {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return,
+        };
+        if path == real {
+            return;
+        }
+        // Lake's module glob can list the package after creation. A listing
+        // from before creation lacks .lake and cannot describe the current plan.
+        if o.listed.contains(p) && Some(path.as_path()) == real.parent() {
+            let Some(Some(seen)) = cap.listed.get(p) else { return };
+            if directory_digest(p).as_ref() != Some(seen) {
+                return;
+            }
+        }
+    }
+    cap.stat.insert(dir.to_path_buf(), 2);
+    cap.changed_paths.remove(dir);
+}
+
+fn directory_digest(dir: &Path) -> Option<String> {
+    let mut names = std::fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.file_name())).collect::<Result<Vec<_>, _>>().ok()?;
+    Some(hash_dir_entries(&mut names))
+}
+
 /// When Lake created `manifest` (`lake-manifest.json`, absent before the run) during a workspace load without
 /// spawning any non-query process, refresh `manifest`'s captured observations from disk and clear it from
 /// `changed_paths` so the resulting plan and catalog can be cached without running a second `LakeOptions meta`
@@ -1377,11 +1420,7 @@ fn snapshot_with_captured(
         }
     }
     let computed_dirs: Vec<(usize, Option<String>)> = super::par::map_paths(&pending_dirs, |&(i, dir)| {
-        let digest = std::fs::read_dir(dir)
-            .ok()
-            .and_then(|rd| rd.map(|e| e.map(|e| e.file_name())).collect::<Result<Vec<_>, _>>().ok())
-            .map(|mut names| hash_dir_entries(&mut names));
-        (i, digest)
+        (i, directory_digest(dir))
     });
     for (i, digest) in computed_dirs {
         pre_listed[i] = Some(digest);
@@ -4626,6 +4665,70 @@ mod tests {
             let expected = std::fs::canonicalize(p).ok();
             assert_eq!(actual, expected, "canonicalize_parents mismatch for {}", p.display());
         }
+    }
+
+    #[test]
+    fn created_config_directory_stays_a_plan_input() {
+        let tmp = Dir::new("created-config-dir");
+        let dir = tmp.path().join(".lake");
+        let trace = tmp.path().join("lakefile.olean.trace");
+        std::fs::create_dir(&dir).unwrap();
+        let mut obs = Observed::default();
+        obs.stat.insert(dir.clone());
+        obs.captured.stat.insert(dir.clone(), 0);
+        obs.captured.created_after_probe.insert(dir.clone());
+        obs.captured.changed_paths.insert(dir.clone());
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(snapshot_from_observed(&obs, &[]).is_none());
+        obs.captured.stat.insert(trace.clone(), 0);
+        obs.captured.changed_paths.insert(trace.clone());
+        let mut seen = obs.clone();
+        seen.listed.insert(dir.clone());
+        refresh_config_dir(&mut seen, &dir, &trace);
+        assert!(seen.captured.changed_paths.contains(&dir));
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(obs.captured.changed_paths.remove(&trace));
+        let snap = snapshot_from_observed(&obs, &[]).unwrap();
+        obs.clear_captured();
+        let entry = tmp.path().join("plans/entry");
+        assert!(store_value_snapshot(&entry, b"cached", &obs, &snap));
+        assert!(lookup_value(&entry, &[]).is_some());
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(lookup_value(&entry, &[]).is_none());
+    }
+
+    #[test]
+    fn config_directory_aliases_and_prior_parent_listings_require_a_retry() {
+        let tmp = Dir::new("config-dir-aliases");
+        let pkg = tmp.path().join("pkg");
+        std::fs::create_dir(&pkg).unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&pkg, &alias).unwrap();
+        let dir = pkg.join(".lake");
+        let trace = tmp.path().join("lakefile.olean.trace");
+        let before = directory_digest(&pkg);
+        std::fs::create_dir(&dir).unwrap();
+        let mut obs = Observed::default();
+        obs.stat.insert(dir.clone());
+        obs.captured.stat.insert(dir.clone(), 0);
+        obs.captured.created_after_probe.insert(dir.clone());
+        obs.captured.changed_paths.insert(dir.clone());
+        obs.captured.stat.insert(trace.clone(), 0);
+        obs.captured.changed_paths.insert(trace.clone());
+        for other in [pkg.join("../pkg/.lake"), alias.join(".lake")] {
+            let mut probe = obs.clone();
+            probe.stat.insert(other.clone());
+            probe.captured.stat.insert(other, 0);
+            refresh_config_dir(&mut probe, &dir, &trace);
+            assert!(probe.captured.changed_paths.contains(&dir));
+        }
+        obs.listed.insert(alias.clone());
+        obs.captured.listed.insert(alias.clone(), before);
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(obs.captured.changed_paths.contains(&dir));
+        obs.captured.listed.insert(alias, directory_digest(&pkg));
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(!obs.captured.changed_paths.contains(&dir));
     }
 
     #[test]

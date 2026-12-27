@@ -109,6 +109,10 @@ pub(crate) struct Objects {
     /// Escaped `ST.Ref` (and ref-reaching `Thunk`) addresses reachable from roots in `escaped_with_refs`.
     escaped_ref_cells: FxHashSet<usize>,
     escaped_with_refs_live_after_sweep: usize,
+    /// While a cell's next value is walked: its [`LARGE`] parts that were indexed.
+    parts: Option<Vec<ObjId>>,
+    /// By cell, the parts indexed for its values. The index is the last owner of those of a value that is gone.
+    cell_parts: FxHashMap<usize, Vec<ObjId>>,
     /// Reusable `values` table for `copy_graph` to avoid per-call hash map allocation.
     scratch_values: FxHashMap<usize, Out>,
     /// Indexed immutable subgraphs whose values contain no runtime-specific handle or closure, by address.
@@ -889,7 +893,16 @@ struct Node<'s> {
     tracked: bool,
     had_escaped_child: bool,
     had_escaped_ref_child: bool,
+    /// How many objects the walk had opened before this one.
+    opened: usize,
+    /// Where its children begin in the walk's list of large parts.
+    large: usize,
 }
+
+/// An immutable part of this many objects of a cell's value is indexed although it has one owner, when what holds it is
+/// not immutable itself. A map of tasks has an unfinished one whenever it is written, and its finished entries are
+/// visited once.
+const LARGE: usize = 64;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum DeltaClass {
@@ -1036,6 +1049,7 @@ impl Objects {
     /// After a module, whose extension states the next one no longer reads: release what only the index keeps.
     pub(crate) fn end_module(&mut self) {
         self.end_declaration();
+        self.cell_parts.clear();
         self.handoff_pure.clear();
         self.escaped.clear();
         self.escaped_cells.clear();
@@ -1049,6 +1063,7 @@ impl Objects {
     /// Reclaim unreferenced conversion-cache entries on LSP rollback, where `end_module` never runs.
     pub(crate) fn collect_rollback(&mut self) {
         self.published.declarations = None;
+        self.cell_parts.clear();
         self.handoff_pure.clear();
         self.escaped.clear();
         self.escaped_cells.clear();
@@ -1374,13 +1389,19 @@ impl Objects {
     /// have been freed unless certified). A value the cell kept without converting it (written before the cell escaped)
     /// can hold local handles, so the previous value is a predecessor only with a certificate.
     pub(crate) fn copy_cell<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, target: usize, root: Ref, previous: usize) -> R<Obj> {
+        // An object's address is even, and a scalar is odd.
+        let replaces = previous != 0 && previous % 2 == 0;
         let previous = self.published.get(previous)
             .or_else(|| ObjId::from_addr(previous).and_then(|id| {
                 self.escaped.get(&id)
                     .or_else(|| self.escaped_with_refs.get(&id))
                     .map(|r| r.clone().into_obj())
             }));
-        let (value, _, escaped_kind) = self.copy_graph::<_, true, false>(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow))?;
+        // A task or a thunk is written once, and nothing would release the parts of its value.
+        self.parts = (target != 0 && replaces).then(Vec::new);
+        let copied = self.copy_graph::<_, true, false>(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow));
+        if let Some(parts) = self.parts.take() { self.keep_parts(target, parts); }
+        let (value, _, escaped_kind) = copied?;
         if target != 0 {
             if escaped_kind != EscapedKind::ThunksOnly && self.escaped_cells.contains(&target) {
                 // A `Thunk` reachable from `escaped` now holds an `ST.Ref`, incomplete task, promise,
@@ -1402,6 +1423,21 @@ impl Objects {
             }
         }
         Ok(value)
+    }
+
+    /// Note the `parts` indexed for the next value of the cell `target`, and release those of its values that are gone.
+    fn keep_parts(&mut self, target: usize, parts: Vec<ObjId>) {
+        if parts.is_empty() && !self.cell_parts.contains_key(&target) { return; }
+        let kept = self.cell_parts.entry(target).or_default();
+        let mut dead = Vec::new();
+        kept.retain(|id| match self.published.nodes.get(id) {
+            Some(part) if part.ref_handle().is_sole_reference() => { dead.push(*id); false }
+            Some(_) => true,
+            None => false,
+        });
+        kept.extend(parts);
+        if kept.is_empty() { self.cell_parts.remove(&target); }
+        self.published.release(dead);
     }
 
     /// Zero-allocation recursive diff over an already-certified `escaped` (`ALLOW_REFS = false`) or
@@ -1726,6 +1762,9 @@ impl Objects {
             // Defer in-place cell/task mutations, extension ownership, and cache table updates once a cycle is hit
             // (or on a retry pass) so an aborted pass leaves cells, tasks, extensions, and publication tables intact.
             let mut defer_mutations = !force_shell.is_empty();
+            let mut opened = 0;
+            // Of each open object, the immutable children with one owner that took `LARGE` objects or more to visit.
+            let mut large: Vec<Ref<'_>> = Vec::new();
             stack.push((root, previous));
             while let Some((first, second)) = stack.pop() {
                 if !first.is_scalar() {
@@ -1951,7 +1990,8 @@ impl Objects {
                         }
                         stack.push((child, old));
                     }
-                    pending.push((key, Node { shape, children, tracked, had_escaped_child, had_escaped_ref_child }));
+                    pending.push((key, Node { shape, children, tracked, had_escaped_child, had_escaped_ref_child, opened, large: large.len() }));
+                    opened += 1;
                     continue;
                 }
                 let o = second;
@@ -2037,6 +2077,13 @@ impl Objects {
                         }
                     }
                 }
+                if !stable && let Some(parts) = &mut self.parts {
+                    for &part in &large[node.large..] {
+                        parts.push(part.id());
+                        if defer_mutations { deferred.push(Deferred::Published(part.to_owned())); } else { self.published.retain(part); }
+                    }
+                }
+                large.truncate(node.large);
                 // Immutable nodes need a shell only when a child changes or a cycle needs its address.
                 let compound = matches!(node.shape, Shape::Compound);
                 if was_pending_cycle && !unchanged {
@@ -2066,8 +2113,9 @@ impl Objects {
                                     self.published.retain(o);
                                     if node.tracked { values.remove(&key); }
                                 }
-                            } else if defer_mutations && node.tracked {
-                                values.insert(key, Out::DoneStable(o.to_owned()));
+                            } else {
+                                if self.parts.is_some() && opened - node.opened >= LARGE { large.push(o); }
+                                if defer_mutations && node.tracked { values.insert(key, Out::DoneStable(o.to_owned())); }
                             }
                         } else if defer_mutations {
                             let owned = o.to_owned();
@@ -2604,6 +2652,47 @@ mod tests {
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn large_immutable_parts_beside_an_unfinished_task_are_visited_once() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let mut objects = Objects::default();
+                let list = |n: usize| (0..n).fold(Obj::scalar(0), |tail, i| Obj::ctor(1, [Obj::scalar(i), tail], 0));
+                let task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+                let map = || Obj::ctor(0, [list(4 * LARGE), list(LARGE / 2), task.clone()], 0);
+                let indexed = |objects: &Objects, o: Ref<'_>| objects.published.nodes.contains(&o.id());
+                let cell = Obj::new_cell(Obj::ctor(0, [Obj::scalar(0)], 0));
+                let write = |objects: &mut Objects, rt: &mut _, value: Obj| {
+                    let c = cell.borrow();
+                    let kept = objects.copy_cell(rt, c.addr(), value.borrow(), c.cell_value_addr()).unwrap();
+                    assert!(kept.borrow().same(value.borrow()));
+                    c.set_cell(kept);
+                };
+                let value = map();
+                write(&mut objects, rt, value.clone());
+                assert!(!indexed(&objects, value.borrow()), "its task is not finished");
+                let (large, small) = (value.borrow().field(0), value.borrow().field(1));
+                assert!(indexed(&objects, large) && !indexed(&objects, large.field(1)), "the large part is indexed as a whole");
+                assert!(!indexed(&objects, small));
+                // The index keeps no values that the cell no longer has, but for the last one.
+                drop(value);
+                let before = objects.published.nodes.len();
+                for _ in 0..100 { write(&mut objects, rt, map()); }
+                assert!(objects.published.nodes.len() <= before + 1);
+                assert!(objects.cell_parts[&cell.borrow().addr()].len() <= 2);
+                // What is written once has no later write that could release its parts.
+                let once = map();
+                drop(objects.copy_cell(rt, 8, once.borrow(), Obj::scalar(0).borrow().addr()).unwrap());
+                assert!(!indexed(&objects, once.borrow().field(0)));
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn unchanged_unstable_compound_reuses_its_pointer_and_revisits_its_cell() {
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
             type Native = crate::meta::Meta;
@@ -2716,7 +2805,7 @@ mod tests {
                 rt.host.hs.end_declaration();
                 drop(local);
                 rt.host.hs.collect_lasting();
-                assert_eq!(to_expr(&mut rt.host, saved.borrow()).unwrap(), Expr(id));
+                assert_eq!(to_expr_closed(&mut rt.host, saved.borrow()).unwrap(), Expr(id));
                 drop(saved);
                 rt.host.hs.collect_lasting();
                 assert!(!rt.host.hs.lasting.contains_key(&id));
@@ -2759,7 +2848,7 @@ mod tests {
                 let saved = objects.copy(rt, roots.borrow()).unwrap();
                 let saved_app = saved.borrow().field(1);
                 assert_eq!(saved_app.field(0).tag(), tags::MVAR as u8);
-                assert_eq!(to_expr(&mut rt.host, saved_app).unwrap(), app);
+                assert_eq!(to_expr_closed(&mut rt.host, saved_app).unwrap(), app);
                 drop((saved, roots));
 
                 cell.borrow().set_cell(expr(&mut rt.host, term));

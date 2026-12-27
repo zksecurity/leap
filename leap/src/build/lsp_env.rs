@@ -843,6 +843,7 @@ impl LspBase {
             search_path: Vec::new(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),
+            replay_notice: None,
             recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
             artifacts,
         };

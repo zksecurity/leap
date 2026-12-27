@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end regression suite for `bin/leanchecker` (#1003), comparing Leap's `leanchecker`
-# against stock Lean 4.37's `leanchecker` on valid modules, tampered `.olean` files,
+# against stock Lean's `leanchecker` on valid modules, tampered `.olean` files,
 # default-mode import record invalidation, `--fresh`, `--from-export`, and all-or-nothing
 # release core fallback.
 set -euo pipefail
@@ -26,6 +26,8 @@ mkdir -p "$TMP/bin" "$TMP/home"
 ln -s "$LEAP_ELAB" "$TMP/bin/leanchecker"
 LEAP_LC="$TMP/bin/leanchecker"
 STOCK_LC="$STOCK_BIN/leanchecker"
+# Stock's checker asks the `lean` on the path where its library is.
+export PATH="$STOCK_BIN:$PATH"
 LEAP_HOME="$TMP/home"
 
 pass=0
@@ -45,7 +47,7 @@ check() {
 help_out=$("$LEAP_LC" --help)
 check "help-mentions-leap-kernel" grep -qi "leap's kernel" <<< "$help_out"
 
-# 2. Build a multi-module project with stock Lean 4.37.
+# 2. Build a multi-module project with stock Lean.
 PROJ="$TMP/proj"
 mkdir -p "$PROJ/Pkg"
 printf '%s\n' "$TOOLCHAIN" > "$PROJ/lean-toolchain"
@@ -107,7 +109,7 @@ check "default-manifest-no-args" run_both_ok "default-manifest"
 check "fresh-use-all" run_both_ok "fresh-use-all" --fresh Pkg.UseAll
 
 # --fresh with multiple modules must fail on both.
-check "fresh-multi-rejects" bash -lc '
+check "fresh-multi-rejects" bash -c '
   cd "'"$PROJ"'"
   ! LEAN_PATH="'"$LP"'" "'"$STOCK_LC"'" --fresh Pkg >/dev/null 2>&1 &&
   ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$LP"'" "'"$LEAP_LC"'" --fresh Pkg >/dev/null 2>&1
@@ -293,42 +295,42 @@ check "tamper-bad-ctor-cidx" check_both_reject "bad-ctor-cidx" Tamper.BadCtorIdx
 check "tamper-bad-rec" check_both_reject "bad-rec" Tamper.BadRec "Invalid recursor MyNat.rec"
 
 # Inductive metadata mismatch (stricter than stock).
-check "tamper-bad-induct" bash -lc '
+check "tamper-bad-induct" bash -c '
   ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.BadInd >"'"$TMP/bi.out"'" 2>"'"$TMP/bi.err"'" &&
   grep -q "Invalid inductive MyNat" "'"$TMP/bi.err"'"
 '
 
 # Tampered `Quot` entry in an `.olean` file (caught by quotient post-check).
-check "tamper-bad-quot-olean" bash -lc '
+check "tamper-bad-quot-olean" bash -c '
   ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.BadQuot >"'"$TMP/bq.out"'" 2>"'"$TMP/bq.err"'" &&
   grep -q "Quotient constant mismatch on: Quot" "'"$TMP/bq.err"'"
 '
 
 # Exported/private part mismatch (stricter than stock).
-check "tamper-part-mismatch" bash -lc '
+check "tamper-part-mismatch" bash -c '
   ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.PartMismatch >"'"$TMP/pm.out"'" 2>"'"$TMP/pm.err"'" &&
   grep -q "disagrees with private part" "'"$TMP/pm.err"'"
 '
 
 # Ill-typed unsafe definition (accepted by both).
-check "ill-typed-unsafe-both-accept" bash -lc '
+check "ill-typed-unsafe-both-accept" bash -c '
   LEAN_PATH="'"$TLP"'" "'"$STOCK_LC"'" Tamper.IllTypedUnsafe >/dev/null 2>&1 &&
   HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.IllTypedUnsafe >/dev/null 2>&1
 '
 
 # Tampered import `.olean`: leap checks imports in default mode and MUST reject!
 cp "$TAMPER/lib/TamperBase/Pkg/Base.olean"* "$PROJ/.lake/build/lib/lean/Pkg/"
-check "tampered-import-rejected-in-default" bash -lc '
+check "tampered-import-rejected-in-default" bash -c '
   ! (cd "'"$PROJ"'" && HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$LP"'" "'"$LEAP_LC"'" -v Pkg.Use >"'"$TMP/ti.out"'" 2>"'"$TMP/ti.err"'")
 '
 
 # Two-module forged import chain (`#1177`): `Tamper.ForgedA` (`boom : False := Prop`) imported by `Tamper.ForgedB`.
 # Leap rejects `Tamper.ForgedB` in both default mode (stricter than stock) and `--fresh` (matching stock).
-check "forged-import-thm-default" bash -lc '
+check "forged-import-thm-default" bash -c '
   ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.ForgedB >"'"$TMP/fd.out"'" 2>"'"$TMP/fd.err"'" &&
   grep -q "value does not have the declared type" "'"$TMP/fd.err"'"
 '
-check "forged-import-thm-fresh" bash -lc '
+check "forged-import-thm-fresh" bash -c '
   ! LEAN_PATH="'"$TLP"'" "'"$STOCK_LC"'" --fresh Tamper.ForgedB >/dev/null 2>&1 &&
   ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" --fresh Tamper.ForgedB >"'"$TMP/ff.out"'" 2>"'"$TMP/ff.err"'" &&
   grep -q "value does not have the declared type" "'"$TMP/ff.err"'"
@@ -431,26 +433,26 @@ cat > "$EXP/bad_quot.ndjson" << 'EOF'
 {"quot":{"name":12,"levelParams":[4],"type":0,"kind":"type"}}
 EOF
 
-check "export-good-parity" bash -lc '
+check "export-good-parity" bash -c '
   s=$("'"$STOCK_LC"'" --from-export "'"$EXP/good.ndjson"'" 2>/dev/null)
   l=$("'"$LEAP_LC"'" --from-export "'"$EXP/good.ndjson"'" 2>"'"$TMP/eg.err"'")
   [ "$s" = "$l" ] && grep -q "leanchecker: using leap'\''s kernel" "'"$TMP/eg.err"'"
 '
 
-check "export-silent-parity" bash -lc '
+check "export-silent-parity" bash -c '
   s=$("'"$STOCK_LC"'" --from-export --silent "'"$EXP/good.ndjson"'" 2>/dev/null)
   l=$("'"$LEAP_LC"'" --from-export --silent "'"$EXP/good.ndjson"'" 2>"'"$TMP/es.err"'")
   [ -z "$s" ] && [ -z "$l" ] && grep -q "leanchecker: using leap'\''s kernel" "'"$TMP/es.err"'"
 '
 
-check "export-bad-quot-parity" bash -lc '
+check "export-bad-quot-parity" bash -c '
   s_rc=0; l_rc=0
   s=$("'"$STOCK_LC"'" --from-export "'"$EXP/bad_quot.ndjson"'" 2>/dev/null) || s_rc=$?
   l=$("'"$LEAP_LC"'" --from-export "'"$EXP/bad_quot.ndjson"'" 2>/dev/null) || l_rc=$?
   [ "$s_rc" -eq 1 ] && [ "$l_rc" -eq 1 ] && [ "$s" = "$l" ]
 '
 
-check "export-bad-proof-parity" bash -lc '
+check "export-bad-proof-parity" bash -c '
   s_rc=0; l_rc=0
   s=$("'"$STOCK_LC"'" --from-export "'"$EXP/bad_proof.ndjson"'" 2>/dev/null) || s_rc=$?
   l=$("'"$LEAP_LC"'" --from-export "'"$EXP/bad_proof.ndjson"'" 2>/dev/null) || l_rc=$?
@@ -459,13 +461,13 @@ check "export-bad-proof-parity" bash -lc '
   grep -q "Lean default kernel rejects the solution:" <<< "$l"
 '
 
-check "export-malformed-parity" bash -lc '
+check "export-malformed-parity" bash -c '
   ! "'"$STOCK_LC"'" --from-export "'"$EXP/malformed.ndjson"'" >/dev/null 2>&1 &&
   ! "'"$LEAP_LC"'" --from-export "'"$EXP/malformed.ndjson"'" >/dev/null 2>&1
 '
 
 printf '{"meta":{"formatVersion":"3.1.0"}}\n\n' > "$EXP/blank_line.ndjson"
-check "export-blank-line-parity" bash -lc '
+check "export-blank-line-parity" bash -c '
   ! "'"$STOCK_LC"'" --from-export "'"$EXP/blank_line.ndjson"'" >/dev/null 2>&1 &&
   ! "'"$LEAP_LC"'" --from-export "'"$EXP/blank_line.ndjson"'" >/dev/null 2>&1
 '
@@ -478,7 +480,7 @@ if [ -n "${LEAP_TOOLCHAIN:-}" ] && [ -f "$LEAP_TOOLCHAIN/modules.txt" ]; then
 
   # (a) No core `.olean` on LEAN_PATH and empty LEAN_SYSROOT: falls back to Leap's release core & reports it on stderr.
   mkdir -p "$TMP/empty-sysroot"
-  check "release-core-fallback-when-no-core-olean" bash -lc '
+  check "release-core-fallback-when-no-core-olean" bash -c '
     HOME="'"$LEAP_HOME"'" LEAN_SYSROOT="'"$TMP/empty-sysroot"'" LEAN_PATH="'"$PROJ/.lake/build/lib/lean"'" \
       LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP_LC"'" Pkg.Use >"'"$TMP/rc1.out"'" 2>"'"$TMP/rc1.err"'" &&
     grep -q "checked .* module(s) from Leap'\''s own core, not stock Lean'\''s core" "'"$TMP/rc1.err"'"
@@ -487,7 +489,7 @@ if [ -n "${LEAP_TOOLCHAIN:-}" ] && [ -f "$LEAP_TOOLCHAIN/modules.txt" ]; then
   # (b) Partial core `.olean` on LEAN_PATH (only Init.Prelude): all-or-nothing refuses fallback and fails.
   mkdir -p "$TMP/partial-core/Init"
   cp "$STOCK_LIB/Init/Prelude.olean"* "$TMP/partial-core/Init/"
-  check "release-core-all-or-nothing-refuses-mix" bash -lc '
+  check "release-core-all-or-nothing-refuses-mix" bash -c '
     ! HOME="'"$LEAP_HOME"'" LEAN_SYSROOT="'"$TMP/empty-sysroot"'" LEAN_PATH="'"$PROJ/.lake/build/lib/lean:$TMP/partial-core"'" \
       LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP_LC"'" Pkg.Use >"'"$TMP/rc2.out"'" 2>"'"$TMP/rc2.err"'"
   '

@@ -8,7 +8,8 @@
 - `leap lean -Dname=value FILE` always checks FILE. Before, it could succeed without checking it when FILE was a dependency's module and an earlier build had made a set with it (#1269).
 - The kernel can check proofs with long chains of `let` bindings that used to exhaust memory by checking the same subterms over and over (#827).
 - The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
-- `leap cache get` in a project that depends on Mathlib uses less time and memory: it looks only at the modules that the project imports, and no longer resolves each dependency on its own. The other modules stay in the download, and a build that comes to import one takes it from there, also when the home directory cannot be written.
+- When running a program through leap (`leap exe`, a launcher executable, or `lean --run`) in a terminal falls back to a long one-time dependency kernel replay, leap prints a short notice on stderr after two seconds instead of waiting silently (#1249).
+- `leap cache get` in a project that depends on Mathlib uses less time and memory: it looks only at the modules that the project imports, and no longer resolves each dependency on its own. The other modules stay in the download, and a build that comes to import one takes it from there, also when the home directory cannot be written (#1295).
 
 ## 4.37-0.16, 4.36-0.16
 

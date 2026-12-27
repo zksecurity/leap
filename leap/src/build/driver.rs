@@ -30,6 +30,29 @@ use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 
+/// Status file written under `OUT` while a `--run-main` invocation is replaying a dependency kernel image,
+/// holding the count of dependency modules being replayed; removed as soon as the replay finishes.
+pub(crate) const REPLAY_NOTICE_FILE: &str = "kernel-replay";
+
+struct ReplayNoticeGuard(Option<std::path::PathBuf>);
+
+impl ReplayNoticeGuard {
+    fn arm(path: Option<std::path::PathBuf>, count: usize) -> Self {
+        if let Some(p) = &path {
+            let _ = std::fs::write(p, format!("{count}\n"));
+        }
+        Self(path)
+    }
+}
+
+impl Drop for ReplayNoticeGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Environment variable naming a newline-delimited `<module> <artifact_hex>` file of prior workspace stand-in
 /// artifacts (`Origin::StandIn`) that default mixed builds should preserve when still valid.
 pub(crate) const PREFERRED_STAND_INS_ENV: &str = "LEAP_PREFERRED_STAND_INS";
@@ -273,9 +296,14 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file } = targets;
-    let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path) =
-        (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path);
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, no_user_cache, dynlibs } = targets;
+    let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, no_user_cache) =
+        (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *no_user_cache);
+    for lib in dynlibs {
+        if let Err(e) = lean_rt::capi::load_global_lazy(lib) {
+            super::output::fatal_message(&format!("error loading library, {}: {e}", lib.display()));
+        }
+    }
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
     // with the arguments after it but the program's (run_module_main).
     let app = match app_path { Some(file) => App::File(file.to_path_buf()), None => App::Rerun({
@@ -418,7 +446,7 @@ fn build_with(
     let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
-    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none())
+    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none() && !no_user_cache)
         .then(|| super::user_cache::UserCache::open().for_lean_file(*lean_file));
     if let Some(cache) = &cache { cache.over(&set.dir); }
     let preferred_stand_ins = if cache.is_some() {
@@ -580,6 +608,7 @@ fn build_with(
     let mut deferred_dep_replay: Option<DeferredDepKernelReplay> = None;
     let mut early_kernel_hashes: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     let mut projected_replay = Vec::new();
+    let mut bound_program_extra: Vec<(usize, crate::artifact::Hash)> = Vec::new();
     let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
     if is_ws_set
@@ -611,7 +640,7 @@ fn build_with(
         && kernel_worker.is_ok();
     if early_live_ws {
         if set.layers.is_some()
-            && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source, true)
+            && let Some(plan) = packed_kernel_image_plan(&set, &layout, &[], cache_source, true)
         {
             bootstrap_lease_early = Some(plan.image);
             early_kernel_hashes = Some(plan.sections);
@@ -747,11 +776,12 @@ fn build_with(
         None
     } else if kernel_worker.is_ok() {
         let can_project = set.layers.is_some() && layout.dep_end == full_deps && stripe.is_none();
+        let replay_notice = run_main.is_some().then(|| out.join(REPLAY_NOTICE_FILE));
         let prep = if is_ws_set && can_project && run_main.is_none() {
-            packed_kernel_image(&set, &layout, cache_source, true, &mut m.root_kernels.sources, &mut artifacts)
-                .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, cache_source, false, &mut m.root_kernels.sources))
+            packed_kernel_image(&set, &layout, &[], cache_source, true, &mut m.root_kernels.sources, &mut artifacts, &mut bound_program_extra)
+                .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, &[], cache_source, false, &mut m.root_kernels.sources, &mut bound_program_extra, None))
         } else {
-            start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, cache_source, can_project, &mut m.root_kernels.sources)
+            start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, &program_extra, cache_source, can_project, &mut m.root_kernels.sources, &mut bound_program_extra, replay_notice)
         };
         let start_early = expect_kernel_work && ((lanes.is_none() && prep.is_cached())
             || (preselected_ws_kernel.is_none()
@@ -977,7 +1007,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), search_path, stock_auxiliaries: FxHashMap::default(),
-        out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
+        out: out.to_path_buf(), replay_notice: run_main.is_some().then(|| out.join(REPLAY_NOTICE_FILE)), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
     if !toolchain {
@@ -1041,15 +1071,25 @@ fn build_with(
             bootstrap_lease = install_dependencies(&mut cx, bootstrap_lease.take().expect("the dependencies' kernel image"));
             if cx.e.m.root_kernels.sources.image_slots.is_some() {
                 replay_projected_modules(&mut cx, projected_replay);
+                for (k, hash) in bound_program_extra.drain(..) {
+                    cx.artifacts.set_kernel(k, hash);
+                    cx.e.m.ws_kernel_preinstalled.insert(k as u32);
+                }
+            } else {
+                bound_program_extra.clear();
             }
         }
         if let Some(kernel) = &mut cx.e.m.kernel {
             // The kernel knows the build's own modules by their index here, which their sections name.
+            // Program modules bound to slots already present in the projected image keep those registrations.
             let mods: Vec<(u32, String)> = (layout.deps..layout.names.len())
+                .filter(|k| !cx.e.m.ws_kernel_preinstalled.contains(&(*k as u32)))
                 .map(|k| (cx.e.m.root_kernels.sources.image_index(k as u32), layout.names[k].clone()))
                 .collect();
-            kernel.register_modules(&mods).expect("register the build's modules");
-            cx.e.m.root_kernels.sources.registered.extend(mods);
+            if !mods.is_empty() {
+                kernel.register_modules(&mods).expect("register the build's modules");
+                cx.e.m.root_kernels.sources.registered.extend(mods);
+            }
         }
     }
     // Restore any split-off program suffix modules over the cached base snapshot.
@@ -2909,6 +2949,7 @@ struct PackedKernelPlan {
     sections: Vec<(u32, crate::artifact::Hash)>,
     slots: (Vec<u32>, u32),
     replay: Vec<(usize, crate::kernel::worker::SectionAt)>,
+    bound_extra: Vec<(usize, crate::artifact::Hash)>,
 }
 
 /// A workspace capture omits leaves. Give missing modules fresh slots after the entire image,
@@ -2946,10 +2987,13 @@ fn projection_is_closed(imports: &[Vec<(usize, &'static str)>], base: usize, mis
 
 /// Project a cached kernel image (`ws-kernels/` for a workspace-prefix set, or `snapshots/*-image-<version>`
 /// for a dependency set such as a project importing a subset of Mathlib) onto `set`'s compact elaborator layout,
-/// translating module indices only at kernel entry via `sources.image_slots`.
+/// translating module indices only at kernel entry via `sources.image_slots`. For `--run-main`, any `program_extra`
+/// module already present in the image with matching artifact/kernel hashes and image-bound direct imports is bound
+/// to its existing image slot instead of replaying or disqualifying the image.
 fn packed_kernel_image_plan(
     set: &super::deps::DependencySet,
     layout: &Layout,
+    program_extra: &[(super::deps::Module, bool)],
     cache_source: &Path,
     is_ws_set: bool,
 ) -> Option<PackedKernelPlan> {
@@ -2962,8 +3006,11 @@ fn packed_kernel_image_plan(
         Some((k as u32, hash))
     }).collect::<Option<Vec<_>>>()?;
     let base_artifacts = super::deps::DependencySet::key_of(set.modules[..base].iter().map(|m| &m.hash));
+    let full_deps = set.modules.len() + program_extra.len();
     let wanted = suffix.iter().map(|m| (m.header.module.as_str(), Some(m.hash)))
-        .chain(layout.names[set.modules.len()..].iter().map(|name| (name.as_str(), None))).collect();
+        .chain(layout.names[full_deps..].iter().map(|name| (name.as_str(), None))).collect();
+    let extra_by_name: FxHashMap<&str, crate::artifact::Hash> = program_extra.iter()
+        .map(|(m, _)| (m.header.module.as_str(), m.hash)).collect();
     let (touch_root, pre) = if is_ws_set {
         let source = crate::elab::lean_meta::cache_dir();
         let min_matches = super::checkpoint::workspace_projection_min_matches(suffix.len());
@@ -2978,10 +3025,12 @@ fn packed_kernel_image_plan(
             }
             Ok(sets)
         };
-        let pre = super::checkpoint::find_dep_kernel(cache_source, &sections[..base], &base_artifacts, &wanted, suffix.len(), &downloaded)?;
+        let pre = super::checkpoint::find_dep_kernel(
+            cache_source, &sections[..base], &base_artifacts, &wanted, &extra_by_name, suffix.len(), &downloaded,
+        )?;
         (super::cache::cache_root(cache_source), pre)
     };
-    let (slots, end, missing) = project_kernel_slots(
+    let (mut slots, mut end, missing) = project_kernel_slots(
         base, next_image_slot(&pre.sections), &pre.manifest.modules,
         suffix.iter().zip(&sections[base..]).map(|(m, &(_, hash))| (m.header.module.as_str(), m.hash, hash)),
     )?;
@@ -2994,6 +3043,33 @@ fn packed_kernel_image_plan(
             return None;
         }
     }
+    let mut bound_extra = Vec::new();
+    if !program_extra.is_empty() {
+        debug_assert!(missing.is_empty(), "program_extra projection requires all base dependencies in the image");
+        let by_name: FxHashMap<&str, &super::checkpoint::WsKernelManifestEntry> =
+            pre.manifest.modules.iter().map(|m| (m.name.as_str(), m)).collect();
+        if by_name.len() != pre.manifest.modules.len() {
+            return None;
+        }
+        let mut in_image = vec![false; full_deps];
+        in_image[..set.modules.len()].fill(true);
+        for (idx, (dep_mod, _)) in program_extra.iter().enumerate() {
+            let k = set.modules.len() + idx;
+            let (_, _, kernel_hash) = dep_mod.directory.place(crate::artifact::Section::Kernel).ok()?;
+            let imports_in_image = layout.imports[k].iter().all(|&(j, _)| in_image.get(j).copied().unwrap_or(false));
+            if let Some(entry) = by_name.get(dep_mod.header.module.as_str()) {
+                if entry.artifact != dep_mod.hash || entry.kernel_hash != kernel_hash || !imports_in_image {
+                    return None;
+                }
+                slots.push(entry.index);
+                in_image[k] = true;
+                bound_extra.push((k, kernel_hash));
+            } else {
+                slots.push(end);
+                end = end.checked_add(1)?;
+            }
+        }
+    }
     let replay = missing.into_iter().map(|k| {
         let m = &set.modules[k];
         let (offset, len, hash) = m.directory.place(crate::artifact::Section::Kernel).ok()?;
@@ -3001,35 +3077,40 @@ fn packed_kernel_image_plan(
     }).collect::<Option<Vec<_>>>()?;
     if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
         eprintln!(
-            "  kernel.image: projected {}/{} modules from {}, replaying {}",
+            "  kernel.image: projected {}/{} modules from {}, replaying {}, bound extra {}",
             suffix.len() - replay.len(),
             pre.manifest.modules.len(),
             pre.cache_key,
             replay.len(),
+            bound_extra.len(),
         );
     }
     super::cache::touch_lease(&touch_root, &pre.cache_key);
     let lease = super::cache::Lease::reader(pre.dir, pre.lease_file);
     let image = DependencyImage { lease, sections: pre.sections };
-    Some(PackedKernelPlan { image, sections, slots: (slots, end), replay })
+    Some(PackedKernelPlan { image, sections, slots: (slots, end), replay, bound_extra })
 }
 
 fn next_image_slot(sections: &[(u32, crate::artifact::Hash)]) -> u32 {
     sections.iter().map(|&(idx, _)| idx + 1).max().unwrap_or(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn packed_kernel_image(
     set: &super::deps::DependencySet,
     layout: &Layout,
+    program_extra: &[(super::deps::Module, bool)],
     cache_source: &Path,
     is_ws_set: bool,
     sources: &mut crate::kernel::worker::KernelSources,
     artifacts: &mut super::artifacts::Artifacts,
+    bound_extra: &mut Vec<(usize, crate::artifact::Hash)>,
 ) -> Option<KernelImagePrep> {
-    let plan = packed_kernel_image_plan(set, layout, cache_source, is_ws_set)?;
+    let plan = packed_kernel_image_plan(set, layout, program_extra, cache_source, is_ws_set)?;
     if !plan.replay.is_empty() { return None; }
     for (k, hash) in plan.sections { artifacts.set_kernel(k as usize, hash); }
     sources.image_slots = Some(plan.slots);
+    *bound_extra = plan.bound_extra;
     Some(KernelImagePrep::Projected(plan.image))
 }
 
@@ -3564,14 +3645,18 @@ fn dependency_image_writer(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_prepare_dependencies(
     artifacts: &mut super::artifacts::Artifacts,
     modules: &crate::modules::Modules,
     set: &super::deps::DependencySet,
     layout: &Layout,
+    program_extra: &[(super::deps::Module, bool)],
     source: &Path,
     allow_project: bool,
     sources: &mut crate::kernel::worker::KernelSources,
+    bound_extra: &mut Vec<(usize, crate::artifact::Hash)>,
+    replay_notice: Option<std::path::PathBuf>,
 ) -> KernelImagePrep {
     use crate::artifact::Section;
     let mut placed = Vec::with_capacity(set.modules.len());
@@ -3587,14 +3672,16 @@ fn start_prepare_dependencies(
         return KernelImagePrep::Cached(lease, placed);
     }
     if allow_project
-        && let Some(projected) = packed_kernel_image(set, layout, source, false, sources, artifacts)
+        && let Some(projected) = packed_kernel_image(set, layout, program_extra, source, false, sources, artifacts, bound_extra)
     {
         return projected;
     }
+    let replay_count = set.modules.len().saturating_sub(set.layers.map_or(0, |l| l.toolchain));
     let sections = artifacts.bootstrap_sections(&placed, modules);
     let write_image = dependency_image_writer(set, source, &placed, sections);
     let source_bg = source.to_path_buf();
     let bg = std::thread::spawn(move || {
+        let _notice = ReplayNoticeGuard::arm(replay_notice, replay_count);
         prepare_dependency_image(&source_bg, &key, &placed, |staging| write_image(staging).map_err(build_image_error))
             .unwrap_or_else(|e| output::fatal("prepare dependency kernel image", e))
     });
@@ -3670,6 +3757,7 @@ impl RecoveryImage {
         artifacts: &super::artifacts::Artifacts,
         modules: &crate::modules::Modules,
         kernel: &mut crate::kernel::worker::BuildKernel,
+        notice: Option<std::path::PathBuf>,
     ) -> (std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>) {
         use super::cache::Lease;
         let source = crate::elab::lean_meta::cache_dir();
@@ -3684,6 +3772,8 @@ impl RecoveryImage {
             Some((lease.path.join("kernel.image"), sections))
         });
         let bootstrap = artifacts.bootstrap_sections_prefix(&placed, modules, self.partial_axioms_len);
+        let replay_count = placed.len().saturating_sub(artifacts.toolchain_prefix().map_or(0, |(len, _)| len));
+        let _notice = ReplayNoticeGuard::arm(notice, replay_count);
         let staging = super::cache::WsDepStaging::create(&self.source)
             .unwrap_or_else(|e| output::fatal("create dependency image staging directory", e));
         let path = staging.dir.join("kernel.image");
@@ -3716,7 +3806,8 @@ pub(super) fn install_dependencies(cx: &mut Cx, image: DependencyImage) -> Optio
             eprintln!("dependency kernel image unreadable ({e}); replaying dependencies");
             sources.image_slots = None;
             let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-            let (path, sections) = cx.recovery_image.rebuild(&cx.artifacts, modules, kernel);
+            let notice = cx.replay_notice.clone();
+            let (path, sections) = cx.recovery_image.rebuild(&cx.artifacts, modules, kernel, notice);
             let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
             kernel.load_bootstrap_image(&path, sections.clone(), hidden)
                 .unwrap_or_else(|e| output::fatal("load rebuilt dependency kernel image", std::io::Error::other(e)));
@@ -3826,6 +3917,8 @@ pub(super) struct Cx {
     /// and name: none when neither build has one; else none when stock's is leap's, or how it differs.
     pub(super) stock_auxiliaries: FxHashMap<(Name, Name), Option<Option<String>>>,
     pub(super) out: std::path::PathBuf,
+    /// Status file written while a `--run-main` invocation replays a dependency kernel image.
+    pub(super) replay_notice: Option<std::path::PathBuf>,
     pub(super) recovery_image: RecoveryImage,
     /// The build's module artifacts.
     pub(super) artifacts: super::artifacts::Artifacts,
@@ -8021,5 +8114,16 @@ mod tests {
         super::seed_dep_stand_ins_from(&mut held_ws, 1, 6, is_si, &imports);
         assert_eq!(held_ws.stand_in, vec![false, true, false, false, false, false]);
         assert_eq!(held_ws.on_stand_ins, vec![false, true, true, false, true, false]);
+    }
+
+    #[test]
+    fn replay_notice_guard_writes_count_and_removes_on_drop() {
+        let dir = crate::cli::TempDir::new("leap-replay-guard");
+        let path = dir.path().join(super::REPLAY_NOTICE_FILE);
+        {
+            let _guard = super::ReplayNoticeGuard::arm(Some(path.clone()), 517);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "517\n");
+        }
+        assert!(!path.exists());
     }
 }

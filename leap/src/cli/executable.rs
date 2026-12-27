@@ -589,6 +589,76 @@ fn toolchain_cc(kit: &Path) -> (PathBuf, bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
+const MACOS_CLT_MISSING: &str =
+    "native executable builds on macOS require Xcode Command Line Tools; run `xcode-select --install`";
+
+#[cfg(target_os = "macos")]
+fn macos_sdk_lib_from_root(sdk_root: &Path) -> Result<PathBuf, String> {
+    let lib = sdk_root.join("usr/lib");
+    if lib.join("libSystem.tbd").is_file() {
+        Ok(lib)
+    } else {
+        Err(format!(
+            "SDKROOT ({}) has no usr/lib/libSystem.tbd; unset SDKROOT or install Xcode Command Line Tools (`xcode-select --install`)",
+            sdk_root.display()
+        ))
+    }
+}
+
+/// Locate `<macOS SDK>/usr/lib` (containing `libSystem.tbd`) via `SDKROOT` or `xcrun`.
+/// The macOS executable kit omits Apple's `libSystem.tbd` so Leap does not redistribute
+/// SDK files; linking resolves `-lSystem` from the user's installed Command Line Tools.
+#[cfg(target_os = "macos")]
+fn macos_sdk_lib_dir() -> Result<PathBuf, String> {
+    if let Some(sdk_root) = std::env::var_os("SDKROOT").filter(|v| !v.is_empty()) {
+        return macos_sdk_lib_from_root(Path::new(&sdk_root));
+    }
+    // Check `xcode-select -p` before calling `xcrun` so a Mac without Command Line Tools
+    // fails cleanly instead of triggering an interactive install dialog.
+    let dev = Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .output()
+        .map_err(|_| MACOS_CLT_MISSING.to_owned())?;
+    if !dev.status.success() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let dev_dir = String::from_utf8_lossy(&dev.stdout).trim().to_owned();
+    if dev_dir.is_empty() || !Path::new(&dev_dir).is_dir() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let out = Command::new("/usr/bin/xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .map_err(|_| MACOS_CLT_MISSING.to_owned())?;
+    if !out.status.success() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let sdk = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if sdk.is_empty() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let lib = PathBuf::from(sdk).join("usr/lib");
+    if lib.join("libSystem.tbd").is_file() {
+        Ok(lib)
+    } else {
+        Err(MACOS_CLT_MISSING.to_owned())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_sdk_lib_dir(custom_cc: bool) -> Result<Option<PathBuf>, String> {
+    if custom_cc {
+        return Ok(None);
+    }
+    macos_sdk_lib_dir().map(Some)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resolve_sdk_lib_dir(_custom_cc: bool) -> Result<Option<PathBuf>, String> {
+    Ok(None)
+}
+
 pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
@@ -1073,6 +1143,11 @@ impl Programs {
             return Some(Err("native inputs changed".into()));
         }
 
+        let sdk_lib = match resolve_sdk_lib_dir(custom_cc) {
+            Ok(dir) => dir,
+            Err(reason) => return Some(Err(reason)),
+        };
+
         // Compile dirty C modules to `.c.o.export` in parallel and verify their undefined symbols.
         let ir_dir = dir.join("ir");
         let obj_dir = objects_dir(ws);
@@ -1256,6 +1331,10 @@ impl Programs {
             rsp_args.extend(
                 split_flags(lean_rt::prims::sys::INTERNAL_LINKER_FLAGS).map(|tok| tok.replace("ROOT", &kit_str)),
             );
+            if let Some(sdk_lib) = &sdk_lib {
+                rsp_args.push("-L".to_owned());
+                rsp_args.push(sdk_lib.to_string_lossy().into_owned());
+            }
         }
         rsp_args.extend(core_static_linker_flags(core_mask, raw_objects.is_empty()));
 
@@ -1350,6 +1429,11 @@ impl Programs {
         if check && (!program.is_file() || !file.is_file()) {
             return Err("no native build".into());
         }
+        let sdk_lib = if check {
+            None
+        } else {
+            resolve_sdk_lib_dir(toolchain_cc(kit).1)?
+        };
         let input = dir.join("request.json");
         let output = dir.join("result.json");
         let _ = std::fs::remove_file(dir.join("stamp.json"));
@@ -1363,8 +1447,11 @@ impl Programs {
             .iter()
             .filter_map(|(n, _, _)| checked.contains(*n).then_some(*n))
             .collect();
-        let request = serde_json::json!({"root":exe.root,"file":file,"dir":dir,"sources":req_files,
+        let mut request = serde_json::json!({"root":exe.root,"file":file,"dir":dir,"sources":req_files,
             "checked":req_checked,"jobs":jobs,"checkOnly":check,"checker":me});
+        if let Some(sdk_lib) = sdk_lib {
+            request["sdkLibDir"] = serde_json::json!(sdk_lib);
+        }
         super::write_output(&input, request.to_string());
         let _ = std::fs::remove_file(&output);
         let resolver = super::resolver(&ws.base);
@@ -1661,6 +1748,23 @@ mod tests {
             module_o_path(ir_a, shared, "Main", "Main"),
             module_o_path(ir_b, shared, "Main", "Main")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sdk_lib_resolution_checks_libsystem_tbd() {
+        let missing = macos_sdk_lib_from_root(Path::new("/nonexistent-leap-sdk"));
+        let err = missing.unwrap_err();
+        assert!(err.contains("xcode-select --install"), "unexpected error: {err}");
+
+        let dir = crate::cli::TempDir::new("leap-macos-sdk");
+        let usr_lib = dir.path().join("usr/lib");
+        std::fs::create_dir_all(&usr_lib).unwrap();
+        std::fs::write(usr_lib.join("libSystem.tbd"), b"--- !tapi-tbd\n").unwrap();
+        assert_eq!(macos_sdk_lib_from_root(dir.path()), Ok(usr_lib));
+
+        let host_lib = macos_sdk_lib_dir().expect("host macOS SDK should provide libSystem.tbd");
+        assert!(host_lib.join("libSystem.tbd").is_file());
     }
 
     #[test]

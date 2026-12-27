@@ -2807,8 +2807,7 @@ fn retyped<C: Core>(rt: &mut Rt<MetaHost<C>>, j: u32, old: Ref<'_, lean::Metavar
 
 /// Both Lean constructors and native term handles use the declarations of `ctx`.
 fn to_expr_in<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ctx, o: Ref<'_>) -> R<Expr> {
-    let e = to_expr(&mut rt.host, o)?;
-    Ok(rt.elab().m.fvars_in_context(ctx, e))
+    to_expr(&mut rt.host, ctx, o)
 }
 
 /// The store term of `o` with the metavariables `moved` maps replaced: terms made through a name before this
@@ -3717,9 +3716,10 @@ fn install_delayed<C: Core>(rt: &mut Rt<MetaHost<C>>, j: u32, v: Ref<'_, lean::D
     let pending = v.mvar_id_pending();
     let p = rt.host.hs.known_mvar(pending, false)
         .unwrap_or_else(|| super::handles::undeclared_mvar(&mut rt.host, pending).0);
+    let p_ctx = rt.elab().m.mdecl(p).lctx;
     let mut fvars = Vec::new();
     for x in v.fvars().iter() {
-        let x = to_expr(&mut rt.host, x.erase())?;
+        let x = to_expr_in(rt, p_ctx, x.erase())?;
         match rt.elab().m.st_ref().get(x) {
             E::FVar(id) => fvars.push(id),
             _ => return trap("a delayed assignment over a term that is not a free variable"),

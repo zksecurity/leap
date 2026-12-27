@@ -1120,17 +1120,25 @@ impl LiveEnvironment {
 
     /// Run `f` with this live environment the current one, then go back to the current one, as it was.
     pub(super) fn with<C: Core, T>(&self, rt: &mut Rt<MetaHost<C>>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T) -> T {
-        if env::checkpoint_extensions_current(&rt.host.exts, &self.view) && RECORDS.with(|r| r.borrow().ptr_eq(&self.records)) {
-            return f(rt);
-        }
-        let mut view = self.view.clone();
-        env::swap_checkpoint_extensions(&mut rt.host.exts, &mut view);
-        let records = RECORDS.with(|r| r.replace(self.records.clone()));
+        let prev_epoch = env::current_constants_epoch(rt);
+        let same = env::checkpoint_extensions_current(&rt.host.exts, &self.view)
+            && RECORDS.with(|r| r.borrow().ptr_eq(&self.records));
+        let mut saved = if same {
+            None
+        } else {
+            let mut view = self.view.clone();
+            env::swap_checkpoint_extensions(&mut rt.host.exts, &mut view);
+            let records = RECORDS.with(|r| r.replace(self.records.clone()));
+            Some((view, records))
+        };
         let live_reads = std::mem::replace(&mut rt.host.exts.live_reads, true);
         let out = f(rt);
         rt.host.exts.live_reads = live_reads;
-        RECORDS.with(|r| r.replace(records));
-        env::swap_checkpoint_extensions(&mut rt.host.exts, &mut view);
+        if let Some((ref mut view, records)) = saved {
+            RECORDS.with(|r| r.replace(records));
+            env::swap_checkpoint_extensions(&mut rt.host.exts, view);
+        }
+        env::select_epoch(rt, prev_epoch);
         out
     }
 }
@@ -1569,7 +1577,7 @@ fn lean_records(arr: &Obj<NewRecords>) -> Vec<LeanRecord> {
 /// are in a layer of their own at a new constants epoch of the caller's environment (`layers::leave_into`), which
 /// they leave with when Lean code goes back to an earlier environment; its frame's take-up finds them logged.
 pub(super) fn take_up_before_native<C: Core, S: env::EnvState>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<S>>) -> lean_rt::interp::R<()> {
-    if !file_build() || !rt.host.realizing.is_empty() { return Ok(()); }
+    if !file_build() || !rt.host.realizing.is_empty() || rt.host.exts.live_reads { return Ok(()); }
     let env = S::env_of(state.get_owned().borrow()).to_owned();
     let env = env.borrow();
     let caller = env::Env::of(env)?;
@@ -4087,8 +4095,8 @@ impl<C: Core> Meta<C> {
         rt.elab().level_names = names;
         // The synthetic metavariables it left pending become the caller's, as in Lean's one term state.
         register_pending(rt, ran.out.borrow().pending()).map_err(tr)?;
-        let e = handles::to_expr(&mut rt.host, term).map_err(tr)?;
-        Ok(boundary::in_context(rt, e))
+        let e = handles::to_expr_here(&mut rt.host, term).map_err(tr)?;
+        Ok(e)
     }
 
     /// Render a string in a Lean frame with the supplied locals and metavariables.
@@ -4169,7 +4177,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
             PendingOutView::Tactic(v) => v.mvar(),
             PendingOutView::Postponed(v) => v.mvar(),
         };
-        let mv = handles::to_expr(&mut rt.host, mvar.erase())?;
+        let mv = handles::to_expr_closed(&mut rt.host, mvar.erase())?;
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
         taken.push(id);
@@ -4188,17 +4196,12 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
             }
             PendingOutView::Coe(v) => {
                 let lctx = rt.elab().m.mdecl(id).lctx;
-                let expected = handles::to_expr(&mut rt.host, v.expected_type().erase())?;
-                let expected = rt.elab().m.fvars_in_context(lctx, expected);
-                let e = handles::to_expr(&mut rt.host, v.e().erase())?;
-                let e = rt.elab().m.fvars_in_context(lctx, e);
+                let expected = handles::to_expr(&mut rt.host, lctx, v.expected_type().erase())?;
+                let e = handles::to_expr(&mut rt.host, lctx, v.e().erase())?;
                 let header = v.header().get().map_or_else(String::new, |h| h.as_str().to_owned());
                 let f = match v.f().get() {
                     None => None,
-                    Some(f) => {
-                        let f = handles::to_expr(&mut rt.host, f.erase())?;
-                        Some(rt.elab().m.fvars_in_context(lctx, f))
-                    }
+                    Some(f) => Some(handles::to_expr(&mut rt.host, lctx, f.erase())?),
                 };
                 crate::elab::SynthKind::Coe { e, expected, header, f, calc: None }
             }
@@ -4343,8 +4346,8 @@ pub fn partial_fixpoint_eqn_info<C: Core>(
     for &d in &decl_names {
         let entry = if d == c { first.clone() } else { env::imported_partial_fixpoint_entry(rt, d)? };
         let entry = entry.ref_handle().downcast::<PartialFixpointEqnInfo>().ok()?;
-        let ty = handles::to_expr(&mut rt.host, entry.type_().erase()).ok()?;
-        let val = handles::to_expr(&mut rt.host, entry.value().erase()).ok()?;
+        let ty = handles::to_expr_closed(&mut rt.host, entry.type_().erase()).ok()?;
+        let val = handles::to_expr_closed(&mut rt.host, entry.value().erase()).ok()?;
         let ty = rt.elab().m.st().persist(ty).expect("the persistent segment is full");
         let val = rt.elab().m.st().persist(val).expect("the persistent segment is full");
         fun_types.push(ty);
@@ -9756,8 +9759,7 @@ impl<C: Core> Elab<C> {
             let dec = handles::term(&mut rt.host, dec);
             lean_rt::calls::native_decide_proof(rt, spec, name, target, dec, lean_rt::typed::Erased)
         })?;
-        let e = handles::to_expr(&mut rt.host, value.borrow().erase()).map_err(crate::meta::Ex::trap)?;
-        Ok(rt.elab().m.fvars_in_context(lctx, e))
+        handles::to_expr(&mut rt.host, lctx, value.borrow().erase()).map_err(crate::meta::Ex::trap)
     }
 
     pub(super) fn omega_config(&mut self, cfg: &Stx, goals: &[u32]) -> R<super::omega_tac::OmegaConfig> {
@@ -10681,6 +10683,13 @@ impl<C: Core> Elab<C> {
         let name = syntax::lean_name_owned(&mut rt.host, name);
         lean_rt::calls::is_noncomputable_decl(rt, env, name)
             .map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
+    }
+
+    /// `backward.privateInPublic` in the options the module is imported with.
+    pub(in crate::elab) fn imported_private_in_public(&mut self) -> bool {
+        let mut meta = Meta::enter(self).expect("a module file's options");
+        let options = options::imported(&mut meta.rt).unwrap_or_else(|Trap(t)| panic!("the header's options: {t}"));
+        options::bool_in(options.borrow(), Obj::<lean_rt::views::Name>::of_str("backward.privateInPublic").borrow(), false)
     }
 
     /// `eqnOptionsExt`'s entries for `decl` in the current module's Lean environment: the equation-affecting options

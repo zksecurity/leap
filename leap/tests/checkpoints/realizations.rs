@@ -431,6 +431,27 @@ fn an_overlapping_match_s_realized_splitter_records_its_sparse_cases_on_reducibl
     ]);
 }
 
+/// The splitter that a public definition's proof realizes is private: the exported environment does not contain it, and
+/// its compiled code is not public.
+#[test]
+fn a_definition_s_realized_splitter_keeps_its_code_private() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_visibility.lean"))]);
+}
+
+/// Under `backward.privateInPublic`, a function's realized splitter is exported, whoever realizes it: the option counts
+/// where the function is defined.
+#[test]
+fn a_realized_splitter_is_exported_under_private_in_public() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_in_public.lean"))]);
+}
+
+/// The option of an imported function is the one the module is imported with, and that of a function declared again after
+/// its first declaration was discarded is its own.
+#[test]
+fn private_in_public_counts_in_the_selected_realization_context() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_context.lean"))]);
+}
+
 /// The splitter of a well-founded function's match with an equation hypothesis and an overlapping catch-all, realized
 /// for the imported function by a public theorem's `simp only`: its sparse `casesOn` is recorded reducible here.
 #[test]

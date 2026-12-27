@@ -10,6 +10,17 @@ use crate::parse::stx::Stx;
 use crate::record::{RecordLayer, RecordLayerMask};
 use crate::syntax::Syntax;
 
+/// Scratch-state snapshot captured before a nested command so `reset_nested_scratch` resets only
+/// what that nested command allocated and never clobbers an enclosing caller's state.
+#[derive(Clone, Copy)]
+struct NestedScratch {
+    mvars: usize,
+    lmvars: usize,
+    lctx: crate::meta::Ctx,
+    pending_empty: bool,
+    reset_gen: u64,
+}
+
 /// A change to the parser's state a command made, applied by the driver before the next command is parsed. The parser
 /// state is the environment's (Lean's parser extension, a scoped extension whose scope stack `pushScope` and
 /// `popScope` change in the environment): each change is in the environment layer it was taken in
@@ -351,9 +362,44 @@ impl<C: Core> Elab<C> {
     /// Lean caller can immediately refer to their declarations, in the enclosing command's scope.
     pub(super) fn elab_nested_command(&mut self, stx: &Stx) -> R<()> {
         let info_start = self.info.trees.len();
+        let before = self.nested_scratch();
         let result = self.with_nested_command_handlers(|me| me.elab_command(stx));
         self.complete_command_info(info_start, &stx.to_syntax());
+        // Discard scratch terms and metavariables left by a nested command once it returns `Ok`,
+        // so later siblings (e.g. `variable ... in cmd`, or a macro-expanded command sequence) start
+        // from a clean `Meta` state. On `Err`, leave scratch intact until the caller's logging site
+        // has rendered the exception's expressions.
+        if result.is_ok() {
+            self.reset_nested_scratch(before);
+        }
         result
+    }
+
+    fn nested_scratch(&self) -> NestedScratch {
+        NestedScratch {
+            mvars: self.m.num_mvars(),
+            lmvars: self.m.num_lmvars(),
+            lctx: self.m.lctx(),
+            pending_empty: self.pending.is_empty(),
+            reset_gen: self.reset_generation,
+        }
+    }
+
+    fn reset_nested_scratch(&mut self, before: NestedScratch) {
+        let forwarded = super::lean_meta::in_forwarded_command::<C>();
+        let dirty = self.m.num_mvars() != before.mvars
+            || self.m.num_lmvars() != before.lmvars
+            || (!forwarded
+                && self.reset_generation != before.reset_gen
+                && (self.m.num_mvars() > 0 || self.m.num_lmvars() > 0))
+            || self.m.lctx() != before.lctx
+            || (before.pending_empty && !self.pending.is_empty());
+        if !dirty {
+            return;
+        }
+        if forwarded || (before.lctx == crate::meta::Ctx(0) && before.pending_empty) {
+            self.reset();
+        }
     }
 
     /// `elabDeclaration` runs within the caller's command, on the syntax that reached its declaration elaborator.
@@ -753,7 +799,16 @@ impl<C: Core> Elab<C> {
         // its `elabCommand`'s `withLogging`.
         if stx.node_kind() == Some(self.k.null) {
             for c in stx.args() {
-                self.with_command_logging(|me| me.elab_nested_command(c))?;
+                let before = self.nested_scratch();
+                let mut threw = false;
+                self.with_command_logging(|me| {
+                    let r = me.elab_nested_command(c);
+                    threw = r.is_err();
+                    r
+                })?;
+                if threw {
+                    self.reset_nested_scratch(before);
+                }
             }
             return Ok(());
         }
@@ -1004,7 +1059,17 @@ impl<C: Core> Elab<C> {
         let expansion = Syntax::node(self.k.null, vec![open.clone(), end_local, decl.clone(), close]);
         self.with_macro_expansion_info(input, &expansion, |me| {
             me.with_declaration_namespace(&open, ns, |me| {
-                me.with_command_logging(|me| me.elab_nested_command(&decl.to_stx()))
+                let before = me.nested_scratch();
+                let mut threw = false;
+                let r = me.with_command_logging(|me| {
+                    let r = me.elab_nested_command(&decl.to_stx());
+                    threw = r.is_err();
+                    r
+                });
+                if threw {
+                    me.reset_nested_scratch(before);
+                }
+                r
             })
         })
     }

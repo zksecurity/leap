@@ -421,16 +421,16 @@ mod tests {
                 assert_eq!(handles::expr_data(rt, root1.borrow()).unwrap(), handles::expr_data(rt, handle1.borrow().erase()).unwrap());
                 let dom_lazy = handles::proj(rt, root1.borrow(), 1).unwrap().to_owned();
                 let dom_handle = handles::proj(rt, handle1.borrow().erase(), 1).unwrap().to_owned();
-                assert_eq!(handles::to_expr(&mut rt.host, dom_lazy.borrow()).unwrap(), handles::to_expr(&mut rt.host, dom_handle.borrow()).unwrap());
+                assert_eq!(handles::to_expr_closed(&mut rt.host, dom_lazy.borrow()).unwrap(), handles::to_expr_closed(&mut rt.host, dom_handle.borrow()).unwrap());
                 // The runtime keeps the resolved handle alive across `collect_lasting`.
                 drop(handle1);
                 rt.host.hs.collect_lasting();
                 let dom_after_gc = handles::proj(rt, root1.borrow(), 1).unwrap().to_owned();
-                assert_eq!(handles::to_expr(&mut rt.host, dom_after_gc.borrow()).unwrap(), handles::to_expr(&mut rt.host, dom_lazy.borrow()).unwrap());
+                assert_eq!(handles::to_expr_closed(&mut rt.host, dom_after_gc.borrow()).unwrap(), handles::to_expr_closed(&mut rt.host, dom_lazy.borrow()).unwrap());
                 let handle1 = handles::term(&mut rt.host, e1);
                 let body_lazy = handles::proj(rt, root1.borrow(), 2).unwrap().to_owned();
                 let body_handle = handles::proj(rt, handle1.borrow().erase(), 2).unwrap().to_owned();
-                assert_eq!(handles::to_expr(&mut rt.host, body_lazy.borrow()).unwrap(), handles::to_expr(&mut rt.host, body_handle.borrow()).unwrap());
+                assert_eq!(handles::to_expr_closed(&mut rt.host, body_lazy.borrow()).unwrap(), handles::to_expr_closed(&mut rt.host, body_handle.borrow()).unwrap());
                 let native1 = handles::native_term(rt, root1.borrow()).unwrap();
                 assert!(!native1.borrow().is_external());
                 assert_eq!(rt.host.exts.lazy_values.built[TYPE], 0, "lazy type must stay handle-backed");

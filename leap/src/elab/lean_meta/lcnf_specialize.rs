@@ -880,7 +880,7 @@ fn lean_fvar_to_native_id<C: Core>(rt: &mut Rt<H<C>>, fv: Ref<'_, FVarId>) -> R<
         return Ok(Some(id));
     }
     let fv_obj = terms::constructors::mk_fvar(fv.to_owned());
-    let e = handles::to_expr(&mut rt.host, fv_obj.borrow().erase())?;
+    let e = handles::to_expr_closed(&mut rt.host, fv_obj.borrow().erase())?;
     match rt.elab().m.st().get(e) {
         NativeE::FVar(id) => Ok(Some(id)),
         _ => Ok(None),
@@ -967,7 +967,7 @@ fn arg_to_native<C: Core>(rt: &mut Rt<H<C>>, arg: Ref<'_, LcnfArg>) -> R<Option<
             };
             Ok(Some(rt.elab().m.st().fvar(id)))
         }
-        LcnfArgView::Type(t) => Ok(Some(handles::to_expr(&mut rt.host, t.expr().erase())?)),
+        LcnfArgView::Type(t) => Ok(Some(handles::to_expr_closed(&mut rt.host, t.expr().erase())?)),
     }
 }
 
@@ -1120,7 +1120,7 @@ fn to_expr_mk_lambda_params<C: Core>(
 ) -> R<NativeExpr> {
     for i in (0..params.len()).rev() {
         let p = params.get(i).unwrap();
-        let ty = handles::to_expr(&mut rt.host, p.type_().erase())?;
+        let ty = handles::to_expr_closed(&mut rt.host, p.type_().erase())?;
         let bn = syntax::native_name_ref(&mut rt.host, p.binder_name());
         let st = rt.elab().m.st();
         let dom = to_expr_abstract_native(st, offset.saturating_sub(1), level_map, ty);
@@ -1159,7 +1159,7 @@ fn code_to_expr_m_native<C: Core>(
     match code.view() {
         LcnfCodeView::Let(c) => {
             let decl = c.decl();
-            let ty_raw = handles::to_expr(&mut rt.host, decl.type_().erase())?;
+            let ty_raw = handles::to_expr_closed(&mut rt.host, decl.type_().erase())?;
             let Some(val_raw) = let_value_to_native(rt, decl.value())? else {
                 return Ok(None);
             };
@@ -1180,7 +1180,7 @@ fn code_to_expr_m_native<C: Core>(
         }
         LcnfCodeView::Fun(c) => {
             let decl = c.decl();
-            let ty_raw = handles::to_expr(&mut rt.host, decl.type_().erase())?;
+            let ty_raw = handles::to_expr_closed(&mut rt.host, decl.type_().erase())?;
             let bn = syntax::native_name_ref(&mut rt.host, decl.binder_name());
             let ty = to_expr_abstract_native(rt.elab().m.st(), offset, level_map, ty_raw);
             let Some(val) = fun_decl_to_expr_m_native(rt, decl, offset, level_map)? else {
@@ -1196,7 +1196,7 @@ fn code_to_expr_m_native<C: Core>(
         }
         LcnfCodeView::Jp(c) => {
             let decl = c.decl();
-            let ty_raw = handles::to_expr(&mut rt.host, decl.type_().erase())?;
+            let ty_raw = handles::to_expr_closed(&mut rt.host, decl.type_().erase())?;
             let bn = syntax::native_name_ref(&mut rt.host, decl.binder_name());
             let ty = to_expr_abstract_native(rt.elab().m.st(), offset, level_map, ty_raw);
             let Some(val) = fun_decl_to_expr_m_native(rt, decl, offset, level_map)? else {
@@ -1239,7 +1239,7 @@ fn code_to_expr_m_native<C: Core>(
             Ok(Some(st.apps(head, &args)))
         }
         LcnfCodeView::Unreach(u) => {
-            let ty_raw = handles::to_expr(&mut rt.host, u.type_().erase())?;
+            let ty_raw = handles::to_expr_closed(&mut rt.host, u.type_().erase())?;
             let st = rt.elab().m.st();
             let ty = to_expr_abstract_native(st, offset, level_map, ty_raw);
             let n = st.names.of("lcUnreachable");

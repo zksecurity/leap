@@ -24,7 +24,7 @@ export HOME=$work/home
 unset LEAP_BUILD_CACHE
 base=$HOME/.cache/leap/toolchains/$LEAN_ELAN
 mkdir -p "$(dirname "$base")"
-ln -s "$scratch/deps/leap/$name" "$base.$$" && mv -T "$base.$$" "$base"
+ln -sfn "$scratch/deps/leap/$name" "$base"
 cp -r "$here/root" "$here/dep" "$work/"
 cd "$work/root"
 unset LEAN_PATH LEAP_LEAN_PATH
@@ -82,7 +82,18 @@ diff -u "$work/first-libs" "$work/packed-libs"
 # A theorem changes Dep's artifact but leaves its executable code alone. Check
 # that the importer sees the theorem and that neither objects nor libraries are replaced.
 native_files() {
-  find "$libs" "$libs/../objects" \( -name '*.so' -o -name '*.o' \) -printf '%p %i\n' | sort
+  python3 -c '
+import os, sys
+rows = []
+for root in sys.argv[1:]:
+    for dirpath, _, filenames in os.walk(root):
+        for f in filenames:
+            if f.endswith((".so", ".o")):
+                p = os.path.join(dirpath, f)
+                rows.append(f"{p} {os.stat(p).st_ino}")
+for r in sorted(rows):
+    print(r)
+' "$libs" "$libs/../objects"
 }
 native_files > "$work/packed-native"
 printf '\ntheorem Dep.answer_eq : Dep.answer = 41 := rfl\n' >> "$work/dep/Dep.lean"
@@ -94,8 +105,16 @@ diff -u "$work/packed-native" "$work/proof-native"
 # Dep has executable code and an export. Its proof-only import needs no library.
 [ "$(grep -vc '\.exports\.so$' "$work/packed-libs")" = 1 ] || { cat "$work/packed-libs" >&2; exit 1; }
 # Changing the exported implementation must invalidate the module library.
-sed -i 's/getD 0/getD 3/' "$work/dep/Dep.lean"
-sed -i 's/empty 1 == 0/empty 1 == 3/' Root.lean
+python3 -c '
+from pathlib import Path; import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace(sys.argv[2], sys.argv[3]))
+' "$work/dep/Dep.lean" 'getD 0' 'getD 3'
+python3 -c '
+from pathlib import Path; import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace(sys.argv[2], sys.argv[3]))
+' Root.lean 'empty 1 == 0' 'empty 1 == 3'
 (exec -a leap "$leap" build Root) > "$work/changed.log" 2>&1 || { cat "$work/changed.log" >&2; exit 1; }
 grep -q 'Built Dep ' "$work/changed.log" || { cat "$work/changed.log" >&2; exit 1; }
 find "$libs" -name '*.so' ! -name '*.exports.so' | sort > "$work/changed-libs"

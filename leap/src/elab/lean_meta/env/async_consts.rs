@@ -218,7 +218,7 @@ fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: 
     if kernel_only_binding(rt, consts, n) { return Ok(None); }
     if let Some(value) = retired_constant(rt, consts, n, public) { return Ok(value); }
     if hidden_at_env(rt, consts, n) { return Ok(None); }
-    if public && rt.elab().command.private_realizations.contains(&n) { return Ok(None); }
+    if public && rt.elab().is_private_realization(n) { return Ok(None); }
     super::super::proof_worker::Owners::demand(rt, n, public)?;
     Ok(if public { public_constant(&mut rt.host, n) } else { constant_info(&mut rt.host, n) })
 }

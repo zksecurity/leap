@@ -20,12 +20,12 @@ impl<C: Core> Elab<C> {
     /// the one where it got its context, has the contexts of the constants that got theirs before it.
     pub(super) fn can_realize_for(&self, owner: Name) -> bool {
         if self.is_imported_const(owner) { return true; }
-        let Some(&at) = self.command.realizations_enabled.get(&owner) else { return false };
+        let Some(at) = self.command.realizations_enabled.get(&owner).map(|e| e.at) else { return false };
         if self.realization_barriers.iter().any(|block| block.contains(&owner)) { return false; }
         match self.realizing.last() {
             None => true,
             Some(&running) => running == owner
-                || !self.is_imported_const(running) && self.command.realizations_enabled.get(&running).is_some_and(|&r| at <= r),
+                || !self.is_imported_const(running) && self.command.realizations_enabled.get(&running).is_some_and(|r| at <= r.at),
         }
     }
 
@@ -33,14 +33,16 @@ impl<C: Core> Elab<C> {
     /// its realizations see the reducibility it has now.
     pub(in crate::elab) fn enable_realizations(&mut self, c: Name) {
         self.command.equation_views.enable(c, &self.m.info().red);
-        self.enable_realization_context(c);
+        self.enable_realization_context(c, self.m.opts().private_in_public);
         let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
         self.command.realization_offsets.entry(c).or_insert(snap);
     }
 
     /// [`Self::enable_realizations`] for Lean code's `enableRealizationsForConst`, whose environment has `c` at
-    /// `status`: a status the code set is the engine's only once the code returns.
-    pub(in crate::elab) fn enable_lean_realizations(&mut self, c: Name, status: crate::info::Red) {
+    /// `status`: a status the code set is the engine's only once the code returns. `private_in_public` is of the
+    /// options it gives the context.
+    pub(in crate::elab) fn enable_lean_realizations(&mut self, c: Name, status: crate::info::Red, private_in_public: bool) {
+        self.enable_realization_context(c, private_in_public);
         let red = &self.m.info().red;
         if red.get(&c).copied().unwrap_or(crate::info::Red::Semireducible) == status {
             return self.enable_realizations(c);
@@ -48,17 +50,41 @@ impl<C: Core> Elab<C> {
         let mut red = red.clone();
         red.insert(c, status);
         self.command.equation_views.enable(c, &red);
-        self.enable_realization_context(c);
     }
 
-    /// Record that `c` has a realization context from now on, after those given before.
-    pub(in crate::elab) fn enable_realization_context(&mut self, c: Name) {
-        let next = self.command.realizations_enabled.len();
-        self.command.realizations_enabled.entry(c).or_insert(next);
+    /// Record that `c` has a realization context from now on, after those given before, with `private_in_public` of
+    /// its options.
+    pub(in crate::elab) fn enable_realization_context(&mut self, c: Name, private_in_public: bool) {
+        let at = self.command.realizations_enabled.len();
+        let (installation, env_len) = (self.realization_installation(c), self.m.env().len());
+        self.command.realizations_enabled.entry(c).or_insert_with(|| super::command_state::RealizationsEnabled::new(at))
+            .enable(installation, env_len, private_in_public);
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.command.realization_env_len.entry(c).or_insert(env_len);
         }
+    }
+
+    /// The declaration of `owner` that the current branch selects, none while it is not installed.
+    pub(in crate::elab) fn realization_installation(&self, owner: Name) -> Option<usize> {
+        self.m.branch_installation(owner).map(|i| i as usize)
+    }
+
+    /// `backward.privateInPublic` in the realization context of `owner`: an imported constant's has the options from
+    /// before the first command, whatever context Lean code enabled for it (`Environment.realizeValue`).
+    fn realizes_in_public(&mut self, owner: Name) -> bool {
+        if self.is_imported_const(owner) { return self.imported_private_in_public(); }
+        let installation = self.realization_installation(owner);
+        self.command.realizations_enabled.get(&owner).is_some_and(|e| e.private_in_public(installation))
+    }
+
+    /// Whether the public view finds the realization `n` through `allRealizations` only. The declaration of its owner
+    /// that the current branch selects decides: branches with one each share an equal realization.
+    pub(in crate::elab) fn is_private_realization(&self, n: Name) -> bool {
+        self.command.private_realizations.get(&n).is_some_and(|owner| owner.is_none_or(|owner| {
+            !self.command.realizations_enabled.get(&owner)
+                .is_some_and(|e| e.private_in_public(self.realization_installation(owner)))
+        }))
     }
 
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is
@@ -395,21 +421,17 @@ impl<C: Core> Elab<C> {
         // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
         // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
         let original_view = private || self.async_proof.is_some() || (fun_principle && !self.m.opts().elab_async && !self.exporting());
-        if proof_local {
+        let in_public = private && self.realizes_in_public(for_const);
+        let export = if proof_local {
             Exported::Absent
-        } else if private && self.m.module_of(for_const).is_none() && self.m.contains_public(for_const) {
-            // A private owner of the module that is public was added under `backward.privateInPublic`, which its
-            // realization context keeps (`enableRealizationsForConst`'s options): `addDeclCore` exports the
-            // realization as is.
+        } else if in_public {
+            // `addDeclCore` exports a private declaration as is under `backward.privateInPublic`.
             Exported::AsIs
         } else if fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {
             // The public environment consults allRealizations only for names reserved
             // in that view. isFunInductName and isFunCasesName require a definition.
             Exported::Absent
         } else if original_view && reserved {
-            if private {
-                self.command.private_realizations.insert(c.name);
-            }
             Exported::AsIs
         } else if private {
             Exported::Absent
@@ -421,7 +443,12 @@ impl<C: Core> Elab<C> {
             Exported::Axiom
         } else {
             Exported::AsIs
+        };
+        let imported = self.is_imported_const(for_const);
+        if private && matches!(export, Exported::AsIs) && !(imported && in_public) {
+            self.command.private_realizations.insert(c.name, (!imported).then_some(for_const));
         }
+        export
     }
 
     /// A matcher's equation `name : ty` (`∀ xs, hs → m … = alt …`): in a file build proved by `proveEqThm`

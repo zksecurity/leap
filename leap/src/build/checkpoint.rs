@@ -6966,12 +6966,14 @@ pub(super) fn find_ws_kernel(
     selected_by_name: &rustc_hash::FxHashMap<&str, Option<crate::artifact::Hash>>,
     min_matches: usize,
 ) -> Option<PreselectedWsKernel> {
+    let empty_extra = rustc_hash::FxHashMap::default();
     find_covering_kernel_in(
         &super::cache::ws_kernel_root(cache_source),
         KernelImageKeys::workspace(),
         dep_sections,
         base_artifacts,
         selected_by_name,
+        &empty_extra,
         min_matches,
         None,
     )
@@ -6985,12 +6987,14 @@ pub(super) type DownloadedSets<'a> = &'a dyn Fn() -> Result<Vec<super::dependenc
 /// [`find_ws_kernel`] for a dependency set's kernel image over the toolchain, of those whose sets start with a set of
 /// `downloaded` only one the workspace may take ([`authorizes`]); none when they do not read. A workspace image needs no
 /// such check: its key binds its whole base set, which holds a module of each package whose derived files it was made
-/// over.
+/// over. `extra_by_name` names program modules restored over the base: a matching hash in the image stays eligible
+/// without counting toward `min_matches` or `authorizes`, while a different hash disqualifies the image.
 pub(super) fn find_dep_kernel(
     cache_source: &Path,
     dep_sections: &[(u32, crate::artifact::Hash)],
     base_artifacts: &crate::artifact::Hash,
     selected_by_name: &rustc_hash::FxHashMap<&str, Option<crate::artifact::Hash>>,
+    extra_by_name: &rustc_hash::FxHashMap<&str, crate::artifact::Hash>,
     min_matches: usize,
     downloaded: DownloadedSets,
 ) -> Option<PreselectedWsKernel> {
@@ -7000,17 +7004,20 @@ pub(super) fn find_dep_kernel(
         dep_sections,
         base_artifacts,
         selected_by_name,
+        extra_by_name,
         min_matches,
         Some(downloaded),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_covering_kernel_in(
     root: &Path,
     keys: KernelImageKeys,
     dep_sections: &[(u32, crate::artifact::Hash)],
     base_artifacts: &crate::artifact::Hash,
     selected_by_name: &rustc_hash::FxHashMap<&str, Option<crate::artifact::Hash>>,
+    extra_by_name: &rustc_hash::FxHashMap<&str, crate::artifact::Hash>,
     min_matches: usize,
     downloaded: Option<DownloadedSets>,
 ) -> Option<PreselectedWsKernel> {
@@ -7045,6 +7052,11 @@ fn find_covering_kernel_in(
                     eligible = false;
                     break;
                 }
+            } else if let Some(&art) = extra_by_name.get(m.name.as_str())
+                && art != m.artifact
+            {
+                eligible = false;
+                break;
             }
         }
         if !eligible || matched < min_matches {
@@ -7297,26 +7309,36 @@ mod tests {
 
         // Subset {Mathlib.A, Mathlib.C} + unbuilt project module App.Main matches the covering image.
         let mut wanted = rustc_hash::FxHashMap::default();
+        let mut extra = rustc_hash::FxHashMap::default();
         wanted.insert("Mathlib.A", Some([0xa2u8; 32]));
         wanted.insert("Mathlib.C", Some([0xa4u8; 32]));
         wanted.insert("App.Main", None);
-        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, 2, &none).is_none());
+        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 2, &none).is_none());
         publish_kernel_image_file(&export_src, &key, &src_img, &all_sections, Some(&manifest)).unwrap();
-        let found = find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, 2, &none)
+        let found = find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 2, &none)
             .expect("covering dependency kernel image must match subset");
         // A toolchain with the same kernel sections but other artifacts (other module data or import flags) does not.
-        assert!(find_dep_kernel(&export_src, &tc_sections, &[0xeeu8; 32], &wanted, 2, &none).is_none());
+        assert!(find_dep_kernel(&export_src, &tc_sections, &[0xeeu8; 32], &wanted, &extra, 2, &none).is_none());
         assert_eq!(found.cache_key, key);
         assert_eq!(found.manifest.modules.len(), 3);
 
+        // Matching extra module keeps the image eligible without counting toward `min_matches`.
+        extra.insert("Mathlib.B", [0xa3u8; 32]);
+        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 2, &none).is_some());
+        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 3, &none).is_none());
+        // Mismatched extra module hash disqualifies the image.
+        extra.insert("Mathlib.B", [0xeeu8; 32]);
+        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 2, &none).is_none());
+        extra.clear();
+
         // Unbuilt module colliding with an image module name must disqualify the image.
         wanted.insert("Mathlib.B", None);
-        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, 2, &none).is_none());
+        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 2, &none).is_none());
 
         // Mismatched artifact hash must disqualify the image.
         wanted.remove("Mathlib.B");
         wanted.insert("Mathlib.A", Some([0xffu8; 32]));
-        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, 2, &none).is_none());
+        assert!(find_dep_kernel(&export_src, &tc_sections, &tc_key, &wanted, &extra, 2, &none).is_none());
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&dir);
@@ -7356,18 +7378,22 @@ mod tests {
             toolchain_artifacts: tc_key, modules: vec![[0xa1; 32], [0xa2; 32]], authority: vec![[0xa2; 32]],
         }];
         let read = || Ok(downloaded.to_vec());
-        let found = |src: &Path, names: &[usize]| find_dep_kernel(src, &tc_sections, &tc_key, &wanted(names), names.len(), &read).is_some();
+        let empty_extra = rustc_hash::FxHashMap::default();
+        let found = |src: &Path, names: &[usize]| find_dep_kernel(src, &tc_sections, &tc_key, &wanted(names), &empty_extra, names.len(), &read).is_some();
         let downloaded_image = cache("downloaded", 2);
         let extended = cache("extended", 3);
+        let mut extra_dep = rustc_hash::FxHashMap::default();
+        extra_dep.insert(modules[1].0, [modules[1].1; 32]);
         for (name, src) in [("downloaded", &downloaded_image), ("extended", &extended)] {
-            assert!(find_dep_kernel(&src, &tc_sections, &tc_key, &wanted(&[0]), 1, &none).is_some(), "{name}: an image made here serves any workspace");
+            assert!(find_dep_kernel(&src, &tc_sections, &tc_key, &wanted(&[0]), &empty_extra, 1, &none).is_some(), "{name}: an image made here serves any workspace");
             assert!(!found(&src, &[0]), "{name}: Dep's image serves no workspace of Base alone");
+            assert!(find_dep_kernel(&src, &tc_sections, &tc_key, &wanted(&[0]), &extra_dep, 1, &read).is_none(), "{name}: extra program module cannot authorize Dep's image");
             assert!(found(&src, &[0, 1]), "{name}: Dep's image serves a workspace of Dep");
         }
         let base_only = cache("base", 1);
         assert!(found(&base_only, &[0]), "an image of Base alone is the build's own");
         let other_toolchain = || Ok(vec![super::super::dependency_cache::DownloadedSet { toolchain_artifacts: [0xee; 32], ..downloaded[0].clone() }]);
-        assert!(find_dep_kernel(&downloaded_image, &tc_sections, &tc_key, &wanted(&[0]), 1, &other_toolchain).is_some());
+        assert!(find_dep_kernel(&downloaded_image, &tc_sections, &tc_key, &wanted(&[0]), &empty_extra, 1, &other_toolchain).is_some());
         // The downloaded sets are read with the candidate leased: a set a get records while the reader scans, before it
         // publishes its image, is one the reader reads.
         let lease = super::super::cache::cache_root(&downloaded_image).join(format!("{}.lease", KernelImageKeys::dependencies().key(&[2; 32])));
@@ -7376,10 +7402,10 @@ mod tests {
             assert!(held, "the candidate is leased while the downloaded sets are read");
             Ok(downloaded.to_vec())
         };
-        assert!(find_dep_kernel(&downloaded_image, &tc_sections, &tc_key, &wanted(&[0]), 1, &read_leased).is_none());
+        assert!(find_dep_kernel(&downloaded_image, &tc_sections, &tc_key, &wanted(&[0]), &empty_extra, 1, &read_leased).is_none());
         // Downloaded sets that do not read leave no image projectable.
         let unreadable = || Err("unreadable".to_string());
-        assert!(find_dep_kernel(&base_only, &tc_sections, &tc_key, &wanted(&[0]), 1, &unreadable).is_none());
+        assert!(find_dep_kernel(&base_only, &tc_sections, &tc_key, &wanted(&[0]), &empty_extra, 1, &unreadable).is_none());
         for src in [&downloaded_image, &extended, &base_only] { let _ = fs::remove_dir_all(super::super::cache::cache_root(src)); }
         let _ = fs::remove_dir_all(&dir);
     }

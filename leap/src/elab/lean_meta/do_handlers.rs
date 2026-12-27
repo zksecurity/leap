@@ -183,8 +183,8 @@ impl<C: Core> Elab<C> {
         let e = handles::term(&mut rt.host, e);
         let result = calls::do_is_pure(rt, ops.borrow(), e).map_err(|Trap(s)| Ex::error(s))?;
         let Some(value) = result.borrow().get() else { return Ok(None) };
-        let e = handles::to_expr(&mut rt.host, value.erase()).map_err(|Trap(s)| Ex::error(s))?;
-        Ok(Some(boundary::in_context(rt, e)))
+        let e = handles::to_expr_here(&mut rt.host, value.erase()).map_err(|Trap(s)| Ex::error(s))?;
+        Ok(Some(e))
     }
 
     fn run_do_frame<T, U>(&mut self, ctx: &DoCtx<C>, reference: &Syntax, roots: &[Expr],
@@ -299,8 +299,7 @@ fn decode_reader<C: Core>(rt: &mut Rt<MetaHost<C>>, reader: Ref) -> RuntimeResul
 }
 
 fn reader_expr<C: Core>(rt: &mut Rt<MetaHost<C>>, value: Ref) -> RuntimeResult<Expr> {
-    let value = handles::to_expr(&mut rt.host, value)?;
-    Ok(boundary::in_context(rt, value))
+    handles::to_expr_here(&mut rt.host, value)
 }
 
 fn decode_jump<C: Core>(jump: Ref) -> Option<DoK<C>> {

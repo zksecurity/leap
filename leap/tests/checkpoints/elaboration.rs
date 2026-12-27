@@ -2294,6 +2294,12 @@ fn generated_syntax_definitions_have_stocks_scopes() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/generated_definition_scopes.lean"))]);
 }
 
+/// Commands that declare a helper take a quotation context for it, as stock's do (#940).
+#[test]
+fn syntax_commands_take_stocks_quotation_contexts() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/quotation_contexts_of_commands.lean"))]);
+}
+
 #[test]
 fn syntax_command_expose_attributes_match_stock() {
     // 1. Minimal module-file repro (#1147) plus all syntax-extending commands with @[expose]/@[no_expose],
@@ -2512,4 +2518,77 @@ fn pending_typeclass_mvars_sync_across_elab_term_matches_stock() {
         ("Aeneas", include_str!("../fixtures/pending_typeclass_mvars_defs.lean")),
         ("AeneasMeta", include_str!("../fixtures/pending_typeclass_mvars_user.lean")),
     ]);
+}
+
+/// Formatting messages logged inside rolled-back Verso docstring blocks, `withoutModifyingEnv`
+/// commands, or backtracking tactics (`LiveEnvironment::with`) must not re-select the rolled-back
+/// record layers (`DeclRanges`, `SimpThm`, etc.) onto the module's native record stores (#1204).
+#[test]
+fn verso_doc_rollback_records_match_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/verso_doc_rollback_records.lean")),
+    ]);
+}
+
+/// Nested commands (`variable ... in cmd`, macro-expanded command sequences, and their forwarded
+/// forms under `#guard_msgs`) discard scratch metavariables before the next sibling runs so
+/// `MetavarContext.mvarCounter` matches stock Lean (#1170), without clobbering exceptions logged
+/// outside `elab_nested_command` or outer state during `liftCommandElabM`.
+#[test]
+fn nested_command_mvar_reset_matches_stock() {
+    check_project(&[(
+        "Aeneas",
+        include_str!("../fixtures/nested_command_mvar_reset.lean"),
+    )]);
+
+    // Also test non-forwarded throwing nested commands (`variable (n : Nat) in #check (n : String)`
+    // and a macro expanding to a failing `#check` over a local followed by `#my_synth`): the
+    // error message must still render local `n` cleanly and the following sibling must see `c0=2 c1=9`.
+    let non_forwarded_fail = r##"
+import Lean
+open Lean Elab Command Meta
+
+class MyBI (P : Type u)
+class MyEmbed (P1 P2 : Type u) [MyBI P1] [MyBI P2]
+inductive MyIO | in | out
+@[reducible] def mySemi (_ : MyIO) (α : Sort u) : Sort u := α
+class MyFrom (io : MyIO) {P1 : mySemi io (Type u)} {P2 : Type u} {α : outParam (Type u)}
+    [mySemi io (MyBI P1)] [MyBI P2] (M : mySemi io Nat) (φ : outParam Prop) (sel : outParam α) (x : P2) (y : outParam P1)
+
+syntax (name := my_synth) "#my_synth " term : command
+@[command_elab my_synth]
+def mySynthElab : CommandElab
+  | `(#my_synth $t) =>
+    withoutModifyingEnv <| Command.runTermElabM fun _ => Term.withDeclName `_my_synth do
+      let mc0 ← getMCtx
+      let _ ← Term.elabTerm t none
+      let mc1 ← getMCtx
+      logInfo m!"c0={mc0.mvarCounter} c1={mc1.mvarCounter}"
+  | _ => throwUnsupportedSyntax
+
+macro "pair_fail_then_synth " p1:ident p2:ident : command => `(
+  variable (n : Nat) in #check (n : String)
+  #my_synth MyFrom (P1 := $p1) .out _ _ (sorry : $p2) (sorry : $p1) _
+)
+
+variable (n : Nat) in #check (n : String)
+
+section S
+variable {P1 P2 : Type u} [MyBI P1] [MyBI P2] [MyEmbed P1 P2]
+pair_fail_then_synth P1 P2
+end S
+"##;
+    let project = fixture_failing(&[("Aeneas", non_forwarded_fail)]);
+    let out = project.0.join("out");
+    let _ = build(&project, &out, "Aeneas", &[]);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+    assert!(
+        messages.contains("Type mismatch\n  n\nhas type\n  Nat\nbut is expected to have type\n  String"),
+        "expected intact local-n Type mismatch diagnostic in:\n{messages}"
+    );
+    assert!(
+        messages.contains("Type mismatch\n  n✝\nhas type\n  Nat\nbut is expected to have type\n  String"),
+        "expected intact macro-local Type mismatch diagnostic in:\n{messages}"
+    );
+    assert!(messages.contains("c0=2 c1=9"), "expected reset mvarCounter c0=2 c1=9 after failing sibling in:\n{messages}");
 }

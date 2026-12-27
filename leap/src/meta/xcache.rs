@@ -132,11 +132,12 @@ impl Registrations {
 #[derive(Clone, Default)]
 pub struct XCache {
     /// Cached answers keyed by normalized goal + local-instance tokens, with a small bucket per key so entries
-    /// under distinct per-class instance signatures (e.g. before/after `open N`) coexist.
-    map: FxHashMap<Box<[u32]>, Vec<XEntry>>,
+    /// under distinct per-class instance signatures (e.g. before/after `open N`) coexist. Copy-on-write (`Rc`)
+    /// so `layer_xcache` stashes are O(1) unless the layer mutates or prunes answers.
+    map: Rc<FxHashMap<Box<[u32]>, Vec<XEntry>>>,
     /// Type-only index for `.noMVars` queries (Lean 4.37's `relevant` tier): answers keyed by the goal type alone
     /// and checked against only the local instances whose classes the search consulted.
-    relevant: FxHashMap<Box<[u32]>, Vec<RelevantEntry>>,
+    relevant: Rc<FxHashMap<Box<[u32]>, Vec<RelevantEntry>>>,
     /// The changes to both by the proofs running, the innermost last. A proof that began while this cache was set aside
     /// has none.
     proofs: Vec<ProofLog>,
@@ -145,6 +146,13 @@ pub struct XCache {
     taken: FxHashMap<u64, (u64, u32)>,
     /// The search of the answer read last, and the proof that has it.
     read: Option<(u64, u32)>,
+    /// Upper bounds over all entries in `map`, `relevant`, `proofs` (and `taken` for `max_stored`) so no-op prunes
+    /// (`keep_older_than`, `keep_stored_by`, `clear_custom_unfold`, `drop_consulted_hints`) return in O(1) without
+    /// scanning or triggering copy-on-write clones.
+    max_consts: u32,
+    max_stored: u64,
+    any_custom_unfold: bool,
+    any_consulted_hints: bool,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -152,17 +160,17 @@ pub struct XCache {
     /// The instances' names and all their prefixes.
     inst_prefixes: LayeredSet,
     /// The serialized local instances of the contexts met in this declaration (see `xkey`), exact (`[0]`) and alpha (`[1]`).
-    inst_blocks: [FxHashMap<Vec<u32>, Rc<InstBlock>>; 2],
+    inst_blocks: [Rc<FxHashMap<Vec<u32>, Rc<InstBlock>>>; 2],
     /// The shapes of the terms keys met in this declaration (`None`: a term no key writes), exact (`[0]`) and alpha (`[1]`).
-    shaped: [FxHashMap<Expr, Option<Shaped>>; 2],
+    shaped: [Rc<FxHashMap<Expr, Option<Shaped>>>; 2],
     /// The declaration `inst_blocks` and `shaped` belong to, by its set of looked-up constants, and the first term
     /// made after the checkpoint then (a term before it is written by its id).
     blocks_of: (super::Found, u32, u64),
     /// The interned shapes, which the keys in `map` name, and their generation: keys of an earlier one name shapes
     /// since forgotten.
-    shapes: FxHashMap<Box<[u32]>, u32>,
+    shapes: Rc<FxHashMap<Box<[u32]>, u32>>,
     shape_generation: u32,
-    shape_info: Vec<ShapeInfo>,
+    shape_info: Rc<Vec<ShapeInfo>>,
     shape_toks: Vec<u32>,
     /// The namespaces that have scoped instances.
     scoped: LayeredSet,
@@ -187,39 +195,88 @@ impl XCache {
     pub(super) fn has_scoped(&self, ns: &Name) -> bool {
         self.scoped.contains(ns)
     }
+    #[inline]
+    fn note_entry(&mut self, e: &XEntry) {
+        if e.consts > self.max_consts { self.max_consts = e.consts; }
+        if e.stored > self.max_stored { self.max_stored = e.stored; }
+        if e.has_custom_unfold { self.any_custom_unfold = true; }
+        if e.consulted_hints { self.any_consulted_hints = true; }
+    }
     /// Keep only the answers stored while the environment had at most `index` constants: those found before the constant
     /// at `index` was added, which no search they came from could have observed. A change to that constant's
     /// reducibility leaves them valid, as stock's persistent tier keeps an entry whose logged declaration changes are
     /// all about declarations added after it (`Environment.checkDeclChangeLog`).
     pub(crate) fn keep_older_than(&mut self, index: usize) {
+        if (self.max_consts as usize) <= index { return; }
         self.keep(|e| e.consts as usize <= index);
     }
     /// Drop only the cached answers whose search consulted unification hints (Lean 4.37's
     /// `unificationHintsExtension` dependency tracking).
     pub(crate) fn drop_consulted_hints(&mut self) {
+        if !self.any_consulted_hints { return; }
         self.keep(|e| !e.consulted_hints);
     }
     /// Drop entries computed under a custom `canUnfold` predicate (called at command end so closure
     /// addresses cannot be reused across commands).
     pub(crate) fn clear_custom_unfold(&mut self) {
+        if !self.any_custom_unfold { return; }
         self.keep(|e| !e.has_custom_unfold);
     }
     /// The proof whose environment has answer `e`, 0 for one outside.
     fn owner(&self, e: &XEntry) -> u32 { self.taken.get(&e.search).map_or(e.proof, |&(_, proof)| proof) }
     /// Keep only the answers `keep` holds of, also of those that come back when a running proof ends.
     fn keep(&mut self, keep: impl Fn(&XEntry) -> bool) {
-        self.map.retain(|_, entries| {
-            entries.retain(|e| keep(e));
-            !entries.is_empty()
-        });
-        self.relevant.retain(|_, entries| {
-            entries.retain(|r| keep(&r.entry));
-            !entries.is_empty()
-        });
-        for log in &mut self.proofs {
-            for entries in log.map.values_mut() { entries.retain(|e| keep(e)); }
-            for entries in log.relevant.values_mut() { entries.retain(|r| keep(&r.entry)); }
+        let (mut max_consts, mut max_stored) = (0u32, 0u64);
+        let (mut any_custom_unfold, mut any_consulted_hints) = (false, false);
+        let mut observe = |e: &XEntry| {
+            if e.consts > max_consts { max_consts = e.consts; }
+            if e.stored > max_stored { max_stored = e.stored; }
+            any_custom_unfold |= e.has_custom_unfold;
+            any_consulted_hints |= e.consulted_hints;
+        };
+        if !self.map.is_empty() {
+            Rc::make_mut(&mut self.map).retain(|_, entries| {
+                entries.retain(|e| {
+                    let ok = keep(e);
+                    if ok { observe(e); }
+                    ok
+                });
+                !entries.is_empty()
+            });
         }
+        if !self.relevant.is_empty() {
+            Rc::make_mut(&mut self.relevant).retain(|_, entries| {
+                entries.retain(|r| {
+                    let ok = keep(&r.entry);
+                    if ok { observe(&r.entry); }
+                    ok
+                });
+                !entries.is_empty()
+            });
+        }
+        for log in &mut self.proofs {
+            for entries in log.map.values_mut() {
+                entries.retain(|e| {
+                    let ok = keep(e);
+                    if ok { observe(e); }
+                    ok
+                });
+            }
+            for entries in log.relevant.values_mut() {
+                entries.retain(|r| {
+                    let ok = keep(&r.entry);
+                    if ok { observe(&r.entry); }
+                    ok
+                });
+            }
+        }
+        for &(at, _) in self.taken.values() {
+            if at > max_stored { max_stored = at; }
+        }
+        self.max_consts = max_consts;
+        self.max_stored = max_stored;
+        self.any_custom_unfold = any_custom_unfold;
+        self.any_consulted_hints = any_consulted_hints;
     }
     /// A proof stores an answer under `key`. One without binder names is what a search for any goal equal up to them
     /// finds, and stays when the proof ends, unless it takes the place of an earlier answer.
@@ -243,23 +300,37 @@ impl XCache {
                 if entries.is_empty() { table.remove(&key); } else { table.insert(key, entries); }
             }
         }
-        restore(&mut self.map, log.map);
-        restore(&mut self.relevant, log.relevant);
+        if !log.map.is_empty() {
+            for entries in log.map.values() {
+                for e in entries { self.note_entry(e); }
+            }
+            restore(Rc::make_mut(&mut self.map), log.map);
+        }
+        if !log.relevant.is_empty() {
+            for entries in log.relevant.values() {
+                for r in entries { self.note_entry(&r.entry); }
+            }
+            restore(Rc::make_mut(&mut self.relevant), log.relevant);
+        }
     }
     /// Drop the answers kept for later declarations.
     pub fn clear_answers(&mut self) {
-        crate::shared::clear_map(&mut self.map);
-        crate::shared::clear_map(&mut self.relevant);
+        self.map = Rc::default();
+        self.relevant = Rc::default();
         self.taken.clear();
         for log in &mut self.proofs {
             log.map.clear();
             log.relevant.clear();
         }
-        crate::shared::clear_map(&mut self.shapes);
-        crate::shared::clear_vec(&mut self.shape_info);
+        self.max_consts = 0;
+        self.max_stored = 0;
+        self.any_custom_unfold = false;
+        self.any_consulted_hints = false;
+        self.shapes = Rc::default();
+        self.shape_info = Rc::default();
         self.shape_generation += 1;
-        for b in &mut self.inst_blocks { crate::shared::clear_map(b); }
-        for s in &mut self.shaped { crate::shared::clear_map(s); }
+        for b in &mut self.inst_blocks { *b = Rc::default(); }
+        for s in &mut self.shaped { *s = Rc::default(); }
     }
 }
 
@@ -399,8 +470,12 @@ impl Meta {
             || self.xcache.blocks_of.1 != checkpoint
             || self.xcache.blocks_of.2 != alias_ver
         {
-            for b in &mut self.xcache.inst_blocks { b.clear(); }
-            for s in &mut self.xcache.shaped { s.clear(); }
+            for b in &mut self.xcache.inst_blocks {
+                if let Some(m) = Rc::get_mut(b) { m.clear(); } else { *b = Rc::default(); }
+            }
+            for s in &mut self.xcache.shaped {
+                if let Some(m) = Rc::get_mut(s) { m.clear(); } else { *s = Rc::default(); }
+            }
             self.xcache.blocks_of = (self.found.clone(), checkpoint, alias_ver);
         }
         let slot = alpha as usize;
@@ -422,7 +497,7 @@ impl Meta {
                 }
                 // Types with metavariables may change; others are fixed for the declaration.
                 if !aliased && lvars.is_empty() && vars.iter().all(|v| v.0) {
-                    self.xcache.inst_blocks[slot].insert(insts.to_vec(), Rc::new((toks.clone(), vars.clone(), lvars.clone(), extra)));
+                    Rc::make_mut(&mut self.xcache.inst_blocks[slot]).insert(insts.to_vec(), Rc::new((toks.clone(), vars.clone(), lvars.clone(), extra)));
                 }
                 (toks, vars, lvars, extra)
             }
@@ -609,6 +684,7 @@ impl Meta {
         let Some((search, owner)) = self.xcache.read.take() else { return };
         if self.proof_has_ended(owner) {
             let at = self.number_search();
+            if at > self.xcache.max_stored { self.xcache.max_stored = at; }
             self.xcache.taken.insert(search, (at, self.running_proofs.last().copied().unwrap_or(0)));
         }
     }
@@ -909,8 +985,10 @@ impl Meta {
             budgets: self.search_budgets(),
         };
         let named = v.as_ref().is_some_and(|c| self.expr_has_binder(c.expr));
+        self.xcache.note_entry(&entry);
         XCache::note_proof_store(self.xcache.proofs.last_mut().map(|log| &mut log.map), &self.xcache.map, k.toks.as_slice(), named, BUCKET);
-        if let Some(bucket) = self.xcache.map.get_mut(k.toks.as_slice()) {
+        let map = Rc::make_mut(&mut self.xcache.map);
+        if let Some(bucket) = map.get_mut(k.toks.as_slice()) {
             if let Some(slot) = bucket.iter_mut().find(|e| {
                 e.class_sigs == entry.class_sigs
                     && e.overlay_red_hash == entry.overlay_red_hash
@@ -926,7 +1004,7 @@ impl Meta {
                 bucket.push(entry);
             }
         } else {
-            self.xcache.map.insert(k.toks.into_boxed_slice(), vec![entry]);
+            map.insert(k.toks.into_boxed_slice(), vec![entry]);
         }
     }
 
@@ -1004,8 +1082,10 @@ impl Meta {
             entry,
         };
         let named = v.as_ref().is_some_and(|c| self.expr_has_binder(c.expr));
+        self.xcache.note_entry(&rel_entry.entry);
         XCache::note_proof_store(self.xcache.proofs.last_mut().map(|log| &mut log.relevant), &self.xcache.relevant, base_key.toks.as_slice(), named, RELEVANT_BUCKET);
-        if let Some(bucket) = self.xcache.relevant.get_mut(base_key.toks.as_slice()) {
+        let relevant = Rc::make_mut(&mut self.xcache.relevant);
+        if let Some(bucket) = relevant.get_mut(base_key.toks.as_slice()) {
             if let Some(slot) = bucket.iter_mut().find(|r| {
                 r.classes == rel_entry.classes
                     && r.rel_toks == rel_entry.rel_toks
@@ -1023,7 +1103,7 @@ impl Meta {
                 bucket.push(rel_entry);
             }
         } else {
-            self.xcache.relevant.insert(base_key.toks.into_boxed_slice(), vec![rel_entry]);
+            relevant.insert(base_key.toks.into_boxed_slice(), vec![rel_entry]);
         }
         Ok(())
     }
@@ -1070,10 +1150,10 @@ impl Meta {
         let r = self.shape_of(e, alpha);
         match &r {
             None => {
-                self.xcache.shaped[slot].insert(e, None);
+                Rc::make_mut(&mut self.xcache.shaped[slot]).insert(e, None);
             }
             Some((s, true)) => {
-                self.xcache.shaped[slot].insert(e, Some(s.clone()));
+                Rc::make_mut(&mut self.xcache.shaped[slot]).insert(e, Some(s.clone()));
             }
             Some((_, false)) => {}
         }
@@ -1177,8 +1257,8 @@ impl Meta {
             return id;
         }
         let id = self.xcache.shape_info.len() as u32;
-        self.xcache.shape_info.push(ShapeInfo { len, last });
-        self.xcache.shapes.insert(toks.into(), id);
+        Rc::make_mut(&mut self.xcache.shape_info).push(ShapeInfo { len, last });
+        Rc::make_mut(&mut self.xcache.shapes).insert(toks.into(), id);
         id
     }
 
@@ -1641,7 +1721,10 @@ impl XCache {
     }
     /// Drop answers written after the checkpoint, including replacements of older entries.
     pub(crate) fn keep_stored_by(&mut self, stored: u64) {
-        self.taken.retain(|_, (at, _)| *at <= stored);
+        if self.max_stored <= stored { return; }
+        if !self.taken.is_empty() {
+            self.taken.retain(|_, (at, _)| *at <= stored);
+        }
         self.keep(|e| e.stored <= stored);
     }
     pub(super) fn registrations(&self) -> Registrations {
@@ -2126,7 +2209,7 @@ mod invalidation_tests {
     fn a_reducibility_change_keeps_the_answers_found_before_its_constant_existed() {
         let mut c = XCache::default();
         for (key, consts) in [(1u32, 5u32), (2, 7), (3, 10)] {
-            c.map.insert(Box::from([key]), vec![XEntry {
+            let entry = XEntry {
                 answer: None,
                 subtree_classes: 0,
                 found: Default::default(),
@@ -2142,12 +2225,22 @@ mod invalidation_tests {
                 search: 0,
                 proof: 0,
                 budgets: [u64::MAX; 2],
-            }]);
+            };
+            c.note_entry(&entry);
+            std::rc::Rc::make_mut(&mut c.map).insert(Box::from([key]), vec![entry]);
         }
+        let mut cloned = c.clone();
+        assert!(std::rc::Rc::ptr_eq(&c.map, &cloned.map));
+        cloned.keep_older_than(10);
+        cloned.keep_stored_by(0);
+        cloned.clear_custom_unfold();
+        cloned.drop_consulted_hints();
+        assert!(std::rc::Rc::ptr_eq(&c.map, &cloned.map), "no-op prunes must not copy-on-write clone");
         c.keep_older_than(7);
         let mut kept: Vec<u32> = c.map.keys().map(|k| k[0]).collect();
         kept.sort();
         assert_eq!(kept, [1, 2]);
+        assert_eq!(c.max_consts, 7);
     }
     #[test]
     fn alpha_xkey_bails_on_let_and_unassigned_mvar_type_without_fallback() {
@@ -2222,10 +2315,10 @@ mod invalidation_tests {
         assert!(std::mem::size_of::<XEntry>() <= 128, "XEntry grew to {}", std::mem::size_of::<XEntry>());
         assert!(std::mem::size_of::<super::RelevantEntry>() <= 160, "RelevantEntry grew to {}", std::mem::size_of::<super::RelevantEntry>());
         let mut c = XCache::default();
-        c.map.reserve(10_000);
-        c.relevant.reserve(10_000);
-        c.shapes.reserve(20_000);
-        c.shape_info.reserve(20_000);
+        std::rc::Rc::make_mut(&mut c.map).reserve(10_000);
+        std::rc::Rc::make_mut(&mut c.relevant).reserve(10_000);
+        std::rc::Rc::make_mut(&mut c.shapes).reserve(20_000);
+        std::rc::Rc::make_mut(&mut c.shape_info).reserve(20_000);
         assert!(c.map.capacity() >= 10_000 && c.relevant.capacity() >= 10_000);
         c.clear_answers();
         assert_eq!(c.map.capacity(), 0);

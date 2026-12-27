@@ -53,9 +53,34 @@ pub(super) fn leave<C: Core>(rt: &mut Rt<H<C>>, entered: Entered) -> Option<Reco
 /// with the Core state reference `state_ref` from now on.
 pub(super) fn leave_into<C: Core, S: env::EnvState>(rt: &mut Rt<H<C>>, entered: Entered, state: Ref<'_, lean_rt::view::StRef<S>>) -> R<()> {
     if let Some(layer) = leave(rt, entered) {
-        env::bind_record_layer(rt, layer, state)?;
+        if rt.host.exts.live_reads {
+            // `LiveEnvironment::with` formats a message in a read-only view; discard any record emitted during
+            // formatting from the native stores, record log, and extension caches without retiring it to an epoch.
+            discard_layer(rt, layer).map_err(Trap)?;
+        } else {
+            env::bind_record_layer(rt, layer, state)?;
+        }
     }
     Ok(())
+}
+
+/// Discard the records of a transient layer (`live_reads` formatting) from the native stores, record log and
+/// extension states without retiring them to any environment epoch.
+fn discard_layer<C: Core>(rt: &mut Rt<H<C>>, layer: RecordLayer) -> Result<(), String> {
+    let visibility = |l| (l == layer).then_some(false);
+    let e = rt.elab();
+    e.effects.entries.set_layer_visibility(layer, false);
+    e.new_entries.set_layer_visibility(layer, false);
+    e.select_native_layers(&visibility);
+    e.select_scope_layers(&visibility);
+    let module = e.m.st_ref().names.module_text(e.module);
+    let removed = super::drop_logged(&module, &|l| l == layer);
+    if let Some(first) = removed.iter().map(|l| l.id as usize).min() {
+        env::rewind_versions(&mut rt.host.exts, first);
+    }
+    let first_scope_op = env::select_scope_ops(&mut rt.host.exts, &visibility);
+    env::restore_layered_states(rt, &removed, &[], first_scope_op);
+    rt.elab().select_syntax_layers(&visibility)
 }
 
 pub(super) enum Selection {
@@ -66,7 +91,13 @@ pub(super) enum Selection {
 }
 
 /// Select the record layers in the scope of `env` (borrowed) using its constants epoch.
+/// While a logged message's live environment is current (`live_reads`), its reads keep the record layers captured when
+/// it was logged (including for any nested `withContext` referencing an older environment) and must not mutate the
+/// module's selected layers.
 pub(super) fn select_environment<C: Core>(rt: &mut Rt<H<C>>, seen: usize, scope: Selection) -> Result<(), String> {
+    if rt.host.exts.live_reads {
+        return Ok(());
+    }
     // On the selection of the frames: a read of another environment changed only what reads see.
     restore_frame_selection(rt)?;
     select(rt, seen, scope)

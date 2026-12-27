@@ -20,6 +20,7 @@ pub(crate) const WATCHDOG: &str = "LEAP_LSP_WATCHDOG";
 pub(crate) const STATE_DIR: &str = "LEAP_LSP_STATE_DIR";
 
 static WATCHDOG_STATE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+#[cfg(test)]
 static FALLBACK_STATE_DIR: std::sync::OnceLock<crate::cli::TempDir> = std::sync::OnceLock::new();
 
 /// Register the watchdog's private state directory for this process.
@@ -27,22 +28,45 @@ pub(crate) fn set_state_dir(dir: std::path::PathBuf) {
     let _ = WATCHDOG_STATE_DIR.set(dir);
 }
 
+fn resolve_state_dir(
+    watchdog_dir: Option<&std::path::Path>,
+    env_dir: Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf, String> {
+    if let Some(dir) = watchdog_dir {
+        return Ok(dir.to_path_buf());
+    }
+    if let Some(dir) = env_dir.filter(|v| !v.is_empty()) {
+        return Ok(std::path::PathBuf::from(dir));
+    }
+    Err(format!("{STATE_DIR} is not set"))
+}
+
+/// The private (`0700`) directory holding LSP cache-failure and eviction files, or an error if neither
+/// the watchdog registered one nor [`STATE_DIR`] was inherited.
+pub(crate) fn try_state_dir() -> Result<std::path::PathBuf, String> {
+    resolve_state_dir(WATCHDOG_STATE_DIR.get().map(std::path::PathBuf::as_path), std::env::var_os(STATE_DIR))
+}
+
 /// The private (`0700`) directory holding LSP cache-failure and eviction files.
+///
+/// Outside tests, the watchdog registers its directory at startup and workers/templates inherit it via
+/// [`STATE_DIR`]. Unit tests that exercise watchdog helpers without starting `watchdog::run` get a
+/// test-only temporary directory.
 pub(crate) fn state_dir() -> std::path::PathBuf {
-    if let Some(dir) = WATCHDOG_STATE_DIR.get() {
-        return dir.clone();
+    match try_state_dir() {
+        Ok(dir) => dir,
+        #[cfg(test)]
+        Err(_) => FALLBACK_STATE_DIR
+            .get_or_init(|| {
+                let dir = crate::cli::TempDir::new("leap-lsp");
+                leap_sys::process::remove_dir_at_exit(dir.path().to_path_buf());
+                dir
+            })
+            .path()
+            .to_path_buf(),
+        #[cfg(not(test))]
+        Err(e) => panic!("leap-lsp: {e}"),
     }
-    if let Some(dir) = std::env::var_os(STATE_DIR) {
-        return std::path::PathBuf::from(dir);
-    }
-    FALLBACK_STATE_DIR
-        .get_or_init(|| {
-            let dir = crate::cli::TempDir::new("leap-lsp");
-            leap_sys::process::remove_dir_at_exit(dir.path().to_path_buf());
-            dir
-        })
-        .path()
-        .to_path_buf()
 }
 
 /// How long a template whose workers all ended waits for another before it ends.
@@ -71,23 +95,35 @@ impl Template {
     }
 }
 
+fn failure_file_in(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{name}.cache-failure"))
+}
+
+fn evict_file_in(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{name}.cache-evict"))
+}
+
+fn cache_failure_in(dir: &std::path::Path, name: &str) -> Option<String> {
+    let message = std::fs::read_to_string(failure_file_in(dir, name)).ok()?;
+    Some(message.trim().strip_prefix("error: ").unwrap_or(message.trim()).to_owned())
+}
+
 /// Where the template at socket `name`, or a worker it forked before the worker took its session, leaves the message
 /// of the cache failure it ended on (`build::partial::fatal`): a failure that the watchdog's readers of the template
 /// find by its socket.
 pub(crate) fn failure_file(name: &str) -> std::path::PathBuf {
-    state_dir().join(format!("{name}.cache-failure"))
+    failure_file_in(&state_dir(), name)
 }
 
 /// Where the template at socket `name` records the artifact of the cache failure it ended on, which the watchdog
 /// evicts before it starts the file's worker again (`build::partial::EVICT_VAR`).
 pub(crate) fn evict_file(name: &str) -> std::path::PathBuf {
-    state_dir().join(format!("{name}.cache-evict"))
+    evict_file_in(&state_dir(), name)
 }
 
 /// The message of the cache failure the template at socket `name` ended on, if it did ([`failure_file`]).
 pub(crate) fn cache_failure(name: &str) -> Option<String> {
-    let message = std::fs::read_to_string(failure_file(name)).ok()?;
-    Some(message.trim().strip_prefix("error: ").unwrap_or(message.trim()).to_owned())
+    cache_failure_in(&state_dir(), name)
 }
 
 pub(crate) fn address(name: &str) -> SocketAddr {
@@ -113,6 +149,7 @@ pub(crate) fn ensure(
 ) -> Result<String, String> {
     let watchdog: u32 = std::env::var(WATCHDOG).map_err(|_| format!("{WATCHDOG} is not set"))?.parse()
         .map_err(|e| format!("{WATCHDOG}: {e}"))?;
+    let state_dir = try_state_dir()?;
     let template = Template {
         spec,
         toolchain: toolchain_override.map(|p| p.to_string_lossy().into_owned()).or_else(|| std::env::var("LEAP_TOOLCHAIN").ok()),
@@ -127,12 +164,14 @@ pub(crate) fn ensure(
     on_start();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
+    let fail_path = failure_file_in(&state_dir, &name);
+    let evict_path = evict_file_in(&state_dir, &name);
     // The template's cache failure is its own, not the failure file of the worker that starts it.
-    let _ = std::fs::remove_file(failure_file(&name));
-    let _ = std::fs::remove_file(evict_file(&name));
+    let _ = std::fs::remove_file(&fail_path);
+    let _ = std::fs::remove_file(&evict_path);
     cmd.arg("lsp-template")
-        .env(crate::build::partial::FAILURE_VAR, failure_file(&name))
-        .env(crate::build::partial::EVICT_VAR, evict_file(&name))
+        .env(crate::build::partial::FAILURE_VAR, &fail_path)
+        .env(crate::build::partial::EVICT_VAR, &evict_path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit());
@@ -163,10 +202,11 @@ pub(crate) fn ensure(
             }
             if status.code() == Some(crate::build::partial::EXIT) {
                 // Its artifacts, this worker's own: the watchdog evicts them and starts the file's worker again.
-                if crate::build::partial::forward_failures(&evict_file(&name)) {
+                if crate::build::partial::forward_failures(&evict_path) {
                     leap_sys::process::exit_now(crate::build::partial::EXIT);
                 }
-                return Err(cache_failure(&name).unwrap_or_else(|| "the leap cache: the language server's template ended on a cache failure".into()));
+                return Err(cache_failure_in(&state_dir, &name)
+                    .unwrap_or_else(|| "the leap cache: the language server's template ended on a cache failure".into()));
             }
             return Err(format!("the language server's template ended ({status}) before it listened"));
         }
@@ -197,16 +237,20 @@ pub fn serve() -> i32 {
         return 1;
     }
     let name = template.socket();
+    let evict_path = match std::env::var_os(crate::build::partial::EVICT_VAR).filter(|p| !p.is_empty()) {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            eprintln!("leap-lsp-template: {} is not set", crate::build::partial::EVICT_VAR);
+            return 1;
+        }
+    };
     // Before it listens: the `lsp-worker` that waits for it holds a lease on the set until then.
     let lease = acquire_reader_lease(&template.spec.set_dir);
     let Ok(listener) = UnixListener::bind_addr(&address(&name)) else { return 0 };
     let mut base = match LspBase::load(template.spec, set, &mut |_| {}) {
         Ok(base) => base,
         Err((_, error)) => {
-            let evict = std::env::var_os(crate::build::partial::EVICT_VAR)
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| evict_file(&name));
-            fail_connections(listener, &error, evict.is_file());
+            fail_connections(listener, &error, evict_path.is_file());
             return 1;
         }
     };
@@ -342,5 +386,21 @@ mod tests {
         };
         assert_eq!(template(1).socket(), template(1).socket());
         assert_ne!(template(1).socket(), template(2).socket());
+    }
+
+    #[test]
+    fn resolve_state_dir_requires_watchdog_or_env() {
+        let wd = std::path::Path::new("/tmp/watchdog-dir");
+        assert_eq!(resolve_state_dir(Some(wd), None).unwrap(), wd);
+        assert_eq!(
+            resolve_state_dir(Some(wd), Some(std::ffi::OsString::from("/tmp/env-dir"))).unwrap(),
+            wd
+        );
+        assert_eq!(
+            resolve_state_dir(None, Some(std::ffi::OsString::from("/tmp/env-dir"))).unwrap(),
+            std::path::Path::new("/tmp/env-dir")
+        );
+        assert!(resolve_state_dir(None, None).is_err());
+        assert!(resolve_state_dir(None, Some(std::ffi::OsString::new())).is_err());
     }
 }

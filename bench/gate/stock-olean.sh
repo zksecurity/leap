@@ -6460,3 +6460,29 @@ PY
 dsp_rc=$?
 row dep-standin-provenance $(( dsp_rc == 0 )) "$dsp_detail"
 rm -rf "$dsp_dir" "$dsp_home"
+
+# `lake setup-file` + `lean --setup` round-trip over the tiny project.
+sf_dir="$w/setup-file"
+sf_home="$w/home-setup-file"
+cp -r "$w/base" "$sf_dir"
+link_toolchains "$sf_home"
+sf_detail=$(
+  set -euo pipefail
+  sf_json="$w/setup-B.json"
+  (cd "$sf_dir" && HOME="$sf_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a lake "$0" "$@"' "$BIN" setup-file Tiny/B.lean) >"$sf_json" 2>"$out/setup-file.log"
+  python3 - "$sf_json" <<'PY'
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert d["name"] == "Tiny.B", d
+assert set(d["importArts"].keys()) == {"Tiny.A"}, d["importArts"]
+assert pathlib.Path(d["importArts"]["Tiny.A"][0][0]).is_file(), d["importArts"]
+PY
+  sf_out=$(cd "$sf_dir" && HOME="$sf_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a lean "$0" "$@"' "$BIN" --setup "$sf_json" Tiny/B.lean 2>&1)
+  [[ "$sf_out" == *"55"* ]]
+  echo "ok"
+) 2>&1
+sf_rc=$?
+row setup-file $(( sf_rc == 0 )) "$sf_detail"
+rm -rf "$sf_dir" "$sf_home"

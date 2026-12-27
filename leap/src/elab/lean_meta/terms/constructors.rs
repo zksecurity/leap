@@ -479,7 +479,7 @@ mod tests {
                         let actual = rt.mk_app(function.clone(), arg.clone()).unwrap();
                         assert!(eq(rt, actual.borrow(), expected.borrow(), false).unwrap());
                         assert_eq!(expr_data(rt, actual.borrow()).unwrap(), expr_data(rt, expected.borrow()).unwrap());
-                        let native = super::super::super::handles::to_expr(&mut rt.host, actual.borrow().erase()).unwrap();
+                        let native = super::super::super::handles::to_expr_closed(&mut rt.host, actual.borrow().erase()).unwrap();
                         assert_eq!(native, rt.elab().m.st().app(prop, prop));
                         if actual.borrow().is_external() {
                             let object = super::super::super::handles::native_expr(rt, actual.borrow()).unwrap();

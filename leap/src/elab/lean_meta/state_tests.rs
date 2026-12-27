@@ -335,13 +335,35 @@ fn check_binding_context() {
         let left_ctx = to_ctx(rt, contexts[0].borrow()).unwrap();
         let right_ctx = to_ctx(rt, contexts[1].borrow()).unwrap();
         let moved = FxHashMap::default();
-        assert_eq!(to_expr_moved(rt, left_ctx, right.borrow().erase(), &moved).unwrap(), to_expr(&mut rt.host, left.borrow().erase()).unwrap());
-        assert_eq!(to_expr_moved(rt, right_ctx, left.borrow().erase(), &moved).unwrap(), to_expr(&mut rt.host, right.borrow().erase()).unwrap());
+        assert_eq!(to_expr_moved(rt, left_ctx, right.borrow().erase(), &moved).unwrap(), super::super::handles::to_expr_closed(&mut rt.host, left.borrow().erase()).unwrap());
+        assert_eq!(to_expr_moved(rt, right_ctx, left.borrow().erase(), &moved).unwrap(), super::super::handles::to_expr_closed(&mut rt.host, right.borrow().erase()).unwrap());
         // Each context names its own declaration.
         to_ctx(rt, contexts[0].borrow()).unwrap();
         assert_eq!(rt.host.hs.fvar_of[&NameRef(id)], x);
         to_ctx(rt, contexts[1].borrow()).unwrap();
         assert_eq!(rt.host.hs.fvar_of[&NameRef(id)], y);
+        // `install_delayed` projects `DelayedMetavarAssignment.fvars` into the pending metavariable's
+        // local context rather than using whichever alias `hs.fvar_of` currently points to (#1184).
+        let saved_ctx = rt.elab().m.lctx();
+        rt.elab().m.set_lctx(right_ctx);
+        let outer_m = rt.elab().m.new_mvar(prop, MKind::Natural);
+        rt.elab().m.set_lctx(left_ctx);
+        let pending_m = rt.elab().m.new_mvar(prop, MKind::Natural);
+        rt.elab().m.set_lctx(saved_ctx);
+        let (outer_id, pending_id) = match (rt.elab().m.st_ref().get(outer_m), rt.elab().m.st_ref().get(pending_m)) {
+            (E::MVar(o), E::MVar(p)) => (o, p),
+            _ => unreachable!(),
+        };
+        let pending_name = mvar_name(&mut rt.host, pending_id);
+        let fvar_y = rt.elab().m.st.fvar(y);
+        let fvar_y_lean = super::super::handles::term(&mut rt.host, fvar_y);
+        let delayed = Obj::<lean::DelayedMetavarAssignment>::new(
+            Obj::array_of([fvar_y_lean].into_iter()),
+            pending_name,
+        );
+        install_delayed(rt, outer_id, delayed.borrow()).unwrap();
+        assert_eq!(rt.elab().m.delayed(outer_id).expect("delayed installed").fvars, vec![x]);
+        rt.elab().m.clear_delayed(outer_id);
         // Binding in the replaced context abstracts over its domain.
         let fvar = rt.elab().m.st.fvar(y);
         let fvar = expr(&mut rt.host, fvar);
@@ -359,7 +381,7 @@ fn check_binding_context() {
                 Value::Scalar(1),
             ],
         ).unwrap();
-        let result_expr = to_expr(&mut rt.host, result.borrow()).unwrap();
+        let result_expr = super::super::handles::to_expr_closed(&mut rt.host, result.borrow()).unwrap();
         assert!(matches!(rt.elab().m.st_ref().get(result_expr), E::Pi(_, _, domain, _) if domain == ty1));
         drop(result);
 
@@ -556,7 +578,7 @@ fn read_only_writeback_follows_term_delayed_and_level_assignments_and_restores()
                 let value = value.borrow().downcast::<Opt<Any>>().unwrap().to_owned();
                 let value = value.borrow().get().expect("an assignment");
                 match kind {
-                    0 => assert_eq!(to_expr(&mut rt.host, value).unwrap(), prop),
+                    0 => assert_eq!(super::super::handles::to_expr_closed(&mut rt.host, value).unwrap(), prop),
                     1 => assert!(lean_rt::name::eq(value.field(1).downcast().unwrap(), mvar_name(&mut rt.host, ids[2]).borrow())),
                     _ => assert_eq!(super::super::handles::to_level(&mut rt.host, value).unwrap(), crate::level::Level(0)),
                 }
@@ -657,7 +679,7 @@ fn undeclared_variables_translate_and_are_declared_in_place() {
             // A free variable Lean code made (`withLocalDecl`) that no context the engine was given declares.
             let id = Obj::<lean::Name>::of_str("_uniq.4242").persist();
             let lean_fvar = rt.call_objs(rt.host.hs.expr_ctor[1], vec![id.to_owned().erase()]).unwrap();
-            let e = to_expr(&mut rt.host, lean_fvar.borrow()).unwrap();
+            let e = super::super::handles::to_expr_closed(&mut rt.host, lean_fvar.borrow()).unwrap();
             let E::FVar(x) = rt.elab().m.st_ref().get(e) else { panic!("a free variable") };
             assert_eq!(rt.elab().m.fdecl(x).home, crate::meta::UNDECLARED);
             // Looking its declaration up is Lean's error, under Lean's display of the variable.
@@ -1136,7 +1158,7 @@ fn simp_callbacks_project_local_types_and_values() {
                 for name in &names[..2] {
                     assert!(id_value(context.borrow().decls(), name.borrow()).is_some());
                     let value = id_value(context.borrow().e_assignment(), name.borrow()).unwrap();
-                    assert_eq!(to_expr(&mut rt.host, value.erase()).unwrap(), prop);
+                    assert_eq!(super::super::handles::to_expr_closed(&mut rt.host, value.erase()).unwrap(), prop);
                 }
                 assert_eq!(id_value(context.borrow().decls(), names[2].borrow()).is_some(), arg == extra);
                 if arg == local {
@@ -1847,7 +1869,7 @@ fn restored_universes_follow_handle_projections_and_inputs() {
             let shared = lean_rt::calls::expr_sort(rt, cached.clone()).unwrap();
             let keep = shared.clone();
             assert!(!shared.borrow().erase().is_external());
-            assert_eq!(handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), sort);
+            assert_eq!(handles::to_expr_closed(&mut rt.host, shared.borrow().erase()).unwrap(), sort);
             let first = hand_over(rt, base.clone(), &[]).unwrap();
             for path in ["project", "plain", "external", "handle", "memo"] {
                 sync(rt, base.borrow()).unwrap();
@@ -1856,9 +1878,9 @@ fn restored_universes_follow_handle_projections_and_inputs() {
                 match path {
                     "project" => assert!(handles::proj(rt, cached.borrow().erase(), 0).unwrap().same(name.borrow())),
                     "plain" => assert_eq!(handles::to_level(&mut rt.host, plain.borrow().erase()).unwrap(), u),
-                    "external" => assert_eq!(handles::to_expr(&mut rt.host, external.borrow().erase()).unwrap(), sort),
+                    "external" => assert_eq!(handles::to_expr_closed(&mut rt.host, external.borrow().erase()).unwrap(), sort),
                     "handle" => assert_eq!(handles::expr_handle(&mut rt.host, external.borrow().erase()).unwrap(), Some(sort)),
-                    "memo" => assert_eq!(handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), sort),
+                    "memo" => assert_eq!(handles::to_expr_closed(&mut rt.host, shared.borrow().erase()).unwrap(), sort),
                     _ => unreachable!(),
                 }
                 rt.elab().m.lassign_set(i, crate::level::Level(0));
@@ -2281,7 +2303,7 @@ fn level_inputs_rebind_lean_declared_handles_in_a_nested_frame() {
         assert_eq!(rt.elab().m.lmvar_depth(i), 0);
         let v = rt.elab().m.st.lv.mvar(j);
         assert_eq!(handles::to_level(&mut rt.host, handle.borrow().erase()).unwrap(), v);
-        assert_eq!(handles::to_expr(&mut rt.host, expr.borrow().erase()).unwrap(), rt.elab().m.st.sort(v));
+        assert_eq!(handles::to_expr_closed(&mut rt.host, expr.borrow().erase()).unwrap(), rt.elab().m.st.sort(v));
         handles::proj(rt, handle.borrow().erase(), 0).unwrap();
         let out = hand_over(rt, second, &[sort]).unwrap();
         let top = rt.host.sync.versions.last().unwrap();

@@ -4273,8 +4273,10 @@ fn run_main_projects_covering_dependency_kernel_image() {
         "name = \"App\"\n\
 [[require]]\nname = \"lib\"\npath = \"dep\"\n\
 [[lean_lib]]\nname = \"App\"\n\
-[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\nsupportInterpreter = true\n\
-[[lean_exe]]\nname = \"meta_app\"\nroot = \"MetaMain\"\nsupportInterpreter = true\n",
+[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n\
+[[lean_exe]]\nname = \"meta_app\"\nroot = \"MetaMain\"\nsupportInterpreter = true\n\
+[[lean_exe]]\nname = \"loader_app\"\nroot = \"LoaderMain\"\n\
+[[lean_exe]]\nname = \"interp_app\"\nroot = \"InterpMain\"\nsupportInterpreter = true\n",
     );
     write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
     let run_leap = |args: &[&str]| {
@@ -4293,9 +4295,24 @@ fn run_main_projects_covering_dependency_kernel_image() {
         );
         output
     };
+    let run_bin = |bin: &str| {
+        let mut cmd = Command::new(dir.join(bin));
+        cmd.current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let output = run_fixture_command(&mut cmd);
+        assert!(
+            output.status.success(),
+            "{bin} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
 
-    // Build a 65-module superset dependency image (`Lib.Z0..Z63` + `Lib.A`), then build executables
-    // importing only the 64-module subset `Lib.Z0..Z63`.
+    // Build a 65-module superset dependency image (`Lib.Z0..Z63` + `Lib.A`), then keep `.lake`
+    // intact while building executables importing only the 64-module subset `Lib.Z0..Z63`.
     let mut imports = String::from("module\n");
     let mut plain_imports = String::new();
     for i in 0..64 {
@@ -4314,6 +4331,23 @@ def main : IO Unit := do\n\
   let env ← Lean.importModules #[{ module := `App.Helper }] {}\n\
   IO.println s!\"{env.contains `helperVal} {env.contains `z63}\"\n",
     );
+    let loader_src = format!(
+        "{plain_imports}import Lean\n\
+def main : IO Unit := do\n\
+  let env ← Lean.importModules #[{{ module := `App.Full }}] {{}}\n\
+  let decl := Lean.Declaration.thmDecl {{\n\
+    name := `checkFull\n\
+    levelParams := []\n\
+    type := Lean.mkApp3 (Lean.mkConst ``Eq [Lean.Level.succ .zero]) (Lean.mkConst ``Nat) (Lean.mkConst `a) (Lean.mkNatLit 42)\n\
+    value := Lean.mkApp2 (Lean.mkConst ``Eq.refl [Lean.Level.succ .zero]) (Lean.mkConst ``Nat) (Lean.mkConst `a)\n\
+  }}\n\
+  let checked := match env.addDeclCore 0 0 decl none with\n\
+    | .ok env' => env'.contains `checkFull\n\
+    | .error _ => false\n\
+  IO.println s!\"{{z0 + z63}} {{env.contains `full}} {{checked}}\"\n"
+    );
+    write("LoaderMain.lean", &loader_src);
+    write("InterpMain.lean", &loader_src);
 
     run_leap(&["build", "--offline", "--no-olean", "-j", "3", "+App.Full"]);
     let cache = dir.join(".cache/leap");
@@ -4325,10 +4359,11 @@ def main : IO Unit := do\n\
     assert!(find_image(65).is_some(), "expected 65-module superset dependency kernel image");
     assert!(find_image(64).is_none(), "unexpected 64-module dependency kernel image before subset build");
 
-    // Start the executable project with a fresh `.lake` over the cached 65-module dependency image so
-    // `Lib.A` from `+App.Full` is not carried into the executable's workspace set.
-    fs::remove_dir_all(dir.join(".lake")).unwrap();
-
+    // 1. Keep `.lake` from `+App.Full`: `Lib.A` and `App.Full` are carried into the workspace set
+    //    above `layers.base`. `app`, `loader_app` (`supportInterpreter = false`), `interp_app`
+    //    (`supportInterpreter = true`), and `meta_app` all bind `Lib.A` to its image slot,
+    //    project 64/65 without writing image(64), and preserve dynamic `importModules` + kernel
+    //    checks over `App.Full` and bound `Lib.A`.
     run_leap(&["build", "--offline", "--no-olean", "app"]);
     let build_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
     assert!(build_log.contains("kernel.image: projected 64/65"), "{build_log}");
@@ -4340,10 +4375,83 @@ def main : IO Unit := do\n\
     let out2 = run_leap(&["exe", "app"]);
     assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "63");
 
+    run_leap(&["build", "--offline", "--no-olean", "loader_app"]);
+    let out_loader = run_leap(&["exe", "loader_app"]);
+    assert_eq!(String::from_utf8_lossy(&out_loader.stdout).trim(), "63 true true");
+    assert!(find_image(64).is_none(), "loader_app should bind Lib.A and project 64/65 without writing image(64)");
+
+    run_leap(&["build", "--offline", "--no-olean", "interp_app"]);
+    let out_interp = run_leap(&["exe", "interp_app"]);
+    assert_eq!(String::from_utf8_lossy(&out_interp.stdout).trim(), "63 true true");
+    assert!(find_image(64).is_none(), "interp_app should bind Lib.A and project 64/65 without writing image(64)");
+
     run_leap(&["build", "--offline", "--no-olean", "meta_app"]);
     let out_meta = run_leap(&["exe", "meta_app"]);
     assert_eq!(String::from_utf8_lossy(&out_meta.stdout).trim(), "true true");
-    assert!(find_image(64).is_none(), "dynamic importModules in run_main should also reuse the projected image");
+    assert!(find_image(64).is_none(), "dynamic importModules in run_main should reuse the projected image");
+
+    // 2. Stale-hash refusal: change `Lib.A` so the workspace set carries a newer `Lib.A` above
+    //    `layers.base` while only the older 65-module image remains in the cache. Projection must
+    //    refuse the stale image, replay cleanly, and run `loader_app` with the updated `Lib.A`.
+    let old_img65 = find_image(65).expect("older 65-module image");
+    write("dep/Lib/A.lean", "module\npublic abbrev a := 43\n");
+    write("App/Full.lean", &format!("{imports}public import Lib.A\npublic theorem full : a + z0 = 43 := rfl\n"));
+    run_leap(&["build", "--offline", "--no-olean", "-j", "3", "+App.Full"]);
+    // Remove the newly published 65-module image so only the older `old_img65` (with `a := 42`) exists.
+    for entry in fs::read_dir(cache.join("snapshots")).unwrap() {
+        let p = entry.unwrap().path();
+        if p != old_img65 && fs::metadata(p.join("sections.bin")).is_ok_and(|m| m.len() == 36 * (toolchain + 65) as u64) {
+            fs::remove_dir_all(&p).unwrap();
+            let _ = fs::remove_file(p.with_extension("lease"));
+        }
+    }
+    write(
+        "LoaderMain.lean",
+        &format!(
+            "{plain_imports}import Lean\n\
+def main : IO Unit := do\n\
+  let env ← Lean.importModules #[{{ module := `App.Full }}] {{}}\n\
+  let decl := Lean.Declaration.thmDecl {{\n\
+    name := `checkFull43\n\
+    levelParams := []\n\
+    type := Lean.mkApp3 (Lean.mkConst ``Eq [Lean.Level.succ .zero]) (Lean.mkConst ``Nat) (Lean.mkConst `a) (Lean.mkNatLit 43)\n\
+    value := Lean.mkApp2 (Lean.mkConst ``Eq.refl [Lean.Level.succ .zero]) (Lean.mkConst ``Nat) (Lean.mkConst `a)\n\
+  }}\n\
+  let checked := match env.addDeclCore 0 0 decl none with\n\
+    | .ok env' => env'.contains `checkFull43\n\
+    | .error _ => false\n\
+  IO.println s!\"{{z0 + z63}} {{env.contains `full}} {{checked}}\"\n"
+        ),
+    );
+    run_leap(&["build", "--offline", "--no-olean", "loader_app"]);
+    let out_stale = run_leap(&["exe", "loader_app"]);
+    assert_eq!(String::from_utf8_lossy(&out_stale.stdout).trim(), "63 true true");
+    let img64 = find_image(64).expect("stale-hash refusal should replay and publish a 64-module image");
+
+    // 3. Damaged covering image recovery directly via `.lake/build/bin/loader_app`: restore
+    //    `Lib.A := 42` so `old_img65` matches again, remove `img64`, corrupt `old_img65` in place,
+    //    and run `.lake/build/bin/loader_app` directly so `--run-main` evicts the damaged image,
+    //    clears bound slots, replays `Lib.A` and `App.Full`, and succeeds twice in a row.
+    fs::remove_dir_all(&img64).unwrap();
+    let _ = fs::remove_file(img64.with_extension("lease"));
+    write("dep/Lib/A.lean", "module\npublic abbrev a := 42\n");
+    write("App/Full.lean", &format!("{imports}public import Lib.A\npublic theorem full : a + z0 = 42 := rfl\n"));
+    write("LoaderMain.lean", &loader_src);
+    run_leap(&["build", "--offline", "--no-olean", "-j", "3", "+App.Full"]);
+    run_leap(&["build", "--offline", "--no-olean", "loader_app"]);
+    assert!(find_image(64).is_none());
+    let damaged = find_image(65).expect("covering 65-module image");
+    let img_path = damaged.join("kernel.image");
+    let bad_path = damaged.join("bad.image");
+    fs::File::create(&bad_path).unwrap().set_len(fs::metadata(&img_path).unwrap().len()).unwrap();
+    fs::rename(&bad_path, &img_path).unwrap();
+
+    let out_rec1 = run_bin(".lake/build/bin/loader_app");
+    assert_eq!(String::from_utf8_lossy(&out_rec1.stdout).trim(), "63 true true");
+    assert!(!damaged.exists(), "damaged covering image should be evicted after recovery");
+    assert!(find_image(64).is_some(), "recovery under run_main should publish a clean 64-module image");
+    let out_rec2 = run_bin(".lake/build/bin/loader_app");
+    assert_eq!(String::from_utf8_lossy(&out_rec2.stdout).trim(), "63 true true");
 }
 
 /// Interactive LSP queries (`plainGoal`, `getInteractiveGoals`, `hover`, `completion`) must answer

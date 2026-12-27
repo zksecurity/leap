@@ -6071,7 +6071,7 @@ mod tests {
 
                 let original = mk_bvar(rt, 0).unwrap();
                 let shared = original.clone();
-                assert_eq!(super::super::handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), child);
+                assert_eq!(super::super::handles::to_expr_closed(&mut rt.host, shared.borrow().erase()).unwrap(), child);
                 let result = lean_term(rt, root).unwrap();
                 let ExprView::App(app) = result.borrow().view(rt).unwrap() else { panic!("expected application") };
                 assert!(app.fn_(rt).unwrap().same(original.borrow()));
@@ -8152,7 +8152,7 @@ mod tests {
                     let app7_lean = mk_app(rt, sub7_lean.clone(), m7_lean.clone()).unwrap();
                     // Convert shared `app7_lean` to native so `hs.has_conv_expr(app7_lean.addr())` is true.
                     let _pin7 = app7_lean.clone();
-                    let _ = super::super::handles::to_expr(&mut rt.host, app7_lean.borrow().erase()).unwrap();
+                    let _ = super::super::handles::to_expr_closed(&mut rt.host, app7_lean.borrow().erase()).unwrap();
                     assert!(rt.host.hs.has_conv_expr(app7_lean.borrow().addr()));
                     let outer7_lean = mk_app(rt, f7_lean, app7_lean.clone()).unwrap();
                     for &lean_vals in &[false, true] {
@@ -8190,7 +8190,7 @@ mod tests {
                 let app4_lean = mk_app(rt, sub4_lean.clone(), m4_lean.clone()).unwrap();
                 // Convert shared `app4_lean` to native so `hs.has_conv_expr(app4_lean.addr())` is true.
                 let _pin4 = app4_lean.clone();
-                let _ = super::super::handles::to_expr(&mut rt.host, app4_lean.borrow().erase()).unwrap();
+                let _ = super::super::handles::to_expr_closed(&mut rt.host, app4_lean.borrow().erase()).unwrap();
                 assert!(rt.host.hs.has_conv_expr(app4_lean.borrow().addr()));
                 let outer4_lean = mk_app(rt, f4_lean, app4_lean.clone()).unwrap();
                 for &lean_vals in &[false, true] {

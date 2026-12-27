@@ -371,15 +371,16 @@ fn strip_weak_prefix(name: Ref<'_, lean::Name>) -> Obj<lean::Name> {
 ///   through `LeapMeta.moduleOptions`'s import and IR-phase visibility check.
 fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<(Option<String>, usize)> {
     let default_limit = crate::elab::log::DEFAULT_MAX_ERRORS;
-    if !settings.contains("\"cliDefines\"") && !settings.contains("\"cliDefineError\"") {
+    let needs_frontend_infer = settings.contains("\"frontend\":null");
+    if !settings.contains("\"cliDefines\"") && !settings.contains("\"cliDefineError\"") && !needs_frontend_infer {
         return Ok((None, default_limit));
     }
-    let parsed: SettingsWithCliDefines = serde_json::from_str(settings)
+    let mut parsed: SettingsWithCliDefines = serde_json::from_str(settings)
         .map_err(|e| lean_rt::interp::Trap(format!("invalid module settings JSON: {e}")))?;
     if let Some(err) = parsed.cli_define_error {
         return Err(lean_rt::interp::Trap(err));
     }
-    if parsed.cli_defines.is_empty() {
+    if parsed.cli_defines.is_empty() && !needs_frontend_infer {
         return Ok((None, default_limit));
     }
     let frontend_decls = rt.host.frontend_option_decls.clone().ok_or_else(|| {
@@ -444,11 +445,30 @@ fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<(
     }
 
     let mut lake_keys: Vec<Obj<lean::Name>> = Vec::with_capacity(parsed.settings.len());
-    for entry in &parsed.settings {
-        let Some(name_str) = entry.get("name").and_then(|n| n.as_str()) else {
+    for entry in &mut parsed.settings {
+        let Some(name_str) = entry.get("name").and_then(|n| n.as_str()).map(str::to_owned) else {
             return Err(lean_rt::interp::Trap("invalid Lake setup setting: missing string `name`".to_owned()));
         };
-        lake_keys.push(lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(name_str))?);
+        let exact_name = lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(&name_str))?;
+        if entry.get("frontend").is_none_or(serde_json::Value::is_null) {
+            let canonical = strip_weak_prefix(exact_name.borrow());
+            let is_frontend = find(frontend_decls.borrow(), canonical.borrow()).is_some();
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("frontend".to_owned(), serde_json::Value::Bool(is_frontend));
+            }
+        }
+        if name_str == "maxErrors"
+            && let Some(val) = entry.get("value")
+        {
+            if let Some(u) = val.as_u64() {
+                max_errors = usize::try_from(u).unwrap_or(usize::MAX);
+            } else if let Some(s) = val.as_str()
+                && let Some(limit) = crate::elab::log::parse_max_errors(s)
+            {
+                max_errors = limit;
+            }
+        }
+        lake_keys.push(exact_name);
     }
 
     let mut merged: Vec<serde_json::Value> = Vec::with_capacity(cli_entries.len() + parsed.settings.len());

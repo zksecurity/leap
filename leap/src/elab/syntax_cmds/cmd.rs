@@ -309,6 +309,7 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
         && !names.prefix(written).is_anon()
         && matches!(names.part(written), Part::Str(_));
     h.take_macro_scopes(if namespaced { 10 } else { 3 });
+    h.take_decl_context(name);
     let mut mk = Mk(h);
     let k = mk.name(node_kind);
     let p = mk.nat(prec as u64);
@@ -361,6 +362,7 @@ fn elab_syntax_abbrev_exporting<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) ->
     h.take_section_variable_scopes();
     let (val, _) = to_parser_descr(h, &ps, Name::ANON, decl)?;
     let text = crate::pretty::names::to_string(&h.st_ref().names, id);
+    h.take_decl_context(id);
     let mut mk = Mk(h);
     let (s, k) = (mk.str(&text), mk.name(node_kind));
     let value = mk.app("Lean.ParserDescr.nodeWithAntiquot", &[s, k, val]);
@@ -397,6 +399,7 @@ pub fn elab_declare_syntax_cat<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> 
         };
         let ns = h.namespace();
         let decl = h.st().names.append(ns, name);
+        h.take_decl_context(name);
         let mut mk = Mk(h);
         let quot = mk.n("Lean.Parser.Term.quot");
         let qk = mk.name(quot);
@@ -421,6 +424,10 @@ pub fn elab_declare_syntax_cat<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> 
         let term = h.st().names.str(Name::ANON, "term");
         out.parser.push((Entry::Parser { cat: term, decl, prio: 1000 }, Kind::Global));
     }
+    // Its `declId` is `_root_.Lean.Parser.Category.cat`.
+    let root = h.st().names.str(Name::ANON, "_root_");
+    let id = h.st().names.append(root, cat_decl);
+    h.take_decl_context(id);
     let value = Mk(h).c("Lean.Parser.Category.mk");
     let (c, exported) = def(h, cat_decl, "Lean.Parser.Category", value, &Stx::Missing);
     out.add_meta_def(h, c, exported);

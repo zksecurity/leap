@@ -4265,13 +4265,18 @@ fn adopt_epoch<C: Core>(rt: &mut Rt<H<C>>, state: CoreRef<'_>, epoch: usize) -> 
     Ok(())
 }
 
+/// The constants branch currently selected on `rt`.
+pub(super) fn current_constants_epoch<C: Core>(rt: &Rt<H<C>>) -> usize {
+    rt.host.exts.current_epoch
+}
+
 /// Select the constants branch of `env` for native work and any Lean frames it enters.
 pub(super) fn select_constants_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> usize {
     select_epoch(rt, env.epoch())
 }
 
 /// Select the constants branch of epoch `seen`.
-fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
+pub(super) fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
     if rt.host.exts.current_epoch != seen {
         rt.host.exts.set_epoch(seen);
         rt.host.exts.clear_envs();
@@ -6587,7 +6592,7 @@ fn environment_contains<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>,
     })
 }
 /// Whether the current branch has constant `name` (borrowed): not one an earlier declaration's asynchronous proof
-/// realized and this branch did not realize again.
+/// realized and this branch did not realize again, nor a private realization in the exported view.
 #[inline]
 fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<u64> {
     let e = rt.elab();
@@ -6596,6 +6601,8 @@ fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
     }
     if e.projected_realization(n) && !e.branch_realized.contains(&n)
         && !e.command.main_projections.contains(&n) { return Ok(0); }
+    // The exported environment has a private realization only in `allRealizations`, which this lookup skips.
+    if env.exporting() && e.is_private_realization(n) { return Ok(0); }
     contains_any_named(rt, env, name, n)
 }
 fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {
@@ -6908,24 +6915,59 @@ fn imported_lookup<'a, C: Core, const VALUE: bool>(
     let Some(handle) = root.external::<ImportedConstsHandle>() else {
         return cached_imported_lookup(rt, cache(), root, name).map(ImportedLookup::Lean);
     };
-    let module = rt.elab().module;
-    if let Some(imports) = rt.host.exts.headers.get(&module.0)
-        && imports.from_modules
-        && imports.header.ref_handle().field(7).same(handle.get().module_data.ref_handle())
-        && rt.host.elab_ref().m.installed_modules().is_some()
+    let data = handle.get().module_data.ref_handle();
+    if let Some(result) = installed_lookup::<C, VALUE>(rt, data, name) {
+        return Ok(result);
+    }
+    // A program can query an environment made by `importModules` while running in its
+    // own module. Look up the declaration in the live import root and encode it there.
+    // The projected map can outlive that root, so it must never retain a scope id.
+    if handle.get().materialized.get().is_none()
+        && let Some(id) = realize::import_scope(&rt.host.exts, data)
+        && let Some(result) = realize::with_scope(rt, id, |rt| {
+            let Some(found) = installed_lookup::<C, VALUE>(rt, data, name) else { return Ok(None) };
+            if VALUE {
+                Ok(Some(ImportedLookup::Lean(found.value(&mut rt.host)?.erase())))
+            } else {
+                Ok(Some(found))
+            }
+        })?
     {
-        let c = super::syntax::native_name_ref(&mut rt.host, name.erase());
-        let m = &rt.host.elab_ref().m;
-        let imports = &rt.host.exts.headers[&module.0];
-        if let Some(result) = imports.entry::<VALUE>(m.installed_modules().unwrap(), m.env(), c) {
-            return Ok(result);
-        }
+        return Ok(result);
     }
     let map = handle.get().materialize(rt)?;
     cached_imported_lookup(rt, map.cache(), map.erase(), name).map(ImportedLookup::Lean)
 }
 
+fn installed_lookup<C: Core, const VALUE: bool>(
+    rt: &mut Rt<H<C>>, data: Ref<'_>, name: Ref<'_, lean::Name>,
+) -> Option<ImportedLookup> {
+    let module = rt.elab().module;
+    if let Some(imports) = rt.host.exts.headers.get(&module.0)
+        && imports.from_modules
+        && imports.header.ref_handle().field(7).same(data)
+        && rt.host.elab_ref().m.installed_modules().is_some()
+    {
+        let c = super::syntax::native_name_ref(&mut rt.host, name.erase());
+        let m = &rt.host.elab_ref().m;
+        let imports = &rt.host.exts.headers[&module.0];
+        return imports.entry::<VALUE>(m.installed_modules().unwrap(), m.env(), c);
+    }
+    None
+}
+
 impl ImportedLookup {
+    fn value<C: Core>(self, host: &mut H<C>) -> R<Obj<lean_rt::view::Opt<lean_rt::view::Prod<lean::ConstantInfo, lean_rt::view::Nat>>>> {
+        match self {
+            Self::Lean(val) => val.downcast().map_err(Trap),
+            Self::Native(None) => Ok(Obj::none()),
+            Self::Native(Some(entry)) => {
+                let ci = indexed_constant_obj(host, entry.constant, entry.axiom);
+                Ok(Obj::some(Obj::pair(ci, Obj::<lean_rt::view::Nat>::of_u64(entry.position as u64))))
+            }
+        }
+    }
+
     fn index(self) -> R<Option<usize>> {
         match self {
             Self::Native(entry) => Ok(entry.map(|e| e.position)),
@@ -7023,14 +7065,7 @@ lean_rt::prim! {
     /// `@[extern "lean_imported_consts_find_entry_cached"]`
     pub(super) fn imported_consts_find_entry_cached[C: Core](rt: H<C>) for lean_rt::overrides::ImportedConstsFindEntryCached => (cache_opt, root, name) -> Obj<lean_rt::view::Opt<lean_rt::view::Prod<lean::ConstantInfo, lean_rt::view::Nat>>> {
         let _meter = super::meters::enter(super::meters::Kind::Environment);
-        match imported_lookup::<C, true>(rt, root.erase(), || cache_opt, name)? {
-            ImportedLookup::Lean(val) => val.downcast().map_err(Trap),
-            ImportedLookup::Native(None) => Ok(Obj::none()),
-            ImportedLookup::Native(Some(entry)) => {
-                let ci = indexed_constant_obj(&mut rt.host, entry.constant, entry.axiom);
-                Ok(Obj::some(Obj::pair(ci, Obj::<lean_rt::view::Nat>::of_u64(entry.position as u64))))
-            }
-        }
+        imported_lookup::<C, true>(rt, root.erase(), || cache_opt, name)?.value(&mut rt.host)
     }
 }
 
@@ -8029,8 +8064,7 @@ fn kernel_query<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::Lo
     let result = with_kernel_environment(rt, env, |rt| {
         let ctx = super::state::to_ctx_typed(rt, lctx)?;
         rt.elab().m.set_lctx(ctx);
-        let terms = args[..op.arity()].iter().map(|&t| super::handles::to_expr(&mut rt.host, t)).collect::<R<Vec<_>>>()?;
-        let mut terms: Vec<_> = terms.into_iter().map(|e| super::boundary::in_context(rt, e)).collect();
+        let mut terms: Vec<_> = args[..op.arity()].iter().map(|&t| super::handles::to_expr(&mut rt.host, ctx, t)).collect::<R<Vec<_>>>()?;
         if let Some(result) = query_projection(&mut rt.elab().m, &mut terms, op) {
             return Ok(result);
         }
@@ -8059,9 +8093,7 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
     let result = with_kernel_environment(rt, env, |rt| {
         let ctx = super::state::to_ctx_typed(rt, lctx)?;
         rt.elab().m.set_lctx(ctx);
-        let e = super::handles::to_expr(&mut rt.host, term)?;
-        // The term's free variable names, as the local context's declarations (`boundary::in_context`).
-        let e = super::boundary::in_context(rt, e);
+        let e = super::handles::to_expr(&mut rt.host, ctx, term)?;
         let mut roots = vec![e];
         let mut seen = rustc_hash::FxHashSet::default();
         while let Some(x) = roots.pop() {
@@ -17836,11 +17868,11 @@ fn decode_inductive<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<InductDecl> {
     let mut types = Vec::new();
     for t in list_elems(d.field(2)) {
         let name = super::syntax::native_name_ref(&mut rt.host, t.field(0));
-        let ty = super::handles::to_expr(&mut rt.host, t.field(1))?;
+        let ty = super::handles::to_expr_closed(&mut rt.host, t.field(1))?;
         let mut ctors = Vec::new();
         for k in list_elems(t.field(2)) {
             let cn = super::syntax::native_name_ref(&mut rt.host, k.field(0));
-            ctors.push((cn, super::handles::to_expr(&mut rt.host, k.field(1))?));
+            ctors.push((cn, super::handles::to_expr_closed(&mut rt.host, k.field(1))?));
         }
         types.push((name, ty, ctors));
     }
@@ -18187,12 +18219,12 @@ fn decode_decls<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<Vec<crate::elab::de
         let name = super::syntax::native_name_ref(&mut rt.host, cv.field(0));
         // SAFETY: a `ConstantVal`'s universe parameters, a `List Name`.
         let lparams = super::scopes::names_of(&mut rt.host, cv.field(1).downcast().map_err(Trap)?);
-        let ty = super::handles::to_expr(&mut rt.host, cv.field(2))?;
+        let ty = super::handles::to_expr_closed(&mut rt.host, cv.field(2))?;
         // `AxiomVal`: object toConstantVal, scalar isUnsafe; an axiom has no value.
         let value = if t == 0 {
             ty
         } else {
-            super::handles::to_expr(&mut rt.host, v.field(1))?
+            super::handles::to_expr_closed(&mut rt.host, v.field(1))?
         };
         let mut unsafe_ = false;
         let mut partial = false;
@@ -19850,7 +19882,7 @@ mod import_tests {
                 let replacement = constant_info(&mut rt.host, name).unwrap();
                 assert_eq!(replacement.ref_handle().obj_tag(), 0);
                 let replacement_ty = replacement.ref_handle().field(0).field(0).field(2);
-                let actual = super::super::handles::to_expr(&mut rt.host, replacement_ty).unwrap();
+                let actual = super::super::handles::to_expr_closed(&mut rt.host, replacement_ty).unwrap();
                 assert_eq!(actual, rt.elab().m.st.persist(prop).unwrap());
             });
         }).unwrap().join().unwrap();

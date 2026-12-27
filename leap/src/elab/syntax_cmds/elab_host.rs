@@ -123,6 +123,19 @@ impl<C: Core> Host for ElabHost<'_, C> {
         let info = self.e.enter_parent_decl_info_context();
         (quot, info, decl)
     }
+    fn take_decl_context(&mut self, name: Name) {
+        let id = match self.e.decl_namespace(name) {
+            Some(ns) => {
+                let (base, scopes) = self.e.split_macro_scopes(name);
+                let short = self.e.m.st().names.strip_prefix(ns, base).expect("the name's namespace");
+                self.e.review(short, scopes)
+            }
+            None => name,
+        };
+        let hint = crate::elab::hygiene::names_hash(&self.e.m.st_ref().names, &[id]);
+        let outer = self.e.enter_decl_quot_context(hint);
+        self.e.leave_decl_quot_context(outer);
+    }
     fn leave_decl_context(&mut self, (outer, info, decl): Self::DeclContext) {
         let _ = self.e.leave_parent_decl_info_context(info, decl);
         self.e.leave_decl_quot_context(outer);
