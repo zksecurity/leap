@@ -141,6 +141,7 @@ const LIBRARY_ROOT_CHECK: &str = "Mathlib.Linter.isInLibraryRoot";
 /// [`LIBRARY_ROOT_CHECK`], on its module's name: its own code runs, and the artifact depends on the answer alone when the code
 /// read nothing but one file, whose imports give that answer.
 fn library_root_check<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    rt.resolve_current_head()?;
     let Some(module) = rt.object_arg(a, 0).and_then(|n| n.downcast::<lean::Name>().ok()).map(crate::name::lean_module_text) else {
         return rt.fallback(a);
     };
