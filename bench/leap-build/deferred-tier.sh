@@ -596,7 +596,9 @@ import json, os, sys
 [m] = json.load(open(sys.argv[1]))['modules']
 path = os.path.join(os.path.dirname(sys.argv[1]), 'artifacts', m['artifact'] + '.oleap')
 data = bytearray(open(path, 'rb').read())
-data[len(data) // 2] ^= 1
+# A byte of a section, which its hash covers: the zeros between two sections are no module's content.
+at = next(i for i in range(len(data) // 2, len(data)) if data[i])
+data[at] ^= 1
 os.chmod(path, 0o644)
 open(path, 'wb').write(data)
 PY
