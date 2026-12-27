@@ -416,12 +416,32 @@ pub fn partial_record(cache: &Path, hash: &Hash) -> PathBuf {
     cache.join("partial").join(format!("{}.json", hex(hash)))
 }
 
+/// Names a run's cache (`elab::lean_meta::claim_workspace`) for the processes the run starts, when the user's cannot be written. Not a
+/// setting: a run sets it, and one that finds it set uses that cache.
+pub const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
+
+/// The directories of what downloads set aside in the user's cache `cache` for the active Lean patch version, in order
+/// (`build::dependency_cache`: `downloads/VERSION/KEY.aside`).
+pub fn asides(cache: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(cache.join("downloads").join(lean_rt::patches::active().version)) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "aside")).collect();
+    dirs.sort();
+    dirs
+}
+
+/// In a run that caches apart from its read-only home cache, where the home cache has aside `rel`, a file of the cache named by an artifact's
+/// hash. The run has the hashes of modules aside from the index entries it checked (`build::dependency_cache::InPlace::admit`).
+pub fn aside_file(rel: &Path) -> Option<PathBuf> {
+    std::env::var_os(RUN_CACHE_DIR)?;
+    asides(&user_cache()).into_iter().map(|d| d.join(rel)).find(|p| p.is_file())
+}
+
 /// The user's cache's record of the partial artifact `hash`, or, in a run that caches apart from a read-only one, the record beside the artifact
-/// that a download set aside there (`build::dependency_cache::aside_file`).
+/// that a download set aside there ([`aside_file`]).
 pub fn record_path(hash: &Hash) -> PathBuf {
     let path = partial_record(&user_cache(), hash);
     if path.exists() { return path; }
-    crate::build::dependency_cache::aside_file(&partial_record(Path::new(""), hash)).unwrap_or(path)
+    aside_file(&partial_record(Path::new(""), hash)).unwrap_or(path)
 }
 
 /// Where the file of the artifact `hash` ends when it is partial: the cut the user's cache records for it. A partial

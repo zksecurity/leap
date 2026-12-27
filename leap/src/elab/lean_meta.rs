@@ -6561,9 +6561,7 @@ pub(crate) fn home_cache_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("HOME").expect("HOME")).join(".cache/leap")
 }
 
-/// Names a run's cache ([`claim_workspace`], [`prepare_script_cache`]) for the processes the run starts. Not a setting: a run
-/// sets it, and one that finds it set uses that cache.
-const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
+use crate::artifact::RUN_CACHE_DIR;
 
 /// The home cache's entries a run's cache links in: what resolving the workspace and starting a process read, the image
 /// hashes, and the libraries linked from a workspace's own native code (keyed by their inputs' content), but nothing that

@@ -649,7 +649,7 @@ pub(crate) fn aside_in_place(key: &Hash, home: &Path, wants: impl Fn(&str) -> bo
     // by its hash, so another package's record of it must say the same.
     let claims = |dir: &Path, hash: &Hash| super::partial::record(dir, hash).map(|r| r.map(|r| (r.cut, r.prefix, r.suffix, r.cold_exts)));
     for a in check_aside(&dir, &aside.modules)? {
-        for other in asides(home).iter().filter(|d| d.join(&a.rel).exists()) {
+        for other in crate::artifact::asides(home).iter().filter(|d| d.join(&a.rel).exists()) {
             if claims(other, &a.hash)? != claims(&dir, &a.hash)? {
                 return Err(format!("{}: another artifact than in {}", other.join(&a.rel).display(), dir.display()));
             }
@@ -684,22 +684,6 @@ impl InPlace {
         super::user_cache::find_in_place(entries);
         Ok(Got::Unpacked { bytes: 0, modules: self.modules.len() })
     }
-}
-
-/// The directories of what downloads set aside in the user's cache `cache`, for the active Lean patch version, in order.
-fn asides(cache: &Path) -> Vec<PathBuf> {
-    let dir = download_marker(cache, &[0; 32]);
-    let Ok(entries) = std::fs::read_dir(dir.parent().expect("the downloads' directory")) else { return Vec::new() };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "aside")).collect();
-    dirs.sort();
-    dirs
-}
-
-/// In a run that caches apart from its read-only home cache, where the home cache has aside `rel`, a file of the cache named by an artifact's
-/// hash. The run has the hashes of modules aside from the index entries that [`InPlace::admit`] checked.
-pub(crate) fn aside_file(rel: &Path) -> Option<PathBuf> {
-    let home = crate::elab::lean_meta::cache_base_dir()?;
-    asides(&home).into_iter().map(|d| d.join(rel)).find(|p| p.is_file())
 }
 
 /// The artifact that the index entry in the file `path` names.

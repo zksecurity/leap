@@ -994,11 +994,11 @@ impl UserCache {
     }
 
     /// The file of the artifact `hash`: in the store, or, in a run that caches apart from its read-only home cache, aside there
-    /// ([`crate::build::dependency_cache::aside_file`]).
+    /// ([`crate::artifact::aside_file`]).
     pub(crate) fn artifact(&self, hash: &Hash) -> PathBuf {
         let stored = crate::artifact::path(&self.read_store, hash);
         if stored.exists() { return stored; }
-        crate::build::dependency_cache::aside_file(&crate::artifact::path(Path::new("artifacts"), hash)).unwrap_or(stored)
+        crate::artifact::aside_file(&crate::artifact::path(Path::new("artifacts"), hash)).unwrap_or(stored)
     }
 
     /// Look up `key` for `source` in `workspace`: prefers Leap's own source-built entry (portable or
