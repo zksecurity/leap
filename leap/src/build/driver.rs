@@ -1429,7 +1429,7 @@ fn build_with(
         } else {
             let settings = settings.remove(m);
             // The module's module key and key in the user's cache, and the cache's artifact of it.
-            let module_key = cache.as_ref().map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(String::as_str)));
+            let module_key = cache.as_ref().map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(|n| n.key.as_str())));
             // When any direct import is restored on a kernel-equivalent baseline substitute (`V_0` for `V_1`), `key`
             // names the baseline closure rather than the present imports, so entries marked `no_interface` (dynamic
             // `Lean.importModules`) must not reuse an exact-key hit over that baseline.
@@ -1437,13 +1437,14 @@ fn build_with(
             let key = module_key.as_ref().and_then(|module| cache_key(&layout, module, &set_hashes, k, |j| cx.artifacts.artifact(j)));
             let iface_key = module_key.as_ref().and_then(|module| cx.artifacts.interface_cache_key(k, module, layout.module[k]));
             let hit = cache.as_ref().and_then(|cache| {
-                let reject_stand_in = native_keys.get(m).is_some_and(|k| k.starts_with("u:"))
+                let reject_stand_in = native_keys.get(m).is_some_and(|k| k.is_unverified())
                     && layout.oleans[k].is_none();
                 let pref = (!reject_stand_in)
                     .then(|| preferred_stand_ins.get(m))
                     .flatten();
+                let inputs = native_keys.get(m).and_then(|n| n.inputs.as_deref());
                 let try_key = |lookup_key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    let entry = cache.lookup_in_prefer(lookup_key, &layout.files[k], &workspace, leap_only, pref)?;
+                    let entry = cache.lookup_in_prefer(lookup_key, &layout.files[k], &workspace, leap_only, pref, inputs)?;
                     // Under `--olean-only`, never serve a cached stock `.olean` stand-in for a module with unverified
                     // native libraries once stock Lake no longer considers that `.olean` up to date (e.g. after a C edit).
                     if !super::executable::accepts(m, &entry.artifact) { return None; }
@@ -1462,27 +1463,6 @@ fn build_with(
                     None
                 }
             });
-            // An entry another checkout made, whose elaboration observed its path only in diagnostic commands: it is this
-            // checkout's when those commands, elaborated here, say the same.
-            let mut hit = hit;
-            if hit.is_none()
-                && !olean_only
-                && let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key)
-                && super::executable::slot(m).is_none()
-                && let Some(unverified) = cache.lookup_unverified(key, &layout.files[k], &workspace, leap_only)
-                && !(on_baseline && unverified.entry.no_interface)
-                && let Some((last, digest)) = unverified.prefix
-            {
-                recovery.enter(m, Phase::Build);
-                let same = verify_prefix(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), &mut stages, last, digest);
-                recovery.leave();
-                start = cx.e.m.env.len();
-                if same {
-                    cache.record_verified(module, key, iface_key.as_ref(), &unverified, &layout.files[k], &workspace, m);
-                    cache.fetch(&unverified.entry.artifact, &cx.artifacts.dir);
-                    hit = Some((unverified.entry, false));
-                }
-            }
             let restored = hit.and_then(|(entry, from_iface)| {
                 recovery.enter(m, Phase::Restore);
                 let res = super::checkpoint::restore_artifact_from_cache_with_repack(
@@ -1576,7 +1556,8 @@ fn build_with(
                         // Stock `.olean` elaboration was not observed by `lean-rt`: scope conservatively to this
                         // workspace, canonical source, and stock file hashes rather than publishing to `index/<key>`.
                         cache.record_stand_in_with_interface(
-                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir,
+                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages,
+                            native_keys.get(m).and_then(|n| n.inputs.as_deref()), &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir,
                         );
                     }
                     Status::Built { compared: None }
@@ -1629,11 +1610,10 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
+                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages);
                 let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // Built in place of stock's file, which was not usable: another there may be.
                 if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
-                let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
                     cx.e.leave_local_simp_scope(0);
                 }
@@ -1642,9 +1622,7 @@ fn build_with(
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
                 publish_messages(&cx.out, top_out, m, &messages);
                 if let (Some(cache), Some(module), Some(key), Some(reads), Status::Built { .. }) = (&cache, &module_key, &key, &reads, &s)
-                    && let Some(scope) = cache_scope(
-                        file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
-                    )
+                    && let Ok(path_dependent) = embeds_source_path(&cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m)
                 {
                     // A module it imported dynamically outside its imports is one of the set's: no other is loaded. The
                     // toolchain's are in every key.
@@ -1661,14 +1639,16 @@ fn build_with(
                         cx.artifacts.self_digests(k),
                         &cx.artifacts.hash(k),
                         &messages,
-                        &reads.files,
-                        reads.untracked,
-                        imported.as_deref(),
+                        &super::user_cache::Observed {
+                            files: reads,
+                            inputs: native_keys.get(m).and_then(|n| n.inputs.as_deref()),
+                            imported: imported.as_deref(),
+                            path_dependent,
+                        },
                         &layout.files[k],
                         &workspace,
                         Some(m),
                         &cx.artifacts.dir,
-                        scope,
                     );
                 }
                 // `--run-main`: the elaborated module's `main`, before a stand-in replaces the module.
@@ -3912,33 +3892,8 @@ pub(super) fn cache_key(layout: &Layout, module: &crate::artifact::Hash, set_has
     Some(super::user_cache::UserCache::key(module, &imports))
 }
 
-/// The [`super::user_cache::Scope`] of a built module's cache entry: path-dependent when its messages or artifact
-/// embed its path, else as its elaboration observed `fileName` (`verdict`). Fails closed (returns `None`, declining to
-/// cache) if the verdict is unknown or the artifact cannot be opened for scanning.
-fn cache_scope(
-    verdict: Option<crate::elab::lean_meta::FileNameVerdict>,
-    store: &Path,
-    hash: &crate::artifact::Hash,
-    messages: &str,
-    file: &Path,
-    workspace: &Path,
-    module_name: &str,
-) -> Option<super::user_cache::Scope> {
-    use super::user_cache::Scope;
-    use crate::elab::lean_meta::FileNameVerdict;
-    let verdict = verdict?;
-    if embeds_source_path(store, hash, messages, file, workspace, module_name).ok()? {
-        return Some(Scope::PathDependent);
-    }
-    Some(match verdict {
-        FileNameVerdict::Unobserved => Scope::Portable,
-        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)), named: false },
-        FileNameVerdict::Full { named } => Scope::Conditional { prefix: None, named },
-    })
-}
-
 /// Whether `messages` or the artifact `hash` in `store` embeds the module's source path, package root, or workspace
-/// path (raw or canonical), catching outputs that depend on the local checkout path.
+/// path (raw or canonical): another checkout's module would hold its own.
 fn embeds_source_path(
     store: &Path,
     hash: &crate::artifact::Hash,
@@ -4033,10 +3988,8 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 
 /// Build module `m` of the project: its header, then each command parsed with the parser state the commands
 /// before it left, elaborated, and its constants checked; then its output written and compared with stock's.
-/// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
-/// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, defer_program_inits: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, defer_program_inits: bool, stages: &mut Stages) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -4151,9 +4104,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
-    }
-    if stop_after.is_some() {
-        crate::elab::lean_meta::begin_prefix_refs(&mut cx.e);
     }
     if drop_export_after_start {
         cx.e.m.info.clear_views();
@@ -4304,7 +4254,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         // An ordinary linter can update an imported IO.Ref. Commands
         // that can observe linter effects wait for the checked reports.
-        let candidate = !pipeline.proofs.unavailable && !reader_available && !profiling && stop_after.is_none()
+        let candidate = !pipeline.proofs.unavailable && !reader_available && !profiling
             && e.m.kernel.is_some() && !crate::tactic_dump::enabled() && !e.lints_in_place()
             && e.proof_candidate(&stx);
         let proof_command = candidate && pipeline.proofs.admit(start, text.len());
@@ -4388,7 +4338,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if proof_command && pipeline.proofs.lane.is_none() {
             flush_pending_lint!();
         }
-        let compile = concurrent && !profiling && !terminal && stop_after.is_none()
+        let compile = concurrent && !profiling && !terminal
             && !crate::tactic_dump::enabled() && e.m.kernel.is_some() && !e.lints_in_place()
             && e.is_overlap_safe_command(&stx);
         if compile {
@@ -4539,7 +4489,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 let async_lint = scheduled.is_some() || !lint_in_place
                     && (pending_reader || !all.is_empty())
                     && !terminal
-                    && stop_after.is_none()
                     && !crate::tactic_dump::enabled()
                     && !e.has_pending_lean_tasks()
                     && e.m.kernel.is_some();
@@ -4730,7 +4679,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             pipeline.pending_lints.push(e.m.kernel.as_ref(), heap_start, captured);
         } else {
             let submits = !e.m.kernel_pending.is_empty();
-            if stop_after.is_none() && let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
+            if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
                 return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
             }
             // Profiling checks the command's declarations before the next command elaborates, so that the kernel worker's
@@ -4760,10 +4709,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 e.mark_kernel_batch();
             }
         }
-        if stop_after == Some(k) {
-            flush_pending_lint!();
-            return first_error.unwrap_or(Status::Probed);
-        }
         if e.max_errors_reached() {
             flush_pending_lint!();
             first_error.get_or_insert(Status::Failed {
@@ -4778,9 +4723,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if terminal { break; }
     }
     flush_pending_lint!();
-    if stop_after.is_some() {
-        return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
-    }
     let mut order = std::mem::take(&mut pipeline.proofs.order);
     drop(pipeline);
     let meta0 = meta_instructions();
@@ -5521,54 +5463,6 @@ fn discard_build(cx: &mut Cx, m: &str, start: usize) {
     }
     crate::elab::lean_meta::drop_records(m);
     forget_since(&mut cx.e.m, start);
-}
-
-/// Elaborate module `m`'s top-level commands up to the `last`-th at its path here (`file`), as [`module`] does but
-/// with no kernel, and tell whether its `fileName` verdict is `Prefix { last, digest }` here too; then undo them
-/// ([`discard_prefix`]).
-#[allow(clippy::too_many_arguments)]
-fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, stages: &mut Stages,
-    last: usize, digest: crate::artifact::Hash) -> bool
-{
-    drop(cx.e.take_module_messages());
-    crate::elab::lean_meta::record_file_reads(&mut cx.e);
-    // The commands run with no kernel: the build's kernel installs the module's artifact after, which it refuses for a
-    // module begun in it. Their declarations are those the kernel checked at the other path when the verification
-    // holds; a command that asks the kernel for a check or query fails the verification.
-    let kernel = cx.e.m.kernel.take();
-    cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, false, false, stages, Some(last));
-    cx.e.m.kernel = kernel;
-    let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
-    let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
-    let verdict = crate::elab::lean_meta::take_file_name_verdict(&mut cx.e);
-    drop(cx.e.take_module_messages());
-    let undone = discard_prefix(cx, m, start);
-    undone
-        && !kernel_missed
-        && matches!(s, Status::Probed)
-        && reads.is_some()
-        && verdict == Some(crate::elab::lean_meta::FileNameVerdict::Prefix { last, digest })
-}
-
-/// Undo the first commands of module `m` that [`verify_prefix`] elaborated, its constants from the `start`-th on, so
-/// that the module installs from its artifact or builds from its source next: its kernel transaction, records and
-/// constants ([`discard_build`]), its constants among the build's modules, the engine's view of its imports, its local
-/// simp scope and the reference cells its commands set. Returns whether those cells were set back.
-fn discard_prefix(cx: &mut Cx, m: &str, start: usize) -> bool {
-    let undone = crate::elab::lean_meta::undo_prefix_refs(&mut cx.e);
-    discard_build(cx, m, start);
-    let meta = &mut cx.e.m;
-    if let Some(modules) = meta.modules.as_mut() && let Some(index) = modules.current {
-        modules.rollback_module_consts(index, start);
-    }
-    meta.visible = None;
-    meta.restore_view_only = true;
-    meta.entries_changed();
-    cx.e.leave_local_simp_scope(0);
-    crate::elab::lean_meta::settle_record_layers::<crate::meta::Meta>();
-    cx.e.reset();
-    undone
 }
 
 /// Forget the environment's constants from the `start`-th on: a module's partial build.
@@ -7318,53 +7212,10 @@ mod tests {
         assert!(!reads_no_argument("(void, u8) → obj"));
     }
 
-    /// An unknown `fileName` verdict or an unreadable artifact fails closed (`None`); an embedded path is
-    /// path-dependent whatever the verdict.
+    /// A module's artifact or messages hold its checkout's path in either spelling; an unreadable artifact is an error.
     #[test]
-    fn cache_scope_fails_closed() {
+    fn embedded_source_paths_are_found_in_both_spellings() {
         use crate::artifact::{Header, Origin, Section};
-        use crate::build::user_cache::Scope;
-        use crate::elab::lean_meta::FileNameVerdict::{Full, Prefix, Unobserved};
-        let root = std::env::temp_dir().join(format!("leap-driver-pathdep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let store = root.join("store");
-        std::fs::create_dir_all(&store).unwrap();
-        let src = root.join("Mod.lean");
-        std::fs::write(&src, "def x := 1\n").unwrap();
-        let canon = src.canonicalize().unwrap();
-        let scope = |v, hash: &crate::artifact::Hash, messages: &str| super::cache_scope(v, &store, hash, messages, &src, &root, "Mod");
-
-        let missing_hash = [0xAA; 32];
-        assert_eq!(scope(None, &missing_hash, ""), None);
-        assert_eq!(scope(Some(Unobserved), &missing_hash, ""), None);
-        assert_eq!(scope(Some(Full { named: true }), &missing_hash, ""), None);
-
-        let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
-        let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
-        assert_eq!(scope(None, &pure_hash, ""), None);
-        assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
-        for named in [true, false] {
-            assert_eq!(scope(Some(Full { named }), &pure_hash, ""), Some(Scope::Conditional { prefix: None, named }));
-        }
-        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])), named: false }));
-        assert_eq!(scope(Some(Unobserved), &pure_hash, &format!("1:0: info: {}\n", canon.display())), Some(Scope::PathDependent));
-
-        let embedded = format!("prefix {} suffix", canon.display());
-        let embed_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
-        assert_eq!(scope(Some(Unobserved), &embed_hash, ""), Some(Scope::PathDependent));
-        assert_eq!(scope(Some(Full { named: true }), &embed_hash, ""), Some(Scope::PathDependent));
-        let ws_embedded = format!("ws {}", root.canonicalize().unwrap().display());
-        let ws_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
-        assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn cache_scope_checks_both_spellings_of_symlinked_paths() {
-        use crate::artifact::{Header, Origin, Section};
-        use crate::build::user_cache::Scope;
-        use crate::elab::lean_meta::FileNameVerdict::Unobserved;
         use std::os::unix::fs::symlink;
 
         let root = std::env::temp_dir().join(format!("leap-driver-links-{}", std::process::id()));
@@ -7382,31 +7233,31 @@ mod tests {
         let file = alias.join("Mod.lean");
         let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
         let artifact = |bytes: &[u8]| crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, bytes)]).unwrap();
-        let scope = |hash, messages: &str| super::cache_scope(Some(Unobserved), &store, &hash, messages, &file, &alias, "Mod");
+        let embeds = |hash, messages: &str| super::embeds_source_path(&store, &hash, messages, &file, &alias, "Mod");
         let pure = artifact(b"pure body");
-        assert_eq!(scope(pure, ""), Some(Scope::Portable));
+        assert_eq!(embeds(pure, ""), Ok(false));
         for path in [&alias, &checkout.canonicalize().unwrap(), &outside.canonicalize().unwrap()] {
             let text = format!("prefix {} suffix", path.display());
-            assert_eq!(scope(artifact(text.as_bytes()), ""), Some(Scope::PathDependent), "{text}");
-            assert_eq!(scope(pure, &text), Some(Scope::PathDependent), "{text}");
+            assert_eq!(embeds(artifact(text.as_bytes()), ""), Ok(true), "{text}");
+            assert_eq!(embeds(pure, &text), Ok(true), "{text}");
         }
+        assert!(embeds([0xAA; 32], "").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn cache_scope_declines_a_partial_artifact() {
-        use crate::build::{partial::tests, user_cache::Scope};
-        use crate::elab::lean_meta::FileNameVerdict::Unobserved;
+    fn a_partial_artifact_is_not_searched_for_paths() {
+        use crate::build::partial::tests;
 
-        tests::in_home("build::driver::tests::cache_scope_declines_a_partial_artifact", 0, &[], || {
+        tests::in_home("build::driver::tests::a_partial_artifact_is_not_searched_for_paths", 0, &[], || {
             let cache = crate::artifact::user_cache();
             let store = cache.join("artifacts");
             let hash = tests::artifact(&store, b"records");
-            let scope = || super::cache_scope(Some(Unobserved), &store, &hash, "", &cache.join("P.lean"), &cache, "P");
-            assert_eq!(scope(), Some(Scope::Portable));
+            let embeds = || super::embeds_source_path(&store, &hash, "", &cache.join("P.lean"), &cache, "P");
+            assert_eq!(embeds(), Ok(false));
             tests::install(&cache, &hash, "http://127.0.0.1:1/none", false);
             assert!(crate::artifact::Artifact::open(&store, &hash).unwrap().is_partial());
-            assert_eq!(scope(), None);
+            assert!(embeds().is_err());
         });
     }
 

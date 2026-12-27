@@ -3,8 +3,8 @@
 # for the published release TAG and Lean version LEAN (listed together in release/tags.txt), into OUT/LEAN/FORMAT/, as a
 # user of TAG gets it: TAG installed from GitHub by this checkout's install.sh into a HOME of its own, then a workspace
 # that requires the package at its tag vLEAN and imports its MODULE, built cold with every module of `@NAME`, then
-# copied to a path one character longer, its module changed and built again there over the dependency set (as a user's
-# next build does, which derives the set's snapshot and startup caches), and NAME's modules packed (`leap cache pack
+# its module changed and built again over the dependency set (as a user's next build does, which derives the set's
+# snapshot and startup caches), and NAME's modules packed (`leap cache pack
 # OUT/LEAN NAME`): FORMAT/manifests/KEY.json.zst and the packs it names under FORMAT/packs/, KEY the key `leap cache
 # key` names for NAME. NAME's manifest is the workspace's top one, which names what the build derived from the
 # dependency set: the set, and a pack of its kernel image and one of its snapshot. OUT/dependencies.tsv lists the other
@@ -71,21 +71,22 @@ esac
 start=$SECONDS
 # The workspace and every module of NAME's own default targets (`@NAME`), which its archive holds.
 (cd "$dir" && "$leap" build && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: $name did not build with $tag ($log)" >&2; exit 4; }
-# The second build runs in a copy of the workspace at a path one character longer, the packages' sources without any
-# build: a module whose elaboration reads its file name has a cache entry of its first checkout's path, which a build at
-# a path of the other length parity verifies and makes portable, so that the pack takes it.
-mkdir "${dir}2"
-tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
-dir=${dir}2
-# There `@NAME` first, whose modules outside MODULE's imports get their second-path builds too, then the workspace's
-# module twice: the first build there verifies the dependencies' path-scoped entries and makes the whole dependency set
-# only after it compiles, the second derives that set's snapshot and startup caches, as a user's next build does.
-(cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: $name did not build again ($log)" >&2; exit 4; }
+# leap up to 0.16 keeps a module whose elaboration reads its file name to its checkout's path until a build at a path of the
+# other length parity gives the same: a second build of those runs in a copy of the workspace at a path one character
+# longer, the packages' sources without any build, first `@NAME`, whose modules outside MODULE's imports count too.
+if [ "$(printf '%s\n' "${tag##*-}" 0.16 | sort -V | tail -n 1)" = 0.16 ]; then
+  mkdir "${dir}2"
+  tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
+  dir=${dir}2
+  (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: $name did not build again ($log)" >&2; exit 4; }
+fi
 # leap up to 0.14 keeps a module to its path for reading its package's files by absolute paths, which later ones compare.
 if [ "$(printf '%s\n' "${tag##*-}" 0.14 | sort -V | tail -n 1)" = 0.14 ]; then
   python3 -B "$here/cache-portable.py" "$HOME/.cache/leap" "$name" "${dir%2}" "$dir" >> "$log" 2>&1 ||
     { echo "release/cache-package.sh: comparing the two builds of $name failed ($log)" >&2; exit 4; }
 fi
+# The workspace's module twice: the first build makes the whole dependency set only after it compiles, the second derives that
+# set's snapshot and startup caches, as a user's next build does.
 for _ in 1 2; do
   printf '\n' >> "$dir/Cache.lean"
   (cd "$dir" && "$leap" build) >> "$log" 2>&1 ||

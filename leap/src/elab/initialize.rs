@@ -190,7 +190,6 @@ impl<C: Core> Elab<C> {
         // declaration's terms and metavariables are not carried into the commands after it, whose runs of Lean code
         // would otherwise take them in.
         self.reset();
-        self.command.top_level_commands += 1;
         self.end_of_input = false;
         self.m.begin_heartbeats();
         self.begin_command_records();

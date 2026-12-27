@@ -1,8 +1,10 @@
 //! The user's cache of module artifacts across `leap build`s:
 //! `~/.cache/leap/artifacts/`, a store as a build's is (files named by their artifact hash), and `~/.cache/leap/index/`,
 //! one file per key, which names the artifact built for the key, the module's messages, which a build that takes
-//! the artifact reports again, and the files its elaboration read (`include_str` and the like) with their BLAKE3, which
-//! a lookup checks: the artifact is the key's only while they are unchanged. A module's key is BLAKE3 over its module key
+//! the artifact reports again, and the files its commands read (`include_str` and the like) with their BLAKE3, which
+//! a lookup checks: the artifact is the key's only while they are unchanged. What its linters read, and what else its
+//! elaboration took from outside (a directory's listing, the environment, its own path), a build does not check, as Lake
+//! does not; `lean FILE` does, for FILE ([`UserCache::for_lean_file`]). A module's key is BLAKE3 over its module key
 //! and its direct imports' artifact hashes in header order; the module key is BLAKE3 over the build identity of the binary
 //! that elaborates it (`LEAP_BUILD_ID`: its sources, LeapMeta's and the toolchain's, the artifact format among them), the
 //! identity of the toolchain's set it is built over (its artifact's header names it, the same whether the build took the
@@ -13,6 +15,7 @@
 use super::output;
 use crate::artifact::Hash;
 use crate::build::plan_cache::Stamp;
+use crate::elab::lean_meta::FileReads;
 use lean_rt::prims::io::ObservedRead;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
@@ -250,26 +253,17 @@ impl Drop for UserCache {
     }
 }
 
-/// Which checkouts a module's cache entry serves.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Scope {
-    /// Any checkout of its package.
-    Portable,
-    /// Its own source path only.
-    PathDependent,
-    /// Its own source path, and another one once the module is verified there ([`UserCache::lookup_unverified`]).
-    /// `prefix` is the module's top-level command and digest of `FileNameVerdict::Prefix`, none for
-    /// `FileNameVerdict::Full`, whose `named` is this one's.
-    Conditional { prefix: Option<(usize, Hash)>, named: bool },
-}
-
-/// A module's entry made at another source path, which serves this one once the module is verified here: its
-/// top-level commands up to `prefix`'s give the same digest here, or (no `prefix`) a build here gives the same entry.
-pub(crate) struct Unverified {
-    pub(crate) entry: Entry,
-    pub(crate) prefix: Option<(usize, Hash)>,
-    /// The producer's scoped index entry, as recorded.
-    scoped: serde_json::Value,
+/// What a module's cache entry says of the module's elaboration besides its artifact and messages.
+pub(super) struct Observed<'a> {
+    /// What it read and otherwise had to do with the outside of its process.
+    pub(super) files: &'a FileReads,
+    /// Its library's extra inputs ([`super::plan::NativeKey::inputs`]).
+    pub(super) inputs: Option<&'a str>,
+    /// The dependency modules outside its own import closure that it imported with `Lean.importModules`, with their
+    /// artifacts, if it called that at all.
+    pub(super) imported: Option<&'a [(String, Hash)]>,
+    /// Whether its artifact or messages contain its checkout's path: the entry then serves that source path alone.
+    pub(super) path_dependent: bool,
 }
 
 #[derive(Default)]
@@ -679,6 +673,13 @@ struct RawIndexEntry {
     stand_in: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     untracked: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_vec")]
+    linter_reads: Option<Vec<RawReadItem>>,
+    /// The source path the module was built at, as named and resolved, when its elaboration observed it.
+    #[serde(default)]
+    observed_path: Option<(String, String)>,
+    #[serde(default)]
+    inputs: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     no_interface: Option<bool>,
     /// The dependency modules outside its imports that its elaboration imported, with their artifacts' hashes.
@@ -698,7 +699,6 @@ pub(crate) struct CandidateEntry {
     norm_src: PathBuf,
     path_dependent: bool,
     pub(crate) from_stand_in: bool,
-    untracked: bool,
     no_interface: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
@@ -723,7 +723,7 @@ pub(crate) struct Entry {
     pub(crate) missing_reads: Vec<PathBuf>,
     /// The stock `.trace`/`.olean*`/`.ir*` files a converted stand-in entry depends on (empty for source builds).
     pub(crate) stock_files: Vec<PathBuf>,
-    /// Whether the module's elaboration observed or embedded its source path (scoped per source path).
+    /// Whether the module's artifact or messages contain its checkout's path (scoped per source path).
     pub(crate) path_dependent: bool,
     /// Whether the entry depends on an absolute file outside the workspace/package tree (e.g. a toolchain binary):
     /// reusable across worktrees on the same machine, omitted from portable release dependency packs.
@@ -804,8 +804,10 @@ impl UserCache {
         imported.iter().all(|(m, hash)| artifacts.get(m) == Some(hash))
     }
 
-    /// The cache for a command by which `lean` checks the source `file`: that file's result is one of the cache only when its
-    /// elaboration touched nothing the cache does not check ([`crate::elab::lean_meta::FileReads`]), nor stock's.
+    /// The cache for a command by which `lean` checks the source `file`, which stock elaborates each time: that file's result is
+    /// one of the cache only when an elaboration would see what the entry's saw. That is, everything it read is unchanged, its
+    /// linters' reads too, it touched nothing the cache cannot check ([`FileReads`]), and it is at the entry's path if
+    /// that was observed. Nor is it stock's.
     pub(crate) fn for_lean_file(mut self, file: Option<&Path>) -> UserCache {
         self.lean_file = file.map(normalize_source);
         self
@@ -1005,13 +1007,16 @@ impl UserCache {
     /// source-path-scoped), and when `!leap_only` falls back to a workspace-, source-, and stock-file-scoped
     /// `.olean` conversion (`Origin::StandIn`) so unknown stock provenance never leaks across checkouts, distinct
     /// lexical symlinks, or rebuilt `.olean`s, while preserving same-checkout warm hits and `--no-olean` independence.
+    #[cfg(test)]
     pub(crate) fn lookup_in(&self, key: &Hash, source: &Path, workspace: &Path, leap_only: bool) -> Option<Entry> {
-        self.lookup_in_prefer(key, source, workspace, leap_only, None)
+        self.lookup_in_prefer(key, source, workspace, leap_only, None, None)
     }
 
     /// Like [`UserCache::lookup_in`], additionally preserving `preferred_stand_in` when `!leap_only` and this
     /// workspace's stand-in slot still holds that exact validated artifact (preventing a later source build in
-    /// another workspace from invalidating a warm mixed workspace's downstream dependents).
+    /// another workspace from invalidating a warm mixed workspace's downstream dependents). `inputs` are the current extra
+    /// inputs of the module's library ([`super::plan::NativeKey::inputs`]), which the entry must be of, leap's own build
+    /// or a conversion of stock's; without them, as in a command that runs no job of Lake's, any will do.
     pub(crate) fn lookup_in_prefer(
         &self,
         key: &Hash,
@@ -1019,14 +1024,16 @@ impl UserCache {
         workspace: &Path,
         leap_only: bool,
         preferred_stand_in: Option<&Hash>,
+        inputs: Option<&str>,
     ) -> Option<Entry> {
         let canon_ws = canonical_path(workspace);
         let norm_src = normalize_source(source);
         let real_src = canonical_path(&norm_src);
-        self.lookup_in_precomputed(key, &norm_src, &real_src, &canon_ws, leap_only, preferred_stand_in)
+        self.lookup_in_precomputed(key, &norm_src, &real_src, &canon_ws, leap_only, preferred_stand_in, inputs)
     }
 
     /// Like [`UserCache::lookup_in_prefer`], reusing already-normalized/canonicalized workspace and source paths.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn lookup_in_precomputed(
         &self,
         key: &Hash,
@@ -1035,18 +1042,19 @@ impl UserCache {
         canon_ws: &Path,
         leap_only: bool,
         preferred_stand_in: Option<&Hash>,
+        inputs: Option<&str>,
     ) -> Option<Entry> {
         let mut stand_in_checked = false;
         if !leap_only
             && let Some(pref) = preferred_stand_in
         {
-            match self.lookup_stand_in_precomputed(key, norm_src, real_src, canon_ws, Some(pref)) {
+            match self.lookup_stand_in_precomputed(key, norm_src, real_src, canon_ws, Some(pref), inputs) {
                 StandInLookup::Hit(entry) => return Some(entry),
                 StandInLookup::Miss => stand_in_checked = true,
                 StandInLookup::OtherArtifact => {}
             }
         }
-        if let Some(entry) = self.lookup_with_workspace_precomputed(key, norm_src, Some(real_src), Some(canon_ws))
+        if let Some(entry) = self.lookup_with_workspace_precomputed(key, norm_src, Some(real_src), Some(canon_ws), inputs, self.is_lean_file(norm_src))
             && (!leap_only || leap_built(self, &entry))
         {
             return Some(entry);
@@ -1054,7 +1062,7 @@ impl UserCache {
         if leap_only || stand_in_checked {
             return None;
         }
-        match self.lookup_stand_in_precomputed(key, norm_src, real_src, canon_ws, None) {
+        match self.lookup_stand_in_precomputed(key, norm_src, real_src, canon_ws, None, inputs) {
             StandInLookup::Hit(entry) => Some(entry),
             StandInLookup::Miss | StandInLookup::OtherArtifact => None,
         }
@@ -1067,8 +1075,9 @@ impl UserCache {
         real_src: &Path,
         canon_ws: &Path,
         expected_artifact: Option<&Hash>,
+        inputs: Option<&str>,
     ) -> StandInLookup {
-        let Some(cand) = self.read_stand_in_candidate(key, norm_src, real_src, canon_ws) else {
+        let Some(cand) = self.read_stand_in_candidate(key, norm_src, real_src, canon_ws, inputs) else {
             return StandInLookup::Miss;
         };
         if let Some(expected) = expected_artifact
@@ -1087,6 +1096,7 @@ impl UserCache {
     /// When `!leap_only` and `preferred_stand_in` matches this workspace's stand-in slot, returns that candidate first;
     /// if it later fails Phase 2 validation (e.g. modified `.olean`), callers fall back to
     /// [`UserCache::lookup_in_precomputed`] which falls through to any valid source-built entry at `key`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn read_candidate(
         &self,
         key: &Hash,
@@ -1095,6 +1105,7 @@ impl UserCache {
         canon_ws: &Path,
         leap_only: bool,
         preferred_stand_in: Option<&Hash>,
+        inputs: Option<&str>,
     ) -> Option<CandidateEntry> {
         let mut other_stand_in = None;
         let mut stand_in_checked = false;
@@ -1102,7 +1113,7 @@ impl UserCache {
             && let Some(pref) = preferred_stand_in
         {
             stand_in_checked = true;
-            if let Some(cand) = self.read_stand_in_candidate(key, norm_src, real_src, canon_ws) {
+            if let Some(cand) = self.read_stand_in_candidate(key, norm_src, real_src, canon_ws, inputs) {
                 if cand.artifact == *pref {
                     return Some(cand);
                 }
@@ -1126,6 +1137,8 @@ impl UserCache {
                     Vec::new(),
                     scoped,
                     false,
+                    inputs,
+                    self.is_lean_file(norm_src),
                 )
                 && (!leap_only || leap_built_artifact(self, &cand.artifact))
             {
@@ -1141,7 +1154,7 @@ impl UserCache {
         if stand_in_checked {
             return None;
         }
-        self.read_stand_in_candidate(key, norm_src, real_src, canon_ws)
+        self.read_stand_in_candidate(key, norm_src, real_src, canon_ws, inputs)
     }
 
     fn read_stand_in_candidate(
@@ -1150,6 +1163,7 @@ impl UserCache {
         norm_src: &Path,
         real_src: &Path,
         canon_ws: &Path,
+        inputs: Option<&str>,
     ) -> Option<CandidateEntry> {
         let skey = stand_in_key(key, canon_ws, norm_src, real_src);
         let (path, mut entry) = self.read_index_typed(&skey)?;
@@ -1166,7 +1180,15 @@ impl UserCache {
             let hash = crate::artifact::of_hex(&hash_hex).ok()?;
             stock_files.push((file, hash));
         }
-        self.parse_candidate(entry, &path, norm_src, Some((norm_src, real_src)), stock_files, true, true)
+        if self.is_lean_file(norm_src) {
+            return None;
+        }
+        self.parse_candidate(entry, &path, norm_src, Some((norm_src, real_src)), stock_files, true, true, inputs, false)
+    }
+
+    /// Whether `norm_src` is the file that `lean` checks ([`UserCache::for_lean_file`]).
+    fn is_lean_file(&self, norm_src: &Path) -> bool {
+        self.lean_file.as_deref() == Some(norm_src)
     }
 
     /// Phase 2 of batch lookup: validate `stock_files`, `reads`, and `missing_reads` of a [`CandidateEntry`].
@@ -1175,9 +1197,6 @@ impl UserCache {
     }
 
     fn validate_candidate_ref_in(&self, cand: &CandidateEntry, canon_ws: Option<&Path>) -> Option<Entry> {
-        if (cand.untracked || cand.from_stand_in) && self.lean_file.as_ref() == Some(&cand.norm_src) {
-            return None;
-        }
         let mut stock_files = Vec::with_capacity(cand.stock_files.len());
         for (file, hash) in &cand.stock_files {
             // Verify the recorded current path directly (without canonicalizing away symlinks) so retargeting a
@@ -1188,7 +1207,7 @@ impl UserCache {
             stock_files.push(PathBuf::from(file));
         }
         let (reads, missing_reads, has_external_abs) =
-            self.validate_reads_typed(&cand.reads, &cand.norm_src, canon_ws, cand.path_dependent)?;
+            self.validate_reads_typed(&cand.reads, &cand.norm_src, canon_ws)?;
         Some(Entry {
             artifact: cand.artifact,
             messages: cand.messages.clone(),
@@ -1213,6 +1232,8 @@ impl UserCache {
         stock_files: Vec<(String, Hash)>,
         path_dependent: bool,
         from_stand_in: bool,
+        inputs: Option<&str>,
+        strict: bool,
     ) -> Option<CandidateEntry> {
         if let Some((norm_src, real_src)) = expected_source_path {
             if entry.source_path.as_str() != Some(norm_src.to_string_lossy().as_ref()) {
@@ -1230,13 +1251,23 @@ impl UserCache {
         if !self.set_has(&entry.imported) {
             return None;
         }
+        if inputs.is_some() && entry.inputs.as_deref() != inputs {
+            return None;
+        }
+        if strict {
+            let at = |(named, real): &(String, String)| Path::new(named) == source && Path::new(real) == canonical_path(source);
+            if entry.untracked == Some(true) || entry.observed_path.as_ref().is_some_and(|p| !at(p)) {
+                return None;
+            }
+        }
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = self.artifact(&artifact);
         if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
-        let reads = entry.reads.expect("an index entry's reads");
+        let mut reads = entry.reads.expect("an index entry's reads");
+        if strict { reads.extend(entry.linter_reads.unwrap_or_default()); }
         let messages = match entry.messages {
             RawOptString::Str(s) => s,
             RawOptString::Missing | RawOptString::Other => panic!("an index entry's messages"),
@@ -1255,7 +1286,6 @@ impl UserCache {
             norm_src: source.to_path_buf(),
             path_dependent,
             from_stand_in,
-            untracked: entry.untracked == Some(true),
             no_interface: entry.no_interface == Some(true),
             stand_in,
             self_digests,
@@ -1264,13 +1294,13 @@ impl UserCache {
 
     /// The entry of `key`, when the store has its artifact and the files the module read are unchanged: those its entry
     /// names relative to the directory of the module's source `source`, as [`UserCache::record`] keeps them, so that an
-    /// entry another machine's build made serves a checkout of the same package anywhere. When the module observed or
-    /// embedded its source path, lookup redirects to the entry scoped to both `source`'s lexical path (matching Lake's
+    /// entry another machine's build made serves a checkout of the same package anywhere. When the module's artifact or
+    /// messages contain its checkout's path, lookup redirects to the entry scoped to both `source`'s lexical path (matching Lake's
     /// `mod.leanFile`) and its canonical target (so symlink retargeting with identical bytes still invalidates).
     #[cfg(test)]
     pub(crate) fn lookup(&self, key: &Hash, source: &Path) -> Option<Entry> {
         let norm_src = normalize_source(source);
-        self.lookup_with_workspace_precomputed(key, &norm_src, None, None)
+        self.lookup_with_workspace_precomputed(key, &norm_src, None, None, None, self.is_lean_file(&norm_src))
     }
 
     fn lookup_with_workspace_precomputed(
@@ -1279,6 +1309,8 @@ impl UserCache {
         norm_src: &Path,
         real_src: Option<&Path>,
         canon_ws: Option<&Path>,
+        inputs: Option<&str>,
+        strict: bool,
     ) -> Option<Entry> {
         let (path, entry) = self.read_index_typed(key)?;
         let cand = if entry.path_dependent == Some(true) {
@@ -1292,9 +1324,9 @@ impl UserCache {
             };
             let path_key = key_for_path(key, norm_src, real_src);
             let (scoped_path, scoped_entry) = self.read_index_typed(&path_key)?;
-            self.parse_candidate(scoped_entry, &scoped_path, norm_src, Some((norm_src, real_src)), Vec::new(), true, false)?
+            self.parse_candidate(scoped_entry, &scoped_path, norm_src, Some((norm_src, real_src)), Vec::new(), true, false, inputs, strict)?
         } else {
-            self.parse_candidate(entry, &path, norm_src, None, Vec::new(), false, false)?
+            self.parse_candidate(entry, &path, norm_src, None, Vec::new(), false, false, inputs, strict)?
         };
         self.validate_candidate_ref_in(&cand, canon_ws)
     }
@@ -1302,10 +1334,9 @@ impl UserCache {
     fn read_index_text(&self, key: &Hash) -> Option<(PathBuf, String)> {
         let name = crate::artifact::hex(key);
         let local = self.read_index.join(&name);
-        // An archive's staged entry is read where the cache has none, and over a path-dependent marker, which admitting
-        // the archive replaces with it ([`yields_to`]).
+        // An archive's staged entry is read where the cache has none.
         let path = match self.staged.as_ref().map(|dir| dir.join(&name)).filter(|staged| staged.exists()) {
-            Some(staged) if !local.exists() || yields_to(&local, &staged) => staged,
+            Some(staged) if !local.exists() => staged,
             _ if local.exists() => local,
             _ => IN_PLACE.lock().expect("the entries aside").get(key).cloned().unwrap_or(local),
         };
@@ -1333,7 +1364,6 @@ impl UserCache {
         reads_raw: &[RawReadItem],
         source: &Path,
         canon_ws: Option<&Path>,
-        allow_abs: bool,
     ) -> Option<(Vec<PathBuf>, Vec<PathBuf>, bool)> {
         let dir = source.parent().expect("a source's directory");
         let mut reads = Vec::new();
@@ -1375,13 +1405,6 @@ impl UserCache {
                     }
                     dir.join(rel)
                 }
-                "abs" => {
-                    // Direct absolute reads are only valid in source-scoped entries, never portable ones.
-                    if !allow_abs || !rel.is_absolute() {
-                        return None;
-                    }
-                    rel.to_path_buf()
-                }
                 "external_abs" => {
                     if !rel.is_absolute() {
                         return None;
@@ -1418,20 +1441,7 @@ impl UserCache {
         output::fatal(format_args!("fetch artifact into {}", target.display()), e)
     }
 
-    /// [`UserCache::record_module`] of an elaboration that touched only what the cache checks.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
-        artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path, scope: Scope) -> bool
-    {
-        self.record_module(module, key, iface_key, self_digests, artifact, messages, reads, false, None, source, workspace, module_name, build, scope)
-    }
-
-    /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
-    /// module's messages `messages` and the files `reads` its elaboration read. Fails closed (returns `false` without
-    /// writing an index entry) if any observed read cannot be hashed or classified safely (never drops a read). When
-    /// `path_dependent` is true (or an arbitrary absolute read requires source scoping), the entry is stored under a
-    /// key scoped to both the lexical source path and its canonical target, with a redirect marker at `key`.
+    /// [`UserCache::record_module`] of a module whose elaboration read `reads`, under its key alone.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
@@ -1446,21 +1456,31 @@ impl UserCache {
         build: &Path,
         path_dependent: bool,
     ) -> bool {
-        let scope = if path_dependent { Scope::PathDependent } else { Scope::Portable };
-        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, scope)
+        let files = FileReads { files: reads.to_vec(), ..Default::default() };
+        let observed = Observed { files: &files, inputs: None, imported: None, path_dependent };
+        self.record_module(module, key, None, None, artifact, messages, &observed, source, workspace, None, build)
     }
 
-    /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
-    /// storing `self_digests` so downstream `module` builds can reuse this artifact across private edits to its
-    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`], but for one of its package by a
-    /// module that learnt its checkout's path from `fileName` alone and whose build at another path decides whether it is
-    /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
-    /// entries of two checkouts are the same only when both read the same file of the package.
-    /// With `untracked`, its elaboration touched what the cache does not check ([`UserCache::for_lean_file`]).
-    /// With `imported`, elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`, so
-    /// neither this call nor a later [`UserCache::record_verified`] publishes the entry under `iface_key`; it holds the
-    /// dependency modules among them that are not in the module's own import closure, with their artifacts, over which
-    /// alone the entry is found ([`UserCache::over`]).
+    /// [`UserCache::record_module`] of a module whose elaboration read `reads`.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_with_interface(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, self_digests: Option<crate::build::interface::SelfDigests>,
+        artifact: &Hash, messages: &str, reads: &[ObservedRead], source: &Path, workspace: &Path, module_name: Option<&str>, build: &Path) -> bool
+    {
+        let files = FileReads { files: reads.to_vec(), ..Default::default() };
+        let observed = Observed { files: &files, inputs: None, imported: None, path_dependent: false };
+        self.record_module(module, key, iface_key, self_digests, artifact, messages, &observed, source, workspace, module_name, build)
+    }
+
+    /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
+    /// module's messages `messages` and what its elaboration observed. With `iface_key` also under that key, storing
+    /// `self_digests`, so that downstream `module` builds can reuse the artifact across private edits to its imports.
+    /// A read file in the module's workspace or package is recorded relative to the module or the workspace, so that a
+    /// lookup in another checkout checks its own. When the artifact or the messages contain the checkout's path, the entry
+    /// is stored under a key scoped to both the lexical source path and its canonical target, with a redirect marker at `key`.
+    /// When elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`, the entry isn't
+    /// published under `iface_key`; it holds the dependency modules among them that are not in the module's own import
+    /// closure, with their artifacts, over which alone the entry is found ([`UserCache::over`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_module(
         &self,
@@ -1470,265 +1490,76 @@ impl UserCache {
         self_digests: Option<crate::build::interface::SelfDigests>,
         artifact: &Hash,
         messages: &str,
-        reads: &[ObservedRead],
-        untracked: bool,
-        imported: Option<&[(String, Hash)]>,
+        observed: &Observed<'_>,
         source: &Path,
         workspace: &Path,
         module_name: Option<&str>,
         build: &Path,
-        scope: Scope,
     ) -> bool {
         if output::skip_cache_writes() { return false; }
         let norm_src = normalize_source(source);
-        let dir = norm_src.parent().expect("a source's directory");
         let canon_ws = canonical_path(workspace);
-        let norm_ws = normalize_source(workspace);
-        let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
-        let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
-        let by_name = scope == Scope::Conditional { prefix: None, named: true };
-        let mut scope = scope;
-        let mut recorded_reads: Vec<serde_json::Value> = Vec::with_capacity(reads.len());
-        for read in reads {
-            if read.raw.as_os_str().is_empty() || !read.abs.is_absolute() {
-                return false;
-            }
-            let clean_abs = normalize_source(&read.abs);
-            let (kind, stored_path, check_path) = if !read.raw.is_absolute() {
-                let expected = normalize_source(&canon_ws.join(&read.raw));
-                if clean_abs != expected {
-                    return false;
-                }
-                ("cwd", read.raw.clone(), expected)
-            } else {
-                let clean_raw = normalize_source(&read.raw);
-                let in_ws = clean_abs.starts_with(&canon_ws) || clean_abs.starts_with(&norm_ws);
-                let in_mod_tree = in_ws
-                    || mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r))
-                    || canon_mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
-                // By a path in the package without `..`, which could lead out of it.
-                let in_package = by_name
-                    && clean_raw == clean_abs
-                    && !clean_abs.components().any(|c| c == std::path::Component::ParentDir)
-                    && mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
-                if read.source_relative || in_package {
-                    if clean_raw != clean_abs {
-                        return false;
-                    }
-                    if let Ok(rel) = clean_raw.strip_prefix(dir)
-                        && !rel.as_os_str().is_empty()
-                        && !rel.is_absolute()
-                    {
-                        ("source_rel", rel.to_path_buf(), clean_raw)
-                    } else {
-                        let rel = relative(dir, &clean_abs);
-                        let up = leading_parents(&rel);
-                        if !rel.as_os_str().is_empty() && !rel.is_absolute() && (up == 0 || no_symlink_ancestors(dir, up)) {
-                            ("parent_rel", rel, clean_abs)
-                        } else {
-                            scope = Scope::PathDependent;
-                            ("abs", clean_abs.clone(), clean_abs)
-                        }
-                    }
-                } else if !in_mod_tree && !clean_abs.starts_with(dir) {
-                    // Fixed absolute read outside the workspace and package tree (e.g. toolchain `cadical`):
-                    // reusable across worktrees on this machine via exact BLAKE3 validation, omitted from packs.
-                    ("external_abs", clean_abs.clone(), clean_abs)
-                } else {
-                    scope = Scope::PathDependent;
-                    ("abs", clean_abs.clone(), clean_abs)
-                }
-            };
-            let hash: Option<String> = match std::fs::metadata(&check_path) {
-                Ok(meta) if meta.is_file() => match std::fs::read(&check_path) {
-                    Ok(bytes) => Some(blake3::hash(&bytes).to_hex().to_string()),
-                    Err(_) => return false,
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                _ => return false,
-            };
-            recorded_reads.push(serde_json::json!({
-                "kind": kind,
-                "path": stored_path.to_string_lossy(),
-                "hash": hash,
-            }));
+        // `lean FILE` elaborated a file whose entry it could not take: builds go on taking it.
+        if self.is_lean_file(&norm_src)
+            && self.lookup_with_workspace_precomputed(key, &norm_src, None, Some(&canon_ws), observed.inputs, false).is_some()
+        {
+            return true;
         }
+        let roots = {
+            let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
+            let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
+            [Some(normalize_source(workspace)), mod_root, canon_mod_root].into_iter().flatten().collect::<Vec<_>>()
+        };
+        // A read that no lookup could check is untracked, as the rest of what elaboration took from outside.
+        let mut untracked = observed.files.untracked;
+        let mut recorded = |reads: &[ObservedRead]| -> Vec<serde_json::Value> {
+            let rows: Vec<_> = reads.iter().filter_map(|read| recorded_read(read, &norm_src, &canon_ws, &roots)).collect();
+            untracked |= rows.len() < reads.len();
+            rows
+        };
+        let (reads, linter_reads) = (recorded(&observed.files.files), recorded(&observed.files.linter_files));
         let target = crate::artifact::path(&self.store, artifact);
         if let Err(e) = link(&crate::artifact::path(build, artifact), &target) {
             output::cache_failure(&target, e);
             return false;
         }
-        let real_src = canonical_path(&norm_src);
-        let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        let iface_key = imported.is_none().then_some(iface_key).flatten();
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, untracked, imported, &site, scope, self_digests);
-        self.touch_module_mark(module);
-        !output::skip_cache_writes()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn write_source_index(
-        &self,
-        key: &Hash,
-        iface_key: Option<&Hash>,
-        artifact: &Hash,
-        messages: &str,
-        recorded_reads: &[serde_json::Value],
-        untracked: bool,
-        imported: Option<&[(String, Hash)]>,
-        site: &Site<'_>,
-        scope: Scope,
-        self_digests: Option<crate::build::interface::SelfDigests>,
-    ) {
-        let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
-        if untracked { entry["untracked"] = serde_json::Value::Bool(true); }
-        if let Some(imported) = imported {
-            entry["no_interface"] = serde_json::Value::Bool(true);
+        let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": reads});
+        if !linter_reads.is_empty() { entry["linter_reads"] = linter_reads.into(); }
+        if untracked { entry["untracked"] = true.into(); }
+        if observed.files.path_observed {
+            entry["observed_path"] = serde_json::json!([norm_src.to_string_lossy(), canonical_path(&norm_src).to_string_lossy()]);
+        }
+        if let Some(inputs) = observed.inputs { entry["inputs"] = inputs.into(); }
+        if let Some(imported) = observed.imported {
+            entry["no_interface"] = true.into();
             if !imported.is_empty() {
                 entry["imported"] = imported.iter().map(|(m, hash)| serde_json::json!([m, crate::artifact::hex(hash)])).collect();
             }
         }
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
-            entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
+            entry["stand_in"] = (origin == crate::artifact::Origin::StandIn).into();
         }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
         }
-        match scope {
-            Scope::Portable => {
-                self.write_index(key, &entry);
-                if let Some(ik) = iface_key {
-                    self.write_index(ik, &entry);
-                }
+        for k in std::iter::once(key).chain(iface_key.filter(|_| observed.imported.is_none())) {
+            if observed.path_dependent {
+                self.write_scoped(k, entry.clone(), &norm_src);
+                self.write_index(k, &serde_json::json!({"path_dependent": true}));
+            } else {
+                self.write_index(k, &entry);
             }
-            Scope::PathDependent => {
-                for k in std::iter::once(key).chain(iface_key) {
-                    self.write_scoped(k, entry.clone(), site.source);
-                    self.write_index(k, &serde_json::json!({"path_dependent": true}));
-                }
-            }
-            Scope::Conditional { prefix, .. } => self.write_conditional(key, iface_key, entry, site, prefix),
         }
+        self.touch_module_mark(module);
+        !output::skip_cache_writes()
     }
 
-    /// Write `entry` under `key` scoped to the source path `norm_src`, returning its scoped form.
-    fn write_scoped(&self, key: &Hash, mut entry: serde_json::Value, norm_src: &Path) -> serde_json::Value {
+    /// Write `entry` under `key` scoped to the source path `norm_src`.
+    fn write_scoped(&self, key: &Hash, mut entry: serde_json::Value, norm_src: &Path) {
         let real_src = canonical_path(norm_src);
         entry["source_path"] = serde_json::Value::from(norm_src.to_string_lossy());
         entry["real_source_path"] = serde_json::Value::from(real_src.to_string_lossy());
         self.write_index(&key_for_path(key, norm_src, &real_src), &entry);
-        entry
-    }
-
-    /// Write the [`Scope::Conditional`] entry `entry` (unscoped) of the module at `site` under `key`: scoped to its
-    /// source path, with a marker at `key` naming it for verification at other paths. When the marker names an entry
-    /// that is this one, made at another site whose paths all differ from this one's with lengths of the other parity,
-    /// `key` gets the entry, portable: the module's elaboration was the same at both, as far as its `fileName`, its
-    /// resolved path and its working directory could tell them apart. What the two paths have in common proves nothing:
-    /// checkouts of a package mostly share the name of its directory (`.lake/packages/NAME`), and that a module does not
-    /// depend on that name, in what it makes or in how it finds the package's files, is assumed. A portable entry the cache has for `key` stays.
-    /// The interface key `iface_key` gets the portable entry when `key` does, else a scoped one.
-    fn write_conditional(&self, key: &Hash, iface_key: Option<&Hash>, entry: serde_json::Value, site: &Site<'_>, prefix: Option<(usize, Hash)>) {
-        let scoped = self.write_scoped(key, entry.clone(), site.source);
-        // A portable entry that is this one stays.
-        let portable = |c: &Self, k: &Hash| {
-            c.read_index(k).is_some_and(|(_, e)| e.get("path_dependent").and_then(|v| v.as_bool()) != Some(true) && same_entry(&e, &entry))
-        };
-        if let Some(ik) = iface_key && !portable(self, ik) {
-            self.write_scoped(ik, entry.clone(), site.source);
-            self.write_index(ik, &serde_json::json!({"path_dependent": true}));
-        }
-        if portable(self, key) {
-            return;
-        }
-        // A file outside the package tree that a build of the module read at its full path may be named through its
-        // path (`../x`, kept in a reference by an earlier command): the same file for both sites, another for a third.
-        let external = entry["reads"].as_array().is_some_and(|r| r.iter().any(|r| r.get("kind").and_then(|k| k.as_str()) == Some("external_abs")));
-        if let Some((_, marker)) = self.read_index(key)
-            && let Some(verify) = marker.get("verify")
-            && let Some(other) = Site::of_marker(verify)
-            && let Some((_, other_entry)) = self.read_index(&key_for_path(key, other.source, other.real_source))
-            && same_entry(&other_entry, &entry)
-        {
-            if site.apart_from(&other) && !external {
-                self.write_index(key, &entry);
-                if let Some(ik) = iface_key {
-                    self.write_index(ik, &entry);
-                }
-                return;
-            }
-            // The marker names this entry, verifiable by its prefix: it stays.
-            if prefix.is_none() && verify.get("prefix").is_some_and(|p| !p.is_null()) {
-                return;
-            }
-        }
-        let mut verify = serde_json::json!({
-            "source_path": scoped["source_path"],
-            "real_source_path": scoped["real_source_path"],
-            "workspace": site.workspace.to_string_lossy(),
-            "package_root": site.package_root.map(|r| r.to_string_lossy().into_owned()),
-            "prefix": serde_json::Value::Null,
-        });
-        if let Some((last, digest)) = prefix {
-            verify["prefix"] = serde_json::json!([last, crate::artifact::hex(&digest)]);
-        }
-        self.write_index(key, &serde_json::json!({"path_dependent": true, "verify": verify}));
-    }
-
-    /// The entry of `key` another source path made, which serves `source` in `workspace` once the module is verified
-    /// here ([`Scope::Conditional`]): its artifact is in the store and the files it read, relative to `source`, are
-    /// unchanged.
-    pub(crate) fn lookup_unverified(&self, key: &Hash, source: &Path, workspace: &Path, leap_only: bool) -> Option<Unverified> {
-        let canon_ws = canonical_path(workspace);
-        let norm_src = normalize_source(source);
-        let (_, marker) = self.read_index(key)?;
-        let verify = marker.get("verify")?;
-        let other_src = verify.get("source_path").and_then(|v| v.as_str())?;
-        let other_real = verify.get("real_source_path").and_then(|v| v.as_str())?;
-        if other_src == norm_src.to_string_lossy() {
-            return None;
-        }
-        let prefix = match verify.get("prefix")? {
-            serde_json::Value::Null => None,
-            p => Some((p.get(0)?.as_u64()? as usize, crate::artifact::of_hex(p.get(1)?.as_str()?).ok()?)),
-        };
-        let (other_src, other_real) = (Path::new(other_src), Path::new(other_real));
-        let (path, text) = self.read_index_text(&key_for_path(key, other_src, other_real))?;
-        let raw_entry: RawIndexEntry = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        if raw_entry
-            .reads
-            .as_ref()?
-            .iter()
-            .any(|r| matches!(r, RawReadItem::Obj(e) if e.kind.as_deref() == Some("abs")))
-        {
-            return None;
-        }
-        let cand = self.parse_candidate(raw_entry, &path, &norm_src, Some((other_src, other_real)), Vec::new(), true, false)?;
-        let mut entry = self.validate_candidate_ref(&cand, &canon_ws)?;
-        if leap_only && !leap_built(self, &entry) {
-            return None;
-        }
-        let scoped: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        entry.path_dependent = true;
-        Some(Unverified { entry, prefix, scoped })
-    }
-
-    /// Record `u`'s entry for `source` in `workspace` (of module `module_name`, module key `module`, interface key
-    /// `iface_key`), where the module was verified.
-    pub(crate) fn record_verified(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, u: &Unverified, source: &Path, workspace: &Path, module_name: &str) {
-        if output::skip_cache_writes() { return; }
-        let norm_src = normalize_source(source);
-        let real_src = canonical_path(&norm_src);
-        let canon_ws = canonical_path(workspace);
-        let root = module_source_root(&norm_src, module_name);
-        let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: root.as_deref() };
-        let mut entry = u.scoped.clone();
-        let fields = entry.as_object_mut().expect("an index entry");
-        fields.remove("source_path");
-        fields.remove("real_source_path");
-        let iface_key = (fields.get("no_interface").and_then(|v| v.as_bool()) != Some(true)).then_some(iface_key).flatten();
-        self.write_conditional(key, iface_key, entry, &site, u.prefix);
-        self.touch_module_mark(module);
     }
 
     /// Record a converted stock `.olean` (`Origin::StandIn`) under a workspace- and source-scoped key bound to the
@@ -1748,10 +1579,11 @@ impl UserCache {
         stock_files: &[(PathBuf, Hash)],
         build: &Path,
     ) -> bool {
-        self.record_stand_in_with_interface(module, key, None, None, artifact, messages, source, workspace, stock_files, build)
+        self.record_stand_in_with_interface(module, key, None, None, artifact, messages, None, source, workspace, stock_files, build)
     }
 
-    /// Like [`UserCache::record_stand_in`], additionally publishing under `iface_key` and storing `self_digests`.
+    /// Like [`UserCache::record_stand_in`], additionally publishing under `iface_key` and storing `self_digests`, for
+    /// a module whose library has the extra inputs `inputs` ([`super::plan::NativeKey::inputs`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_stand_in_with_interface(
         &self,
@@ -1761,6 +1593,7 @@ impl UserCache {
         self_digests: Option<crate::build::interface::SelfDigests>,
         artifact: &Hash,
         messages: &str,
+        inputs: Option<&str>,
         source: &Path,
         workspace: &Path,
         stock_files: &[(PathBuf, Hash)],
@@ -1796,6 +1629,7 @@ impl UserCache {
             "real_source_path": real_src.to_string_lossy(),
             "stock_files": hashed,
         });
+        if let Some(inputs) = inputs { entry["inputs"] = inputs.into(); }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
         }
@@ -1910,56 +1744,37 @@ impl UserCache {
     }
 }
 
-/// Where a module was built: its source path, the path that resolves to, its workspace and its package root.
-struct Site<'a> {
-    source: &'a Path,
-    real_source: &'a Path,
-    workspace: &'a Path,
-    package_root: Option<&'a Path>,
-}
-
-impl<'a> Site<'a> {
-    /// The site a [`Scope::Conditional`] marker's `verify` names.
-    fn of_marker(verify: &'a serde_json::Value) -> Option<Site<'a>> {
-        let path = |f: &str| verify.get(f).and_then(|v| v.as_str()).map(Path::new);
-        Some(Site { source: path("source_path")?, real_source: path("real_source_path")?, workspace: path("workspace")?, package_root: path("package_root") })
+/// The index entry's row of the file `read` that the module of source `norm_src` in the workspace `canon_ws` read, with the
+/// file's current hash: by its path from the workspace when it was read by a relative one, else from the module's directory when
+/// it is in one of `roots` or the workspace. None when a lookup could not tell which file it is, or it cannot be hashed.
+fn recorded_read(read: &ObservedRead, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf]) -> Option<serde_json::Value> {
+    if read.raw.as_os_str().is_empty() || !read.abs.is_absolute() {
+        return None;
     }
-
-    /// Whether each path of the two sites has lengths of opposite parity (so differs), a package root on both.
-    fn apart_from(&self, other: &Site<'_>) -> bool {
-        let opposite = |a: &Path, b: &Path| a.as_os_str().len() % 2 != b.as_os_str().len() % 2;
-        let (Some(root), Some(other_root)) = (self.package_root, other.package_root) else { return false };
-        opposite(self.source, other.source)
-            && opposite(self.real_source, other.real_source)
-            && opposite(self.workspace, other.workspace)
-            && opposite(root, other_root)
-    }
-}
-
-/// Whether two index entries of a module have the same artifact, messages and reads (in any order).
-fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    let reads = |e: &serde_json::Value| {
-        let mut r: Vec<String> = e.get("reads").and_then(|v| v.as_array()).map(|a| a.iter().map(|x| x.to_string()).collect()).unwrap_or_default();
-        r.sort();
-        r
+    let dir = norm_src.parent().expect("a source's directory");
+    let file = normalize_source(&read.abs);
+    let (kind, stored_path) = if !read.raw.is_absolute() {
+        // After a change of the current directory, by its path from the workspace.
+        let raw_at = normalize_source(&canon_ws.join(&read.raw));
+        ("cwd", if raw_at == file { read.raw.clone() } else { file.strip_prefix(canon_ws).ok()?.to_owned() })
+    } else if !read.source_relative && !file.starts_with(canon_ws) && !file.starts_with(dir) && !roots.iter().any(|r| file.starts_with(r)) {
+        // Outside the workspace and the package (e.g. the toolchain's `cadical`): the same file for every checkout on this
+        // machine, omitted from packs.
+        ("external_abs", file.clone())
+    } else {
+        let rel = relative(dir, &file);
+        let up = leading_parents(&rel);
+        if normalize_source(&read.raw) != file || rel.as_os_str().is_empty() || rel.is_absolute() || (up > 0 && !no_symlink_ancestors(dir, up)) {
+            return None;
+        }
+        (if up == 0 { "source_rel" } else { "parent_rel" }, rel)
     };
-    a.get("artifact") == b.get("artifact")
-        && a.get("messages") == b.get("messages")
-        && a.get("no_interface") == b.get("no_interface")
-        && a.get("imported") == b.get("imported")
-        && a.get("reads").is_some()
-        && reads(a) == reads(b)
-}
-
-/// Whether the index file `local` yields to `incoming`, from a dependency archive: `local` is scoped to source paths
-/// (a path-dependent marker) and `incoming` is portable.
-pub(crate) fn yields_to(local: &Path, incoming: &Path) -> bool {
-    let marker = |p: &Path| {
-        std::fs::read_to_string(p).ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .map(|e| e.get("path_dependent").and_then(|v| v.as_bool()) == Some(true))
+    let hash = match std::fs::metadata(&file) {
+        Ok(meta) if meta.is_file() => Some(crate::artifact::hex(&file_digest(&file)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => return None,
     };
-    marker(local) == Some(true) && marker(incoming) == Some(false)
+    Some(serde_json::json!({"kind": kind, "path": stored_path.to_string_lossy(), "hash": hash}))
 }
 
 fn leading_parents(path: &Path) -> usize {
@@ -2227,7 +2042,7 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hash, ObservedRead, Scope, UserCache, yields_to};
+    use super::{FileReads, Hash, Observed, ObservedRead, UserCache};
 
     fn src_read(path: std::path::PathBuf) -> ObservedRead {
         ObservedRead { raw: path.clone(), abs: path, source_relative: true, redirected_from: None }
@@ -2341,25 +2156,20 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A conditional entry serves its own checkout, and another once verified there; verified, or made the same, at
-    /// two checkouts whose paths have lengths of opposite parity, it is portable. A local path-dependent marker yields
-    /// to an archive's portable entry.
+    /// A build takes an entry built with its library's current extra inputs, whatever the module's linters read and however
+    /// else its elaboration depended on its surroundings; `lean FILE` takes FILE's only when an elaboration would see the same.
     #[test]
-    fn conditional_entries_verify_and_promote_across_opposite_parity_checkouts() {
-        let root = std::env::temp_dir().join(format!("leap-user-cache-conditional-{}", std::process::id()));
+    fn builds_check_declared_inputs_and_lean_file_checks_all() {
+        let root = std::env::temp_dir().join(format!("leap-user-cache-observed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = UserCache::open_in(root.clone(), None);
         let build = root.join("build");
-        // Checkouts `a` and `ccc` have paths of one parity, `bb` of the other.
-        for dir in [&cache.store, &cache.index, &cache.modules, &build, &root.join("a/Pkg"), &root.join("bb/Pkg"), &root.join("ccc/Pkg")] {
-            std::fs::create_dir_all(dir).unwrap();
+        let src = |c: &str| root.join(c).join("Pkg/M.lean");
+        for c in ["a", "b"] {
+            std::fs::create_dir_all(root.join(c).join("Pkg")).unwrap();
+            std::fs::write(src(c), "def x := 1").unwrap();
+            for file in ["data", "linted"] { std::fs::write(root.join(c).join(file), "one").unwrap(); }
         }
-        let ws = |c: &str| root.join(c);
-        let src = |c: &str| {
-            let p = root.join(c).join("Pkg/M.lean");
-            std::fs::write(&p, "def x := 1").unwrap();
-            p
-        };
         let write_art = |bytes: &[u8]| {
             let h = *blake3::hash(bytes).as_bytes();
             let p = crate::artifact::path(&build, &h);
@@ -2368,91 +2178,70 @@ mod tests {
             h
         };
         let (art, other_art) = (write_art(b"artifact"), write_art(b"other artifact"));
-        let module = [1; 32];
-        let record = |key: &Hash, c: &str, art: &Hash, prefix: Option<(usize, Hash)>| {
-            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }));
+        let record = |cache: &UserCache, key: &Hash, art: &Hash, files: &FileReads, inputs: Option<&str>| {
+            let observed = Observed { files, inputs, imported: None, path_dependent: false };
+            assert!(cache.record_module(&[1; 32], key, None, None, art, "", &observed, &src("a"), &root.join("a"), Some("Pkg.M"), &build));
         };
+        let look = |key: &Hash, c: &str, inputs: Option<&str>| {
+            cache.lookup_in_prefer(key, &src(c), &root.join(c), false, None, inputs).map(|e| e.artifact)
+        };
+        let lean = |c: &str| UserCache::open_in(root.clone(), None).for_lean_file(Some(&src(c)));
+        let lean_takes = |key: &Hash, c: &str| lean(c).lookup_in(key, &src(c), &root.join(c), false).is_some();
 
-        // Prefix: a hit in its own checkout, unverified in another, portable once verified there.
+        // The files its commands read count for a build, those its linters read for `lean` alone.
+        let reads = FileReads { files: vec![abs_read(root.join("a/data"))], linter_files: vec![abs_read(root.join("a/linted"))], ..Default::default() };
         let key = [2; 32];
-        record(&key, "a", &art, Some((0, [5; 32])));
-        assert!(cache.lookup(&key, &src("a")).is_some_and(|e| e.path_dependent && e.artifact == art));
-        assert!(cache.lookup(&key, &src("bb")).is_none());
-        assert!(cache.lookup_unverified(&key, &src("a"), &ws("a"), false).is_none(), "its own checkout's entry is no other's");
-        let u = cache.lookup_unverified(&key, &src("bb"), &ws("bb"), false).expect("unverified in bb");
-        assert_eq!((u.prefix, u.entry.artifact), (Some((0, [5; 32])), art));
-        cache.record_verified(&module, &key, None, &u, &src("bb"), &ws("bb"), "Pkg.M");
-        assert!(cache.lookup(&key, &src("ccc")).is_some_and(|e| !e.path_dependent && e.artifact == art), "portable once verified");
+        record(&cache, &key, &art, &reads, None);
+        assert!(look(&key, "a", None).is_some() && look(&key, "b", None).is_some());
+        assert!(lean_takes(&key, "a") && lean_takes(&key, "b"));
+        std::fs::write(root.join("b/linted"), "two").unwrap();
+        assert!(look(&key, "b", None).is_some(), "a file a linter read");
+        assert!(!lean_takes(&key, "b"), "a file a linter read, for `lean`");
+        // An elaboration of `lean` leaves the entry that builds take, and replaces one that they do not.
+        record(&lean("a"), &key, &other_art, &reads, None);
+        assert_eq!(look(&key, "a", None), Some(art));
+        std::fs::write(root.join("a/data"), "two").unwrap();
+        assert!(look(&key, "a", None).is_none(), "a file a command read");
+        record(&lean("a"), &key, &other_art, &reads, None);
+        assert_eq!(look(&key, "a", None), Some(other_art));
 
-        // Verified at a checkout of the same parity: only that checkout's.
-        let key = [3; 32];
-        record(&key, "a", &art, Some((0, [5; 32])));
-        let u = cache.lookup_unverified(&key, &src("ccc"), &ws("ccc"), false).expect("unverified in ccc");
-        cache.record_verified(&module, &key, None, &u, &src("ccc"), &ws("ccc"), "Pkg.M");
-        assert!(cache.lookup(&key, &src("ccc")).is_some_and(|e| e.path_dependent));
-        assert!(cache.lookup(&key, &src("bb")).is_none());
-
-        // Full: the same entry built at a checkout of the other parity is portable; a different one is not.
-        let key = [4; 32];
-        record(&key, "a", &art, None);
-        assert!(cache.lookup_unverified(&key, &src("bb"), &ws("bb"), false).is_some_and(|u| u.prefix.is_none()));
-        record(&key, "ccc", &art, None);
-        assert!(cache.lookup(&key, &src("bb")).is_none(), "the same parity proves nothing");
-        record(&key, "bb", &art, None);
-        assert!(cache.lookup(&key, &src("a")).is_some_and(|e| !e.path_dependent));
-        let key = [6; 32];
-        record(&key, "a", &art, None);
-        record(&key, "bb", &other_art, None);
-        assert!(cache.lookup(&key, &src("ccc")).is_none());
-        assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.artifact == other_art));
-
-        // With a file of the package read by its absolute path, found from the module's: the same file at the other
-        // checkout, or another one, or another content.
-        for (n, (file, content, portable)) in [("d", "one", true), ("e", "one", false), ("d", "two", false)].into_iter().enumerate() {
-            let key = [20 + n as u8; 32];
-            for (c, file, content) in [("a", "d", "one"), ("bb", file, content)] {
-                std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
-                let path = ws(c).join("Pkg").join(file);
-                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
-                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }));
-                assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
-            }
-            assert_eq!(cache.lookup(&key, &src("bb")).unwrap().path_dependent, !portable, "{file} {content}");
-        }
-        // Not one of the workspace outside the package, nor by `..`, nor one of a module that learnt a path from elsewhere
-        // too (the current directory, a resolved link), nor one of a module whose entry a build at another path does not decide.
-        let (whole, other_paths) = (Scope::Conditional { prefix: None, named: true }, Scope::Conditional { prefix: None, named: false });
-        std::fs::write(root.join("x"), "one").unwrap();
-        for (n, (file, scope)) in [("../x", whole), ("Pkg/../y", whole), ("Pkg/d", other_paths), ("Pkg/d", Scope::Conditional { prefix: Some((0, [5; 32])), named: false }), ("Pkg/d", Scope::Portable)].into_iter().enumerate() {
-            let key = [30 + n as u8; 32];
-            for c in ["a", "bb"] {
-                let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
-                std::fs::write(&path, "one").unwrap();
-                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
-                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
-            }
-            // Kept to its path for good: a marker that no build elsewhere verifies.
-            assert_eq!(cache.read_index(&key).unwrap().1, serde_json::json!({"path_dependent": true}), "{file}");
+        // Its path, and what no lookup can check.
+        for (n, files) in [
+            FileReads { path_observed: true, ..Default::default() },
+            FileReads { untracked: true, ..Default::default() },
+            FileReads { files: vec![abs_read(root.join("a/Pkg"))], ..Default::default() },
+        ].into_iter().enumerate() {
+            let key = [10 + n as u8; 32];
+            record(&cache, &key, &art, &files, None);
+            assert!(look(&key, "a", None).is_some() && look(&key, "b", None).is_some(), "{n}");
+            assert_eq!((lean_takes(&key, "a"), lean_takes(&key, "b")), (files.path_observed, false), "{n}");
         }
 
-        // A portable entry that is the same stays; another (its reads changed since) gives way.
-        let key = [7; 32];
-        assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[], &src("a"), &ws("a"), Some("Pkg.M"), &build, Scope::Portable));
-        record(&key, "ccc", &art, None);
-        assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| !e.path_dependent && e.artifact == art));
-        record(&key, "bb", &other_art, None);
-        assert!(cache.lookup(&key, &src("a")).is_none());
-        assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.path_dependent && e.artifact == other_art));
+        // The extra inputs of its library: any will do for a command that does not know them.
+        let key = [20; 32];
+        record(&cache, &key, &art, &FileReads::default(), Some("one"));
+        assert!(look(&key, "b", Some("one")).is_some() && look(&key, "b", None).is_some());
+        assert!(look(&key, "b", Some("two")).is_none(), "other extra inputs");
+        record(&cache, &key, &art, &FileReads::default(), None);
+        assert!(look(&key, "b", Some("one")).is_none(), "unknown extra inputs");
 
-        // An archive's portable entry replaces a local marker, not a portable entry.
-        let (marker, portable, incoming) = (root.join("marker"), root.join("portable"), root.join("incoming"));
-        std::fs::write(&marker, r#"{"path_dependent":true,"verify":{}}"#).unwrap();
-        std::fs::write(&portable, r#"{"artifact":"00","messages":"","reads":[]}"#).unwrap();
-        std::fs::write(&incoming, r#"{"artifact":"01","messages":"","reads":[]}"#).unwrap();
-        assert!(yields_to(&marker, &incoming));
-        assert!(!yields_to(&portable, &incoming));
-        assert!(!yields_to(&marker, &marker));
-
+        // A conversion of stock's build is of the inputs that Lake found it up to date with, under either key, preferred or not.
+        let (key, iface_key) = ([21; 32], [22; 32]);
+        let olean = root.join("M.olean");
+        std::fs::write(&olean, "stock").unwrap();
+        let stock_files = [(olean, *blake3::hash(b"stock").as_bytes())];
+        assert!(cache.record_stand_in_with_interface(&[1; 32], &key, Some(&iface_key), None, &art, "", Some("one"), &src("a"), &root.join("a"), &stock_files, &build));
+        let (canon_ws, real_src) = (super::canonical_path(&root.join("a")), super::canonical_path(&src("a")));
+        for key in [&key, &iface_key] {
+            for preferred in [None, Some(&art)] {
+                let found = |inputs: Option<&str>| {
+                    let entry = cache.lookup_in_prefer(key, &src("a"), &root.join("a"), false, preferred, inputs).is_some();
+                    assert_eq!(cache.read_candidate(key, &src("a"), &real_src, &canon_ws, false, preferred, inputs).is_some(), entry);
+                    entry
+                };
+                assert_eq!([Some("one"), None, Some("two")].map(found), [true, true, false], "{preferred:?}");
+            }
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2817,8 +2606,7 @@ mod tests {
             "parent_rel crossing symlinked dir in ws_sym must conservatively miss",
         );
 
-        // 3. Arbitrary absolute read under `source.parent()` (hardcoded literal `/ws_real/Pkg/lit.txt`, not builtin
-        // `include_str`) must NOT portably hit in `ws_decoy` even if a matching decoy `/ws_decoy/Pkg/lit.txt` exists.
+        // 3. An absolute read under `source.parent()` is checked in each checkout's own tree.
         std::fs::write(ws_real.join("Pkg/lit.txt"), "same").unwrap();
         std::fs::write(ws_decoy.join("Pkg/lit.txt"), "same").unwrap();
         let lit_key = [44; 32];
@@ -2833,12 +2621,11 @@ mod tests {
             &build,
             false,
         ));
-        let lit_hit = cache.lookup_in(&lit_key, &src_real, &ws_real, false).expect("warm hit in origin ws");
-        assert!(lit_hit.path_dependent);
-        assert!(
-            cache.lookup_in(&lit_key, &ws_decoy.join("Pkg/M.lean"), &ws_decoy, false).is_none(),
-            "literal absolute read must not hit decoy in another checkout",
-        );
+        assert!(cache.lookup_in(&lit_key, &src_real, &ws_real, false).is_some());
+        let other = |cache: &UserCache| cache.lookup_in(&lit_key, &ws_decoy.join("Pkg/M.lean"), &ws_decoy, false);
+        assert_eq!(other(&cache).expect("the same file there").reads, [ws_decoy.join("Pkg/lit.txt")]);
+        std::fs::write(ws_decoy.join("Pkg/lit.txt"), "other").unwrap();
+        assert!(other(&cache).is_none());
 
         // 4. `ENOENT` probe is recorded (never dropped) and invalidates when the absent file is created.
         let miss_key = [46; 32];
@@ -2848,53 +2635,32 @@ mod tests {
         std::fs::write(ws_real.join("opt.txt"), "now-present").unwrap();
         assert!(cache.lookup_in(&miss_key, &src_real, &ws_real, false).is_none(), "creating absent file must invalidate");
 
-        // 5. Unreadable read (e.g. directory -> EISDIR) fails closed (`record` returns false, never drops the read).
-        let bad_read_key = [48; 32];
-        assert!(
-            !cache.record(&[49; 32], &bad_read_key, &art, "", &[cwd_read(&ws_real, "Pkg")], &src_real, &ws_real, &build, false),
-            "unreadable read must fail closed instead of being dropped",
-        );
-        assert!(cache.lookup_in(&bad_read_key, &src_real, &ws_real, false).is_none());
-
-        // 6. Temporary `setCurrentDir` into `sub` before relative read (positive AND absent) with decoy at workspace
-        // root: `read.abs` (`ws_real/sub/...`) disagrees with `ws_real.join(read.raw)`, so `record` MUST fail closed.
+        // 5. A relative read after `setCurrentDir` is of the file read, not of a decoy at the workspace's root.
         std::fs::create_dir_all(ws_real.join("sub")).unwrap();
         std::fs::write(ws_real.join("sub/data.txt"), "sub-v1").unwrap();
         std::fs::write(ws_real.join("data.txt"), "decoy").unwrap();
-        let cd_pos_read = ObservedRead {
-            raw: std::path::PathBuf::from("data.txt"),
-            abs: ws_real.join("sub/data.txt"),
-            source_relative: false,
-            redirected_from: None,
-        };
-        let cd_pos_key = [50; 32];
-        assert!(
-            !cache.record(&[51; 32], &cd_pos_key, &art, "", &[cd_pos_read], &src_real, &ws_real, &build, false),
-            "relative read after setCurrentDir must decline caching instead of hashing decoy ws/data.txt",
-        );
-        assert!(cache.lookup_in(&cd_pos_key, &src_real, &ws_real, false).is_none());
+        let read = |raw: &str, abs: std::path::PathBuf| ObservedRead { raw: raw.into(), abs, source_relative: false, redirected_from: None };
+        for (n, (raw, path)) in [("data.txt", "sub/data.txt"), ("missing-opt.txt", "sub/missing-opt.txt")].into_iter().enumerate() {
+            let key = [48 + n as u8; 32];
+            assert!(cache.record(&[47; 32], &key, &art, "", &[read(raw, ws_real.join(path))], &src_real, &ws_real, &build, false));
+            assert!(cache.lookup_in(&key, &src_real, &ws_real, false).is_some());
+            std::fs::write(ws_real.join(path), "sub-v2").unwrap();
+            assert!(cache.lookup_in(&key, &src_real, &ws_real, false).is_none(), "{path}");
+        }
 
-        let cd_abs_read = ObservedRead {
-            raw: std::path::PathBuf::from("missing-opt.txt"),
-            abs: ws_real.join("sub/missing-opt.txt"),
-            source_relative: false,
-            redirected_from: None,
-        };
-        let cd_abs_key = [52; 32];
-        assert!(
-            !cache.record(&[53; 32], &cd_abs_key, &art, "", &[cd_abs_read], &src_real, &ws_real, &build, false),
-            "absent relative read after setCurrentDir must decline caching instead of checking decoy absence",
-        );
-        assert!(cache.lookup_in(&cd_abs_key, &src_real, &ws_real, false).is_none());
-
-        // Unknown / non-absolute `read.abs` also fails closed.
-        let unknown_cwd_read = ObservedRead {
-            raw: std::path::PathBuf::from("data.txt"),
-            abs: std::path::PathBuf::from("data.txt"),
-            source_relative: false,
-            redirected_from: None,
-        };
-        assert!(!cache.record(&[54; 32], &[55; 32], &art, "", &[unknown_cwd_read], &src_real, &ws_real, &build, false));
+        // 6. A read that no lookup could check leaves the entry to builds: `lean` elaborates its file again.
+        let unchecked = [
+            cwd_read(&ws_real, "Pkg"),
+            read("data.txt", "data.txt".into()),
+        ];
+        for (n, read) in unchecked.into_iter().enumerate() {
+            let key = [50 + n as u8; 32];
+            assert!(cache.record(&[47; 32], &key, &art, "", &[read], &src_real, &ws_real, &build, false));
+            let hit = cache.lookup_in(&key, &src_real, &ws_real, false).expect("a build's hit");
+            assert!(hit.reads.is_empty() && hit.missing_reads.is_empty());
+            let lean = UserCache::open_in(root.clone(), None).for_lean_file(Some(&src_real));
+            assert!(lean.lookup_in(&key, &src_real, &ws_real, false).is_none(), "{n}");
+        }
 
         // 7. Wrong path kinds and legacy `[rel, hash]` arrays are rejected by `validate_entry`.
         let decoy_hash = blake3::hash(b"decoy").to_hex().to_string();
@@ -2914,21 +2680,6 @@ mod tests {
             }));
             assert!(cache.lookup_in(&k, &src_real, &ws_real, false).is_none(), "malformed read entry #{idx} must be rejected");
         }
-        // `kind: "abs"` with a relative path in a scoped entry must also be rejected.
-        let bad_abs_key = [70; 32];
-        let real_src_norm = super::normalize_source(&src_real);
-        let real_src_canon = super::canonical_path(&real_src_norm);
-        let scoped_bad_key = super::key_for_path(&bad_abs_key, &real_src_norm, &real_src_canon);
-        cache.write_index(&scoped_bad_key, &serde_json::json!({
-            "artifact": crate::artifact::hex(&art),
-            "messages": "",
-            "reads": [{"kind": "abs", "path": "data.txt", "hash": decoy_hash}],
-            "source_path": real_src_norm.to_string_lossy(),
-            "real_source_path": real_src_canon.to_string_lossy(),
-        }));
-        cache.write_index(&bad_abs_key, &serde_json::json!({"path_dependent": true}));
-        assert!(cache.lookup_in(&bad_abs_key, &src_real, &ws_real, false).is_none(), "relative path in kind=abs must be rejected");
-
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3118,12 +2869,12 @@ mod tests {
         let hit_restored = cache.lookup_in(&key, &src, &ws, false).expect("warm hit after restoring probed file");
         assert_eq!(hit_restored.artifact, art_present);
 
-        // 4. Replace file with directory -> miss & record fails closed (never puts a directory in `reads`).
+        // 4. Replace file with directory -> miss; a record of it leaves the directory out of `reads`.
         std::fs::remove_file(&opt).unwrap();
         std::fs::create_dir(&opt).unwrap();
         assert!(cache.lookup_in(&key, &src, &ws, false).is_none(), "replacing probed file with directory must invalidate");
-        assert!(!cache.record(&mod_key, &key, &art_present, "", std::slice::from_ref(&read), &src, &ws, &build, false),
-            "recording a directory observation must fail closed");
+        assert!(cache.record(&mod_key, &key, &art_present, "", std::slice::from_ref(&read), &src, &ws, &build, false));
+        assert!(cache.lookup_in(&key, &src, &ws, false).is_some_and(|e| e.reads.is_empty()));
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -3178,7 +2929,7 @@ mod tests {
 
         assert!(cache.record_with_interface(
             &mod_key, &exact_old, Some(&iface_key), Some(digests),
-            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, Scope::Portable,
+            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build,
         ));
         let hit = cache.lookup_in(&iface_key, &src, &ws, false).expect("interface key hits");
         assert_eq!(hit.artifact, art_old);
@@ -3206,7 +2957,7 @@ mod tests {
 
     /// Source-derived reads inside a package tree (including sibling/path dependencies outside the workspace root,
     /// such as linters reading project metadata files) are stored portably as
-    /// `parent_rel`, hardcoded literals in source stay isolated, and out-of-tree fixed reads (like toolchain `cadical`)
+    /// `parent_rel`, and out-of-tree fixed reads (like toolchain `cadical`)
     /// are stored as `external_abs` (reusable across worktrees on the same machine, omitted from release packs).
     #[test]
     fn source_derived_package_reads_and_external_abs_reuse_across_worktrees() {
@@ -3264,7 +3015,6 @@ mod tests {
             &wt1.join("app"),
             Some("Mathlib.Data.Foo"),
             &build,
-            Scope::Portable,
         ));
         let hit2 = cache.lookup_in(&key_hdr, &src2, &wt2.join("app"), false).expect("portable hit in wt2");
         assert!(!hit2.path_dependent);
@@ -3273,7 +3023,7 @@ mod tests {
         std::fs::write(wt2.join("deps/mathlib/scripts/forbiddenDirs.json"), "{\"a\": []}\n").unwrap();
         assert!(cache.lookup_in(&key_hdr, &src2, &wt2.join("app"), false).is_none());
 
-        // 2. Any in-tree absolute read NOT marked `source_relative` fails closed as path-dependent.
+        // 2. An in-tree absolute read not marked `source_relative` is checked in each checkout's own tree too.
         let lit_file = wt1.join("deps/mathlib/scripts/forbiddenDirs.json");
         let src_lit1 = wt1.join("deps/mathlib/Mathlib/Data/Lit.lean");
         let src_lit2 = wt2.join("deps/mathlib/Mathlib/Data/Lit.lean");
@@ -3293,10 +3043,9 @@ mod tests {
             &wt1.join("app"),
             Some("Mathlib.Data.Lit"),
             &build,
-            Scope::Portable,
         ));
-        assert!(cache.lookup_in(&key_lit, &src_lit1, &wt1.join("app"), false).unwrap().path_dependent);
-        assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none());
+        assert!(cache.lookup_in(&key_lit, &src_lit1, &wt1.join("app"), false).is_some());
+        assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none(), "wt2's file is another");
 
         // 3. Out-of-tree fixed binary read (toolchain `cadical`) hits across worktrees with `has_external_abs = true`
         // and invalidates when the binary changes.
@@ -3313,7 +3062,6 @@ mod tests {
             &wt1.join("app"),
             Some("Mathlib.Data.Foo"),
             &build,
-            Scope::Portable,
         ));
         let ext_hit = cache.lookup_in(&key_ext, &src2, &wt2.join("app"), false).expect("cross-worktree hit for toolchain binary");
         assert!(!ext_hit.path_dependent);
@@ -3384,17 +3132,17 @@ mod tests {
 
         let k_none = [91; 32];
         assert!(cache.record(&[90; 32], &k_none, &art, "", &[], &src, &root, &build, false));
-        let c_none = cache.read_candidate(&k_none, &norm, &real, &ws, false, None).expect("candidate without reads");
+        let c_none = cache.read_candidate(&k_none, &norm, &real, &ws, false, None, None).expect("candidate without reads");
         assert!(!c_none.needs_file_stamps());
 
         let k_miss = [92; 32];
         assert!(cache.record(&[90; 32], &k_miss, &art, "", &[src_read(missing_file)], &src, &root, &build, false));
-        let c_miss = cache.read_candidate(&k_miss, &norm, &real, &ws, false, None).expect("candidate with missing read only");
+        let c_miss = cache.read_candidate(&k_miss, &norm, &real, &ws, false, None, None).expect("candidate with missing read only");
         assert!(!c_miss.needs_file_stamps());
 
         let k_read = [93; 32];
         assert!(cache.record(&[90; 32], &k_read, &art, "", &[src_read(read_file)], &src, &root, &build, false));
-        let c_read = cache.read_candidate(&k_read, &norm, &real, &ws, false, None).expect("candidate with hashed read");
+        let c_read = cache.read_candidate(&k_read, &norm, &real, &ws, false, None, None).expect("candidate with hashed read");
         assert!(c_read.needs_file_stamps());
 
         let _ = std::fs::remove_dir_all(&root);
@@ -3494,34 +3242,34 @@ mod tests {
         let real_a = super::canonical_path(&norm_a);
 
         // Without prior preference (e.g. fresh workspace or after `--no-olean`), source-first returns B's portable build.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, None).unwrap().artifact, built_b);
-        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, None).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, None, None).unwrap().artifact, built_b);
+        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, None, None).unwrap().artifact, built_b);
 
         // With A's prior stand-in preference in mixed mode, A retains its still-valid stand-in.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a)).unwrap().artifact, standin_a);
-        let cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a)).unwrap();
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a), None).unwrap().artifact, standin_a);
+        let cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a), None).unwrap();
         assert_eq!(cand.artifact, standin_a);
         assert!(cand.from_stand_in);
         assert_eq!(cache.validate_candidate_ref(&cand, &canon_a).unwrap().artifact, standin_a);
 
         // Explicit `--no-olean` (`leap_only = true`) ignores the preference and returns B's portable build.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, true, Some(&standin_a)).unwrap().artifact, built_b);
-        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, true, Some(&standin_a)).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, true, Some(&standin_a), None).unwrap().artifact, built_b);
+        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, true, Some(&standin_a), None).unwrap().artifact, built_b);
 
         // A stale/mismatched preferred hash prefers B's portable build when present, and still falls back to the
         // valid stand-in when no portable build exists.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&other_hash)).unwrap().artifact, built_b);
-        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&other_hash)).unwrap().artifact, built_b);
-        assert_eq!(cache.lookup_in_prefer(&key_only_standin, &src_a, &ws_a, false, Some(&other_hash)).unwrap().artifact, standin_a);
-        assert_eq!(cache.read_candidate(&key_only_standin, &norm_a, &real_a, &canon_a, false, Some(&other_hash)).unwrap().artifact, standin_a);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&other_hash), None).unwrap().artifact, built_b);
+        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&other_hash), None).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key_only_standin, &src_a, &ws_a, false, Some(&other_hash), None).unwrap().artifact, standin_a);
+        assert_eq!(cache.read_candidate(&key_only_standin, &norm_a, &real_a, &canon_a, false, Some(&other_hash), None).unwrap().artifact, standin_a);
 
         // If A's stock `.olean` changes on disk, Phase 2 validation rejects the stand-in candidate and Phase 4
         // exact lookup falls through cleanly to B's portable source build.
         std::fs::write(&olean_a, b"stock-olean-a-modified").unwrap();
-        let stale_cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a)).unwrap();
+        let stale_cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a), None).unwrap();
         assert_eq!(stale_cand.artifact, standin_a);
         assert!(cache.validate_candidate_ref(&stale_cand, &canon_a).is_none());
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a)).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a), None).unwrap().artifact, built_b);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3643,7 +3391,7 @@ mod tests {
                 {"kind": "source_rel", "path": "absent.txt", "hash": serde_json::Value::Null},
             ],
         }));
-        let cand = cache.read_candidate(&key_ok, &norm_src, &real_src, &canon_ws, false, None).unwrap();
+        let cand = cache.read_candidate(&key_ok, &norm_src, &real_src, &canon_ws, false, None, None).unwrap();
         assert!(cand.needs_file_stamps());
         let entry_typed = cache.validate_candidate_ref(&cand, &canon_ws).unwrap();
         let entry_untyped = cache.lookup_in(&key_ok, &src, &ws, false).unwrap();
@@ -3680,7 +3428,7 @@ mod tests {
             cache.write_index(&k, &bad_entry);
             assert!(cache.lookup_in(&k, &src, &ws, false).is_none(), "untyped case {idx}");
             let typed_ok = cache
-                .read_candidate(&k, &norm_src, &real_src, &canon_ws, false, None)
+                .read_candidate(&k, &norm_src, &real_src, &canon_ws, false, None, None)
                 .and_then(|c| cache.validate_candidate_ref(&c, &canon_ws))
                 .is_some();
             assert!(!typed_ok, "typed case {idx}");
@@ -3773,7 +3521,7 @@ mod tests {
     }
 
     #[test]
-    fn no_interface_entry_skips_iface_key_and_record_verified() {
+    fn no_interface_entry_skips_iface_key() {
         let root = std::env::temp_dir().join(format!("leap-no-interface-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = super::UserCache::open_in(root.join("cache"), None);
@@ -3796,7 +3544,6 @@ mod tests {
         let mod_key = [11u8; 32];
         let exact_key = [22u8; 32];
         let iface_key = super::UserCache::interface_key(&mod_key, true, &[33u8; 32]);
-        let prefix = Some((0usize, [44u8; 32]));
 
         assert!(cache.record_module(
             &mod_key,
@@ -3805,14 +3552,11 @@ mod tests {
             None,
             &art,
             "",
-            &[],
-            false,
-            Some(&[("Dep.Foo".to_owned(), [55u8; 32])]),
+            &Observed { files: &FileReads::default(), inputs: None, imported: Some(&[("Dep.Foo".to_owned(), [55u8; 32])]), path_dependent: false },
             &src1,
             &ws1,
             Some("Proj.Read"),
             &build,
-            super::Scope::Conditional { prefix, named: true },
         ));
         // The entry is found only over a set with the artifact of the dependency module that was imported.
         assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_none(), "no set");
@@ -3826,21 +3570,11 @@ mod tests {
         for (name, rows) in [("changed", foo([56u8; 32])), ("without", format!("Init {}\n", crate::artifact::hex(&[1u8; 32])))] {
             cache.over(&set(name, &rows));
             assert!(cache.lookup_in(&exact_key, &src1, &ws1, false).is_none(), "{name}");
-            assert!(cache.lookup_unverified(&exact_key, &src2, &ws2, false).is_none(), "{name}, unverified");
         }
         cache.over(&set("same", &foo([55u8; 32])));
         let hit1 = cache.lookup_in(&exact_key, &src1, &ws1, false).expect("exact key hits");
         assert!(hit1.no_interface, "exact entry carries no_interface");
         assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "iface key must not be written");
-
-        // Verifying the conditional entry in another checkout must preserve `no_interface` and still skip `iface_key`.
-        let u = cache.lookup_unverified(&exact_key, &src2, &ws2, false).expect("unverified exact entry");
-        assert!(u.entry.no_interface, "unverified entry carries no_interface");
-        cache.record_verified(&mod_key, &exact_key, Some(&iface_key), &u, &src2, &ws2, "Proj.Read");
-        let hit2 = cache.lookup_in(&exact_key, &src2, &ws2, false).expect("verified exact key hits");
-        assert!(hit2.no_interface, "verified entry preserves no_interface");
-        assert!(cache.lookup_in(&iface_key, &src2, &ws2, false).is_none(), "record_verified must not publish iface key");
-        assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "portable promotion must not publish iface key");
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -1862,33 +1862,11 @@ pub struct Rt<H: Host> {
     pub(crate) file_name_ptr: usize,
     /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
     pub(crate) file_name_observed: bool,
-    /// Whether `ST.Ref` undo tracking is active for a perturbed-prefix non-interference probe.
-    pub(crate) ref_undo_active: bool,
-    /// Optional `[min, max)` cell-context range identifying `ST.Ref`s allocated inside the active
-    /// probe scope (including natively allocated cells via `Form::RefMk`), which are local state
-    /// and excluded from pre-existing `ST.Ref` undo tracking.
-    pub(crate) ref_undo_local_context: Option<(usize, usize)>,
-    /// Pre-existing `ST.Ref` snapshots and newly-created ref/promise addresses for the active probe scope.
-    pub(crate) ref_undo: Option<RefUndoLog>,
-    /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
-    pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
-}
-
-/// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
-#[derive(Default)]
-pub struct RefUndoLog {
-    /// Addresses of `ST.Ref` / `IO.Promise` cells allocated inside the scope (excluded as local state).
-    pub created: rustc_hash::FxHashSet<usize>,
-    /// Pre-mutation `(ref_obj, original_value)` for each pre-existing `ST.Ref` modified in the scope.
-    pub originals: rustc_hash::FxHashMap<usize, (Obj, Obj)>,
-    /// True if a non-undoable side effect occurred (e.g. resolving a pre-existing `IO.Promise`).
-    pub non_undoable: bool,
 }
 
 thread_local! {
     static FILE_NAME_CAPI: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
-    static REF_UNDO_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COMMAND_RUNTIME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1901,10 +1879,6 @@ pub(crate) fn ref_cross_runtime() -> bool { COMMAND_RUNTIME.get() != 0 }
 /// when waiting for a worker's reply with the runtime borrowed mutably.
 pub fn wait_for_command<T>(wait: impl FnOnce() -> T) -> T {
     crate::tasks::while_parked(COMMAND_RUNTIME.get(), wait)
-}
-
-pub(crate) fn ref_undo_watching() -> bool {
-    REF_UNDO_WATCH.with(|c| c.get())
 }
 
 /// Record C-ABI string operations touching the active module's `fileName` object.
@@ -1920,7 +1894,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -2025,72 +1999,6 @@ impl<H: Host> Rt<H> {
         }
     }
 
-    /// Begin recording pre-existing `ST.Ref` mutations and `IO.Promise` resolutions for rollback and
-    /// non-interference comparison. When `local_context` is `Some((min, max))`, non-persistent,
-    /// non-shared `ST.Ref`s whose `cell_context()` lies in `[min, max)` were allocated inside this
-    /// scope (including inline native `Form::RefMk` allocations) and are excluded as local state.
-    /// A scope begun inside another is nested in it: the enclosing scope resumes when it ends.
-    pub fn begin_ref_undo(&mut self, local_context: Option<(usize, usize)>) {
-        if self.ref_undo_active {
-            let outer = (self.ref_undo_local_context.take(), self.ref_undo.take());
-            self.ref_undo_stack.push(outer);
-        }
-        self.ref_undo_active = true;
-        self.ref_undo_local_context = local_context;
-        self.ref_undo = None;
-        REF_UNDO_WATCH.with(|c| c.set(true));
-    }
-
-    /// End `ST.Ref` mutation recording and return the collected undo log. When the scope was nested, the enclosing
-    /// scope resumes and takes what the nested one recorded that it would have recorded itself: the original values of
-    /// references that are pre-existing for it, the references created since it began, and whether anything was not
-    /// undoable.
-    pub fn end_ref_undo(&mut self) -> RefUndoLog {
-        let log = self.ref_undo.take().unwrap_or_default();
-        let Some((outer_context, outer_log)) = self.ref_undo_stack.pop() else {
-            self.ref_undo_active = false;
-            self.ref_undo_local_context = None;
-            REF_UNDO_WATCH.with(|c| c.set(false));
-            return log;
-        };
-        self.ref_undo_local_context = outer_context;
-        let mut outer = outer_log.unwrap_or_default();
-        for (&addr, (reference, original)) in &log.originals {
-            if let Some((min_ctx, max_ctx)) = outer_context {
-                let r = reference.borrow();
-                let ctx = r.cell_context();
-                if !r.is_persistent() && !r.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                    continue;
-                }
-            }
-            if !outer.created.contains(&addr) && !outer.originals.contains_key(&addr) {
-                outer.originals.insert(addr, (reference.clone(), original.clone()));
-            }
-        }
-        outer.created.extend(log.created.iter().copied());
-        outer.non_undoable |= log.non_undoable;
-        self.ref_undo = Some(outer);
-        log
-    }
-
-    /// Run `f` with `ST.Ref` undo recording paused, for writes that restore recorded values.
-    pub fn without_ref_undo<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let active = std::mem::replace(&mut self.ref_undo_active, false);
-        let watch = REF_UNDO_WATCH.with(|c| c.replace(false));
-        let result = f(self);
-        self.ref_undo_active = active;
-        REF_UNDO_WATCH.with(|c| c.set(watch));
-        result
-    }
-
-    /// Record a freshly allocated `ST.Ref` or `IO.Promise` inside the active undo scope.
-    #[inline(always)]
-    pub(crate) fn note_ref_created(&mut self, addr: usize) {
-        if self.ref_undo_active {
-            self.ref_undo.get_or_insert_with(RefUndoLog::default).created.insert(addr);
-        }
-    }
-
     pub fn set_shared_refs(&mut self, state: std::sync::Arc<SharedRefState>, role: SharedRefRole) {
         COMMAND_RUNTIME.set(self.tasks.owner_id());
         self.shared_refs = Some((state, role));
@@ -2177,58 +2085,6 @@ impl<H: Host> Rt<H> {
                 Err(format!("changed initialized value contains {kind:?}"))
             }
         }
-    }
-
-    /// Record the pre-mutation value of `reference` if it is a pre-existing `ST.Ref` in the active undo scope.
-    #[inline(always)]
-    pub(crate) fn note_ref_before_write(&mut self, reference: Ref<'_>) {
-        if !self.ref_undo_active {
-            return;
-        }
-        if let Some((min_ctx, max_ctx)) = self.ref_undo_local_context {
-            let ctx = reference.cell_context();
-            if !reference.is_persistent() && !reference.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                return;
-            }
-        }
-        let log = self.ref_undo.get_or_insert_with(RefUndoLog::default);
-        let addr = reference.addr();
-        if log.created.contains(&addr) || log.originals.contains_key(&addr) {
-            return;
-        }
-        if reference.cell_value_addr() == 0 {
-            log.non_undoable = true;
-        } else {
-            log.originals.insert(addr, (reference.to_owned(), reference.read_ref_cell(false)));
-        }
-    }
-
-    /// Record that a pre-existing `IO.Promise` was resolved inside the active undo scope.
-    #[inline(always)]
-    pub(crate) fn note_promise_resolve(&mut self, promise: Ref<'_>) {
-        if !self.ref_undo_active {
-            return;
-        }
-        if let Some((min_ctx, max_ctx)) = self.ref_undo_local_context {
-            let ctx = promise.cell_context();
-            if !promise.is_persistent() && !promise.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                return;
-            }
-        }
-        let log = self.ref_undo.get_or_insert_with(RefUndoLog::default);
-        if !log.created.contains(&promise.addr()) {
-            log.non_undoable = true;
-        }
-    }
-
-    /// Restore every pre-existing `ST.Ref` recorded in `log` to its pre-scope value.
-    pub fn rollback_ref_undo(&mut self, log: &RefUndoLog) -> R<()> {
-        self.without_ref_undo(|rt| {
-            for (ref_obj, orig_val) in log.originals.values() {
-                let _ = crate::prims::sys::swap_ref(rt, ref_obj.borrow(), orig_val.clone())?;
-            }
-            Ok(())
-        })
     }
 
     /// Replace the temporary cold-load name hash map with a compact imported `FunctionIndex` and trim slack.
@@ -4447,7 +4303,6 @@ impl<H: Host> Rt<H> {
         if !self.trace {
             if take {
                 self.check_shared_ref_write(r)?;
-                self.note_ref_before_write(r);
             }
             let value = r.read_ref_cell(take).into_raw();
             if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {

@@ -4,10 +4,9 @@
 # --baseline=ID` takes (ID the build's buildId; release/README.md's binary cache section). RELEASE unpacked into a HOME
 # of its own; a copy of PROJECT's sources and its packages' sources (with their git directories, without any build),
 # each package a clean checkout of the revision PROJECT's manifest pins; the workspace plan's dependency modules alone
-# built from source, nothing downloaded (`leap cache build-baseline`), then again in a copy at a path one character
-# longer, which verifies the entries of modules whose elaboration read their path; and the baseline packed
+# built from source, nothing downloaded (`leap cache build-baseline`); and the baseline packed
 # (`leap cache pack-baseline OUT`: OUT/NAME/LEAN/FORMAT/baselines/KEY.json.zst with its pack, OUT/NAME.baseline.json,
-# what KEY is of, and OUT/packages.tsv), refused when a module is not portable. Then the client's check: in a fresh HOME and copy of the
+# what KEY is of, and OUT/packages.tsv), refused when a module holds its checkout's path. Then the client's check: in a fresh HOME and copy of the
 # project, `leap cache get --baseline=ID` takes it from OUT, served here. OUT/packages.tsv lists NAME REV KEY, from which
 # the caller recomputes each key (release/cache-key.py --baseline) and puts it on the server (release/cache-publish.sh,
 # ROLE baseline). The builds run PROJECT's and its packages' code: they belong on a machine of their own.
@@ -59,9 +58,7 @@ for p in manifest['packages']:
         sys.exit(f'{checkout}: not a clean checkout of {p["rev"]}')
 PY
 (cd "$dir" && leap cache build-baseline) >> "$log" 2>&1 || fail "the dependency modules did not build ($log)"
-copy "$dir" "$work/ab"
-(cd "$work/ab" && leap cache build-baseline) >> "$log" 2>&1 || fail "the dependency modules did not build again ($log)"
-(cd "$work/ab" && leap cache pack-baseline "$out") >> "$log" 2>&1 || fail "packing the baseline failed ($log)"
+(cd "$dir" && leap cache pack-baseline "$out") >> "$log" 2>&1 || fail "packing the baseline failed ($log)"
 [ -s "$out/packages.tsv" ] || fail "the baseline holds no package"
 # The client's check: the baseline served as the server would serve it, with the producer's metadata, taken in a fresh
 # HOME and copy of the project.

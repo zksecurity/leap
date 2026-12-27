@@ -734,10 +734,10 @@ fn scope_catch_up_keeps_delimiter_changes_in_enclosing_scopes() {
     use ScopeOp::{Activate, DelimitsLocal, Pop, Push};
 
     let ops = [Push, DelimitsLocal(2), Pop, Push, Push, DelimitsLocal(2), Pop, Pop, Push, Activate(Name::ANON)];
-    let needed = pending_scope_ops(&ops);
+    let needed = pending_scope_ops(ops);
     assert!(matches!(needed.as_slice(), [Push, DelimitsLocal(2), Pop, Push, Activate(Name::ANON)]));
 
-    let needed = pending_scope_ops(&[Push, Push, DelimitsLocal(2), Pop]);
+    let needed = pending_scope_ops([Push, Push, DelimitsLocal(2), Pop]);
     assert!(matches!(needed.as_slice(), [Push, Push, DelimitsLocal(2), Pop]));
 }
 

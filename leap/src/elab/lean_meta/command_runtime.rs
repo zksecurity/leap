@@ -138,7 +138,6 @@ impl Source {
 pub(super) struct Observations {
     io: Option<Box<lean_rt::prims::io::Observed>>,
     file_name: bool,
-    file_log: super::FileNameObservations,
     externs: Vec<u32>,
     dynamic_imports: Option<super::DynamicImports>,
 }
@@ -148,16 +147,14 @@ impl Observations {
         let io = rt.io.take_observed().filter(|o| !o.is_empty()).map(Box::new);
         let file_name = rt.file_name_observed();
         if file_name { rt.set_file_name_observed(false); }
-        let file_log = std::mem::take(&mut rt.host.file_name_log).reader_observations();
         let dynamic_imports = std::mem::take(&mut rt.host.dynamic_imports);
-        Self { io, file_name, file_log, externs: rt.externs_reached.drain().collect(), dynamic_imports }
+        Self { io, file_name, externs: rt.externs_reached.drain().collect(), dynamic_imports }
     }
 
     pub(super) fn merge(self, rt: &mut lean_rt::interp::Rt<MetaHost<NativeMeta>>) {
         if let Some(io) = self.io && let Some(module) = rt.io.observed.as_mut() {
             module.extend_from(*io);
         }
-        rt.host.file_name_log.observations.extend(self.file_log);
         if self.file_name { rt.set_file_name_observed(true); }
         if let Some(imported) = self.dynamic_imports {
             rt.host.dynamic_imports.get_or_insert_default().merge(imported);

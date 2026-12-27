@@ -2288,6 +2288,12 @@ end OuterLayerTest
     }
 }
 
+/// The definitions that `macro_rules`, `elab_rules`, `notation` and their like make have stock's macro scopes (#969).
+#[test]
+fn generated_syntax_definitions_have_stocks_scopes() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/generated_definition_scopes.lean"))]);
+}
+
 #[test]
 fn syntax_command_expose_attributes_match_stock() {
     // 1. Minimal module-file repro (#1147) plus all syntax-extending commands with @[expose]/@[no_expose],

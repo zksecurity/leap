@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- A module stays built whenever Lake would keep it, in the same checkout and, as with Lake's artifact cache, between checkouts. Before, projects that use Mathlib's linters rebuilt every module that their root file imports when a file was added to the root: Mathlib's header linter reads that file in each module. Now only the new file and the root build (#547).
+- leap still notices more than Lake: it rebuilds a module when a file that one of its commands read has changed, such as a file of `include_str`. It no longer notices, as Lake doesn't, a change of a file that only a linter read, of a listed directory, of the environment or of the checkout's path. A module's messages can then be those of an earlier build or of another checkout. `leap lean FILE` always checks for these, and `leap clean` makes the next build build all of the project's own modules again (#547).
+- A changed input of a library's `needs`, `extraDepTargets`, `dynlibs` or `plugins` rebuilds the library's modules, and so does a change of `moreLeanArgs`, as in Lake. Before, leap missed such a change when no module read the file (#547).
+- `leap lean -Dname=value FILE` always checks FILE. Before, it could succeed without checking it when FILE was a dependency's module and an earlier build had made a set with it (#1269).
 - The kernel can check proofs with long chains of `let` bindings that used to exhaust memory by checking the same subterms over and over (#827).
 - The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
+- `leap cache get` in a project that depends on Mathlib uses less time and memory: it looks only at the modules that the project imports, and no longer resolves each dependency on its own. The other modules stay in the download, and a build that comes to import one takes it from there, also when the home directory cannot be written.
 
 ## 4.37-0.16, 4.36-0.16
 
@@ -11,8 +16,8 @@
 - A program that gets a launcher starts faster the first time when its dependencies come from the cache: with a part of Mathlib, 0.3 s instead of 5 s. In a workspace that has built other targets over the same dependencies, the first start can still take longer (#1249, #1259).
 - **4.37 only**: Lean 4.37.1 works beside 4.37.0. One leap release serves both, and a project gets the version its `lean-toolchain` names, with binary caches for each (#765).
 - Builds after an edit are faster than with 0.15 (Lean 4.37, 8 cores):
-  - An edit in the middle of a project takes about 11% less time: 14.9 s instead of 16.7 s in Clean, and 11.9 s instead of 13.6 s in Strata. Stock Lean needs 32.5 s and 14.7 s.
-  - The first edits after a full build take 5.3 s instead of 12.3 s in Strata.
+  - An edit in the middle of a project takes about 12% less time: 14.8 s instead of 16.8 s in Clean, and 11.8 s instead of 13.5 s in Strata. Stock Lean needs 32.3 s and 14.9 s.
+  - The first two edits after a full build together take 8.1 s instead of 12.3 s in Strata, and 3.9 s instead of 8.2 s in Clean.
   - A rebuild whose files are no longer in memory, as after a restart, reads them from the disk in larger blocks: 2.0 s instead of 4.6 s in Strata, and 2.7 s instead of 5.9 s in Clean (#684, #760).
 - Downloads are smaller. The x86-64 release is about 750 MB with Lean 4.37 and 700 MB with Lean 4.36, instead of 1.1 GB, and takes 3.4 GB on disk instead of 3.9: archives are compressed with zstd, and debug information is a separate file. No system zstd is needed. `install.sh` and `leap update` of older versions work with the new archives (#999, #1047).
 - `leap cache get` leaves a project's dependencies ready to use: the first file that imports Mathlib takes 1.7 s instead of 4.9 s, where stock Lean needs 2.0 s (#1136). `lean FILE` is as quick for a file inside Mathlib, or one that needs only a part of the dependencies: 1 to 2 s instead of 4 to 7 s (#1183). A download that breaks off goes on where it stopped (#1079).

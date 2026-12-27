@@ -5,8 +5,7 @@
 # version LEAN (listed together in release/tags.txt), into OUT/LEAN/FORMAT/ as cache-package.sh writes its archive: TAG
 # installed into a HOME of its own, a workspace that requires NAME at REV alone, so that NAME's own code alone runs and
 # NAME's own manifest pins the packages it depends on (the packages its archive's key names), every module of `@NAME`
-# built, the workspace copied to a path one character longer and built again there (which makes its path-scoped entries
-# portable), and NAME's modules packed (`leap cache pack OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when
+# built, and NAME's modules packed (`leap cache pack OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when
 # the workspace resolves a package NAME depends on at another revision than NAME's own manifest pins, or when it does
 # not build or pack or the pack leaves out a module as path-dependent; any other failure exits 1. When the server has
 # the archive already, nothing is built.
@@ -57,12 +56,13 @@ case $served in
 esac
 start=$SECONDS
 (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: $name did not build with $tag ($log)" >&2; exit 4; }
-# Again at a path one character longer, the packages' sources without any build, as cache-package.sh does: a module
-# whose elaboration reads its file name gets a portable entry once checkouts of both path length parities agree.
-mkdir "${dir}2"
-tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
-dir=${dir}2
-(cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: $name did not build again ($log)" >&2; exit 4; }
+# Up to leap 0.16 again at a path one character longer, the packages' sources without any build, as cache-package.sh does.
+if [ "$(printf '%s\n' "${tag##*-}" 0.16 | sort -V | tail -n 1)" = 0.16 ]; then
+  mkdir "${dir}2"
+  tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
+  dir=${dir}2
+  (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: $name did not build again ($log)" >&2; exit 4; }
+fi
 # leap up to 0.14 keeps a module to its path for reading its package's files by absolute paths, which later ones compare.
 if [ "$(printf '%s\n' "${tag##*-}" 0.14 | sort -V | tail -n 1)" = 0.14 ]; then
   python3 -B "$here/cache-portable.py" "$HOME/.cache/leap" "$name" "${dir%2}" "$dir" >> "$log" 2>&1 ||

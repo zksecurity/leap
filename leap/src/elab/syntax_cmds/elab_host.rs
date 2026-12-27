@@ -133,7 +133,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn is_node_kind(&self, n: Name) -> bool {
         self.view.scope.kinds.contains(&n)
     }
-    fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.e.syntax_value(v, ty, decl, attrs)
     }
     fn decl_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
@@ -157,9 +157,13 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
         Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
-    fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()> {
-        let decl = if local { "Leap.precheckLocalNotationCommand" } else { "Leap.precheckNotationCommand" };
-        self.e.lean_builtin_command(decl, "notation", false, qrhs).map_err(|e| format!("{e:?}").into())
+    fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let opts = *self.e.m.opts();
+        self.e.command.scope.options.push(("quotPrecheck.allowSectionVars".into(), "true".into()));
+        let r = f(self);
+        self.e.command.scope.options.pop();
+        *self.e.m.opts_mut() = opts;
+        r
     }
     fn set_exporting(&mut self, exporting: bool) -> bool {
         let old = self.e.exporting();
@@ -233,13 +237,12 @@ impl<C: Core> Elab<C> {
 
     /// The definition `decl : ty := value` as `meta def` elaborates it: the auxiliary declarations the elaboration
     /// makes (matchers), then the definition, metavariables instantiated, with the regular hints Lean gives it.
-    /// Term macros expand after quotation compilation, as in an ordinary definition. The elaboration's terms
-    /// are discarded by the next elaboration unless persisted; auxiliary metadata stays as the command commits it.
-    pub(super) fn syntax_value(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    /// The elaboration's terms are discarded by the next elaboration unless persisted; auxiliary metadata stays as the command commits it.
+    pub(super) fn syntax_value(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.with_fresh_aux_name_base(decl, |me| me.syntax_value_inner(value, ty, decl, attrs))
     }
 
-    fn syntax_value_inner(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    fn syntax_value_inner(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.reset();
         self.command.scope.sync(&mut self.m);
         // `elabMutualDef`'s context: the declaration name for auxiliary names, exported unless private or the body
@@ -251,17 +254,33 @@ impl<C: Core> Elab<C> {
         let private = self.m.st_ref().names.is_private(decl);
         let exposed = self.syntax_exposed(attrs);
         self.set_exporting(self.module_file && !private && exposed);
-        let ty = self.m.st().cnst(ty, &[]);
-        let value = self.expand_term_macros(value)?;
         // Retain the instantiated body (`mkBodyInfo`) for consumers of the info tree, as `elabFunValues` does.
-        let r: crate::meta::R<_> = self.with_body_info(&value, |me| {
-            let x = me.elab(&value, Some(ty))?;
-            // `elabMutualDef`'s `synthesizeSyntheticMVarsNoPostponing`.
-            me.synthesize(crate::elab::Postpone::No)?;
-            Ok(me.m.instantiate_mvars(x))
-        });
-        let mut x = match r {
-            Ok(x) => x,
+        let elab = |me: &mut Self| {
+            let ty = me.elab_type(ty)?;
+            let x = me.with_body_info(value, |me| {
+                let x = me.elab(value, Some(ty))?;
+                // `elabMutualDef`'s `synthesizeSyntheticMVarsNoPostponing`.
+                me.synthesize(crate::elab::Postpone::No)?;
+                Ok(me.m.instantiate_mvars(x))
+            })?;
+            Ok((ty, x))
+        };
+        // `runTermElabM` elaborates the section variables first. The check of a local notation's quotation can name them.
+        let vars = self.command.scope.vars.clone();
+        let r: crate::meta::R<_> = if vars.is_empty() { elab(self) } else {
+            let lctx = self.m.lctx();
+            let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
+            let r = self.with_section_vars(&vars, |me, locals| {
+                me.section_fvars = vars.iter().map(|v| v.uid).zip(locals[locals.len() - vars.len()..].iter().copied()).collect();
+                elab(me)
+            });
+            self.section_fvars.clear();
+            self.level_names = univs;
+            self.m.set_lctx(lctx);
+            r
+        };
+        let (ty, mut x) = match r {
+            Ok(r) => r,
             Err(e) => return Err(match e.report_message() {
                 Ok(m) => format!("elaboration: {}", self.error_text(&m)),
                 Err(_) => "elaboration: postponed or out of fuel".into(),
@@ -270,6 +289,9 @@ impl<C: Core> Elab<C> {
         // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`),
         // resolving delayed metavariables whose pending values became mvar-free during the first pass's write-back.
         x = self.m.instantiate_mvars(x);
+        if !vars.is_empty() && self.m.st_ref().has_fvar(x) {
+            return Err("elaboration: the value depends on a section variable".into());
+        }
         let (mut lparams, mut ty, mut aux_before, mut custom_hints) = (Vec::new(), ty, None, None);
         let mut groups = Vec::new();
         if !self.let_recs_to_lift.is_empty() {
@@ -365,7 +387,7 @@ impl<C: Core> Elab<C> {
         for a in after {
             push_aux(self, a, &mut out)?;
         }
-        Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups })
+        Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups, has_error: self.has_sorry(x) })
     }
 
     /// The generated `meta def`'s body exposure, including its explicit declaration attributes.

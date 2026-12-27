@@ -209,63 +209,6 @@ impl ModuleMessages {
         out
     }
 
-    pub(super) fn mark(&self) -> ModuleMessagesMark {
-        ModuleMessagesMark {
-            lines_len: self.entries.len(),
-            last_len: self.entries.last().and_then(|e| e.line.as_ref()).map_or(0, String::len),
-        }
-    }
-
-    pub(super) fn diff_since(&self, mark: ModuleMessagesMark) -> ModuleMessagesDiff {
-        let mut appended_prefix = String::new();
-        let mut extra_lines = Vec::new();
-        if mark.lines_len > 0 && mark.lines_len <= self.entries.len() {
-            if let Some(prev_last) = self.entries.get(mark.lines_len - 1).and_then(|e| e.line.as_ref())
-                && prev_last.len() > mark.last_len
-            {
-                appended_prefix = prev_last[mark.last_len..].to_owned();
-            }
-        }
-        if self.entries.len() > mark.lines_len {
-            extra_lines = self.entries[mark.lines_len..]
-                .iter()
-                .filter_map(|e| e.line.clone())
-                .collect();
-        }
-        ModuleMessagesDiff {
-            appended_prefix,
-            extra_lines,
-            open: self.open,
-        }
-    }
-
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ModuleMessagesMark {
-    lines_len: usize,
-    last_len: usize,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct ModuleMessagesDiff {
-    appended_prefix: String,
-    extra_lines: Vec<String>,
-    open: bool,
-}
-
-impl ModuleMessagesDiff {
-    /// Feed the diff to `h`, each part length-prefixed.
-    pub(super) fn digest(&self, h: &mut blake3::Hasher) {
-        h.update(&(self.appended_prefix.len() as u64).to_le_bytes());
-        h.update(self.appended_prefix.as_bytes());
-        h.update(&(self.extra_lines.len() as u64).to_le_bytes());
-        for line in &self.extra_lines {
-            h.update(&(line.len() as u64).to_le_bytes());
-            h.update(line.as_bytes());
-        }
-        h.update(&[u8::from(self.open)]);
-    }
 }
 
 /// Saving a branch shares the log. A later restore can revisit either branch. The command's snapshot tasks go with
@@ -322,11 +265,6 @@ impl MessageLog {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Rc<Message>> { self.entries.iter().flat_map(|log| &log.items) }
-
-    /// Whether this log begins with `before`'s messages, the same ones.
-    pub(super) fn extends(&self, before: &MessageLog) -> bool {
-        self.len() >= before.len() && self.iter().zip(before.iter()).all(|(a, b)| Rc::ptr_eq(a, b))
-    }
 
     /// Keep the first `n` messages.
     pub(super) fn truncate(&mut self, n: usize) {

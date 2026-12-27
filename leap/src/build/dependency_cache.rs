@@ -1427,8 +1427,7 @@ fn move_artifacts(artifacts: &[StagedArtifact], what: &str, cache: &Path) -> Res
 fn admit_entries(files: &[PathBuf], staging: &Path, cache: &Path) -> Result<(), String> {
     for rel in files.iter().filter(|rel| rel.starts_with("index")) {
         let to = cache.join(rel);
-        // A file the cache has stays, but an index entry scoped to source paths yields to the manifest's portable one.
-        if to.exists() && !super::user_cache::yields_to(&to, &staging.join(rel)) { continue; }
+        if to.exists() { continue; }
         std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
         std::fs::rename(staging.join(rel), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }

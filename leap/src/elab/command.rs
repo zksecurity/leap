@@ -251,6 +251,9 @@ pub struct HandlerScope {
 #[derive(Clone)]
 pub struct OuterScope {
     pub id: u64,
+    /// The opening of the scope inside this one: stacks that share it have that scope in common, whatever Lean code
+    /// changed in it since, and other stacks have another scope at its depth.
+    pub opening: u64,
     pub header: Name,
     pub saved: crate::shared::Shared<Scope>,
     /// When `end_local_scope` cleared `delimitsLocal` on this scope, the `local_attrs_len()` mark
@@ -3572,6 +3575,7 @@ impl<C: Core> Elab<C> {
         debug_assert_eq!(self.effects.entries.layer, crate::record::MODULE_LAYER, "a file's command ends in the module's layer");
         if std::mem::take(&mut self.read_selected) { self.restore_frame_selection(); }
         self.new_entries.discard_hidden();
+        super::lean_meta::end_scopes(self);
         self.command.mod_uses.settle();
         self.command.file_namespaces.settle();
         self.command.extern_decls.settle();
@@ -3581,7 +3585,7 @@ impl<C: Core> Elab<C> {
             self.settle_scope_layers();
             self.aux_restore.retain(|r| r.suspended.is_none());
         }
-        self.environment_scopes.settle();
+        self.environment_scopes.settle(self.command.scopes.len());
         let mut effects = std::mem::take(&mut self.effects);
         // A name Lean code declared again after going back from the environment of its earlier constant: its last
         // constant is the module's.
@@ -3779,7 +3783,8 @@ impl<C: Core> Elab<C> {
         self.scope_effect(ParserEffect::PushScope(layer))?;
         let saved = self.command.scope.clone();
         let id = self.alloc_scope_id();
-        self.command.scopes.push(OuterScope { id, header, saved, local_attrs_from: None });
+        self.environment_scopes.push(id, layer);
+        self.command.scopes.push(OuterScope { id, opening: id, header, saved, local_attrs_from: None });
         self.command.scope.simp_depth = self.command.scopes.len();
         self.command.scope.ns = ns;
         Ok(())
@@ -3787,10 +3792,10 @@ impl<C: Core> Elab<C> {
 
     /// The parser view and the native elaborator's local simp scopes following the scopes a Lean command left,
     /// now the native ones, its environment's scoped entries already pushed and popped with them (`pushScope`,
-    /// `popScopes`, `activateScoped`): the scopes it closed and opened.
-    pub(crate) fn follow_lean_scopes(&mut self) {
+    /// `popScopes`, `activateScoped`): the scopes it closed and opened. `sees` tells the layers of that environment.
+    pub(crate) fn follow_lean_scopes(&mut self, sees: &dyn Fn(crate::record::RecordLayer) -> Option<bool>) {
         let len = self.command.scopes.len();
-        let (old, new) = self.environment_scopes.now_and_for(len);
+        let (old, new) = self.environment_scopes.now_and_for(len, sees);
         if old == new {
             return;
         }
@@ -3798,13 +3803,18 @@ impl<C: Core> Elab<C> {
         for depth in (new + 1..=old).rev() {
             self.leave_local_simp_scope(depth + len - new);
             self.effects.parser.push(ParserEffect::PopScope(layer));
-            self.environment_scopes.pop(layer);
+            self.environment_scopes.pop(None, layer);
         }
         for d in old..new {
             self.effects.parser.push(ParserEffect::PushScope(layer));
-            self.environment_scopes.push(layer);
             // The command's scope that the environment's scope `d` is, the innermost ones being the new ones.
-            let Some(d) = (d + len).checked_sub(new) else { continue };
+            let at = (d + len).checked_sub(new);
+            let opening = match at {
+                Some(d) => self.command.scopes[d].opening,
+                None => self.alloc_scope_id(),
+            };
+            self.environment_scopes.push(opening, layer);
+            let Some(d) = at else { continue };
             let ns = self.command.scopes.get(d + 1).map_or(self.command.scope.ns, |o| o.saved.ns);
             if ns != self.command.scopes[d].saved.ns {
                 self.effects.parser.push(ParserEffect::Activate(ns, layer));
@@ -3863,14 +3873,11 @@ impl<C: Core> Elab<C> {
         };
         if let ParserEffect::PopScope(layer) = e {
             let res = self.lean_meta_scope(op);
-            self.environment_scopes.pop(layer);
+            self.environment_scopes.pop(self.closed_opening.take(), layer);
             self.effects.parser.push(e);
             return res;
         }
         self.lean_meta_scope(op)?;
-        if let ParserEffect::PushScope(layer) = e {
-            self.environment_scopes.push(layer);
-        }
         self.effects.parser.push(e);
         Ok(())
     }
@@ -3946,6 +3953,7 @@ impl<C: Core> Elab<C> {
                     Some(_) => "invalid 'end', name mismatch".to_string(),
                 });
             }
+            self.closed_opening = Some(outer.opening);
             let propagated = outer.local_attrs_from.map(|before| self.command.scope.local_attrs_since(before));
             // The scope's local simp theorems leave their sets.
             self.leave_local_simp_scope(self.command.scopes.len() + 1);

@@ -676,7 +676,7 @@ impl Programs {
         ws: &Workspace,
         plan: &Plan,
         roots: &[String],
-        native_keys: &std::collections::HashMap<String, String>,
+        native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>,
         cached_deps: &FxHashMap<String, Hash>,
         cfg: BuildCfg,
         check: bool,
@@ -881,7 +881,7 @@ impl Programs {
                 &m.name,
                 &source,
                 settings.get(&m.name).map_or("", |v| v.get()),
-                native_keys.get(&m.name).map(String::as_str),
+                native_keys.get(&m.name).map(|n| n.key.as_str()),
             );
             let imports: Vec<_> = m
                 .imports

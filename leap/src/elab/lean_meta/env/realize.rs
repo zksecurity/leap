@@ -179,7 +179,7 @@ pub(super) struct Selection {
     added_at: BoundConstants,
     main_module: Option<ModuleId>,
     order: crate::shared::Shared<Vec<(ModuleId, bool)>>,
-    scope_log: Shared<Vec<ScopeOp>>,
+    scope_log: Shared<Vec<super::LoggedScopeOp>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
     initial: Shared<rustc_hash::FxHashSet<usize>>,
     replay_local: Shared<rustc_hash::FxHashSet<usize>>,
@@ -584,23 +584,6 @@ pub(super) fn extensions_loaded<C: Core>(rt: &Rt<H<C>>) -> bool {
 }
 
 pub(in crate::elab::lean_meta) fn cell_context<C: Core>(rt: &Rt<H<C>>) -> &usize { &rt.host.exts.realizations.invocation }
-
-/// Enter a fresh cell-context invocation so `ST.Ref`s allocated during the scope (including inline
-/// native `Form::RefMk` allocations) carry a distinct `cell_context` in `[cmd_inv, BOOTSTRAP_CONTEXT)`,
-/// while pre-existing cells fall back to the slow path on native writes and are distinguishable from local state.
-pub(in crate::elab::lean_meta) fn enter_cell_invocation<C: Core>(rt: &mut Rt<H<C>>) -> (usize, usize) {
-    let scopes = &mut rt.host.exts.realizations;
-    scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
-    assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
-    let next = scopes.next_invocation;
-    let prev = std::mem::replace(&mut scopes.invocation, next);
-    (prev, next)
-}
-
-/// Restore the cell-context invocation saved by [`enter_cell_invocation`].
-pub(in crate::elab::lean_meta) fn leave_cell_invocation<C: Core>(rt: &mut Rt<H<C>>, prev: usize) {
-    rt.host.exts.realizations.invocation = prev;
-}
 
 pub(super) fn with_epoch_data(env: super::Env<'_>, epoch: usize) -> usize { env.scope() << SCOPE_BITS | epoch }
 
@@ -1249,7 +1232,10 @@ fn retag_exts<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, from_id: usize, to_id: 
     } else if v > 0 && v & FROZEN == 0 && rt.host.exts.version_scopes[v - 1] == from_id {
         let states = rt.host.exts.versions[v - 1].clone();
         let marks = rt.host.exts.version_records[v - 1].clone();
-        Ok(rt.host.exts.push_marked_version(states, to_id, marks))
+        let changes = rt.host.exts.scope_changes(v);
+        let version = rt.host.exts.push_marked_version(states, to_id, marks);
+        rt.host.exts.set_scope_changes(&version, changes);
+        Ok(version)
     } else {
         Ok(exts.to_owned())
     }

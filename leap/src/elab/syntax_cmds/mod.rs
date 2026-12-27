@@ -80,6 +80,8 @@ pub struct Definition {
     kernel_replacements: Vec<KernelRecovery>,
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
+    /// Whether an error left a `sorry` in the value: Lean doesn't compile it, and its attributes fail.
+    has_error: bool,
 }
 
 /// What the commands need from the elaborator.
@@ -128,7 +130,7 @@ pub trait Host {
     /// The definition `decl : ty := value` as `meta def` elaborates it: the auxiliary declarations its
     /// elaboration makes, then the definition. Their terms are the elaboration's, which the next one discards
     /// unless persisted.
-    fn elab_value(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<Definition>;
+    fn elab_value(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<Definition>;
     /// The exported view of a generated declaration, with its declaration attributes.
     fn decl_export(&mut self, c: &Const, attrs: &Stx) -> Exported;
     /// The regular hints Lean gives a definition whose value is `value` (one more than `getMaxHeight`).
@@ -147,9 +149,8 @@ pub trait Host {
     fn scope_public(&self) -> bool;
     /// Lean's `recordExtraModUseFromDecl decl isMeta` under the current exporting view.
     fn record_extra_mod_use_from_decl(&mut self, decl: Name, is_meta: bool) -> R<()>;
-    /// The quotation precheck of a notation's right-hand side `qrhs` (section variables allowed for a `local`
-    /// notation), its error logged.
-    fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()>;
+    /// Run `f`, in which a ` ``(…) ` can name section variables (`quotPrecheck.allowSectionVars`).
+    fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
     /// `Term.expandCDot? e info`: `e`'s `·`s of the hygiene info `info` as a function, `None` when it has none.
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
     /// `checkDeprecatedCore c` at `stx`: the warning when the constant `c` is deprecated.

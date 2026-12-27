@@ -409,6 +409,8 @@ struct LeanCfg {
     more_link_args: Vec<String>,
     weak_link_args: Vec<String>,
     has_link_objs_or_libs: bool,
+    /// Whether it has `dynlibs` or `plugins`.
+    has_loaded_libs: bool,
     allow_non_modules: bool,
     requires_module_system: bool,
 }
@@ -427,6 +429,7 @@ impl Default for LeanCfg {
             more_link_args: Vec::new(),
             weak_link_args: Vec::new(),
             has_link_objs_or_libs: false,
+            has_loaded_libs: false,
             allow_non_modules: false,
             requires_module_system: false,
         }
@@ -741,6 +744,13 @@ fn decode_lean_cfg(t: &Table) -> Option<LeanCfg> {
         && decode_nonempty_array(v)?
     {
         cfg.has_link_objs_or_libs = true;
+    }
+    for loaded in ["dynlibs", "plugins"] {
+        if let Some(v) = t.get(loaded)
+            && decode_nonempty_array(v)?
+        {
+            cfg.has_loaded_libs = true;
+        }
     }
     if let Some(v) = t.get("allowNonModules") {
         cfg.allow_non_modules = decode_bool(v)?;
@@ -1282,6 +1292,7 @@ pub struct CachedLeanCfg {
     #[serde(default)]
     pub weak_link_args: Vec<String>,
     pub has_link_objs_or_libs: bool,
+    pub has_loaded_libs: bool,
     pub allow_non_modules: bool,
     pub requires_module_system: bool,
 }
@@ -1449,6 +1460,7 @@ fn cached_lean_cfg_to_parsed(c: &CachedLeanCfg) -> Option<LeanCfg> {
         more_link_args: c.more_link_args.clone(),
         weak_link_args: c.weak_link_args.clone(),
         has_link_objs_or_libs: c.has_link_objs_or_libs,
+        has_loaded_libs: c.has_loaded_libs,
         allow_non_modules: c.allow_non_modules,
         requires_module_system: c.requires_module_system,
     })
@@ -2870,6 +2882,8 @@ pub fn resolve_workspace(
 
             let has_natives = lib.has_extra_deps
                 || pkg.has_extra_dep_targets
+                || pkg.lean.has_loaded_libs
+                || lib.lean.has_loaded_libs
                 || pkg.has_extern_libs
                 || pkg.lean.has_link_objs_or_libs
                 || lib.lean.has_link_objs_or_libs;
@@ -2923,8 +2937,11 @@ pub fn resolve_workspace(
             let mut weak_lean_args = pkg.lean.weak_lean_args.clone();
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
-            let has_natives = exe.has_extra_deps
+            let has_module_inputs = exe.has_extra_deps
                 || pkg.has_extra_dep_targets
+                || pkg.lean.has_loaded_libs
+                || exe.lean.has_loaded_libs;
+            let has_natives = has_module_inputs
                 || pkg.has_extern_libs
                 || pkg.lean.has_link_objs_or_libs
                 || exe.lean.has_link_objs_or_libs;
@@ -2970,6 +2987,7 @@ pub fn resolve_workspace(
                 allow_non_modules: exe.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: exe.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
+                exe_inputs: has_module_inputs,
                 native: root_native,
             };
 
@@ -3150,6 +3168,7 @@ mod tests {
                     more_link_args: Vec::new(),
                     weak_link_args: Vec::new(),
                     has_link_objs_or_libs: false,
+                    has_loaded_libs: false,
                     allow_non_modules: false,
                     requires_module_system: false,
                 },
@@ -3466,6 +3485,7 @@ scope = "org"
                     allow_non_modules: true,
                     requires_module_system: false,
                     has_link_objs_or_libs: false,
+                    has_loaded_libs: false,
                 },
                 default_targets: Vec::new(),
                 custom_targets: Vec::new(),

@@ -427,3 +427,9 @@ fn each_proofs_lean_code_records_its_mod_uses() {
 fn a_proof_searchs_states_have_their_own_mod_uses() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_in_a_proof_search.lean"))]);
 }
+
+/// A proof goes on in a state saved before others: its environment has the uses recorded before that one, each once.
+#[test]
+fn a_proof_goes_on_in_a_saved_state_with_its_mod_uses() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_of_a_saved_state.lean"))]);
+}

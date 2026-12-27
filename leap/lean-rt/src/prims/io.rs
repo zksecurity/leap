@@ -205,6 +205,8 @@ pub struct Io {
     observed_after_segments: Vec<Observed>,
     /// True while builtin static-relative `include_str` is resolving and reading its file relative to `ctx.fileName`.
     source_relative_read: bool,
+    /// Whether the running task is one of a module's linters.
+    linting: bool,
     /// When true (set by `run_main` for resolver runs like `LakeOptions`), record the exact observed values
     /// alongside paths in [`Observed::captured`] and capture regular reads / child stdout lazily.
     capture_values: bool,
@@ -251,6 +253,9 @@ pub struct Observed {
     /// Detailed read records preserving raw vs cwd-anchored paths and builtin `include_str` provenance.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub read_details: std::collections::BTreeSet<ObservedRead>,
+    /// The files that a module's linters read ([`Io::set_linting`]), as [`Self::read_details`].
+    #[serde(skip)]
+    pub linter_reads: std::collections::BTreeSet<ObservedRead>,
     /// Directories listed (`System.FilePath.readDir`).
     pub listed: std::collections::BTreeSet<std::path::PathBuf>,
     /// Paths whose metadata was read following a final symbolic link (`System.FilePath.metadata`), or not
@@ -556,11 +561,19 @@ pub(super) fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
     rt.io.record(f);
 }
 
+/// Record the read of the file `abs`, named `raw`, by the running task.
+fn observe_read<H: Host>(rt: &mut Rt<H>, raw: std::path::PathBuf, abs: std::path::PathBuf, redirected_from: Option<std::path::PathBuf>) {
+    let read = ObservedRead { raw, abs, source_relative: rt.io.source_relative_read, redirected_from };
+    let linting = rt.io.linting;
+    observe(rt, |o| { if linting { &mut o.linter_reads } else { &mut o.read_details }.insert(read); });
+}
+
 impl Observed {
     /// Merge all observations from `other` into `self`.
     pub fn extend_from(&mut self, other: Observed) {
         self.read.extend(other.read);
         self.read_details.extend(other.read_details);
+        self.linter_reads.extend(other.linter_reads);
         self.listed.extend(other.listed);
         self.stat.extend(other.stat);
         self.lstat.extend(other.lstat);
@@ -585,6 +598,7 @@ impl Observed {
     pub fn is_empty(&self) -> bool {
         self.read.is_empty()
             && self.read_details.is_empty()
+            && self.linter_reads.is_empty()
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
@@ -726,6 +740,7 @@ impl Io {
         self.forget_reads(|_| true);
         self.after_bucket_id = 0;
         self.source_relative_read = false;
+        self.linting = false;
         self.capture_values = capture_values;
     }
     /// Finish recording and return the observations collected before `until`.
@@ -740,6 +755,7 @@ impl Io {
         self.observed_after_rename = None;
         self.observed_after_sep = None;
         self.source_relative_read = false;
+        self.linting = false;
         self.capture_values = false;
         obs
     }
@@ -759,24 +775,11 @@ impl Io {
     pub fn set_source_relative_read(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.source_relative_read, on)
     }
-    /// Total count of recorded filesystem, environment, and process observations in the active observation bucket.
-    pub fn observed_count(&self) -> usize {
-        let bucket = if !self.observed_frozen {
-            self.observed.as_ref()
-        } else {
-            self.observed_after.as_ref()
-        };
-        bucket.map_or(0, |o| {
-            o.read.len()
-                + o.read_details.len()
-                + o.listed.len()
-                + o.stat.len()
-                + o.lstat.len()
-                + o.real.len()
-                + o.env.len()
-                + o.spawned.len()
-        })
+    /// Mark whether the running task's reads are a linter's ([`Observed::linter_reads`]), returning the previous value.
+    pub fn set_linting(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.linting, on)
     }
+    pub fn is_linting(&self) -> bool { self.linting }
     fn record(&mut self, f: impl FnOnce(&mut Observed)) {
         if !self.observed_frozen {
             if let Some(o) = &mut self.observed {
@@ -799,10 +802,6 @@ impl Io {
     /// Whether filesystem/world observations are currently being recorded.
     pub fn is_observing_active(&self) -> bool {
         !self.observed_frozen && self.observed.is_some()
-    }
-    /// Temporarily replace the primary observation bucket, returning the previous one.
-    pub fn swap_observed(&mut self, next: Option<Observed>) -> Option<Observed> {
-        std::mem::replace(&mut self.observed, next)
     }
     fn note_rename(&mut self, dst: &std::path::Path) {
         let abs = absolute_path(dst);
@@ -1183,12 +1182,9 @@ crate::prim! {
         if matches!(mode, 0 | 3) {
             let raw = if redirected { resolved.clone() } else { std::path::PathBuf::from(path.str()) };
             let abs = absolute_path(&resolved);
-            let source_relative = rt.io.source_relative_read;
             let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-            observe(rt, |o| {
-                o.read.insert(abs.clone());
-                o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-            });
+            observe(rt, |o| { o.read.insert(abs.clone()); });
+            observe_read(rt, raw, abs, redirected_from);
         }
         if mode != 0 {
             let abs = lexical_abs(&resolved);
@@ -1833,11 +1829,8 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     // content-hashes them (deduplicating with `Handle.mk` for `readFile`/`include_str`) and
                     // invalidates on deletion, edit, or replacement by a directory while preserving warm hits.
                     let raw = if redirected { p.clone() } else { std::path::PathBuf::from(path.str()) };
-                    let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-                    observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-                    });
+                    observe_read(rt, raw, abs, redirected_from);
                 } else {
                     observe(rt, |o| {
                         if !o.is_created_temp(&abs) {
@@ -1856,11 +1849,8 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     // absence. `symlinkMetadata` (`follow = false`) is tracked via `o.lstat` instead so a dangling
                     // symlink replacing an absent path is never conflated with `ENOENT`.
                     let raw = if redirected { p.clone() } else { std::path::PathBuf::from(path.str()) };
-                    let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-                    observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-                    });
+                    observe_read(rt, raw, abs, redirected_from);
                 } else {
                     observe(rt, |o| {
                         if !o.is_created_temp(&abs) {

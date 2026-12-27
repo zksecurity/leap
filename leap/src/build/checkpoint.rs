@@ -1328,9 +1328,16 @@ pub(super) struct CacheInputs<'a> {
     pub(super) set_hashes: &'a [crate::artifact::Hash],
     pub(super) set_digests: &'a [super::interface::ModuleDigests],
     pub(super) settings: &'a super::driver::Settings,
-    pub(super) native_keys: &'a std::collections::HashMap<String, String>,
+    pub(super) native_keys: &'a std::collections::HashMap<String, super::plan::NativeKey>,
     pub(super) leap_only: bool,
     pub(super) preferred_stand_ins: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
+}
+
+impl<'a> CacheInputs<'a> {
+    /// What module `m`'s own library takes besides its modules ([`super::plan::NativeKey::inputs`]).
+    fn inputs(&self, m: &str) -> Option<&'a str> {
+        self.native_keys.get(m)?.inputs.as_deref()
+    }
 }
 
 pub(super) struct Zygote<'a> {
@@ -1827,7 +1834,7 @@ impl<'a> Zygote<'a> {
             let keys = super::par::map(&to_key, |&k| {
                 let c = cache.as_ref().expect("the user's cache");
                 let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-                let native_key = c.native_keys.get(&layout.names[k]).map(String::as_str);
+                let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
                 let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
                 (key, c.cache.has_module(&key))
             });
@@ -2886,13 +2893,13 @@ impl<'a> Zygote<'a> {
                     let canon_ws = &self.canon_ws;
                     let artifact = |j| imp_info.iter().find(|&&(i, _, _, _)| i == j).and_then(|&(_, hash, _, _)| hash);
                     let dep_iface = imp_info.iter().any(|&(_, _, _, iface)| iface);
-                    let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.starts_with("u:"))
+                    let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.is_unverified())
                         && layout.oleans[k].is_none();
                     let pref = (!reject_stand_in)
                         .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                         .flatten();
                     let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref)?;
+                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
                         if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
                         if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                             return None;
@@ -3025,13 +3032,13 @@ impl<'a> Zygote<'a> {
                 let (norm_src, real_src) = source_paths[k].as_ref().expect("source path resolved");
                 let artifact = |j| imports.iter().find(|&&(i, _, _, _)| i == j).and_then(|&(_, hash, _, _)| hash);
                 let dep_iface = imports.iter().any(|&(_, _, _, iface)| iface);
-                let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.starts_with("u:"))
+                let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.is_unverified())
                     && layout.oleans[k].is_none();
                 let pref = (!reject_stand_in)
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref)
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
                         .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
@@ -6282,7 +6289,7 @@ pub(super) fn precompute_user_cache(
     let to_key: Vec<usize> = (layout.deps..n).filter(|&k| selected[k]).collect();
     let keys = super::par::map(&to_key, |&k| {
         let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-        let native_key = c.native_keys.get(&layout.names[k]).map(String::as_str);
+        let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
         let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
         (key, c.cache.has_module(&key))
     });
@@ -6334,13 +6341,13 @@ pub(super) fn precompute_user_cache(
         let (norm_src, real_src) = source_paths[k].as_ref().expect("source path resolved");
         let artifact = |j| resolved_art[j];
         let dep_iface = layout.imports[k].iter().any(|&(j, _)| resolved_iface[j]);
-        let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.starts_with("u:"))
+        let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.is_unverified())
             && layout.oleans[k].is_none();
         let pref = (!reject_stand_in)
             .then(|| c.preferred_stand_ins.get(&layout.names[k]))
             .flatten();
         let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref)?;
+            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
             if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
             if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                 return None;
@@ -6473,13 +6480,13 @@ pub(super) fn precompute_user_cache(
                 let (norm_src, real_src) = source_paths[k].as_ref().expect("source path resolved");
                 let artifact = |j| resolved_art[j];
                 let dep_iface = layout.imports[k].iter().any(|&(j, _)| resolved_iface[j]);
-                let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.starts_with("u:"))
+                let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.is_unverified())
                     && layout.oleans[k].is_none();
                 let pref = (!reject_stand_in)
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref)
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
                         .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
@@ -9091,13 +9098,11 @@ mod stand_in_validation_tests {
         };
         assert!(cache.record_with_interface(
             &mk_a, &exact_a, None, Some(sd_a_stale), &art_a_stale, "",
-            &[obs_stale], &file_a, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            &[obs_stale], &file_a, &ws, None, &build
         ));
         assert!(cache.record_with_interface(
             &mk_a, &ik_a, None, Some(sd_a_iface), &art_a_iface, "",
-            &[], &file_a, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            &[], &file_a, &ws, None, &build
         ));
         // Now mutate `read_stale` so A's exact candidate fails Phase 2 validation and must fall back to `ik_a`.
         std::fs::write(&read_stale, "v2").unwrap();
@@ -9112,8 +9117,7 @@ mod stand_in_validation_tests {
         let md_b = super::super::interface::ModuleDigests { self_d: sd_b, trans_d: trans_b };
         assert!(cache.record_with_interface(
             &mk_b, &ik_b, None, Some(sd_b), &art_b, "",
-            &[], &file_b, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            &[], &file_b, &ws, None, &build
         ));
 
         // C imports B (not visited in Phase 1 because B missed in Phase 1) and must still resolve in Phase 4!
@@ -9125,8 +9129,7 @@ mod stand_in_validation_tests {
         let sd_c = super::super::interface::SelfDigests { pub_hash: [41; 32], kernel_pub_hash: [41; 32], meta_hash: [42; 32], all_hash: [43; 32] };
         assert!(cache.record_with_interface(
             &mk_c, &ik_c, None, Some(sd_c), &art_c, "",
-            &[], &file_c, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            &[], &file_c, &ws, None, &build
         ));
 
         let preferred_stand_ins = rustc_hash::FxHashMap::default();
@@ -9230,7 +9233,7 @@ mod stand_in_validation_tests {
         // the portable source build is still served instead of being masked and dropped; once Lake verifies the
         // `.olean` (`oleans[0] = Some(...)`), the preference takes effect again.
         let mut unverified_native_keys = std::collections::HashMap::new();
-        unverified_native_keys.insert("A".to_string(), "u:deadbeef".to_string());
+        unverified_native_keys.insert("A".to_string(), super::super::plan::NativeKey { key: "u:deadbeef".to_string(), inputs: None });
         let mk_a_nat = super::super::driver::module_cache_key(&layout, &base, 0, "", Some("u:deadbeef"));
         let key_a_nat = super::super::user_cache::UserCache::key(&mk_a_nat, &[]);
         assert!(cache.record_stand_in(&mk_a_nat, &key_a_nat, &art_a_si, "", &file_a, &ws, &[(olean_a.clone(), olean_hash)], &build));

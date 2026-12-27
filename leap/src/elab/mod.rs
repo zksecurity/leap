@@ -628,6 +628,8 @@ pub struct Elab<C: Core> {
     pub next_scope_id: u64,
     /// The scopes open in the environment, which can be others than the command's (`command.scopes`).
     pub environment_scopes: environment_scopes::EnvironmentScopes,
+    /// The scope that the change of scopes being made closes (`OuterScope::opening`).
+    closed_opening: Option<u64>,
     /// The effects of the commands since `take_effects`.
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
@@ -1112,6 +1114,7 @@ impl<C: Core> Elab<C> {
             end_of_input: false,
             next_scope_id: 1,
             environment_scopes: Default::default(),
+            closed_opening: None,
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,

@@ -44,18 +44,11 @@ pub enum Pat {
 
 type Alt = (Vec<Pat>, Syntax);
 
-/// A syntax-match alternative and the bar at which Lean reports redundancy. Compiler-generated alternatives
-/// carry no reference.
+/// A syntax-match alternative and the bar at which Lean reports redundancy.
 pub struct Alternative {
     pub patterns: Vec<Pat>,
     pub rhs: Syntax,
     pub reference: Option<Syntax>,
-}
-
-impl Alternative {
-    pub fn generated(patterns: Vec<Pat>, rhs: Syntax) -> Self {
-        Self { patterns, rhs, reference: None }
-    }
 }
 
 fn unmark_alternatives(stx: Syntax, app: Name, marks: &FxHashMap<Name, usize>, used: &mut [bool]) -> Syntax {
@@ -170,11 +163,15 @@ impl<'a, H: Host> Q<'a, H> {
     fn num_lit(&mut self, k: u64) -> Syntax {
         self.node("num", vec![Syntax::atom(&k.to_string())])
     }
-    fn hole(&mut self) -> Syntax {
+    pub(super) fn hole(&mut self) -> Syntax {
         self.node("Lean.Parser.Term.hole", vec![Syntax::atom("_")])
     }
     fn fun1(&mut self, x: Name, body: Syntax) -> Syntax {
-        let b = self.null(vec![s_ident(x)]);
+        self.fun_binders(vec![s_ident(x)], body)
+    }
+    /// `fun $binders* => $body`.
+    pub(super) fn fun_binders(&mut self, binders: Vec<Syntax>, body: Syntax) -> Syntax {
+        let b = self.null(binders);
         let t = self.null(vec![]);
         let basic = self.node("Lean.Parser.Term.basicFun", vec![b, t, Syntax::atom("=>"), body]);
         self.node("Lean.Parser.Term.fun", vec![Syntax::atom("fun"), basic])
@@ -192,7 +189,7 @@ impl<'a, H: Host> Q<'a, H> {
         self.h.st().names.strip_prefix(base, dummy).unwrap_or(Name::ANON)
     }
 
-    fn paren_curr(&mut self, term: Syntax) -> Syntax {
+    pub(super) fn paren_curr(&mut self, term: Syntax) -> Syntax {
         let scope = self.current_hygiene_scope();
         self.paren(term, scope)
     }
@@ -298,15 +295,6 @@ impl<'a, H: Host> Q<'a, H> {
 
     pub fn quot_content_pub(&self, stx: &Stx) -> Stx {
         self.quot_content(stx)
-    }
-    pub fn quot_kind_pub(&mut self, stx: &Stx) -> R<Name> {
-        self.quot_kind(stx)
-    }
-    pub fn fresh_pub(&mut self, base: &str) -> Name {
-        self.fresh(base)
-    }
-    pub fn pat_pub(&mut self, p: &Stx) -> R<Pat> {
-        self.pat(p)
     }
     pub fn fun_pub(&mut self, x: Name, body: Syntax) -> Syntax {
         self.fun1(x, body)
@@ -936,41 +924,47 @@ impl<'a, H: Host> Q<'a, H> {
         self.node("Lean.Parser.Term.fun", vec![Syntax::atom("fun"), basic])
     }
 
-    fn mk_match_alts(&mut self, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
-        let comma = |xs: Vec<Syntax>| -> Vec<Syntax> {
-            let mut out = Vec::new();
-            for (i, x) in xs.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(Syntax::atom(","));
-                }
-                out.push(x);
-            }
-            out
-        };
-        let alts = alts
-            .into_iter()
-            .map(|(ps, rhs)| {
-                let ps = self.null(comma(ps));
-                let groups = self.null(vec![ps]);
-                self.node("Lean.Parser.Term.matchAlt", vec![Syntax::atom("|"), groups, Syntax::atom("=>"), rhs])
-            })
-            .collect();
+    /// `| p₀, … => rhs`.
+    pub(super) fn match_alt(&mut self, patterns: Vec<Syntax>, rhs: Syntax) -> Syntax {
+        let mut ps = Vec::with_capacity(2 * patterns.len());
+        for (i, p) in patterns.into_iter().enumerate() {
+            if i > 0 { ps.push(Syntax::atom(",")); }
+            ps.push(p);
+        }
+        let ps = self.null(ps);
+        let groups = self.null(vec![ps]);
+        self.node("Lean.Parser.Term.matchAlt", vec![Syntax::atom("|"), groups, Syntax::atom("=>"), rhs])
+    }
+
+    fn alts_node(&mut self, alts: Vec<Syntax>) -> Syntax {
         let alts = self.null(alts);
         self.node("Lean.Parser.Term.matchAlts", vec![alts])
     }
 
-    /// `fun | p₀, … => rhs | …`.
-    fn fun_match(&mut self, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
-        let alts = self.mk_match_alts(alts);
+    /// `fun $alts:matchAlt*`.
+    pub(super) fn fun_alts(&mut self, alts: Vec<Syntax>) -> Syntax {
+        let alts = self.alts_node(alts);
         self.node("Lean.Parser.Term.fun", vec![Syntax::atom("fun"), alts])
     }
 
-    fn no_error_if_unused(&mut self, body: Syntax) -> Syntax {
+    /// `fun | p₀, … => rhs | …`.
+    fn fun_match(&mut self, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
+        let alts = alts.into_iter().map(|(ps, rhs)| self.match_alt(ps, rhs)).collect();
+        self.fun_alts(alts)
+    }
+
+    pub(super) fn no_error_if_unused(&mut self, body: Syntax) -> Syntax {
         self.node("Lean.Parser.Term.noErrorIfUnused", vec![Syntax::atom("no_error_if_unused%"), body])
     }
 
     /// `match d₀, … with | p₀, … => rhs | …`.
     fn mk_match(&mut self, discrs: Vec<Syntax>, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
+        let alts = alts.into_iter().map(|(ps, rhs)| self.match_alt(ps, rhs)).collect();
+        self.match_alts(discrs, alts)
+    }
+
+    /// `match d₀, … with $alts:matchAlt*`.
+    pub(super) fn match_alts(&mut self, discrs: Vec<Syntax>, alts: Vec<Syntax>) -> Syntax {
         let mut ds = Vec::new();
         for (i, d) in discrs.into_iter().enumerate() {
             if i > 0 {
@@ -980,7 +974,7 @@ impl<'a, H: Host> Q<'a, H> {
             ds.push(self.node("Lean.Parser.Term.matchDiscr", vec![h, d]));
         }
         let ds = self.null(ds);
-        let alts = self.mk_match_alts(alts);
+        let alts = self.alts_node(alts);
         let (g, m) = (self.null(vec![]), self.null(vec![]));
         self.node("Lean.Parser.Term.match", vec![Syntax::atom("match"), g, m, ds, Syntax::atom("with"), alts])
     }
