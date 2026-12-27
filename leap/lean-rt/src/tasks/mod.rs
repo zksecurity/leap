@@ -1104,7 +1104,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.Promise.resolve (v) (p : @&) (world)`: the first resolution wins.
     pub(crate) fn promise_resolve(rt, _t: Erased, v: Obj, p: Ref<Promise>, _w: Erased) -> Obj {
-        rt.note_promise_resolve(p.erase());
+        if !p.is_resolved() { rt.note_promise_resolve(p.erase())?; }
         resolve(rt, p, v)?;
         Ok(Obj::scalar(0))
     }

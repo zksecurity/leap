@@ -309,7 +309,7 @@ crate::prim! {
 crate::prim! {
     /// `dbgTrace (msg) (f)`: `msg` on the standard error stream, then `f ()`.
     pub(crate) fn dbg_trace(rt, _t: Erased, msg: Obj, f: Obj) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         rt.observe_str(msg.borrow().addr());
         super::io::eprintln(rt, msg.borrow().str())?;
         rt.apply_obj(f, [Obj::scalar(0)])
@@ -318,7 +318,7 @@ crate::prim! {
 crate::prim! {
     /// `dbgTraceIfShared (s : @&) (a)`: `a`, after a message when it is shared.
     pub(crate) fn dbg_trace_if_shared(rt, _t: Erased, s: Ref, a: Obj) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         if !a.borrow().is_scalar() && a.borrow().is_shared() {
             rt.observe_str(s.addr());
             super::io::eprintln(rt, &format!("shared RC {}", s.str()))?;
@@ -328,7 +328,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn dbg_stack_trace(rt, _t: Erased, f: Obj) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         rt.apply_obj(f, [Obj::scalar(0)])
     }
 }
@@ -476,14 +476,14 @@ crate::prim! {
 crate::prim! {
     /// `Lean.Internal.enableDebug (tag : @&)`: the C++ code's debug tags, which a release build ignores.
     pub(crate) fn enable_debug(rt, _tag: Ref, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         Ok(Obj::scalar(0))
     }
 }
 crate::prim! {
     /// `Lean.Internal.setExitOnPanic (exit)`.
     pub(crate) fn set_exit_on_panic(rt, exit: u8, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         rt.io.exit_on_panic = exit != 0;
         Ok(Obj::scalar(0))
     }
@@ -536,7 +536,7 @@ crate::prim! {
     /// `Lean.runModInitCore (sym : @&)`: whether the executable has module initializer `sym`, which runs; none here,
     /// so the initializers are interpreted.
     pub(crate) fn run_mod_init_core(rt, _sym: Ref, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         Ok(io_ok(Obj::scalar(0)))
     }
 }
@@ -627,7 +627,7 @@ impl ExternalKind for DynlibSymbol {
 crate::prim! {
     /// `Dynlib.load (path : @&)`.
     pub(crate) fn dynlib_load(rt, path: Ref<Str>, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        rt.check_side_effect()?;
         match Dynlib::load(path.as_str()) {
             Ok(lib) => Ok(io_ok(Obj::<External<Dynlib>>::new(lib).erase())),
             Err(e) => Ok(io_error_msg(&format!("error loading library, {e}"))),

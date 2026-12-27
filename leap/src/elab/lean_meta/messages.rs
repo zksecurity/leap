@@ -1237,6 +1237,16 @@ pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     }
 }
 
+/// The text of the native log's message `m` as it reads now, formatted in the live environment it was logged in. The message
+/// stays unread.
+pub(super) fn preview_text<C: Core>(rt: &mut Rt<MetaHost<C>>, m: &Message) -> Result<String, Trap> {
+    if let Some(text) = m.text.get() { return Ok(text.clone()); }
+    let lean = m.lean.as_ref().expect("a message without text is Lean's");
+    let environment = lean.environment.take().expect("an unformatted message keeps its environment");
+    lean.environment.set(Some(Rc::clone(&environment)));
+    environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased)).map(|text| text.borrow().as_str().to_owned())
+}
+
 /// Lean's `MessageLog` as the native log mirrors it: `reported ++ unreported`, two `PersistentArray`s.
 mod sequence {
     use lean_rt::interp::{R, Trap};

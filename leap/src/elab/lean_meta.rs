@@ -4016,6 +4016,7 @@ impl<C: Core> Meta<C> {
         rt.host.command = false;
         rt.elab().command_aux_commits.truncate(commits_before);
         if let (Some(before), Some(mod_msgs_mark), Some(saved_inv)) = (before, mod_msgs_mark, saved_inv) {
+            let texts = if rt.file_name_observed() && r.is_ok() { preview_messages(rt, before.messages.len(), &snap1_raw) } else { None };
             let undo = rt.end_ref_undo();
             env::leave_cell_invocation(rt, saved_inv);
             let mut cmd_obs = rt.io.swap_observed(saved_obs).unwrap_or_default();
@@ -4024,7 +4025,7 @@ impl<C: Core> Meta<C> {
                     env0_root: &env0_root, epoch0, xcache_stored0, forwarded0, mark0, generation, env_len_before, queued,
                     parser_before, applied_before, scope_frame: &scope_frame, undo: &undo, before: &before,
                 };
-                note_file_name_observation(rt, &unchanged, &r, &snap1_raw, &mut cmd_obs, mod_msgs_mark);
+                note_file_name_observation(rt, &unchanged, &r, texts, &mut cmd_obs, mod_msgs_mark);
             }
             if !cmd_obs.is_empty() && let Some(mod_obs) = rt.io.observed.as_mut() {
                 mod_obs.extend_from(cmd_obs);
@@ -5071,23 +5072,38 @@ struct ComparableMsg {
     text: String,
 }
 
-fn render_sync_msgs_since<C: Core>(rt: &mut Rt<MetaHost<C>>, before: usize) -> Vec<ComparableMsg> {
-    messages::render_texts(rt);
-    rt.elab()
-        .messages
-        .iter()
-        .skip(before)
-        .map(|m| ComparableMsg {
-            severity: m.severity as u8,
-            line: m.line,
-            column: m.column,
-            end: m.end,
-            name: m.name.clone(),
-            silent: m.silent,
-            reported: m.reported,
-            text: m.text().to_owned(),
-        })
-        .collect()
+/// A command's messages after its first `before` ones, and those of the snapshot tasks it logged, as they read now. The log keeps
+/// its messages unread: Lean formats a message when it is reported, and code in it can have effects. `None` when formatting them
+/// changed a reference, left a task, failed or was stopped before acting on something outside: the references are set back.
+fn preview_messages<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, before: usize,
+    snapshot: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
+) -> Option<[Vec<ComparableMsg>; 2]> {
+    let snapshot = snapshot.as_ref().ok()?;
+    let speculation = rt.begin_speculation();
+    let (invocation, own) = env::enter_cell_invocation(rt);
+    rt.begin_ref_undo(Some((own, env::BOOTSTRAP_CONTEXT)));
+    let texts = with_diagnostic_run(rt, |rt| Ok::<_, Trap>([preview_logged_msgs(rt, before)?, render_snapshot_msgs(rt, snapshot.as_ref())?]));
+    let undo = rt.end_ref_undo();
+    env::leave_cell_invocation(rt, invocation);
+    let unchanged = !undo.non_undoable
+        && undo.originals.values().all(|(cell, original)| cell.borrow().read_ref_cell(false).borrow().structurally_equal(original.borrow()));
+    let restored = rt.rollback_ref_undo(&undo).is_ok();
+    (rt.end_speculation(speculation) && unchanged && restored && !rt.tasks.has_pending()).then(|| texts.ok()).flatten()
+}
+
+fn preview_logged_msgs<C: Core>(rt: &mut Rt<MetaHost<C>>, before: usize) -> lean_rt::interp::R<Vec<ComparableMsg>> {
+    let logged: Vec<_> = rt.elab().messages.iter().skip(before).cloned().collect();
+    logged.iter().map(|m| Ok(ComparableMsg {
+        severity: m.severity as u8,
+        line: m.line,
+        column: m.column,
+        end: m.end,
+        name: m.name.clone(),
+        silent: m.silent,
+        reported: m.reported,
+        text: messages::preview_text(rt, m)?,
+    })).collect()
 }
 
 fn render_snapshot_msgs<C: Core>(
@@ -5334,15 +5350,16 @@ fn initialized_ref_holders<C: Core>(
 
 /// A watched command observed `fileName`. When it is diagnostic (it leaves the environment, its scopes and the parser
 /// as they were, changes no pre-existing `ST.Ref` but `frontendLintCommands` and those `[init]` declarations hold with
-/// plain data, returns no info trees and did IO only by reading files), its messages, counters, changed references and
-/// reads go into the module's digest and the observation is cleared, so later commands are watched again; its reads
-/// under the package root are recorded relative to it. Otherwise the module's verdict is [`FileNameVerdict::Full`].
+/// plain data, returns no info trees, did IO only by reading files, and its messages format without effects, as
+/// `texts`), its messages, counters, changed references and reads go into the module's digest and the observation is
+/// cleared, so later commands are watched again; its reads under the package root are recorded relative to it.
+/// Otherwise the module's verdict is [`FileNameVerdict::Full`].
 #[allow(clippy::too_many_arguments)]
 fn note_file_name_observation<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     c: &CommandUnchanged<'_>,
     r: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-    snap_raw: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
+    texts: Option<[Vec<ComparableMsg>; 2]>,
     cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
 ) {
@@ -5350,7 +5367,8 @@ fn note_file_name_observation<C: Core>(
     if !rt.elab().end_of_input
         && let Some(index) = rt.elab().command.top_level_commands.checked_sub(1)
         && rt.host.file_name_log.observations.accepts(index)
-        && let Some((digest, changed)) = diagnostic_command_digest(rt, c, r, snap_raw, cmd_obs, mod_msgs_mark)
+        && let Some(texts) = texts
+        && let Some((digest, changed)) = diagnostic_command_digest(rt, c, r, texts, cmd_obs, mod_msgs_mark)
     {
         let log = &mut rt.host.file_name_log;
         log.observations.entries.push((index, digest));
@@ -5367,12 +5385,11 @@ fn diagnostic_command_digest<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     c: &CommandUnchanged<'_>,
     r: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-    snap_raw: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
+    texts: [Vec<ComparableMsg>; 2],
     cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
 ) -> Option<([u8; 32], Vec<SavedInitRef>)> {
     let (env1, next, used, trees, scopes_none) = extract_command_out(r)?;
-    let Ok(snap) = snap_raw else { return None };
     let env1 = env1.to_owned();
     // Temporary constants discarded via `withoutModifyingEnv` (`evalExpr` in a config elaborator) are reclaimed
     // before the engine's constant table is compared with the one the command started with.
@@ -5399,7 +5416,6 @@ fn diagnostic_command_digest<C: Core>(
     if e.messages.info_report.is_some() || !e.messages.extends(&c.before.messages) || !tasks_kept || info != c.before.info {
         return None;
     }
-    let msg_count_before = c.before.messages.len();
     if trees != 0
         || !scopes_none
         || !c.scope_frame.is_unchanged()
@@ -5462,9 +5478,7 @@ fn diagnostic_command_digest<C: Core>(
         }
         h.update(&[u8::from(m.name.is_some())]);
     };
-    let sync = render_sync_msgs_since(rt, msg_count_before);
-    let snap = render_snapshot_msgs(rt, snap.as_ref()).ok()?;
-    for list in [&sync, &snap] {
+    for list in &texts {
         h.update(&(list.len() as u64).to_le_bytes());
         for m in list {
             msg(&mut h, m);
@@ -5858,6 +5872,17 @@ pub fn begin_prefix_refs<C: Core>(e: &mut Elab<C>) {
         meta.rt.begin_ref_undo(Some((inv, env::BOOTSTRAP_CONTEXT)));
         meta.rt.host.prefix_refs = Some(saved);
     }
+}
+
+/// Try what follows, until [`end_speculation`]: Lean code that would act on anything outside the runtime is stopped before
+/// ([`Rt::begin_speculation`]).
+pub fn begin_speculation<C: Core>(e: &mut Elab<C>) -> Option<lean_rt::interp::EnclosingSpeculation> {
+    Meta::enter(e).map(|meta| meta.rt.begin_speculation())
+}
+
+/// Whether nothing stopped the speculation that [`begin_speculation`] began, and it left no task to run on after it.
+pub fn end_speculation<C: Core>(e: &mut Elab<C>, enclosing: lean_rt::interp::EnclosingSpeculation) -> bool {
+    Meta::enter(e).is_some_and(|meta| meta.rt.end_speculation(enclosing) && !meta.rt.tasks.has_pending())
 }
 
 /// Set back the reference cells set since [`begin_prefix_refs`], if it ran. Returns whether everything set since was

@@ -28,6 +28,9 @@ pub(super) enum Phase {
     StandIn,
     /// Converting stock's `.olean` of the module (`driver::from_olean`): a fault there builds the module from source.
     Olean,
+    /// Elaborating the first commands of a module again to verify a cached build of it (`driver::verify_prefix`): one that
+    /// ends the process builds the module.
+    Verify,
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +98,8 @@ pub(super) struct Failure {
     pub restore: Option<Cause>,
     pub stand_in: Option<Cause>,
     pub olean: Option<Cause>,
+    /// Whether the verification of its cached build did not hold: it is built.
+    pub unverified: bool,
 }
 
 pub(super) fn remove_if_present(path: &Path) -> std::io::Result<()> {
@@ -451,6 +456,12 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         let message = fs::read_to_string(panic_file.with_file_name(super::partial::FAILURE_FILE)).ok();
         return Ok(Some(WorkerExit { code, detail: Some(message.unwrap_or_else(|| "a cache failure".into())) }));
     }
+    if result.code() == Some(UNVERIFIED) {
+        let Position { module, .. } = serde_json::from_slice(&fs::read(active_file)?)?;
+        remove_outputs(out, &module)?;
+        failures.entry(module).or_default().unverified = true;
+        return Ok(None);
+    }
     // A cancellation or an external kill still terminates the entire build.
     let cause = if oom_evidence { Cause::OutOfMemory } else { match (result.signal(), result.code()) {
         (Some(libc::SIGABRT), _) | (None, Some(101)) if panic_file.exists() => Cause::Panic(fs::read_to_string(panic_file)?),
@@ -540,6 +551,12 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         Phase::Restore => (&mut failure.restore, "checkpoint restore"),
         Phase::StandIn => (&mut failure.stand_in, "stand-in"),
         Phase::Olean => (&mut failure.olean, "stock .olean conversion"),
+        Phase::Verify => {
+            eprintln!("module {module}: {} while its cached build was verified, building it: {}", cause.stage(), cause.reason());
+            failure.unverified = true;
+            remove_outputs(out, &module)?;
+            return Ok(None);
+        }
     };
     if slot.is_some() {
         let detail = format!("repeated fault during {stage}: {}", cause.reason());
@@ -580,6 +597,10 @@ impl Watch {
 
 /// A lane process's exit status after the module it built: the zygote forks the lane again for its next one.
 pub(super) const NEXT_MODULE: i32 = 75;
+
+/// A build process's exit status when the verification of a module's cached build did not hold: the module is built in a process
+/// that has none of what the verification ran.
+pub(super) const UNVERIFIED: i32 = 77;
 
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.

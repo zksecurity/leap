@@ -9558,3 +9558,85 @@ fn lake_builds_of_another_packages_module_are_not_taken() {
         assert!(says(&stock) && says(&ours), "{case}: {stock}\n{ours}");
     }
 }
+
+/// A cached build of another checkout is taken only when the module's first commands, tried here, say and leave the same, also what
+/// formatting their messages leaves (#1238). What is tried does nothing outside: it is done once, by the build after (#1239). Each
+/// module's linter does something else in the checkout `marked`, which is built over a cache of its own and over the other's.
+#[test]
+fn a_cached_build_is_verified_by_all_it_leaves_and_without_effects() {
+    use std::fs;
+    let fixture = Project::temporary("verified_builds");
+    let root = &fixture.0;
+    // Each installation has a cache of its own.
+    let [shared, own] = ["shared", "own"].map(|name| {
+        fs::create_dir_all(root.join(name)).unwrap();
+        leap_install(&root.join(name))
+    });
+    let lib = r##"import Lean
+open Lean Elab Command
+initialize stash : IO.Ref Bool ← IO.mkRef false
+initialize promise : IO.Promise Bool ← IO.Promise.new
+syntax (name := watch) "#watch" ident : command
+@[command_elab watch] def elabWatch : CommandElab := fun _ => pure ()
+def append (line : String) : IO Unit := IO.FS.withFile "effects.txt" .append (·.putStrLn line)
+def watcher : Linter where
+  name := `App.watcher
+  run := fun stx => do
+    unless stx.isOfKind ``watch do return
+    let marked := (← getFileName).contains "marked"
+    match stx[1].getId with
+    | `lazy => logInfo <| MessageData.lazy fun _ => do stash.set marked; return m!"same"
+    | `lazyAppend => logInfo <| MessageData.lazy fun _ => do
+        if marked then discard <| (append "lazy").toBaseIO
+        return m!"same"
+    | `append => if marked then append "append"
+    | `caught => if marked then try append "caught" catch _ => logInfo "caught"
+    | `child => if marked then discard <| IO.Process.output { cmd := "/bin/sh", args := #["-c", "echo child >> effects.txt"] }
+    | `promise => if marked then promise.resolve true
+    | _ => logInfo m!"plain"
+initialize addLinter watcher
+elab "#reveal" : command => do logInfo m!"stash: {← stash.get}, promise: {← IO.hasFinished promise.result?}"
+elab "captured%" : term => return mkNatLit (if (← stash.get) || (← IO.hasFinished promise.result?) then 1 else 0)
+"##;
+    let cases = [("Lazy", "lazy", 1), ("LazyAppend", "lazyAppend", 0), ("Append", "append", 0), ("Caught", "caught", 0), ("Child", "child", 0),
+        ("Promise", "promise", 1), ("Plain", "plain", 0)];
+    let checkout = |name: &str| {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("App")).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(dir.join("lakefile.toml"), "name = \"app\"\n[[lean_lib]]\nname = \"App\"\n").unwrap();
+        fs::write(dir.join("App/Lib.lean"), lib).unwrap();
+        for (module, kind, _) in cases {
+            fs::write(dir.join(format!("App/{module}.lean")),
+                format!("import App.Lib\nset_option Elab.async false\n#watch {kind}\n#reveal\ndef captured : Nat := captured%\n#print captured\n")).unwrap();
+        }
+        dir
+    };
+    let (plain, marked) = (checkout("plain"), checkout("marked"));
+    for (module, _, value) in cases {
+        fs::write(marked.join(format!("App/Check{module}.lean")), format!("import App.{module}\nexample : captured = {value} := rfl\n")).unwrap();
+    }
+    // What the build of each module says, and the effects of the build.
+    let build = |dir: &std::path::Path, (leap, leap_home, elan): &(PathBuf, PathBuf, PathBuf), prefix: &str| -> (Vec<String>, Vec<String>, String) {
+        let out = run_fixture_command(Command::new(leap).current_dir(dir).args(["build", "--no-olean"]).args(cases.map(|(m, ..)| format!("App.{prefix}{m}")))
+            .env("HOME", leap_home).env("ELAN_HOME", elan).env("LEAP_BUILD_CACHE", leap_home.join("sets")).env("LAKE_NO_CACHE", "1")
+            .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{text}");
+        let sorted = |mut lines: Vec<String>| { lines.sort(); lines };
+        let said = sorted(text.lines().filter(|l| l.contains("App/")).map(str::to_owned).collect());
+        let effects = sorted(fs::read_to_string(dir.join("effects.txt")).unwrap_or_default().lines().map(str::to_owned).collect());
+        (said, effects, text)
+    };
+    let (_, effects, text) = build(&plain, &shared, "");
+    assert!(effects.is_empty() && text.contains("App/Lazy.lean"), "{text}");
+    let (said, effects, text) = build(&marked, &own, "");
+    assert_eq!(effects, ["append", "caught", "child", "lazy"], "{text}");
+    fs::remove_file(marked.join("effects.txt")).unwrap();
+    fs::remove_dir_all(marked.join(".lake")).unwrap();
+    let (said_over_shared, effects_over_shared, text) = build(&marked, &shared, "");
+    assert_eq!(said_over_shared, said, "{text}");
+    assert_eq!(effects_over_shared, effects, "{text}");
+    assert!(!text.contains("Built App.Plain") && text.contains("Built App.Lazy") && text.contains("Built App.Append"), "{text}");
+    build(&marked, &shared, "Check");
+}

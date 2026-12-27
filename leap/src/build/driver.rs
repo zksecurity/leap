@@ -1472,16 +1472,18 @@ fn build_with(
                 && let Some(unverified) = cache.lookup_unverified(key, &layout.files[k], &workspace, leap_only)
                 && !(on_baseline && unverified.entry.no_interface)
                 && let Some((last, digest)) = unverified.prefix
+                && recovery.active()
+                && !failure.is_some_and(|f| f.unverified)
             {
-                recovery.enter(m, Phase::Build);
-                let same = verify_prefix(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), &mut stages, last, digest);
+                recovery.enter(m, Phase::Verify);
+                if !verify_prefix(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), &mut stages, last, digest) {
+                    recovery::end_lane(recovery::UNVERIFIED);
+                }
                 recovery.leave();
                 start = cx.e.m.env.len();
-                if same {
-                    cache.record_verified(module, key, iface_key.as_ref(), &unverified, &layout.files[k], &workspace, m);
-                    cache.fetch(&unverified.entry.artifact, &cx.artifacts.dir);
-                    hit = Some((unverified.entry, false));
-                }
+                cache.record_verified(module, key, iface_key.as_ref(), &unverified, &layout.files[k], &workspace, m);
+                cache.fetch(&unverified.entry.artifact, &cx.artifacts.dir);
+                hit = Some((unverified.entry, false));
             }
             let restored = hit.and_then(|(entry, from_iface)| {
                 recovery.enter(m, Phase::Restore);
@@ -5525,12 +5527,14 @@ fn discard_build(cx: &mut Cx, m: &str, start: usize) {
 
 /// Elaborate module `m`'s top-level commands up to the `last`-th at its path here (`file`), as [`module`] does but
 /// with no kernel, and tell whether its `fileName` verdict is `Prefix { last, digest }` here too; then undo them
-/// ([`discard_prefix`]).
+/// ([`discard_prefix`]). They do nothing outside the runtime: they are stopped before
+/// ([`crate::elab::lean_meta::begin_speculation`]). When this is false, the process has what they left, and ends.
 #[allow(clippy::too_many_arguments)]
 fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, stages: &mut Stages,
     last: usize, digest: crate::artifact::Hash) -> bool
 {
     drop(cx.e.take_module_messages());
+    let Some(speculation) = crate::elab::lean_meta::begin_speculation(&mut cx.e) else { return false };
     crate::elab::lean_meta::record_file_reads(&mut cx.e);
     // The commands run with no kernel: the build's kernel installs the module's artifact after, which it refuses for a
     // module begun in it. Their declarations are those the kernel checked at the other path when the verification
@@ -5544,7 +5548,8 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     let verdict = crate::elab::lean_meta::take_file_name_verdict(&mut cx.e);
     drop(cx.e.take_module_messages());
     let undone = discard_prefix(cx, m, start);
-    undone
+    crate::elab::lean_meta::end_speculation(&mut cx.e, speculation)
+        && undone
         && !kernel_missed
         && matches!(s, Status::Probed)
         && reads.is_some()
