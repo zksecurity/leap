@@ -554,31 +554,33 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
     Ok(path)
 }
 
-/// Complete the partial artifacts among `hashes` in the user's cache `cache` (`leap cache get --full`, a workspace's
-/// dependency set's, the sections a kernel image is written from): the frames of the deferred packs their records name
+/// Complete the partial artifacts among `artifacts`, each with the directory laid out as the user's cache that has it (the cache,
+/// what a download set aside there): for `leap cache get --full`, a workspace's dependency set, the sections a kernel image is
+/// written from. The frames of the deferred packs their records name
 /// downloaded once each, a run of frames adjacent in a pack by one range request, one run after another, each frame
 /// decompressed once, the frames of a run in parallel, and the artifacts completed from them. How many it completed.
-pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, CacheError> {
+pub(crate) fn complete_all(artifacts: &[(PathBuf, Hash)]) -> Result<usize, CacheError> {
     let fail = |hash: &Hash, cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause };
     // By pack, by frame, the artifacts still partial.
-    let mut by_pack: std::collections::BTreeMap<String, std::collections::BTreeMap<(u64, u64), Vec<Hash>>> = Default::default();
-    let hashes: std::collections::BTreeSet<&Hash> = hashes.iter().collect();
-    for hash in hashes {
+    let mut by_pack: std::collections::BTreeMap<String, std::collections::BTreeMap<(u64, u64), Vec<&(PathBuf, Hash)>>> = Default::default();
+    let artifacts: std::collections::BTreeSet<&(PathBuf, Hash)> = artifacts.iter().collect();
+    for artifact in artifacts {
+        let (cache, hash) = artifact;
         let Some(record) = record(cache, hash).map_err(|e| fail(hash, e))? else { continue };
         let path = crate::artifact::path(&cache.join("artifacts"), hash);
         let len = std::fs::metadata(&path).map_err(|e| fail(hash, format!("{}: {e}", path.display())))?.len();
         if len == record.cut {
             let d = record.deferred;
-            by_pack.entry(d.url).or_default().entry((d.frame_at, d.frame)).or_default().push(*hash);
+            by_pack.entry(d.url).or_default().entry((d.frame_at, d.frame)).or_default().push(artifact);
         }
     }
     let mut completed = 0;
     for (url, frames) in by_pack {
         for run in frame_runs(frames) {
-            let first = run[0].1[0];
-            fetch_allowed().map_err(|e| fail(&first, e))?;
+            let (cache, first) = run[0].1[0];
+            fetch_allowed().map_err(|e| fail(first, e))?;
             let (start, end) = (run[0].0.0, run.last().map(|&((at, len), _)| at + len).expect("a run's frame"));
-            let range = temp(&records(cache), "frames", &first);
+            let range = temp(&records(cache), "frames", first);
             let downloaded = (|| {
                 let mut curl = std::process::Command::new("curl");
                 curl.args(["--silent", "--show-error", "--location", "--fail", "--retry", "2", "--range"])
@@ -597,20 +599,20 @@ pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, Cache
                 Ok(file) => file,
                 Err(e) => {
                     let _ = std::fs::remove_file(&range);
-                    return Err(fail(&first, e));
+                    return Err(fail(first, e));
                 }
             };
-            let results = super::par::map(&run, |&((at, len), ref hashes)| -> Result<usize, CacheError> {
+            let results = super::par::map(&run, |&((at, len), ref artifacts)| -> Result<usize, CacheError> {
                 use std::os::unix::fs::FileExt;
-                let mut compressed = vec![0; usize::try_from(len).map_err(|_| fail(&hashes[0], format!("{url}: a frame past memory")))?];
-                file.read_exact_at(&mut compressed, at - start).map_err(|e| fail(&hashes[0], format!("{url}: {e}")))?;
-                let bytes = decode_frame(&url, &compressed).map_err(|e| fail(&hashes[0], e))?;
-                for hash in hashes {
+                let mut compressed = vec![0; usize::try_from(len).map_err(|_| fail(&artifacts[0].1, format!("{url}: a frame past memory")))?];
+                file.read_exact_at(&mut compressed, at - start).map_err(|e| fail(&artifacts[0].1, format!("{url}: {e}")))?;
+                let bytes = decode_frame(&url, &compressed).map_err(|e| fail(&artifacts[0].1, e))?;
+                for (cache, hash) in artifacts {
                     let _lock = lock(cache, hash).map_err(|e| fail(hash, e))?;
                     let path = crate::artifact::path(&cache.join("artifacts"), hash);
                     complete_locked(cache, hash, &path, |_| Ok(&bytes[..]))?;
                 }
-                Ok(hashes.len())
+                Ok(artifacts.len())
             });
             let _ = std::fs::remove_file(&range);
             for result in results { completed += result?; }
@@ -638,12 +640,14 @@ fn frame_runs<T>(frames: std::collections::BTreeMap<(u64, u64), T>) -> Vec<Vec<(
 /// up to 16 times. One that this leaves partial, [`try_kernel_section`] completes or reports.
 pub(crate) fn complete_sections(ats: &[crate::kernel::worker::SectionAt]) {
     if fetch_allowed().is_err() || crate::elab::lean_meta::cache_base_dir().is_some() { return; }
-    let hashes: Vec<Hash> = ats.iter()
+    let cache = crate::artifact::user_cache();
+    let artifacts: Vec<(PathBuf, Hash)> = ats.iter()
         .filter(|at| !std::fs::metadata(&at.path).is_ok_and(|m| at.offset.checked_add(at.len).is_some_and(|end| end <= m.len())))
         .filter_map(|at| crate::artifact::hash_of(&at.path))
+        .map(|hash| (cache.clone(), hash))
         .collect();
-    if hashes.is_empty() { return; }
-    let _ = complete_all(&crate::artifact::user_cache(), &hashes);
+    if artifacts.is_empty() { return; }
+    let _ = complete_all(&artifacts);
 }
 
 /// The file of the artifact `hash` at `path` complete: as it is when whole, else, a partial artifact's prefix, the

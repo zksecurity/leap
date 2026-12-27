@@ -575,15 +575,24 @@ fn wanted_aside(key: &Hash, cache: &Path, wants: impl Fn(&str) -> bool) -> Resul
     Ok((!aside.modules.is_empty()).then_some((dir, aside)))
 }
 
+/// The artifacts that the user's cache `cache` has aside of the manifest of `key` and nowhere else, each with the directory it lies in,
+/// laid out as the cache is.
+pub(crate) fn artifacts_aside(key: &Hash, cache: &Path) -> Result<Vec<(PathBuf, Hash)>, String> {
+    let Some((dir, aside)) = wanted_aside(key, cache, |_| true)? else { return Ok(Vec::new()) };
+    aside.modules.iter().map(|m| Ok((dir.clone(), crate::artifact::of_hex(&m.artifact)?))).collect()
+}
+
 /// The artifacts of the modules `modules` that lie in `root`, laid out as the user's cache is, each checked as a download's is
-/// ([`stage_pack`]): against its hash, a prefix against its hash and its record; and of the module that the list names.
+/// ([`stage_pack`]): against its hash, a prefix, which is as long as its record says, against its hash and its record; and of the
+/// module that the list names.
 fn check_aside(root: &Path, modules: &[AsideModule]) -> Result<Vec<StagedArtifact>, String> {
     super::par::map(modules, |m| {
         let hash = crate::artifact::of_hex(&m.artifact)?;
         let rel = crate::artifact::path(Path::new("artifacts"), &hash);
         let failed = |e: String| format!("{}: {e}", root.join(&rel).display());
         let record = super::partial::record(root, &hash)?;
-        let module = match &record {
+        let len = std::fs::metadata(root.join(&rel)).map_err(|e| failed(e.to_string()))?.len();
+        let module = match record.as_ref().filter(|record| record.cut == len) {
             None => {
                 let a = crate::artifact::Artifact::open(&root.join("artifacts"), &hash).map_err(|e| failed(e.to_string()))?;
                 a.verify().map_err(failed)?;
@@ -1815,6 +1824,15 @@ pub(super) mod tests {
         assert_eq!(admitted(&cache, &key).unwrap(), [p, q]);
         assert!(take_aside(&key, &cache, |_| true).unwrap().is_none());
         assert!(std::fs::read_dir(&cache).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".download-")));
+        // Completed where it lies, beside the cache's own, it is taken whole.
+        let done = root.join("done");
+        get(&done).unwrap();
+        let aside = artifacts_aside(&key, &done).unwrap();
+        assert_eq!(aside.iter().map(|(_, h)| *h).collect::<Vec<_>>(), [q]);
+        assert_eq!(super::super::partial::complete_all(&[&aside[..], &[(done.clone(), p)]].concat()).unwrap(), 2);
+        admit(&done, take_aside(&key, &done, |m| m == "Q").unwrap().unwrap(), "Q", &[of_q]).unwrap();
+        for rel in &files { assert_eq!(std::fs::read(done.join(rel)).unwrap(), std::fs::read(from.join(rel)).unwrap()); }
+        assert!(artifacts_aside(&key, &done).unwrap().is_empty());
         // Other bytes than its hash's, a list that names another place, or none that reads, are refused.
         let damaged = root.join("damaged");
         get(&damaged).unwrap();
@@ -2121,7 +2139,7 @@ pub(super) mod tests {
         assert!(matches!(get_from(&server, &key, &full, false, || {}), Ok(Got::Unpacked { modules: 2, .. })));
         let urls: std::collections::HashSet<String> = hashes.iter().map(|h| super::super::partial::record(&full, h).unwrap().unwrap().deferred.url).collect();
         assert_eq!(urls.len(), 2, "each pack's own deferred pack");
-        assert_eq!(super::super::partial::complete_all(&full, &hashes).unwrap(), 2);
+        assert_eq!(super::super::partial::complete_all(&hashes.map(|h| (full.clone(), h))).unwrap(), 2);
         for (h, rel) in hashes.iter().zip(&rels) { assert_eq!(std::fs::read(full.join(rel)).unwrap(), std::fs::read(from.join(rel)).unwrap(), "{}", crate::artifact::hex(h)); }
         // The files of the first pack, to pack again wrongly.
         let unpacked = root.join("unpacked");
@@ -2393,9 +2411,9 @@ pub(super) mod tests {
         let full = root.join("cache-full");
         assert!(matches!(get_from(&good_server, &key, &full, true, || {}), Ok(Got::Unpacked { modules: 1, .. })));
         assert_eq!(admitted(&full, &key).unwrap(), vec![hash], "the marker names the manifest's artifacts");
-        assert_eq!(super::super::partial::complete_all(&full, &[hash]).unwrap(), 1);
+        assert_eq!(super::super::partial::complete_all(&[(full.clone(), hash)]).unwrap(), 1);
         assert_eq!(std::fs::read(full.join(&artifact)).unwrap(), whole);
-        assert_eq!(super::super::partial::complete_all(&full, &[hash]).unwrap(), 0);
+        assert_eq!(super::super::partial::complete_all(&[(full.clone(), hash)]).unwrap(), 0);
         // A server without the manifest: missing, and not asked again for a while.
         let none = root.join("cache-none");
         assert!(matches!(get_from(&serve(root.join("empty")), &key, &none, true, || {}), Ok(Got::Missing)));

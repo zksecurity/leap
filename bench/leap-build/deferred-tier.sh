@@ -551,7 +551,8 @@ leap build --offline Proof > "$work/background-offline.log" 2>&1 || { cat "$work
 no_cache_failure "$work/background-offline.log"
 ! grep -q "building it from source" "$work/background-offline.log" || { cat "$work/background-offline.log" >&2; fail "background: the offline build evicted an artifact"; }
 # 8b. What the workspace does not import yet: the get leaves it aside, out of the cache's index, and plans no package for it. A build
-# that imports it takes it from there, with the server down and nothing said of it, and builds the workspace's module alone.
+# that imports it takes it from there, nothing said of it, and builds the workspace's module alone, with the server down too once the
+# first build's completion ran, which completes what is aside with the rest.
 aside() { ls "$HOME"/.cache/leap/downloads/*/*.aside/aside.json 2> /dev/null; }
 indexed() { python3 - "$HOME/.cache/leap" "$(aside)" <<'PY'
 import json, os, sys
@@ -559,7 +560,12 @@ keys = [k for m in json.load(open(sys.argv[2]))['modules'] for k in m['keys']]
 print(sum(os.path.exists(os.path.join(sys.argv[1], 'index', k)) for k in keys), 'of', len(keys))
 PY
 }
+# importing: the workspace built and its dependencies completed, the server stopped, and a module that imports what is aside.
 importing() {
+  leap build Root > "$work/before.log" 2>&1 || { cat "$work/before.log" >&2; fail "$consumer: the build before the import failed"; }
+  settle
+  stop
+  [ ! -e .lake/leap/completion-pending ] || { cat .lake/leap/completion.log >&2; fail "$consumer: the first build's completion did not end well"; }
   printf 'import Dep\nimport Base.More\n\ntheorem Later.more : Base.one + 1 = 2 := Base.more\n' > Later.lean
   printf '\nlean_lib Later\n' >> lakefile.lean
 }
@@ -567,10 +573,8 @@ consumer later
 [ "$(aside | wc -l)" = 1 ] || { find "$HOME/.cache/leap/downloads" >&2; fail "later: the get set aside something else than base's module"; }
 grep -q '"module":"Base.More"' "$(aside)" && ! grep -q '"module":"Base"' "$(aside)" || { cat "$(aside)" >&2; fail "later: not Base.More alone is aside"; }
 [ "$(indexed)" = "0 of 1" ] || fail "later: the get indexed the module that is aside ($(indexed))"
-stop
-leap build Root > "$work/later-before.log" 2>&1 || { cat "$work/later-before.log" >&2; fail "later: the build before the import failed"; }
-[ "$(indexed)" = "0 of 1" ] || fail "later: a build that does not import the module took it"
 importing
+[ "$(indexed)" = "0 of 1" ] || fail "later: a build that does not import the module took it"
 leap build Later > "$work/later.log" 2>&1 || { cat "$work/later.log" >&2; fail "later: the build that imports the module failed with the server down"; }
 grep -q "Built Later" "$work/later.log" && ! grep -q "Built Base\|Built Dep\|downloaded\|warning: the leap cache" "$work/later.log" || { cat "$work/later.log" >&2; fail "later: the module did not come from aside, or not silently"; }
 [ "$(indexed)" = "1 of 1" ] || fail "later: the module is not in the cache's index after the build that took it"
@@ -578,7 +582,6 @@ grep -q "Built Later" "$work/later.log" && ! grep -q "Built Base\|Built Dep\|dow
 # read_only [0|1]: the home cache read-only, or as it was.
 read_only() { if [ "$1" = 1 ]; then chmod -R a-w "$HOME/.cache/leap"; else chmod -R u+w "$HOME/.cache/leap"; fi; }
 consumer readonly
-stop
 importing
 read_only 1
 before=$(cd "$HOME/.cache/leap" && find . -type f | sort | sha256sum)
@@ -608,7 +611,6 @@ grep -q "warning: the leap cache: base: " "$work/readonly-damaged.log" && grep -
   || { cat "$work/readonly-damaged.log" >&2; fail "readonly: a damaged module aside was not refused and built from source"; }
 rm -rf .lake/leap
 consumer damaged
-stop
 importing
 damage
 leap build Later > "$work/damaged.log" 2>&1 || { cat "$work/damaged.log" >&2; fail "damaged: the build failed"; }

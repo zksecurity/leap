@@ -8129,7 +8129,7 @@ impl Workspace {
             modules.push((m.name.clone(), hash));
         }
         // Whole, so that a build over the set fetches nothing.
-        crate::build::partial::complete_all(&cache, &hashes).unwrap_or_else(|e| fail(&format!("the baseline {id}: {e}")));
+        crate::build::partial::complete_all(&hashes.iter().map(|hash| (cache.clone(), *hash)).collect::<Vec<_>>()).unwrap_or_else(|e| fail(&format!("the baseline {id}: {e}")));
         let name = baseline_set_name(&base, &hashes);
         let dir = self.baselines().join(&name);
         if dir.exists() {
@@ -8392,25 +8392,30 @@ impl Workspace {
             return 1;
         }
         // The deferred parts of the partial artifacts of the workspace's dependency modules the user's cache has, and of
-        // those the workspace's archives brought (of a dependency the cache does not have whole), each deferred pack
-        // downloaded whole. No set is made of them first: its links would stay the prefixes.
+        // those the workspace's archives brought (of a dependency the cache does not have whole) or set aside, so that a
+        // workspace that comes to import them needs none of the server, each deferred pack downloaded whole. No set is made of them first: its links would stay the prefixes.
         let plan = self.plan(&[], cfg);
         let (rows, verified) = self.available_natives(&plan);
         let native_keys = plan.native_fingerprints(&rows, &verified);
         let (mut hashes, _) = self.cached_dependencies(&plan, &native_keys, cfg.no_olean);
         let cache = crate::elab::lean_meta::cache_dir();
+        let mut artifacts = Vec::new();
         for (_, key) in self.package_keys(&plan) {
-            match crate::build::dependency_cache::admitted(&cache, &key) {
-                Ok(admitted) => hashes.extend(admitted),
+            let brought = crate::build::dependency_cache::admitted(&cache, &key)
+                .and_then(|admitted| Ok((admitted, crate::build::dependency_cache::artifacts_aside(&key, &cache)?)));
+            match brought {
+                Ok((admitted, aside)) => {
+                    hashes.extend(admitted);
+                    artifacts.extend(aside);
+                }
                 Err(e) => {
                     log_warn(cfg, &format!("error: {e}"));
                     return 1;
                 }
             }
         }
-        hashes.sort_unstable();
-        hashes.dedup();
-        match crate::build::partial::complete_all(&crate::elab::lean_meta::cache_dir(), &hashes) {
+        artifacts.extend(hashes.into_iter().map(|hash| (cache.clone(), hash)));
+        match crate::build::partial::complete_all(&artifacts) {
             Ok(n) => {
                 if n > 0 { log_line(cfg, &format!("completed {n} artifacts from the leap cache's deferred packs")); }
                 if pending.is_some() && std::fs::read(self.completion_pending()).ok() == pending {
