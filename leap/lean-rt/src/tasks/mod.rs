@@ -1042,7 +1042,9 @@ impl crate::obj::Erasable for Promise {}
 /// `none`.
 pub fn new_promise<H: Host>(rt: &mut Rt<H>) -> Obj<Promise> {
     let task = pending_task(rt, Obj::scalar(0));
-    Obj::promise_in(task, *H::cell_context(rt))
+    let promise = Obj::promise_in(task, *H::cell_context(rt));
+    rt.note_made(promise.borrow().addr());
+    promise
 }
 
 /// A promise argument of a plain primitive: a promise cell, which holds its result task.
@@ -1060,6 +1062,15 @@ impl<'a> Ref<'a, Promise> {
     pub fn is_resolved(self) -> bool {
         self.task().task_result().is_some()
     }
+}
+
+/// Lean code resolves promise `p` with `v`.
+pub(crate) fn resolve_noted<H: Host>(rt: &mut Rt<H>, p: Ref<'_, Promise>, v: Obj) -> R<()> {
+    if !p.is_resolved() {
+        rt.check_made(p.addr(), "resolving a promise from before")?;
+        rt.note_promise_resolve(p.erase());
+    }
+    resolve(rt, p, v)
 }
 
 /// Resolve promise `p` with `v`, unless it is resolved already, and run the tasks waiting on it.
@@ -1104,8 +1115,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.Promise.resolve (v) (p : @&) (world)`: the first resolution wins.
     pub(crate) fn promise_resolve(rt, _t: Erased, v: Obj, p: Ref<Promise>, _w: Erased) -> Obj {
-        if !p.is_resolved() { rt.note_promise_resolve(p.erase())?; }
-        resolve(rt, p, v)?;
+        resolve_noted(rt, p, v)?;
         Ok(Obj::scalar(0))
     }
 }

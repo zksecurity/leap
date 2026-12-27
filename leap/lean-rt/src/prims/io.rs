@@ -277,6 +277,12 @@ pub struct Observed {
     /// Whether Lean code opened/modified/removed a filesystem path outside its own created temporary files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrote_non_temp: bool,
+    /// The files opened for reading meanwhile, by their handles' addresses.
+    #[serde(skip)]
+    pub opened: std::collections::BTreeSet<usize>,
+    /// The handles from before, or of streams that are no files, that were read or moved.
+    #[serde(skip)]
+    pub kept_handles: std::collections::BTreeSet<usize>,
     /// Whether Lean code read or set the current directory (`IO.currentDir`, `IO.Process.getCurrentDir`,
     /// `IO.Process.setCurrentDir`): the checkout path itself, outside any file it read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -571,6 +577,8 @@ impl Observed {
         self.created_temps.extend(other.created_temps);
         self.created_temp_dirs.extend(other.created_temp_dirs);
         self.wrote_non_temp |= other.wrote_non_temp;
+        self.kept_handles.extend(other.kept_handles.difference(&self.opened));
+        self.opened.extend(other.opened);
         self.cwd |= other.cwd;
         self.clock |= other.clock;
         self.captured.extend_from(other.captured);
@@ -597,6 +605,7 @@ impl Observed {
             && !self.wrote_non_temp
             && !self.clock
             && !self.cwd
+            && self.kept_handles.is_empty()
     }
 
     /// Whether `path` refers to a unique temporary file or directory created by this observation window itself.
@@ -1201,6 +1210,8 @@ crate::prim! {
         // Opening a regular file, or creating one, does not wait for another process (a FIFO's open does).
         let meta_res = std::fs::metadata(&resolved);
         let regular = meta_res.as_ref().map_or(true, |m| m.is_file());
+        // What is read from another kind of file is gone from it.
+        if !regular { rt.check_side_effect()?; }
         let looked = kind_tag_of_meta(meta_res.as_ref().map_err(|e| e.kind()));
         let mut hashed = false;
         let capture_regular = if rt.io.is_capturing_values() && matches!(mode, 0 | 3) {
@@ -1260,7 +1271,11 @@ crate::prim! {
                     if mode == 0 && rt.io.is_capturing_values() && !(looked == 2 && is_directory(&stream)) { unrecorded(rt, &resolved); }
                     Handle::File(Arc::new(stream))
                 };
-                ok(wrap(h).erase())
+                let h = wrap(h).erase();
+                let address = h.borrow().addr();
+                rt.note_made(address);
+                observe(rt, |o| { o.opened.insert(address); });
+                ok(h)
             }
             Err(error) => {
                 if let Some(abs) = capture_regular {
@@ -1415,9 +1430,17 @@ fn ensure_observed_read<H: Host>(
     Ok(())
 }
 
+/// Handle `h` is read or moved, which whatever holds it sees.
+fn move_handle<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>) -> R<()> {
+    rt.check_made(h.addr(), "moving a handle from before")?;
+    observe(rt, |o| if !o.opened.contains(&h.addr()) { o.kept_handles.insert(h.addr()); });
+    Ok(())
+}
+
 crate::prim! {
     /// `IO.FS.Handle.read (h : @&) (n : USize)`: at most `n` bytes, none at the end.
     pub(crate) fn read(rt, h: Ref<HandleObj>, n: usize, _w: Erased) -> Obj {
+        move_handle(rt, h)?;
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             if n == 0 {
                 return ok(byte_array(&[]));
@@ -1475,6 +1498,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        move_handle(rt, h)?;
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let fp = Arc::clone(fp);
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1528,6 +1552,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        move_handle(rt, h)?;
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.failed.is_none()
@@ -1646,6 +1671,8 @@ fn std_stream<H: Host>(rt: &mut Rt<H>, fd: i32) -> R<Obj> {
     // What a computation prints is an effect of it: a message computed once would be missing wherever it is due again.
     crate::obj::mark_impure();
     if rt.absorbing { return crate::interp::trap("a constant computed ahead uses a standard stream"); }
+    // What is read from the input is gone from it.
+    if fd == 0 { rt.check_side_effect()?; }
     if let Some(s) = &rt.io.streams[fd as usize] {
         return Ok(s.clone());
     }

@@ -9561,7 +9561,8 @@ fn lake_builds_of_another_packages_module_are_not_taken() {
 
 /// A cached build of another checkout is taken only when the module's first commands, tried here, say and leave the same, also what
 /// formatting their messages leaves (#1238). What is tried does nothing outside: it is done once, by the build after (#1239). Each
-/// module's linter does something else in the checkout `marked`, which is built over a cache of its own and over the other's.
+/// module's linter does something else in the checkout `marked`, which is built over a cache of its own and over the other's. The
+/// messages are formatted once, as they are reported: the build that makes an entry has each effect once too.
 #[test]
 fn a_cached_build_is_verified_by_all_it_leaves_and_without_effects() {
     use std::fs;
@@ -9576,6 +9577,7 @@ fn a_cached_build_is_verified_by_all_it_leaves_and_without_effects() {
 open Lean Elab Command
 initialize stash : IO.Ref Bool ← IO.mkRef false
 initialize promise : IO.Promise Bool ← IO.Promise.new
+initialize later : IO.Ref (Option (IO.Promise Bool)) ← IO.mkRef none
 syntax (name := watch) "#watch" ident : command
 @[command_elab watch] def elabWatch : CommandElab := fun _ => pure ()
 def append (line : String) : IO Unit := IO.FS.withFile "effects.txt" .append (·.putStrLn line)
@@ -9593,22 +9595,46 @@ def watcher : Linter where
     | `caught => if marked then try append "caught" catch _ => logInfo "caught"
     | `child => if marked then discard <| IO.Process.output { cmd := "/bin/sh", args := #["-c", "echo child >> effects.txt"] }
     | `promise => if marked then promise.resolve true
+    | `handle =>
+      let h ← IO.FS.Handle.mk "input.txt" .read
+      logInfo <| MessageData.lazy fun _ => do
+        let line := (← h.getLine.toBaseIO).toOption.getD "none"
+        stash.set (line.startsWith "second")
+        return m!"line {line.trimAscii.toString}"
+    | `made =>
+      let p : IO.Promise Bool ← IO.Promise.new
+      logInfo <| MessageData.lazy fun _ => do
+        let done ← IO.hasFinished p.result?
+        stash.set done
+        p.resolve true
+        return m!"done before: {done}"
+    | `callback =>
+      let p : IO.Promise Bool ← IO.Promise.new
+      later.set (some p)
+      logInfo <| MessageData.lazy fun _ => do
+        discard <| BaseIO.mapTask (fun _ => discard (append "callback").toBaseIO) p.result? (sync := true)
+        return m!"callback"
+    | `thunk =>
+      let text : Thunk String := Thunk.mk fun _ => dbg_trace "forced"; "text"
+      logInfo <| MessageData.lazy fun _ => return m!"the {text.get}"
     | _ => logInfo m!"plain"
 initialize addLinter watcher
 elab "#reveal" : command => do logInfo m!"stash: {← stash.get}, promise: {← IO.hasFinished promise.result?}"
+elab "#resolve" : command => do if let some p ← later.get then p.resolve true
 elab "captured%" : term => return mkNatLit (if (← stash.get) || (← IO.hasFinished promise.result?) then 1 else 0)
 "##;
     let cases = [("Lazy", "lazy", 1), ("LazyAppend", "lazyAppend", 0), ("Append", "append", 0), ("Caught", "caught", 0), ("Child", "child", 0),
-        ("Promise", "promise", 1), ("Plain", "plain", 0)];
+        ("Promise", "promise", 1), ("Plain", "plain", 0), ("Handle", "handle", 0), ("Made", "made", 0), ("Callback", "callback", 0), ("Thunk", "thunk", 0)];
     let checkout = |name: &str| {
         let dir = root.join(name);
         fs::create_dir_all(dir.join("App")).unwrap();
         fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
         fs::write(dir.join("lakefile.toml"), "name = \"app\"\n[[lean_lib]]\nname = \"App\"\n").unwrap();
         fs::write(dir.join("App/Lib.lean"), lib).unwrap();
+        fs::write(dir.join("input.txt"), "first\nsecond\n").unwrap();
         for (module, kind, _) in cases {
             fs::write(dir.join(format!("App/{module}.lean")),
-                format!("import App.Lib\nset_option Elab.async false\n#watch {kind}\n#reveal\ndef captured : Nat := captured%\n#print captured\n")).unwrap();
+                format!("import App.Lib\nset_option Elab.async false\n#watch {kind}\n#resolve\n#reveal\ndef captured : Nat := captured%\n#print captured\n")).unwrap();
         }
         dir
     };
@@ -9628,10 +9654,14 @@ elab "captured%" : term => return mkNatLit (if (← stash.get) || (← IO.hasFin
         let effects = sorted(fs::read_to_string(dir.join("effects.txt")).unwrap_or_default().lines().map(str::to_owned).collect());
         (said, effects, text)
     };
-    let (_, effects, text) = build(&plain, &shared, "");
-    assert!(effects.is_empty() && text.contains("App/Lazy.lean"), "{text}");
+    let (said, effects, text) = build(&plain, &shared, "");
+    assert_eq!(effects, ["callback"], "{text}");
+    for says in ["App/Lazy.lean:3:0: info: same", "App/Handle.lean:3:0: line first", "App/Made.lean:3:0: done before: false", "App/Thunk.lean:3:0: the text"] {
+        let says = says.replace(": info: ", ": ");
+        assert!(said.iter().any(|l| l.contains(&says)), "{says}\n{text}");
+    }
     let (said, effects, text) = build(&marked, &own, "");
-    assert_eq!(effects, ["append", "caught", "child", "lazy"], "{text}");
+    assert_eq!(effects, ["append", "callback", "caught", "child", "lazy"], "{text}");
     fs::remove_file(marked.join("effects.txt")).unwrap();
     fs::remove_dir_all(marked.join(".lake")).unwrap();
     let (said_over_shared, effects_over_shared, text) = build(&marked, &shared, "");
@@ -9639,4 +9669,26 @@ elab "captured%" : term => return mkNatLit (if (← stash.get) || (← IO.hasFin
     assert_eq!(effects_over_shared, effects, "{text}");
     assert!(!text.contains("Built App.Plain") && text.contains("Built App.Lazy") && text.contains("Built App.Append"), "{text}");
     build(&marked, &shared, "Check");
+}
+
+/// Lean code that ends the process, with whatever status, ends the build of its module: it does not run again.
+#[test]
+fn a_module_that_ends_the_process_is_built_once() {
+    use std::fs;
+    let fixture = Project::temporary("module_ends_process");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(app.join("lakefile.toml"), "name = \"app\"\n[[lean_lib]]\nname = \"App\"\n").unwrap();
+    for status in [1, 75, 76, 77] {
+        let _ = fs::remove_file(app.join("runs.txt"));
+        fs::write(app.join("App.lean"), format!("import Lean\nrun_cmd do\n  IO.FS.withFile \"runs.txt\" .append (·.putStrLn \"run\")\n  IO.Process.exit {status}\n")).unwrap();
+        let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(["build", "--no-olean", "App"]).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success(), "status {status}: {text}");
+        assert_eq!(fs::read_to_string(app.join("runs.txt")).unwrap(), "run\n", "status {status}: {text}");
+    }
 }

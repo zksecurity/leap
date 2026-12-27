@@ -456,8 +456,11 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         let message = fs::read_to_string(panic_file.with_file_name(super::partial::FAILURE_FILE)).ok();
         return Ok(Some(WorkerExit { code, detail: Some(message.unwrap_or_else(|| "a cache failure".into())) }));
     }
-    if result.code() == Some(UNVERIFIED) {
-        let Position { module, .. } = serde_json::from_slice(&fs::read(active_file)?)?;
+    // Any other process that ends with this status, as Lean code can end one, ends the build with it.
+    if result.code() == Some(UNVERIFIED)
+        && let Some(Position { module, phase: Phase::Verify }) = fs::read(active_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        && !failures.get(&module).is_some_and(|failure| failure.unverified)
+    {
         remove_outputs(out, &module)?;
         failures.entry(module).or_default().unverified = true;
         return Ok(None);
@@ -551,12 +554,13 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         Phase::Restore => (&mut failure.restore, "checkpoint restore"),
         Phase::StandIn => (&mut failure.stand_in, "stand-in"),
         Phase::Olean => (&mut failure.olean, "stock .olean conversion"),
-        Phase::Verify => {
+        Phase::Verify if !failure.unverified => {
             eprintln!("module {module}: {} while its cached build was verified, building it: {}", cause.stage(), cause.reason());
             failure.unverified = true;
             remove_outputs(out, &module)?;
             return Ok(None);
         }
+        Phase::Verify => return Ok(Some(WorkerExit { code, detail: Some(format!("{module} was verified again: {}", cause.reason())) })),
     };
     if slot.is_some() {
         let detail = format!("repeated fault during {stage}: {}", cause.reason());
@@ -2275,6 +2279,29 @@ mod tests {
         assert_eq!(ended.detail.as_deref(), Some(message));
         assert!(failures.is_empty(), "no fault recorded, so no stand-in");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The status of a verification that did not hold builds the module once more, without another. Lean code that ends the
+    /// process with that status while it is built, or in no module, ends the build with it.
+    #[test]
+    fn replay_after_takes_its_verification_status_from_a_verification_alone() {
+        let dir = std::env::temp_dir().join(format!("leap-replay-verify-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        let (panic_file, active_file, out) = (dir.join("panic.txt"), dir.join("active.json"), dir.join("out"));
+        let (mut failures, mut outside) = (Failures::new(), 0u32);
+        let status = std::process::Command::new("sh").arg("-c").arg(format!("exit {UNVERIFIED}")).status().unwrap();
+        let mut ends = |phase: Option<Phase>| {
+            remove_if_present(&active_file).unwrap();
+            if let Some(phase) = phase { fs::write(&active_file, serde_json::to_vec(&Position { module: "M".into(), phase }).unwrap()).unwrap(); }
+            let ended = replay_after(status, false, &panic_file, &active_file, &mut failures, &mut outside, &out, None).unwrap();
+            (ended.map(|ended| ended.code), failures.get("M").is_some_and(|failure| failure.unverified))
+        };
+        assert_eq!(ends(None), (Some(UNVERIFIED), false));
+        assert_eq!(ends(Some(Phase::Build)), (Some(UNVERIFIED), false));
+        assert_eq!(ends(Some(Phase::Verify)), (None, true));
+        for phase in [Phase::Verify, Phase::Build] { assert_eq!(ends(Some(phase)), (Some(UNVERIFIED), true)); }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

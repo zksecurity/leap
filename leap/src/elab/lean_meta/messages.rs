@@ -1225,7 +1225,8 @@ fn extract_message_flags(message: Ref<'_, lean::BaseMessage<lean::MessageData>>)
 /// its environment value. A formatter that fails leaves its error as the text, as `messageText` does for an `IO` error.
 pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     let unrendered: Vec<Rc<Message>> = rt.elab().messages.iter().filter(|m| m.text.get().is_none()).cloned().collect();
-    for m in unrendered {
+    if unrendered.is_empty() { return; }
+    super::watch_messages(rt, |rt| for m in unrendered {
         let lean = m.lean.as_ref().expect("a message without text is Lean's");
         let environment = lean.environment.take().expect("an unformatted message keeps its environment");
         let text = environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased));
@@ -1234,17 +1235,7 @@ pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
             Err(Trap(e)) => e,
         };
         m.text.set(text).expect("the message's text is unset");
-    }
-}
-
-/// The text of the native log's message `m` as it reads now, formatted in the live environment it was logged in. The message
-/// stays unread.
-pub(super) fn preview_text<C: Core>(rt: &mut Rt<MetaHost<C>>, m: &Message) -> Result<String, Trap> {
-    if let Some(text) = m.text.get() { return Ok(text.clone()); }
-    let lean = m.lean.as_ref().expect("a message without text is Lean's");
-    let environment = lean.environment.take().expect("an unformatted message keeps its environment");
-    lean.environment.set(Some(Rc::clone(&environment)));
-    environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased)).map(|text| text.borrow().as_str().to_owned())
+    });
 }
 
 /// Lean's `MessageLog` as the native log mirrors it: `reported ++ unreported`, two `PersistentArray`s.

@@ -4016,7 +4016,6 @@ impl<C: Core> Meta<C> {
         rt.host.command = false;
         rt.elab().command_aux_commits.truncate(commits_before);
         if let (Some(before), Some(mod_msgs_mark), Some(saved_inv)) = (before, mod_msgs_mark, saved_inv) {
-            let texts = if rt.file_name_observed() && r.is_ok() { preview_messages(rt, before.messages.len(), &snap1_raw) } else { None };
             let undo = rt.end_ref_undo();
             env::leave_cell_invocation(rt, saved_inv);
             let mut cmd_obs = rt.io.swap_observed(saved_obs).unwrap_or_default();
@@ -4025,7 +4024,7 @@ impl<C: Core> Meta<C> {
                     env0_root: &env0_root, epoch0, xcache_stored0, forwarded0, mark0, generation, env_len_before, queued,
                     parser_before, applied_before, scope_frame: &scope_frame, undo: &undo, before: &before,
                 };
-                note_file_name_observation(rt, &unchanged, &r, texts, &mut cmd_obs, mod_msgs_mark);
+                note_file_name_observation(rt, &unchanged, &r, &snap1_raw, &mut cmd_obs, mod_msgs_mark);
             }
             if !cmd_obs.is_empty() && let Some(mod_obs) = rt.io.observed.as_mut() {
                 mod_obs.extend_from(cmd_obs);
@@ -5060,97 +5059,6 @@ fn force_new_snapshot_tasks<C: Core>(
     Ok(Some(msgs?))
 }
 
-#[derive(PartialEq, Eq)]
-struct ComparableMsg {
-    severity: u8,
-    line: usize,
-    column: usize,
-    end: Option<(usize, usize)>,
-    name: Option<String>,
-    silent: bool,
-    reported: bool,
-    text: String,
-}
-
-/// A command's messages after its first `before` ones, and those of the snapshot tasks it logged, as they read now. The log keeps
-/// its messages unread: Lean formats a message when it is reported, and code in it can have effects. `None` when formatting them
-/// changed a reference, left a task, failed or was stopped before acting on something outside: the references are set back.
-fn preview_messages<C: Core>(
-    rt: &mut Rt<MetaHost<C>>, before: usize,
-    snapshot: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
-) -> Option<[Vec<ComparableMsg>; 2]> {
-    let snapshot = snapshot.as_ref().ok()?;
-    let speculation = rt.begin_speculation();
-    let (invocation, own) = env::enter_cell_invocation(rt);
-    rt.begin_ref_undo(Some((own, env::BOOTSTRAP_CONTEXT)));
-    let texts = with_diagnostic_run(rt, |rt| Ok::<_, Trap>([preview_logged_msgs(rt, before)?, render_snapshot_msgs(rt, snapshot.as_ref())?]));
-    let undo = rt.end_ref_undo();
-    env::leave_cell_invocation(rt, invocation);
-    let unchanged = !undo.non_undoable
-        && undo.originals.values().all(|(cell, original)| cell.borrow().read_ref_cell(false).borrow().structurally_equal(original.borrow()));
-    let restored = rt.rollback_ref_undo(&undo).is_ok();
-    (rt.end_speculation(speculation) && unchanged && restored && !rt.tasks.has_pending()).then(|| texts.ok()).flatten()
-}
-
-fn preview_logged_msgs<C: Core>(rt: &mut Rt<MetaHost<C>>, before: usize) -> lean_rt::interp::R<Vec<ComparableMsg>> {
-    let logged: Vec<_> = rt.elab().messages.iter().skip(before).cloned().collect();
-    logged.iter().map(|m| Ok(ComparableMsg {
-        severity: m.severity as u8,
-        line: m.line,
-        column: m.column,
-        end: m.end,
-        name: m.name.clone(),
-        silent: m.silent,
-        reported: m.reported,
-        text: messages::preview_text(rt, m)?,
-    })).collect()
-}
-
-fn render_snapshot_msgs<C: Core>(
-    rt: &mut Rt<MetaHost<C>>,
-    raw: Option<&Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>,
-) -> lean_rt::interp::R<Vec<ComparableMsg>> {
-    let Some(arr) = raw else {
-        return Ok(Vec::new());
-    };
-    let len = arr.borrow().len();
-    let mut out = Vec::with_capacity(len);
-    for i in 0..len {
-        let Some(msg_ref) = arr.borrow().get(i) else { continue };
-        let msg = msg_ref.to_owned();
-        let parts = lean_rt::calls::message_parts(rt, msg.clone())?;
-        let text = lean_rt::calls::message_text(rt, msg, lean_rt::typed::Erased)?;
-        let nat = |n: Ref<'_, lean_rt::view::Nat>| {
-            n.to_machine().ok_or_else(|| Trap("message position out of range".into()))
-        };
-        let parts = parts.borrow();
-        let (severity, rest) = (parts.fst(), parts.snd());
-        let (line, rest) = (nat(rest.fst())?, rest.snd());
-        let (column, rest) = (nat(rest.fst())?, rest.snd());
-        let end = match rest.fst().get() {
-            Some(p) => Some((nat(p.fst())?, nat(p.snd())?)),
-            None => None,
-        };
-        let rest = rest.snd();
-        let name = rest.fst().get().map(|n| n.as_str().to_owned());
-        let silent = rest.snd().erase().unbox() != 0;
-        let Some(sev) = severity.small() else {
-            return Err(Trap("invalid MessageSeverity".into()));
-        };
-        out.push(ComparableMsg {
-            severity: sev as u8,
-            line,
-            column,
-            end,
-            name,
-            silent,
-            reported: false,
-            text: text.borrow().as_str().to_owned(),
-        });
-    }
-    Ok(out)
-}
-
 /// Extract `(env, next_macro_scope, used_quot_ctxts, info_tree_count, scopes_opt_is_none)` from a successful `IoResult<CommandOut>`
 /// without consuming it.
 fn extract_command_out<'a>(
@@ -5170,7 +5078,7 @@ fn extract_command_out<'a>(
 }
 
 /// Whether a command's IO is file reads alone: no listing, `lstat`, untracked `stat`, resolved path, current
-/// directory, environment variable, process or write.
+/// directory, environment variable, process, write or handle that was open before.
 fn observed_reads_only(obs: &lean_rt::prims::io::Observed) -> bool {
     obs.listed.is_empty()
         && obs.lstat.is_empty()
@@ -5180,6 +5088,7 @@ fn observed_reads_only(obs: &lean_rt::prims::io::Observed) -> bool {
         && obs.spawned.is_empty()
         && !obs.wrote_non_temp
         && !obs.cwd
+        && obs.kept_handles.is_empty()
 }
 
 /// The package root of the module `module_name` at the absolute path `file` (`{root}/{module with . -> /}.lean`), or
@@ -5225,6 +5134,8 @@ impl FileNameLog {
 struct FileNameObservations {
     entries: Vec<(usize, [u8; 32])>,
     full: bool,
+    /// Whether formatting a message of the module had an effect, which no command's digest covers.
+    message_effects: bool,
 }
 
 impl FileNameObservations {
@@ -5234,12 +5145,13 @@ impl FileNameObservations {
 
     fn extend(&mut self, other: Self) {
         // An observation that overtook an earlier one cannot attest to a prefix.
+        self.message_effects |= other.message_effects;
         self.full |= other.full || other.entries.first().is_some_and(|(first, _)| !self.accepts(*first));
         self.entries.extend(other.entries);
     }
 
     fn verdict(self, observed: bool, named: bool) -> FileNameVerdict {
-        if self.full || observed { return FileNameVerdict::Full { named }; }
+        if self.full || observed || self.message_effects && !self.entries.is_empty() { return FileNameVerdict::Full { named }; }
         let Some(&(last, _)) = self.entries.last() else { return FileNameVerdict::Unobserved };
         let mut digest = blake3::Hasher::new();
         for (index, hash) in self.entries {
@@ -5350,16 +5262,17 @@ fn initialized_ref_holders<C: Core>(
 
 /// A watched command observed `fileName`. When it is diagnostic (it leaves the environment, its scopes and the parser
 /// as they were, changes no pre-existing `ST.Ref` but `frontendLintCommands` and those `[init]` declarations hold with
-/// plain data, returns no info trees, did IO only by reading files, and its messages format without effects, as
-/// `texts`), its messages, counters, changed references and reads go into the module's digest and the observation is
-/// cleared, so later commands are watched again; its reads under the package root are recorded relative to it.
-/// Otherwise the module's verdict is [`FileNameVerdict::Full`].
+/// plain data, returns no info trees, leaves no task, and did IO only by reading files), its counters, changed
+/// references and reads go into the module's digest and the observation is cleared, so later commands are watched
+/// again; its reads under the package root are recorded relative to it. Otherwise the module's verdict is
+/// [`FileNameVerdict::Full`]. Its messages are the module's: they are compared as reported
+/// (`user_cache::Prefix::messages`).
 #[allow(clippy::too_many_arguments)]
 fn note_file_name_observation<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     c: &CommandUnchanged<'_>,
     r: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-    texts: Option<[Vec<ComparableMsg>; 2]>,
+    snapshot: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
     cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
 ) {
@@ -5367,8 +5280,7 @@ fn note_file_name_observation<C: Core>(
     if !rt.elab().end_of_input
         && let Some(index) = rt.elab().command.top_level_commands.checked_sub(1)
         && rt.host.file_name_log.observations.accepts(index)
-        && let Some(texts) = texts
-        && let Some((digest, changed)) = diagnostic_command_digest(rt, c, r, texts, cmd_obs, mod_msgs_mark)
+        && let Some((digest, changed)) = diagnostic_command_digest(rt, c, r, snapshot, cmd_obs, mod_msgs_mark)
     {
         let log = &mut rt.host.file_name_log;
         log.observations.entries.push((index, digest));
@@ -5379,13 +5291,29 @@ fn note_file_name_observation<C: Core>(
     }
 }
 
-/// The digest of a diagnostic command's messages, counters, changed references and reads, with those references
+/// Format messages with `f`, noting whether that changed a reference, left a task or did anything outside but reading files.
+fn watch_messages<C: Core>(rt: &mut Rt<MetaHost<C>>, f: impl FnOnce(&mut Rt<MetaHost<C>>)) {
+    if !rt.io.is_observing_active() { return f(rt); }
+    let outer = rt.io.swap_observed(Some(Default::default()));
+    let (invocation, own) = env::enter_cell_invocation(rt);
+    rt.begin_ref_undo(Some((own, env::BOOTSTRAP_CONTEXT)));
+    f(rt);
+    let undo = rt.end_ref_undo();
+    env::leave_cell_invocation(rt, invocation);
+    let seen = rt.io.swap_observed(outer).unwrap_or_default();
+    let changed = |(cell, original): &(Obj, Obj)| !cell.borrow().read_ref_cell(false).borrow().structurally_equal(original.borrow());
+    rt.host.file_name_log.observations.message_effects |=
+        undo.non_undoable || undo.originals.values().any(changed) || !observed_reads_only(&seen) || rt.tasks.has_pending();
+    if let Some(module) = rt.io.observed.as_mut() { module.extend_from(seen); }
+}
+
+/// The digest of a diagnostic command's counters, changed references and reads, with those references
 /// (cell and value before), or `None` when it is not diagnostic.
 fn diagnostic_command_digest<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     c: &CommandUnchanged<'_>,
     r: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-    texts: [Vec<ComparableMsg>; 2],
+    snapshot: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
     cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
 ) -> Option<([u8; 32], Vec<SavedInitRef>)> {
@@ -5416,8 +5344,16 @@ fn diagnostic_command_digest<C: Core>(
     if e.messages.info_report.is_some() || !e.messages.extends(&c.before.messages) || !tasks_kept || info != c.before.info {
         return None;
     }
+    // The module's messages show this command's, but for silent ones and those that a command which ran it takes up.
+    let logged: Vec<_> = e.messages.iter().skip(c.before.messages.len()).cloned().collect();
+    let snapshot = snapshot.as_ref().ok()?.as_ref().map(|messages| messages.borrow());
+    let counts = [logged.len(), snapshot.map_or(0, |messages| messages.len())];
+    let hidden = rt.host.lean_commands != 0 && counts != [0, 0]
+        || logged.iter().any(|m| m.silent || m.reported) || snapshot.is_some_and(|messages| messages.iter().any(|m| m.is_silent()));
     if trees != 0
         || !scopes_none
+        || hidden
+        || rt.tasks.has_pending()
         || !c.scope_frame.is_unchanged()
         || c.undo.non_undoable
         || !observed_reads_only(cmd_obs)
@@ -5467,23 +5403,7 @@ fn diagnostic_command_digest<C: Core>(
         h.update(&field.map_or(0, |i| i as u64 + 1).to_le_bytes());
         h.update(value);
     }
-    let msg = |h: &mut blake3::Hasher, m: &ComparableMsg| {
-        h.update(&[m.severity, u8::from(m.silent), u8::from(m.reported)]);
-        for n in [m.line, m.column, m.end.map_or(0, |e| e.0 + 1), m.end.map_or(0, |e| e.1)] {
-            h.update(&(n as u64).to_le_bytes());
-        }
-        for part in [m.name.as_deref().unwrap_or(""), &m.text] {
-            h.update(&(part.len() as u64).to_le_bytes());
-            h.update(part.as_bytes());
-        }
-        h.update(&[u8::from(m.name.is_some())]);
-    };
-    for list in &texts {
-        h.update(&(list.len() as u64).to_le_bytes());
-        for m in list {
-            msg(&mut h, m);
-        }
-    }
+    for n in counts { h.update(&(n as u64).to_le_bytes()); }
     rt.elab().module_messages.diff_since(mod_msgs_mark).digest(&mut h);
     let e = rt.elab();
     let base = e.m.st_ref().names.display(e.aux_name_base).to_string();
@@ -5876,13 +5796,14 @@ pub fn begin_prefix_refs<C: Core>(e: &mut Elab<C>) {
 
 /// Try what follows, until [`end_speculation`]: Lean code that would act on anything outside the runtime is stopped before
 /// ([`Rt::begin_speculation`]).
-pub fn begin_speculation<C: Core>(e: &mut Elab<C>) -> Option<lean_rt::interp::EnclosingSpeculation> {
-    Meta::enter(e).map(|meta| meta.rt.begin_speculation())
+/// Whether the runtime is there for it.
+pub fn begin_speculation<C: Core>(e: &mut Elab<C>) -> bool {
+    Meta::enter(e).map(|meta| meta.rt.begin_speculation()).is_some()
 }
 
 /// Whether nothing stopped the speculation that [`begin_speculation`] began, and it left no task to run on after it.
-pub fn end_speculation<C: Core>(e: &mut Elab<C>, enclosing: lean_rt::interp::EnclosingSpeculation) -> bool {
-    Meta::enter(e).is_some_and(|meta| meta.rt.end_speculation(enclosing) && !meta.rt.tasks.has_pending())
+pub fn end_speculation<C: Core>(e: &mut Elab<C>) -> bool {
+    Meta::enter(e).is_some_and(|meta| meta.rt.end_speculation() && !meta.rt.tasks.has_pending())
 }
 
 /// Set back the reference cells set since [`begin_prefix_refs`], if it ran. Returns whether everything set since was

@@ -76,11 +76,13 @@ pub(super) struct ModuleEntry {
     error: Option<((usize, usize), Option<(usize, usize)>)>,
     /// Whether this entry continues an open console line (`IO.print` without a trailing newline).
     continues_open: bool,
+    /// The top-level command it is of.
+    command: usize,
 }
 
 impl ModuleEntry {
     fn console(line: String) -> Self {
-        Self { line: Some(line), error: None, continues_open: false }
+        Self { line: Some(line), error: None, continues_open: false, command: 0 }
     }
 }
 
@@ -90,8 +92,8 @@ impl ModuleEntry {
 #[derive(Default)]
 pub(super) struct ModuleMessages {
     entries: Vec<ModuleEntry>,
-    /// Unfinished commands in source order. Several can start at the same line.
-    deferred: std::collections::VecDeque<usize>,
+    /// Unfinished commands in source order, with their positions here. Several can start at the same line.
+    deferred: std::collections::VecDeque<(usize, usize)>,
     /// The number of entries when the last batch of declarations went to the kernel: its refusals' messages go there,
     /// after the messages of the command that added them.
     kernel_mark: usize,
@@ -134,18 +136,28 @@ impl ModuleMessages {
         self.entries.push(entry);
     }
 
-    fn push(&mut self, line: String) {
-        self.push_entry(ModuleEntry::console(line));
+    fn push(&mut self, line: String, command: usize) {
+        self.push_entry(ModuleEntry { command, ..ModuleEntry::console(line) });
     }
 
-    fn reserve(&mut self) {
-        self.deferred.push_back(self.entries.len());
+    fn reserve(&mut self, command: usize) {
+        self.deferred.push_back((self.entries.len(), command));
+    }
+
+    /// The length of the lines of the top-level commands up to `last` in the module's text, each with its line end. `None` when
+    /// they are not its first ones, or a later command's text continues them.
+    fn length_through(&self, last: usize) -> Option<usize> {
+        let through = self.entries.iter().take_while(|e| e.command <= last).count();
+        let (first, later) = self.entries.split_at(through);
+        let apart = later.first().is_none_or(|e| !e.continues_open) && later.iter().all(|e| e.command > last);
+        apart.then(|| first.iter().filter_map(|e| Some(e.line.as_ref()?.len() + usize::from(!e.continues_open))).sum())
     }
 
     /// The queued positions are all later in source order, even when their
     /// offsets tie. The previous kernel batch, in contrast, precedes a tie.
-    fn finish_command(&mut self, entries: Vec<ModuleEntry>) {
-        let at = self.deferred.pop_front().expect("a queued command");
+    fn finish_command(&mut self, mut entries: Vec<ModuleEntry>) {
+        let (at, command) = self.deferred.pop_front().expect("a queued command");
+        for entry in &mut entries { entry.command = command; }
         if self.kernel_mark > at { self.kernel_mark += entries.len(); }
         self.insert_before_pending(at, entries);
     }
@@ -160,7 +172,7 @@ impl ModuleMessages {
         if entries.is_empty() { return; }
         let added_errors = entries.iter().filter(|e| e.error.is_some()).count();
         self.error_entries += added_errors;
-        for pos in &mut self.deferred {
+        for (pos, _) in &mut self.deferred {
             if *pos >= at { *pos += entries.len(); }
         }
         self.entries.splice(at..at, entries);
@@ -171,7 +183,7 @@ impl ModuleMessages {
         if limit == 0 || self.error_entries <= limit {
             return false;
         }
-        let committed = self.deferred.front().copied().unwrap_or(self.entries.len());
+        let committed = self.deferred.front().map_or(self.entries.len(), |&(at, _)| at);
         self.entries[..committed].iter().filter(|e| e.error.is_some()).count() > limit
     }
 
@@ -696,8 +708,9 @@ impl<C: Core> Elab<C> {
     pub(crate) fn report_command<T>(&mut self, completed: impl FnOnce(&mut C) -> T) -> (Vec<String>, T) {
         let (messages, extra_errors, end) = self.finish_command_log(completed);
         let log = Self::render_log(messages, extra_errors);
+        let command = self.top_level_index();
         for entry in log.entries {
-            self.module_messages.push_entry(entry);
+            self.module_messages.push_entry(ModuleEntry { command, ..entry });
         }
         (log.errors, end)
     }
@@ -718,7 +731,8 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn reserve_deferred_messages(&mut self) {
-        self.module_messages.reserve();
+        let command = self.top_level_index();
+        self.module_messages.reserve(command);
     }
 
     pub(crate) fn set_max_errors(&mut self, limit: Option<usize>) {
@@ -748,12 +762,12 @@ impl<C: Core> Elab<C> {
         messages.iter().filter(|m| !m.reported).filter_map(|m| {
             let error = (m.severity == Severity::Error).then_some(((m.line, m.column), m.end));
             if m.silent {
-                return error.map(|error| ModuleEntry { line: None, error: Some(error), continues_open: false });
+                return error.map(|error| ModuleEntry { line: None, error: Some(error), continues_open: false, command: 0 });
             }
             let end = m.end.map_or(String::new(), |(l, c)| format!("-{l}:{c}"));
             let name = m.name.as_ref().map_or(String::new(), |n| format!("({n})"));
             let line = format!("{}:{}{end}: {}{name}: {}", m.line, m.column, m.severity.label(), m.text());
-            Some(ModuleEntry { line: Some(line), error, continues_open: false })
+            Some(ModuleEntry { line: Some(line), error, continues_open: false, command: 0 })
         }).collect()
     }
 
@@ -1126,8 +1140,9 @@ impl<C: Core> Elab<C> {
             return;
         }
         let (body, open) = match text.strip_suffix('\n') { Some(body) => (body, false), None => (text, true) };
+        let command = self.top_level_index();
         for line in body.split('\n') {
-            self.module_messages.push(line.to_string());
+            self.module_messages.push(line.to_string(), command);
         }
         self.module_messages.open = open;
     }
@@ -1138,8 +1153,19 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn take_module_messages(&mut self) -> Vec<String> {
+        self.take_module_messages_through(None).0
+    }
+
+    /// The module's messages, with the length of those of its top-level commands up to `last` ([`ModuleMessages::length_through`]).
+    pub(crate) fn take_module_messages_through(&mut self, last: Option<usize>) -> (Vec<String>, Option<usize>) {
         self.command_logged_errors();
-        self.module_messages.take()
+        let through = last.and_then(|last| self.module_messages.length_through(last));
+        (self.module_messages.take(), through)
+    }
+
+    /// The index of the top-level command elaborated last.
+    fn top_level_index(&self) -> usize {
+        self.command.top_level_commands.saturating_sub(1)
     }
 }
 
@@ -1203,16 +1229,19 @@ mod tests {
     #[test]
     fn pending_commands_keep_source_order_across_empty_commands_and_kernel_diagnostics() {
         let mut messages = super::ModuleMessages::default();
-        messages.reserve();
-        messages.reserve();
-        messages.reserve();
-        messages.push("immediate".into());
-        messages.reserve();
+        for command in 0..3 { messages.reserve(command); }
+        messages.push("immediate".into(), 3);
+        messages.reserve(4);
         messages.insert_at_kernel_mark(vec![super::ModuleEntry::console("kernel".into())]);
         messages.finish_command(vec![super::ModuleEntry::console("a".into()), super::ModuleEntry::console("b".into())]);
         messages.finish_command(vec![]);
         messages.finish_command(vec![super::ModuleEntry::console("c".into())]);
         messages.finish_command(vec![super::ModuleEntry::console("d".into())]);
+        assert_eq!([0, 1, 2, 3, 4, 9].map(|last| messages.length_through(last).unwrap()), [11, 11, 13, 23, 25, 25]);
+        messages.open = true;
+        messages.push_entry(super::ModuleEntry { command: 5, error: Some(((1, 0), None)), ..super::ModuleEntry::console("e".into()) });
+        assert_eq!([4, 5].map(|last| messages.length_through(last)), [None, Some(26)], "a later command's text on their last line");
+        messages.entries.pop();
         assert_eq!(messages.take(), ["kernel", "a", "b", "c", "immediate", "d"]);
     }
 
@@ -1238,9 +1267,10 @@ mod tests {
             line: Some("2:4-2:8: error(lean.unknownIdentifier): first".into()),
             error: Some(((2, 4), Some((2, 8)))),
             continues_open: false,
+            command: 0,
         });
         // Silent error counts as error #2 without printing.
-        messages.push_entry(super::ModuleEntry { line: None, error: Some(((3, 0), None)), continues_open: false });
+        messages.push_entry(super::ModuleEntry { line: None, error: Some(((3, 0), None)), continues_open: false, command: 0 });
         assert!(!messages.max_errors_reached());
         // Warning does not increment error count.
         messages.push_entry(super::ModuleEntry::console("4:0: warning: warn".into()));
@@ -1249,6 +1279,7 @@ mod tests {
             line: Some("5:17-5:21: error(lean.unknownIdentifier): third".into()),
             error: Some(((5, 17), Some((5, 21)))),
             continues_open: false,
+            command: 0,
         });
         assert!(messages.max_errors_reached());
         messages.push_entry(super::ModuleEntry::console("6:0: info: after".into()));
@@ -1270,6 +1301,7 @@ mod tests {
                 line: Some(format!("{i}:0: error: err {i}")),
                 error: Some(((i, 0), None)),
                 continues_open: false,
+                command: 0,
             });
         }
         assert!(!unlimited.max_errors_reached());

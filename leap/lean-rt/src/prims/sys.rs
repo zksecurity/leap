@@ -299,6 +299,7 @@ crate::prim! {
     pub(crate) fn panic_fn(rt, _t: Erased, default: Ref, msg: Obj) -> Obj {
         rt.observe_str(msg.borrow().addr());
         if rt.io.exit_on_panic {
+            rt.check_side_effect()?;
             eprintln!("{}", msg.borrow().str());
             std::process::exit(1);
         }

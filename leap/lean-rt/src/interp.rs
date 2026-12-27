@@ -1873,22 +1873,17 @@ pub struct Rt<H: Host> {
     /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
     pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
-    speculation: std::cell::Cell<Speculation>,
+    speculation: std::cell::RefCell<Option<Speculation>>,
 }
 
-/// Whether what runs is only tried, and can be discarded: it does nothing outside the runtime then
-/// ([`Rt::begin_speculation`]).
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Speculation {
-    #[default]
-    Off,
-    On,
-    /// It was about to do something that cannot be undone, and was stopped.
-    Stopped,
+/// What a run that is only tried did ([`Rt::begin_speculation`]).
+#[derive(Default)]
+struct Speculation {
+    /// Whether it was about to do something that cannot be undone, and was stopped.
+    stopped: bool,
+    /// The addresses of the promises and file handles that were made in it.
+    made: rustc_hash::FxHashSet<usize>,
 }
-
-/// What ran before a speculation in it ([`Rt::end_speculation`]).
-pub struct EnclosingSpeculation(Speculation);
 
 /// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
 #[derive(Default)]
@@ -2122,25 +2117,35 @@ impl<H: Host> Rt<H> {
         self.shared_refs.as_ref().map(|(state, role)| (state, *role))
     }
 
-    /// Try what follows: until [`Rt::end_speculation`], a primitive that would act on anything outside the runtime, or resolve a
-    /// promise from before, traps instead. Lean code cannot catch that; what a caller makes of it, the speculation counts as stopped.
-    pub fn begin_speculation(&self) -> EnclosingSpeculation {
-        EnclosingSpeculation(self.speculation.replace(Speculation::On))
+    /// Try what follows: until [`Rt::end_speculation`], a primitive that would act on anything outside the runtime, or on a
+    /// promise or file handle not known to be made meanwhile, traps instead. Lean code cannot catch that; whatever a caller
+    /// makes of it, the speculation counts as stopped.
+    pub fn begin_speculation(&self) {
+        assert!(self.speculation.replace(Some(Default::default())).is_none(), "a speculation in another");
     }
 
-    /// End the speculation that gave `enclosing`: whether nothing stopped it. One it is nested in is stopped with it.
-    pub fn end_speculation(&self, enclosing: EnclosingSpeculation) -> bool {
-        let stopped = self.speculation.get() == Speculation::Stopped;
-        let enclosing = if stopped && enclosing.0 == Speculation::On { Speculation::Stopped } else { enclosing.0 };
-        self.speculation.set(enclosing);
-        !stopped
+    /// End the speculation: whether nothing stopped it.
+    pub fn end_speculation(&self) -> bool {
+        !self.speculation.take().expect("a speculation").stopped
     }
 
-    /// What does `effect`, which cannot be undone, traps in a speculation.
+    /// `effect` cannot be undone: in a speculation it traps.
     fn stop_speculation(&self, effect: &str) -> R<()> {
-        if self.speculation.get() == Speculation::Off { return Ok(()); }
-        self.speculation.set(Speculation::Stopped);
+        let mut speculation = self.speculation.borrow_mut();
+        let Some(speculation) = speculation.as_mut() else { return Ok(()) };
+        speculation.stopped = true;
         trap(format!("{effect} in a speculative run"))
+    }
+
+    /// The promise or file handle at `address` is made now.
+    pub(crate) fn note_made(&self, address: usize) {
+        if let Some(speculation) = self.speculation.borrow_mut().as_mut() { speculation.made.insert(address); }
+    }
+
+    /// `effect` changes the promise or file handle at `address`: a speculation does that only to one it made.
+    pub(crate) fn check_made(&self, address: usize, effect: &str) -> R<()> {
+        let made = self.speculation.borrow().as_ref().is_none_or(|speculation| speculation.made.contains(&address));
+        if made { Ok(()) } else { self.stop_speculation(effect) }
     }
 
     /// Every primitive that acts on something outside the runtime calls this before it does.
@@ -2243,29 +2248,20 @@ impl<H: Host> Rt<H> {
 
     /// Record that a pre-existing `IO.Promise` was resolved inside the active undo scope.
     #[inline(always)]
-    pub(crate) fn note_promise_resolve(&mut self, promise: Ref<'_>) -> R<()> {
+    pub(crate) fn note_promise_resolve(&mut self, promise: Ref<'_>) {
         if !self.ref_undo_active {
-            return Ok(());
+            return;
         }
-        // One that a scope around this one made is resolved with what the speculation tries.
-        let mut scopes = std::iter::once((self.ref_undo_local_context, &self.ref_undo)).chain(self.ref_undo_stack.iter().map(|(context, log)| (*context, log)));
-        let made_here = scopes.any(|(context, log)| {
-            let ctx = promise.cell_context();
-            context.is_some_and(|(min, max)| !promise.is_persistent() && !promise.is_shared_cell() && ctx >= min && ctx < max)
-                || log.as_ref().is_some_and(|log| log.created.contains(&promise.addr()))
-        });
-        if !made_here { self.stop_speculation("resolving a promise from before")?; }
         if let Some((min_ctx, max_ctx)) = self.ref_undo_local_context {
             let ctx = promise.cell_context();
             if !promise.is_persistent() && !promise.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                return Ok(());
+                return;
             }
         }
         let log = self.ref_undo.get_or_insert_with(RefUndoLog::default);
         if !log.created.contains(&promise.addr()) {
             log.non_undoable = true;
         }
-        Ok(())
     }
 
     /// Restore every pre-existing `ST.Ref` recorded in `log` to its pre-scope value.
@@ -5433,31 +5429,25 @@ mod tests {
         assert_eq!(saved, expected);
     }
 
-    /// What a speculation tries is stopped before it acts on something outside or resolves a promise from before; a promise it made
-    /// itself is resolved. A stopped one stops the one around it, and nothing is stopped after.
+    /// What a speculation tries is stopped before it acts on something outside or on a promise or handle from before; one that
+    /// it made it can change. Nothing is stopped after.
     #[test]
     fn a_speculation_stops_before_what_cannot_be_undone() {
         let mut rt = Rt::new(TestHost);
-        let promise = |rt: &mut Rt<TestHost>| { let p = crate::tasks::new_promise(rt); rt.note_ref_created(p.borrow().addr()); p };
-        let before = promise(&mut rt);
+        let before = crate::tasks::new_promise(&mut rt);
         assert!(rt.check_side_effect().is_ok());
-        let outer = rt.begin_speculation();
-        rt.begin_ref_undo(None);
-        let own = promise(&mut rt);
-        rt.begin_ref_undo(None);
-        assert!(rt.note_promise_resolve(own.borrow().erase()).is_ok(), "made in the scope around");
-        rt.end_ref_undo();
-        let inner = rt.begin_speculation();
-        assert!(rt.end_speculation(inner), "nothing stopped it");
-        let inner = rt.begin_speculation();
+        rt.begin_speculation();
+        let own = crate::tasks::new_promise(&mut rt);
+        assert!(crate::tasks::resolve_noted(&mut rt, own.borrow(), Obj::scalar(1)).is_ok());
+        assert!(rt.end_speculation());
+        rt.begin_speculation();
+        assert!(crate::tasks::resolve_noted(&mut rt, before.borrow(), Obj::scalar(1)).is_err() && !before.borrow().is_resolved());
+        assert!(!rt.end_speculation());
+        rt.begin_speculation();
         assert!(rt.check_side_effect().is_err() && rt.check_side_effect().is_err());
-        assert!(!rt.end_speculation(inner));
-        assert!(!rt.end_speculation(outer), "stopped with the one in it");
-        let promises = rt.begin_speculation();
-        assert!(rt.note_promise_resolve(before.borrow().erase()).is_err());
-        assert!(!rt.end_speculation(promises));
-        assert!(rt.note_promise_resolve(before.borrow().erase()).is_ok() && rt.check_side_effect().is_ok());
-        rt.end_ref_undo();
+        assert!(!rt.end_speculation());
+        assert!(rt.check_side_effect().is_ok() && crate::tasks::resolve_noted(&mut rt, before.borrow(), Obj::scalar(1)).is_ok());
+        assert!(before.borrow().is_resolved());
     }
 
     #[test]
