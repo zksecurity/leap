@@ -204,7 +204,7 @@ for patch in $leans; do
 done
 mv -fT "$tmp/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
-for command in leap lean lake leanchecker; do
+for command in leap lean lake; do
   ln -sfn ../../bin/leap "$home/front/bin/$command"
 done
 

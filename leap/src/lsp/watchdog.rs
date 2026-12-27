@@ -1502,7 +1502,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 if let Some(w) = wd.workers.get_mut(&uri).filter(|w| w.generation == generation && w.reader_id == reader_id) {
                     w.sink = WorkerSink::Closed;
                     w.crashed = true;
-                    let diag = crate::build::lsp_env::fatal_header_diagnostic(&w.doc, 0, message);
+                    let diag = crate::build::lsp_env::fatal_header_diagnostic(&w.doc, 0, message.clone());
                     let diag_params = PublishDiagnosticsParams {
                         uri: uri.clone(),
                         version: Some(version),
@@ -1525,6 +1525,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                         decls: Default::default(),
                     });
                     let _ = wd.flush_wait_for_ileans();
+                    wd.fail_pending_for_uri(&uri, ErrorCode::WorkerExited, &message);
                     if wd.write_client(&Message::notification(
                         "textDocument/publishDiagnostics",
                         serde_json::to_value(diag_params).expect("serialize PublishDiagnosticsParams"),

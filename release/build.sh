@@ -132,7 +132,7 @@ done
 
 # The commands: symlinks to bin/leap-elab, which dispatches on argv[0] and resolves its own release root
 # (bundled elan/, sysroot/, toolchain/, src/lean/).
-for command in leap lean lake leanchecker; do
+for command in leap lean lake; do
   ln -s leap-elab "$root/bin/$command"
 done
 # Mathlib's cache tool takes leantar from the toolchain it runs in, by its prefix.

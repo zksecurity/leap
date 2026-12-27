@@ -272,6 +272,28 @@ stop
 leap build Root > "$work/changing.log" 2>&1 || { cat "$work/changing.log" >&2; fail "changing: the build failed with the server down"; }
 no_cache_failure "$work/changing.log"
 
+# 1c''. The workspace imports a part of dep: a get leaves its own set ready and that of the derived files. `lean` checks a file with other
+# imports over the latter, with no request and no set of the file's own, and makes it again when the cache has let go of it. (The files
+# compile no definition, which would read the deferred parts of what it calls.)
+printf 'import Dep.Basic\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > "$work/producer-ws/Root.lean"
+consumer part
+cp "$work/ws/Root.lean" "$work/producer-ws/Root.lean"
+ends_in Dep.Basic || fail "part: the get left no set of what the workspace imports"
+ends_in Dep || fail "part: the get left no set for the derived files"
+stop
+printf 'import Dep\n\n#check Dep.thm\n' > Scratch.lean
+for has in both none; do
+  [ $has = both ] || rm -rf "$HOME/.cache/leap/sets"/* "$HOME/.cache/leap/startup"/*
+  before=$(ls "$HOME/.cache/leap/sets")
+  for file in Scratch.lean .lake/packages/dep/Dep.lean; do
+    leap env lean $file > "$work/part-$has.log" 2>&1 || { cat "$work/part-$has.log" >&2; fail "part: lean $file failed with the server down ($has)"; }
+    no_cache_failure "$work/part-$has.log"
+    [ $file != Scratch.lean ] || grep -q "Dep.thm : Dep.val + 1 = 42" "$work/part-$has.log" || { cat "$work/part-$has.log" >&2; fail "part: lean printed something else ($has)"; }
+  done
+  if [ $has = both ]; then [ "$(ls "$HOME/.cache/leap/sets")" = "$before" ] || fail "part: a file made a set of its own"
+  else ends_in Dep && [ "$(ls "$HOME/.cache/leap/sets" | wc -l)" = 1 ] || fail "part: the files made other sets than that of the derived files"; fi
+done
+
 # 1d. A snapshot that is not the one a build writes, the rest of the derived files good: a snapshot without nodes.bin,
 # its seal listing it no more, and one with a module-visibility.bin (the visibility cache a process adds to its snapshot
 # after its seal, which the pack carries) of junk, its seal not listing it and listing it, and one of a visibility cache
