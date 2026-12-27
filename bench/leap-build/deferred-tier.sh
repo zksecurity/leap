@@ -110,7 +110,8 @@ home "$HOME"
 cp -r "$work/ws" "$work/producer-ws"
 cd "$work/producer-ws"
 (exec -a lake "$leap" update) > "$work/update.log" 2>&1 || { cat "$work/update.log" >&2; fail "lake update failed"; }
-leap build Root Proof @base > "$work/producer.log" 2>&1 || { cat "$work/producer.log" >&2; fail "the producer's build failed"; }
+leap build @base > "$work/producer-base.log" 2>&1 || { cat "$work/producer-base.log" >&2; fail "the producer's build of base failed"; }
+leap build Root Proof > "$work/producer.log" 2>&1 || { cat "$work/producer.log" >&2; fail "the producer's build failed"; }
 # Two modules built again over the dependency set the first build made: this build makes the set's snapshot and kernel
 # image, which the archive ships.
 printf '\ntheorem Root.again : Dep.val = 41 := Root.val\n' >> Root.lean
