@@ -176,9 +176,49 @@ fn process(mut c: Cheap, file_pss: &mut FilePss, walk: bool) -> io::Result<Proce
     Ok(c.row)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn capture(_root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
     (Memory::default(), TreeRss { rss: None, workers_rss: None }, Vec::new())
+}
+
+/// On macOS, walks descendants via `proc_listchildpids` and queries each process with `proc_pid_rusage(RUSAGE_INFO_V4)`:
+/// each row's `rss` is `ri_resident_size` and its `private` is `ri_phys_footprint` (private anonymous plus compressed
+/// physical memory).
+#[cfg(target_os = "macos")]
+fn capture(root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
+    let mut seen = BTreeSet::from([root]);
+    let mut todo = vec![root];
+    let mut processes = Vec::new();
+    while let Some(pid) = todo.pop() {
+        if let Ok(children) = leap_sys::memory::child_pids(pid) {
+            for child in children {
+                if seen.insert(child) {
+                    todo.push(child);
+                }
+            }
+        }
+        match leap_sys::memory::process_memory(pid) {
+            Ok(mem) => {
+                let name = leap_sys::memory::process_name(pid).unwrap_or_else(|| format!("pid-{pid}"));
+                processes.push(Process {
+                    pid,
+                    name,
+                    rss: Some(mem.rss),
+                    private: Some(mem.phys_footprint),
+                    shared_vm_with: None,
+                });
+            }
+            Err(e) if !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+                processes.push(Process { pid, name: e.to_string(), rss: None, private: None, shared_vm_with: None });
+            }
+            Err(_) => {}
+        }
+    }
+    let of_root = |f: fn(&Process) -> Option<u64>| processes.iter().find(|p| p.pid == root).and_then(f);
+    let of_workers = |f: fn(&Process) -> Option<u64>| processes.iter().filter(|p| p.pid != root).map(f).sum();
+    let memory = Memory { private: of_root(|p| p.private), workers_private: of_workers(|p| p.private) };
+    let tree = TreeRss { rss: of_root(|p| p.rss), workers_rss: of_workers(|p| p.rss) };
+    (memory, tree, processes)
 }
 
 #[cfg(target_os = "linux")]
@@ -543,5 +583,20 @@ mod tests {
         let grown = WRITTEN as u64 * 9 / 10;
         assert!(between >= before + grown, "{before} {between}");
         assert!(after >= before + grown, "{before} {after}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_capture_reports_self_and_descendant_memory() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().expect("spawn sleep");
+        let child_pid = child.id();
+        let (memory, tree, processes) = capture(std::process::id(), &mut FilePss::default(), true);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(memory.private.is_some_and(|b| b > 0), "expected positive self private memory");
+        assert!(memory.workers_private.is_some_and(|b| b > 0), "expected positive worker private memory");
+        assert!(tree.rss.is_some_and(|b| b > 0), "expected positive self rss");
+        assert!(tree.workers_rss.is_some_and(|b| b > 0), "expected positive worker rss");
+        assert!(processes.iter().any(|p| p.pid == child_pid), "expected child {child_pid} in process list");
     }
 }

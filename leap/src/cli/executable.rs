@@ -237,7 +237,7 @@ fn inspect_files_with_llvm_nm(kit: &Path, files: Vec<PathBuf>, bad: &BTreeMap<St
         return Ok(None);
     }
     let root = super::exe_root().ok_or("no distribution root")?;
-    let lib = root.join(format!("sysroot/lib/rustlib/{}/lib", lean_rt::TARGET_TRIPLE));
+    let lib = root.join(format!("sysroot/lib/rustlib/{}/lib", lean_native::RUST_TARGET));
     // llvm-nm takes response files and options anywhere in its argument
     // list. Absolute paths are unambiguous. For shared objects inspect the
     // dynamic table, which survives stripping.

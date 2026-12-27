@@ -22,6 +22,8 @@ fi
 [ -f "$toolchain/modules.txt" ] || { echo "readonly-dist: missing toolchain set $toolchain" >&2; exit 2; }
 native_dir=$(dirname "$leap")/native
 ls "$native_dir"/*.so > /dev/null 2>&1 || { echo "readonly-dist: missing native .so in $native_dir" >&2; exit 2; }
+launch=$(dirname "$leap")/leap-launch
+[ -x "$launch" ] || { echo "readonly-dist: missing leap-launch beside $leap" >&2; exit 2; }
 
 work=$(mktemp -d)
 cleanup() {
@@ -43,6 +45,7 @@ unset LEAP_BUILD_CACHE LEAP_RUN_CACHE_DIR LEAP_LEAN_PATH LEAN_PATH LEAP_NATIVE
 dist=$work/dist
 mkdir -p "$dist/bin/native" "$dist/toolchain" "$dist/elan/toolchains/$LEAN_ELAN"
 cp "$leap" "$dist/bin/leap-elab"
+cp "$launch" "$dist/bin/leap-launch"
 for cmd in leap lean lake; do
   ln -s leap-elab "$dist/bin/$cmd"
 done
@@ -109,6 +112,10 @@ defaultTargets = ["RoDist"]
 
 [[lean_lib]]
 name = "RoDist"
+
+[[lean_exe]]
+name = "show"
+root = "Show"
 TOML
   cat > "$ws/RoDist.lean" <<'LEAN'
 import Lean
@@ -116,6 +123,53 @@ import Lean
 def roDistCheck (x : Nat) : Nat := x + 1
 theorem roDistThm (x : Nat) : roDistCheck x = x + 1 := rfl
 LEAN
+  cat > "$ws/Show.lean" <<'LEAN'
+def main : IO Unit := do
+  IO.println s!"PATH={(← IO.getEnv "PATH").getD ""}"
+  IO.println s!"LEAN={(← IO.getEnv "LEAN").getD "-"}"
+  IO.println s!"LAKE={(← IO.getEnv "LAKE").getD "-"}"
+  IO.println s!"LEAN_SYSROOT={(← IO.getEnv "LEAN_SYSROOT").getD "-"}"
+  IO.println s!"LAKE_HOME={(← IO.getEnv "LAKE_HOME").getD "-"}"
+  IO.println s!"LEAN_GITHASH={(← IO.getEnv "LEAN_GITHASH").getD "-"}"
+  let v ← IO.Process.output { cmd := "lean", args := #["--version"] }
+  if v.exitCode != 0 then
+    throw <| IO.userError s!"lean --version exited {v.exitCode}: {v.stderr}"
+  IO.print s!"VERSION={v.stdout}"
+  let p ← IO.Process.output { cmd := "lean", args := #["--print-prefix"] }
+  if p.exitCode != 0 then
+    throw <| IO.userError s!"lean --print-prefix exited {p.exitCode}: {p.stderr}"
+  IO.print s!"PREFIX={p.stdout}"
+  let g ← IO.Process.output { cmd := "lean", args := #["--githash"] }
+  if g.exitCode != 0 then
+    throw <| IO.userError s!"lean --githash exited {g.exitCode}: {g.stderr}"
+  IO.print s!"GITHASH={g.stdout}"
+LEAN
+}
+
+check_exe_env() {
+  local log=$1 label=$2
+  local path_line
+  path_line=$(grep '^PATH=' "$log" | tail -n 1)
+  case ":${path_line#PATH=}:" in
+    *":$dist/bin:"*) ;;
+    *) cat "$log" >&2; echo "readonly-dist ($label): PATH missing $dist/bin" >&2; exit 1 ;;
+  esac
+  if grep -q 'elan/toolchains' <<< "$path_line"; then
+    cat "$log" >&2
+    echo "readonly-dist ($label): PATH still points into elan/toolchains" >&2
+    exit 1
+  fi
+  grep -qx "LEAN=$dist/bin/lean" "$log" || { cat "$log" >&2; echo "readonly-dist ($label): wrong LEAN" >&2; exit 1; }
+  grep -qx "LAKE=$dist/bin/lake" "$log" || { cat "$log" >&2; echo "readonly-dist ($label): wrong LAKE" >&2; exit 1; }
+  grep -qx "LEAN_SYSROOT=$dist" "$log" || { cat "$log" >&2; echo "readonly-dist ($label): wrong LEAN_SYSROOT" >&2; exit 1; }
+  grep -qx "LAKE_HOME=$dist" "$log" || { cat "$log" >&2; echo "readonly-dist ($label): wrong LAKE_HOME" >&2; exit 1; }
+  grep -q '^VERSION=Lean (version .*leap)' "$log" || { cat "$log" >&2; echo "readonly-dist ($label): missing lean --version output" >&2; exit 1; }
+  grep -qx "PREFIX=$dist" "$log" || { cat "$log" >&2; echo "readonly-dist ($label): wrong lean --print-prefix output" >&2; exit 1; }
+  local githash
+  githash=$(grep '^GITHASH=' "$log" | tail -n 1)
+  githash=${githash#GITHASH=}
+  [ -n "$githash" ] || { cat "$log" >&2; echo "readonly-dist ($label): empty lean --githash output" >&2; exit 1; }
+  grep -qx "LEAN_GITHASH=$githash" "$log" || { cat "$log" >&2; echo "readonly-dist ($label): LEAN_GITHASH does not match lean --githash ($githash)" >&2; exit 1; }
 }
 
 probe_lsp() {
@@ -259,6 +313,33 @@ mkdir -p "$work/home-ro"
 probe_lsp "$work/ws-ro" "$work/home-ro" "$work/lsp-ro.log" \
   || { cat "$work/lsp-ro.log" >&2; echo "readonly-dist: read-only LSP failed" >&2; exit 1; }
 check_sidecars "$work/home-ro" "read-only"
+
+# 2b. `lake exe` / `leap exe` against the read-only release layout with a minimal PATH (no lean on PATH):
+#     the launched program must receive `$dist/bin` on PATH, `$dist/bin/{lean,lake}`, and `$dist` as
+#     LEAN_SYSROOT/LAKE_HOME, not the empty `$dist/elan/toolchains/...` prefix — across cold launcher,
+#     warm cached-plan launcher, `leap exe`, and native-executable reuse paths.
+(cd "$work/ws-ro" && env -i HOME="$work/home-ro" PATH=/usr/bin:/bin LEAP_CACHE_URL=http://127.0.0.1:9 \
+  "$dist/bin/lake" exe show) > "$work/exe-lake-cold.log" 2>&1 \
+  || { cat "$work/exe-lake-cold.log" >&2; echo "readonly-dist: cold lake exe failed" >&2; exit 1; }
+check_exe_env "$work/exe-lake-cold.log" "lake exe cold"
+
+(cd "$work/ws-ro" && env -i HOME="$work/home-ro" PATH=/usr/bin:/bin LEAP_CACHE_URL=http://127.0.0.1:9 \
+  "$dist/bin/lake" exe show) > "$work/exe-lake-warm.log" 2>&1 \
+  || { cat "$work/exe-lake-warm.log" >&2; echo "readonly-dist: warm lake exe failed" >&2; exit 1; }
+check_exe_env "$work/exe-lake-warm.log" "lake exe warm"
+
+(cd "$work/ws-ro" && env -i HOME="$work/home-ro" PATH=/usr/bin:/bin LEAP_CACHE_URL=http://127.0.0.1:9 \
+  "$dist/bin/leap" exe show) > "$work/exe-leap.log" 2>&1 \
+  || { cat "$work/exe-leap.log" >&2; echo "readonly-dist: leap exe failed" >&2; exit 1; }
+check_exe_env "$work/exe-leap.log" "leap exe"
+
+(cd "$work/ws-ro" && env -i HOME="$work/home-ro" PATH=/usr/bin:/bin LEAP_CACHE_URL=http://127.0.0.1:9 \
+  "$dist/bin/lake" build --offline show) > "$work/build-show.log" 2>&1 \
+  || { cat "$work/build-show.log" >&2; echo "readonly-dist: lake build show failed" >&2; exit 1; }
+(cd "$work/ws-ro" && env -i HOME="$work/home-ro" PATH=/usr/bin:/bin LEAP_CACHE_URL=http://127.0.0.1:9 \
+  "$dist/bin/lake" exe show) > "$work/exe-lake-native.log" 2>&1 \
+  || { cat "$work/exe-lake-native.log" >&2; echo "readonly-dist: native lake exe failed" >&2; exit 1; }
+check_exe_env "$work/exe-lake-native.log" "lake exe native"
 
 # 3. Isolated verifier-sandbox run: read-only $HOME/.cache/leap + read-only $dist.
 #    Must succeed with bundled native code, never write native-slots into .lake/leap/run-cache,

@@ -106,6 +106,55 @@ class RevertsTests(unittest.TestCase):
         res = self.run_guard(c2, cand)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_a_landing_named_on_main_is_named_on_the_branch_that_main_was_merged_into(self):
+        """main lands a file and another, and takes the first back, naming its landing; both reach next by merges of main."""
+        for name in ("feat", "other"):
+            self.git("checkout", "-q", "-b", name, "main")
+            self.write(f"{name}.txt", "new\n")
+            self.commit(name)
+            self.git("checkout", "-q", "main")
+            self.git("merge", "-q", "--no-ff", name, "-m", f"land {name}")
+        landings = {"feat": self.git("rev-parse", "HEAD^1"), "other": self.git("rev-parse", "HEAD")}
+        self.git("checkout", "-q", "-b", "next", "HEAD~2")
+        self.write("next.txt", "next's\n")
+        self.commit("next's own")
+        self.git("merge", "-q", "--no-ff", "main", "-m", "merge main into next")
+        next_rev = self.git("rev-parse", "HEAD")
+        for named, code in (("feat", 0), ("other", 1)):
+            with self.subTest(named=named):
+                self.git("checkout", "-q", "-B", "back", "main")
+                self.git("rm", "-q", "feat.txt")
+                self.commit(f"take feat back\n\nReverts: {landings[named][:10]}")
+                self.git("checkout", "-q", "-B", "cand", "next")
+                self.git("merge", "-q", "--no-ff", "back", "-m", "merge main into next again")
+                res = self.run_guard(next_rev, "cand")
+                self.assertEqual(res.returncode, code, res.stderr)
+
+    def test_a_landing_whose_change_the_merge_discarded_names_nothing(self):
+        """The branch has its own version of a file that main's landing changed, and changes it once more in the pull request
+        that merges main and keeps it: going back loses the branch's edit, not main's."""
+        self.git("checkout", "-q", "-b", "next")
+        self.write("base.txt", "next\n")
+        self.commit("next's own")
+        self.git("checkout", "-q", "-b", "feat", "main")
+        self.write("base.txt", "feature\n")
+        self.commit("feat")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "feat", "-m", "land feat")
+        landing = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "sync", "next")
+        self.write("base.txt", "next only\n")
+        self.commit("next's edit")
+        self.git("merge", "-q", "--no-ff", "-Xours", "main", "-m", "merge main into sync")
+        self.git("checkout", "-q", "next")
+        self.git("merge", "-q", "--no-ff", "sync", "-m", "land sync")
+        next_rev = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "cand")
+        self.write("base.txt", "next\n")
+        cand = self.commit(f"go back\n\nReverts: {landing[:12]}")
+        res = self.run_guard(next_rev, cand)
+        self.assertEqual(res.returncode, 1, res.stderr)
+
     def test_merge_commit_rename_passes_and_deletion_caught(self):
         self.git("checkout", "-q", "-b", "feat")
         self.write("ideas/merged.md", "merged content\n")

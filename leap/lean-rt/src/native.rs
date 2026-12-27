@@ -468,7 +468,11 @@ pub fn resident() -> usize {
     {
         std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<usize>().ok()).unwrap_or(0) * leap_sys::mmap::page_size()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        leap_sys::memory::process_memory(std::process::id()).map(|m| m.rss as usize).unwrap_or(0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         0
     }

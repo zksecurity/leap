@@ -148,8 +148,19 @@ pub(super) fn begin<'a>(slot: u32, module: &str, declarations: impl ExactSizeIte
 
 /// The resident memory of this process, in MiB.
 fn resident() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).unwrap_or(0) / 1024
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).unwrap_or(0) / 1024
+    }
+    #[cfg(target_os = "macos")]
+    {
+        leap_sys::memory::process_memory(std::process::id()).map(|m| m.rss / (1024 * 1024)).unwrap_or(0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        0
+    }
 }
 
 /// Keep this process's records in the build's directory for them, if it has one, and tell the build's log of long checks.

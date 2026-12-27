@@ -1593,23 +1593,6 @@ fn lean_path(env: &[(String, Option<String>)]) -> Vec<String> {
     path.split(':').filter(|dir| !dir.is_empty()).map(str::to_owned).collect()
 }
 
-/// Where Lake's build of module `name` of source `file` puts its `.olean`: `.lake/build/lib/lean/M.olean` in its
-/// package, the directory holding its source's package root (the source's directory less the module's path), or none for
-/// a source that is not at its module's path.
-pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
-    let parts: Vec<String> = crate::name::module_parts(name).map(str::to_owned).collect();
-    let mut root = file.to_path_buf();
-    root.set_extension("");
-    for part in parts.iter().rev() {
-        if root.file_name()? != part.as_str() { return None; }
-        root.pop();
-    }
-    let olean = crate::name::module_file(name, "olean");
-    // The package root: the source root, or the nearest directory above it with a Lake configuration.
-    let package = root.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file())?;
-    Some(package.join(".lake/build/lib/lean").join(olean))
-}
-
 /// Whether the trace beside module `name`'s `.olean` (`olean`), of source `file`, records its source as it is now: the
 /// input naming the source has its Lake hash (`verified::lake_hash` of its text, its line endings Lake's). A trace
 /// naming no source (one `lake exe cache get` fetched records its outputs and dependency hash alone) is left to Lake's
@@ -2130,6 +2113,20 @@ impl WorkspaceLayout {
             let library = self.libraries.iter().find(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts)).map(|l| l.src_file(module));
             let source = library.or_else(|| self.exe_roots.iter().find(|e| e.pkg_key_name == pkg.key_name && e.root == module).map(|e| e.src_file.clone()));
             Some((i, source?))
+        })
+    }
+
+    /// Whether Lake's build of each of `modules` can be taken as far as its source tells: its `.olean` is in the directory of its
+    /// package, and beside it a trace that records the source as it is now ([`source_traced`]). Lake's check is asked for a
+    /// module by its name and answers for the first library that has it (`Workspace.findModule?`): that one has to have the source.
+    pub fn lake_traced(&self, modules: &[&Module]) -> Vec<bool> {
+        let libraries: Vec<_> = self.packages.iter().flat_map(|pkg| self.libraries.iter().filter(|l| l.pkg_key_name == pkg.key_name)
+            .map(move |l| (pkg, l, l.roots.iter().map(|r| split_lean_name(r)).collect::<Vec<_>>(), parse_glob_metas(&l.globs)))).collect();
+        super::par::map(modules, |m| {
+            let parts = split_lean_name(&m.name);
+            let Some((pkg, library, ..)) = libraries.iter().find(|(_, _, roots, globs)| is_buildable_module_parts(roots, globs, &parts)) else { return false };
+            let olean = mod_to_file_path(Path::new(&pkg.lean_lib_dir), &m.name, "olean");
+            library.src_file(&m.name) == m.file && olean.is_file() && source_traced(&m.name, &m.file, &olean)
         })
     }
 
@@ -3420,16 +3417,6 @@ mod tests {
     }
 
     #[test]
-    fn lake_olean() {
-        let root = std::env::temp_dir().join(format!("leap-lake-olean-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("pkg/src/A")).unwrap();
-        std::fs::write(root.join("pkg/lakefile.toml"), "").unwrap();
-        assert_eq!(super::lake_olean("A.«B»", &root.join("pkg/src/A/B.lean")), Some(root.join("pkg/.lake/build/lib/lean/A/B.olean")));
-        assert_eq!(super::lake_olean("A.C", &root.join("pkg/src/A/B.lean")), None);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn lean_name_and_globs() {
         use super::{GlobKind, glob_matches, mod_to_file_path, rel_path_from, split_lean_name};
         use std::path::Path;
@@ -3566,10 +3553,10 @@ mod tests {
     }
 
     /// Individual symlinked `.lean` files and symlinked subdirectories keep Lake's lexical `mod.leanFile` path
-    /// (never canonicalizing to the symlink target), so `fileName`, relative `include_str`, and `lake_olean` match Lake.
+    /// (never canonicalizing to the symlink target), so `fileName` and relative `include_str` match Lake.
     #[test]
     fn resolve_meta_preserves_file_and_subdir_symlinks() {
-        use super::{WorkspaceMeta, lake_olean, resolve_from_meta};
+        use super::{WorkspaceMeta, resolve_from_meta};
         let root = std::env::temp_dir().join(format!("leap-resolve-meta-sym-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ws = root.join("ws");
@@ -3631,15 +3618,6 @@ mod tests {
         assert_eq!(by_name["Sub.Helper"], ws.join("Sub/Helper.lean"));
         assert!(read_files.contains(&ws.join("Pkg/Main.lean")));
         assert!(read_files.contains(&ws.join("Sub/Helper.lean")));
-        assert_eq!(
-            lake_olean("Pkg.Main", by_name["Pkg.Main"]),
-            Some(ws.join(".lake/build/lib/lean/Pkg/Main.olean")),
-        );
-        assert_eq!(
-            lake_olean("Sub.Helper", by_name["Sub.Helper"]),
-            Some(ws.join(".lake/build/lib/lean/Sub/Helper.olean")),
-        );
-
         std::fs::remove_dir_all(&root).unwrap();
     }
 

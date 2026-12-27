@@ -262,6 +262,8 @@ const LLC_FAST: &[&str] = &["-O1", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub const RUST_TARGET: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/x86_64-unknown-linux-gnu/bin";
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -273,6 +275,8 @@ const LLC_FAST: &[&str] = &["-O1", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub const RUST_TARGET: &str = "aarch64-unknown-linux-gnu";
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-unknown-linux-gnu/bin";
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -283,6 +287,8 @@ const LLC: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1
 const LLC_FAST: &[&str] = &["-O1", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub const RUST_TARGET: &str = "aarch64-apple-darwin";
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-apple-darwin/bin";
 

@@ -40,12 +40,6 @@ pub(crate) fn changed_since_built(project: &Path) -> String {
         server can't use such a build: run `lake build` there", project.display())
 }
 
-/// What leap says of a project that it finds by `LEAN_PATH` and that Lake has built in another place than `.lake/build`.
-pub(crate) fn built_elsewhere(project: &Path) -> String {
-    format!("{}, a Lake project on `LEAN_PATH`, has a build directory of its own, and leap can't take Lake's builds from there: run \
-        `leap build` in the project", project.display())
-}
-
 /// The names that Lean's own modules are below.
 const TOOLCHAIN_ROOTS: [&str; 4] = ["Init", "Std", "Lean", "Lake"];
 

@@ -101,6 +101,72 @@ fn macos_available_memory() -> Option<u64> {
     Some(total.saturating_sub(used.saturating_mul(page)))
 }
 
+/// Resident memory and physical footprint of one process on macOS, in bytes (`proc_pid_rusage`).
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessMemory {
+    pub rss: u64,
+    pub phys_footprint: u64,
+}
+
+/// Resident memory and physical footprint of `pid` on macOS, via `proc_pid_rusage(RUSAGE_INFO_V4)`.
+#[cfg(target_os = "macos")]
+pub fn process_memory(pid: u32) -> std::io::Result<ProcessMemory> {
+    let pid = libc::c_int::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `proc_pid_rusage` fills the plain C struct `rusage_info_v4` for `RUSAGE_INFO_V4`.
+    let (rc, info) = unsafe {
+        let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+        let rc = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast());
+        (rc, info)
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(ProcessMemory { rss: info.ri_resident_size, phys_footprint: info.ri_phys_footprint })
+}
+
+/// Direct child process IDs of `pid` on macOS, via `proc_listchildpids`.
+#[cfg(target_os = "macos")]
+pub fn child_pids(pid: u32) -> std::io::Result<Vec<u32>> {
+    let ppid = libc::pid_t::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    let mut buf: Vec<libc::pid_t> = vec![0; 64];
+    loop {
+        let cap_bytes = libc::c_int::try_from(buf.len().saturating_mul(size_of::<libc::pid_t>()))
+            .unwrap_or(libc::c_int::MAX);
+        // SAFETY: `buf` is a live writable buffer of `cap_bytes` bytes; `proc_listchildpids` writes at most
+        // `cap_bytes / sizeof(pid_t)` entries and returns the count of PIDs written (0 when there are no
+        // children or the kernel call fails; `< 0` guarded defensively).
+        let count = unsafe { libc::proc_listchildpids(ppid, buf.as_mut_ptr().cast(), cap_bytes) };
+        if count < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let count = count as usize;
+        let max_entries = (cap_bytes as usize) / size_of::<libc::pid_t>();
+        if count < max_entries || buf.len() >= (libc::c_int::MAX as usize) / size_of::<libc::pid_t>() {
+            let n = count.min(buf.len());
+            return Ok(buf[..n].iter().filter_map(|&p| (p > 0).then_some(p as u32)).collect());
+        }
+        buf.resize(buf.len().saturating_mul(2), 0);
+    }
+}
+
+/// Short command name of `pid` on macOS, via `proc_name`.
+#[cfg(target_os = "macos")]
+pub fn process_name(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut buf = [0u8; 64];
+    // SAFETY: `buf` is a live writable buffer of `buf.len()` bytes; `proc_name` writes at most `buf.len()` bytes
+    // and returns the length written, or `<= 0` on error.
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    let slice = &buf[..(n as usize).min(buf.len())];
+    let text = slice.split(|&b| b == 0).next().unwrap_or_default();
+    let name = String::from_utf8_lossy(text).into_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The total memory budget of this machine or cgroup: `MemTotal`, bounded by any enclosing cgroup v2 limit.
 pub fn total_memory() -> u64 {
     #[cfg(target_os = "macos")]
@@ -262,5 +328,28 @@ mod tests {
         fs::write(child.join("memory.high"), format!("{}\n", 24 * gib)).unwrap();
         assert_eq!(cgroup_limit_in(child.clone(), &root, 64 * gib), 24 * gib);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_process_memory_name_and_children_report_live_tree() {
+        let me = std::process::id();
+        let mem = process_memory(me).expect("process_memory(self)");
+        assert!(mem.rss > 0, "expected positive RSS, got {mem:?}");
+        assert!(mem.phys_footprint > 0, "expected positive phys_footprint, got {mem:?}");
+        assert!(process_name(me).is_some(), "expected process_name(self)");
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let child_pid = child.id();
+        let kids = child_pids(me).expect("child_pids(self)");
+        let child_mem = process_memory(child_pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(kids.contains(&child_pid), "expected {child_pid} in {kids:?}");
+        let child_mem = child_mem.expect("process_memory(child)");
+        assert!(child_mem.rss > 0, "expected positive child RSS, got {child_mem:?}");
     }
 }
