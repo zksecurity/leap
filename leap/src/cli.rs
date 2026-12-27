@@ -8551,7 +8551,7 @@ impl Workspace {
             }
         }
         artifacts.extend(hashes.into_iter().map(|hash| (cache.clone(), hash)));
-        match crate::build::partial::complete_all(&artifacts) {
+        match crate::build::dependency_cache::complete(&cache, &artifacts) {
             Ok(n) => {
                 if n > 0 { log_line(cfg, &format!("completed {n} artifacts from the leap cache's deferred packs")); }
                 if pending.is_some() && std::fs::read(self.completion_pending()).ok() == pending {

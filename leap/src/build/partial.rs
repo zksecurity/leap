@@ -436,6 +436,27 @@ pub(crate) fn admit(cache: &Path, hash: &Hash, record: &Record, staged: &Path) -
     std::fs::rename(staged, &path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Put the whole artifact `hash` that lies aside in `aside`, a directory laid out as the user's cache `cache`, in the place of its
+/// prefix in the store: nothing when it is no whole there, or no prefix here. Who completes what is aside and who takes it from there
+/// each calls this after its own part, so that the later of the two leaves the store with the whole.
+pub(crate) fn take_whole(cache: &Path, aside: &Path, hash: &Hash) -> Result<(), String> {
+    let _lock = lock(cache, hash)?;
+    let Some(record) = record(cache, hash)? else { return Ok(()) };
+    let [stored, whole] = [cache, aside].map(|dir| crate::artifact::path(&dir.join("artifacts"), hash));
+    let len = |path: &Path| match std::fs::metadata(path) {
+        Ok(m) => Ok(Some(m.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    };
+    if len(&stored)? != Some(record.cut) || len(&whole)?.is_none_or(|len| len == record.cut) { return Ok(()); }
+    let temp = temp(&cache.join("artifacts"), "whole", hash);
+    let taken = std::fs::hard_link(&whole, &temp).map_err(|e| format!("{}: {e}", whole.display()))
+        .and_then(|()| Artifact::map(&temp, hash).and_then(|a| a.verify()))
+        .and_then(|()| std::fs::rename(&temp, &stored).map_err(|e| format!("{}: {e}", stored.display())));
+    if taken.is_err() { let _ = std::fs::remove_file(&temp); }
+    taken
+}
+
 /// The variable that forbids this process and those it starts to download from the leap cache (`--offline`,
 /// `--no-cache`): a deferred part it needs is then a cache failure.
 pub(crate) const NO_FETCH_VAR: &str = "LEAP_NO_CACHE_FETCH";
