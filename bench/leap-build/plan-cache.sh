@@ -276,5 +276,62 @@ check_warning 1
 git -C "$checkout" restore lean/Gdep.lean
 run
 check_warning 0
+# A `lakefile.lean` workspace with a local path dependency and a default custom target,
+# built without a prior `lake-manifest.json`: cold build creates the manifest, runs the
+# custom target inline once, and caches the plan immediately; no-op hits the plan cache
+# and still runs the custom target; editing the manifest invalidates the plan.
+mkdir -p "$work/custom/util"
+cp "$work/toml/lean-toolchain" "$work/custom/"
+cat >"$work/custom/util/lakefile.lean" <<'EOF_UTIL'
+import Lake
+open Lake DSL
+
+package util
+
+@[default_target]
+lean_lib Util where
+  roots := #[`Util]
+EOF_UTIL
+echo 'def Util.val : Nat := 7' >"$work/custom/util/Util.lean"
+cat >"$work/custom/lakefile.lean" <<'EOF_APP'
+import Lake
+open Lake DSL
+
+package app
+
+require util from "util"
+
+@[default_target]
+target stamp pkg : System.FilePath := Job.async do
+  let out := pkg.buildDir / "stamp.txt"
+  IO.FS.createDirAll pkg.buildDir
+  let leanVer ← IO.Process.output { cmd := "lean", args := #["--version"] }
+  let noCache := (← IO.getEnv "LAKE_NO_CACHE").getD "<unset>"
+  let prev ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  IO.FS.writeFile out (prev ++ s!"run {Lean.versionString} | {leanVer.stdout.trimAscii.toString} | noCache={noCache}\n")
+  return out
+
+@[default_target]
+lean_lib App where
+  roots := #[`App]
+EOF_APP
+printf 'import Util\ntheorem app_ok : Util.val = 7 := rfl\n' >"$work/custom/App.lean"
+cd "$work/custom"
+expect miss "cold lakefile.lean custom target (no manifest)" --
+test -f lake-manifest.json || { echo "plan-cache: cold custom build wrote no lake-manifest.json" >&2; exit 1; }
+test "$(wc -l < .lake/build/stamp.txt)" = 1 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: cold build must run inline custom target once" >&2; exit 1; }
+expect hit "noop lakefile.lean custom target after manifest creation" --
+test "$(wc -l < .lake/build/stamp.txt)" = 2 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: noop build must run custom target" >&2; exit 1; }
+line1=$(sed -n '1p' .lake/build/stamp.txt)
+line2=$(sed -n '2p' .lake/build/stamp.txt)
+[ "$line1" = "$line2" ] || { printf 'plan-cache: inline vs standalone custom target env differed:\n  1: %s\n  2: %s\n' "$line1" "$line2" >&2; exit 1; }
+want_ver=$( (exec -a lean "$leap" --version) )
+case "$line1" in
+  *" | $want_ver | noCache=<unset>") ;;
+  *) echo "plan-cache: unexpected custom target stamp: $line1 (want lean --version '$want_ver')" >&2; exit 1 ;;
+esac
+printf '\n' >> lake-manifest.json
+expect miss "edited lake-manifest.json invalidates cached plan" --
+test "$(wc -l < .lake/build/stamp.txt)" = 3 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: rebuild after manifest edit must run inline custom target once" >&2; exit 1; }
 [ "$fails" = 0 ] || { echo "plan-cache: $fails failed" >&2; exit 1; }
 echo "plan-cache: pass"

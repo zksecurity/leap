@@ -10,6 +10,11 @@ import time
 exe, template, name = sys.argv[1:]
 home = Path.home()
 programs = home / ".cache/leap/lsp-server"
+# The template, then the set its base is of: the toolchain's, as its files say.
+toolchain = Path(os.environ["LEAP_TOOLCHAIN"])
+lossy = toolchain / "lossy-modules.txt"
+base_set = {"manifest": (toolchain / "modules.txt").read_text(), "layers": None, "lossy": lossy.read_text() if lossy.exists() else None}
+request = f"[{template},{json.dumps(base_set)}]"
 
 
 def probe(target, *expected):
@@ -23,7 +28,7 @@ def probe(target, *expected):
         del env["FULL_PATH"]
     with subprocess.Popen([exe, "lsp-template"], stdin=subprocess.PIPE, env=env) as child:
         try:
-            child.stdin.write(template.encode())
+            child.stdin.write(request.encode())
             child.stdin.close()
             deadline = time.monotonic() + 180
             with socket.socket(socket.AF_UNIX) as stream:

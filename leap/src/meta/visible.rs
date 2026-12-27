@@ -1398,10 +1398,15 @@ impl Meta {
     /// closure's modules in import order and keeps a copy that subsumes the one before it; the message names the
     /// module whose copy was refused and the module that first declared the name.
     pub fn import_conflict(&self) -> Option<String> {
+        let m = self.modules.as_ref().and_then(|modules| modules.current).expect("import_conflict before enter_module");
+        let (Some(loaded), Some(visible)) = (&self.loaded, &self.visible) else { panic!("import_conflict before enter_module") };
+        self.import_conflict_of(m, loaded, visible, &self.import_rank)
+    }
+
+    /// [`Meta::import_conflict`] of module `m`, which loads `loaded` and sees `visible`, its imports in the order `rank`.
+    pub fn import_conflict_of(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, rank: &[u32]) -> Option<String> {
         let modules = self.modules.as_ref().expect("import_conflict without the snapshot's modules");
-        let m = modules.current.expect("import_conflict before enter_module");
-        let visible = self.visible.as_ref().expect("import_conflict before enter_module");
-        let rank = &self.import_rank;
+        let is_prop = |ty: Expr| self.is_prop_cheap_in(m, loaded, visible, ty);
         let mut conflicts = Vec::new();
         let mut check_slots = |name: Name, is: &[u32]| {
             let mut copies: Vec<(u32, u32, &Const, bool, Expr, u32)> = Vec::new();
@@ -1436,11 +1441,11 @@ impl Meta {
                         exact_ty = Some(ty);
                     }
                 }
-                if self.subsumes_typed(c, lossy, ty, kept, kept_lossy, kept_ty) {
+                if self.subsumes_typed(c, lossy, ty, kept, kept_lossy, kept_ty, is_prop) {
                     kept = c;
                     kept_lossy = lossy;
                     kept_ty = ty;
-                } else if !self.subsumes_typed(kept, kept_lossy, kept_ty, c, lossy, ty) {
+                } else if !self.subsumes_typed(kept, kept_lossy, kept_ty, c, lossy, ty, is_prop) {
                     conflicts.push((r, owner, name, first));
                     break;
                 }
@@ -1471,10 +1476,12 @@ impl Meta {
     fn subsumes(&self, a: &Const, a_owner: Option<u32>, b: &Const, b_owner: Option<u32>) -> bool {
         let a_lossy = self.modules.as_ref().is_some_and(|ms| a_owner.is_some_and(|m| ms.is_lossy(m)));
         let b_lossy = self.modules.as_ref().is_some_and(|ms| b_owner.is_some_and(|m| ms.is_lossy(m)));
-        self.subsumes_typed(a, a_lossy, a.ty, b, b_lossy, b.ty)
+        self.subsumes_typed(a, a_lossy, a.ty, b, b_lossy, b.ty, |_| panic!("the tests compare theorems"))
     }
 
-    fn subsumes_typed(&self, a: &Const, a_lossy: bool, a_ty: Expr, b: &Const, b_lossy: bool, b_ty: Expr) -> bool {
+    /// With `is_prop`, `isPropCheap` in the environment of the import.
+    #[allow(clippy::too_many_arguments)]
+    fn subsumes_typed(&self, a: &Const, a_lossy: bool, a_ty: Expr, b: &Const, b_lossy: bool, b_ty: Expr, is_prop: impl Fn(Expr) -> bool) -> bool {
         let ty_eq = if a_lossy || b_lossy {
             alpha_eq(&self.st, a_ty, b_ty, &mut Default::default())
         } else {
@@ -1483,34 +1490,21 @@ impl Meta {
         a.name == b.name && a.lparams == b.lparams && ty_eq && match (&a.kind, &b.kind) {
             (Kind::Thm { .. }, Kind::Thm { .. }) => a.all() == b.all(),
             (Kind::Thm { .. }, Kind::Axiom) => a.all() == [b.name] && !b.unsafe_,
-            (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && self.is_prop_cheap(a_ty),
+            (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && is_prop(a_ty),
             _ => false,
         }
     }
 
     /// Lean's `isPropCheap`: whether `ty` is `∀ ..., p xs...` where `p`'s type is `∀ args..., Prop` with as many `args`
-    /// as `xs`.
-    fn is_prop_cheap(&self, ty: Expr) -> bool {
-        if let (Some(ms), Some(loaded), Some(visible)) = (&self.modules, &self.loaded, &self.visible)
-            && let Some(m) = ms.current
-        {
-            return self.is_prop_cheap_in(m, loaded, visible, ty);
-        }
-        self.is_prop_cheap_with(ty, |n| self.env.get(&self.st, n))
-    }
-
-    fn is_prop_cheap_in(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, ty: Expr) -> bool {
-        self.is_prop_cheap_with(ty, |n| self.loaded_copy_in(m, loaded, visible, n).map(|i| self.env.at(&self.st, i)))
-    }
-
-    fn is_prop_cheap_with<'a>(&'a self, mut ty: Expr, lookup: impl Fn(Name) -> Option<&'a Const>) -> bool {
+    /// as `xs`, for module `m`, which loads `loaded` and sees `visible`.
+    fn is_prop_cheap_in(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, mut ty: Expr) -> bool {
         use crate::expr::E;
         while let E::Pi(_, _, _, body) = self.st.get(ty) { ty = body; }
         let mut args = 0;
         while let E::App(f, _) = self.st.get(ty) { ty = f; args += 1; }
         let E::Const(n, _) = self.st.get(ty) else { return false };
-        let Some(decl) = lookup(n) else { return false };
-        let mut p = decl.ty;
+        let Some(i) = self.loaded_copy_in(m, loaded, visible, n) else { return false };
+        let mut p = self.env.at(&self.st, i).ty;
         for _ in 0..args {
             let E::Pi(_, _, _, body) = self.st.get(p) else { return false };
             p = body;

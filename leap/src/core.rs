@@ -929,6 +929,8 @@ pub enum ImportRootError {
     /// A module of the build this process has not loaded: neither among the dependencies nor a module it installed or
     /// built, so neither its constants nor its kernel section are here.
     NotLoaded(Name),
+    /// Two of the imports' modules declare the same name, in Lean's words ([`Meta::import_conflict`]).
+    Conflict(String),
 }
 
 /// A running program's import root ([`Core::import_root`]).
@@ -1013,6 +1015,9 @@ impl Core for Meta {
         let r = modules.add_module(root, &imports, is_module);
         modules.set_server_level(r, server);
         let visible = modules.visible(r);
+        let (loaded, rank) = (modules.loaded(r), modules.import_rank(r));
+        if let Some(conflict) = self.import_conflict_of(r, &loaded, &visible, &rank) { return Err(ImportRootError::Conflict(conflict)); }
+        let modules = self.modules.as_mut().expect("an import root without the build's modules");
         let (view, order) = (modules.view(&visible), modules.import_order(r, &visible));
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);

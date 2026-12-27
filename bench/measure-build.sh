@@ -7,6 +7,7 @@
 # names itself and its status in the build's log, and a slow build its slow step. TARGET/measure/build.json says how the
 # binaries were made: measurements of two builds compare only when both were made alike (bench/comparison.py). `untrained`
 # leaves the commit's PGO profile out: two such builds show whether a change does more work or only fits the profile less.
+# Where the profile is of other crates than the build's, so that it says nothing of them, the recipe has training=stale.
 set -u
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
 tree=$(cd "$1" && pwd) target=$2 training=${3:-own}
@@ -48,10 +49,23 @@ recipe = dict(x.split('=', 1) for x in recipe.split())
 }, indent=1) + '\n')
 RECORD
 }
+# Whether the profile $1 is of the crates in the binary $2. LLVM looks its counts up by symbol, and says nothing when it finds none. Every
+# symbol has its crate's identity, which another dependency or compiler changes: `Cs…_9leap_elab`, the crate's own where it is most often.
+fits() {
+  local bin crate identity
+  bin=$(rustc --print sysroot)/lib/rustlib/$(pgo_host)/bin || return 1
+  most() { grep -oE "Cs[0-9A-Za-z]+_$1" | sort | uniq -c | sort -rn | awk 'NR == 1 {print $2}'; }
+  for crate in 9leap_elab 7lean_rt 11leap_kernel; do
+    identity=$("$bin/llvm-nm" "$2" | most "$crate")
+    [[ -n $identity && $identity = "$("$bin/llvm-profdata" show --all-functions "$1" | most "$crate")" ]] ||
+      { echo "measure-build.sh: the PGO profile (leap/pgo) is of another ${crate##*[0-9]} than this build's, which is compiled without counts for it. bench/pgo.sh makes a new one." >&2; return 1; }
+  done
+}
 rm -f "$target/measure/build.json"
 # Cargo reads these before RUSTFLAGS and the profile in Cargo.toml: the build would not be the recipe's.
 unset CARGO_ENCODED_RUSTFLAGS $(compgen -e CARGO_PROFILE_)
 step cargo env RUSTFLAGS="$flags" cargo "${cargo_args[@]}" &&
+  { [[ $training != own ]] || fits "$profile" "$target/measure/leap-elab" || recipe=${recipe/training=own/training=stale}; } &&
   step lean-meta bash -c 'cd lean-meta && lake build -q' &&
   step native ./native.sh "$target/measure/leap-elab" &&
   step record record

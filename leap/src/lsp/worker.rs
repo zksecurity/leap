@@ -6,7 +6,7 @@
 //! cooperatively cancels stale elaborations whenever a newer `didChange` arrives.
 #![forbid(unsafe_code)]
 use crate::build::lsp_env::{
-    CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, ModuleRefsStep, SessionConfig,
+    CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, ModuleRefsStep, Opening, SessionConfig,
     fatal_header_diagnostic, setup_header_diagnostic,
 };
 use crate::lsp::file_map::FileMap;
@@ -1040,6 +1040,8 @@ pub(super) struct HandoffReady {
     pub(super) socket: String,
     pub(super) init: WorkerInitParams,
     pub(super) config: SessionConfig,
+    /// The modules its session restores over the base ([`Opening::modules`]).
+    pub(super) modules: Vec<(String, crate::artifact::Hash)>,
     pub(super) module_name: String,
     pub(super) src_search_path: String,
     pub(super) workspace_module_names: Vec<String>,
@@ -1063,6 +1065,8 @@ pub(super) struct Handoff {
     pub(super) cache_evict: std::path::PathBuf,
     pub(super) init: WorkerInitParams,
     pub(super) config: SessionConfig,
+    /// The modules its session restores over the base ([`Opening::modules`]).
+    pub(super) modules: Vec<(String, crate::artifact::Hash)>,
     pub(super) module_name: String,
     pub(super) src_search_path: String,
     pub(super) workspace_module_names: Vec<String>,
@@ -1216,20 +1220,22 @@ pub fn run(_args: &[String]) -> i32 {
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
     };
-    let socket = LspSession::base_spec(&config, &init.text).and_then(|spec| {
-        super::template::ensure(spec, toolchain_override, src_search_override.as_deref(), &mut || {
+    let opening = LspSession::opening(&config, &init.text).and_then(|Opening { base, set, modules, lease }| {
+        let socket = super::template::ensure(base, set, toolchain_override, src_search_override.as_deref(), &mut || {
             emitted_setup_progress = true;
             let _ = io_out.emit_setup_progress(version, &file_map, "Loading the workspace's dependencies...");
         })
-        .map_err(|e| (0, e))
+        .map_err(|e| (0, e))?;
+        Ok((socket, modules, lease))
     });
-    let socket = match socket {
-        Ok(socket) => socket,
+    // The lease is this process's until it ends; the template has its own from before it listens.
+    let (socket, modules, _lease) = match opening {
+        Ok(opening) => opening,
         Err((pos, err)) => return serve_failed_diag(io_out, rx, fatal_header_diagnostic(&file_map, pos, err)),
     };
     // Tell the watchdog the template is listening so it can close our stdin pipe, receive any drained
     // events, and connect directly to the template — letting this setup process exit immediately.
-    let ready = HandoffReady { socket, init, config, module_name, src_search_path, workspace_module_names, emitted_setup_progress };
+    let ready = HandoffReady { socket, init, config, modules, module_name, src_search_path, workspace_module_names, emitted_setup_progress };
     if io_out.write_msg(&Message::notification(
         "$/leap/handoffReady",
         serde_json::to_value(ready).expect("serialize HandoffReady"),
@@ -1271,7 +1277,7 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
         },
         _ => return 1,
     };
-    let Handoff { cache_failure, cache_evict, init, config, module_name, src_search_path, workspace_module_names, latest_version, pending, emitted_setup_progress } = handoff;
+    let Handoff { cache_failure, cache_evict, init, config, modules, module_name, src_search_path, workspace_module_names, latest_version, pending, emitted_setup_progress } = handoff;
     // This worker's, which the template forked it from does not share.
     crate::build::partial::report_failures_to(cache_failure, cache_evict);
     let protocol_out: Out = Arc::new(Mutex::new(BufWriter::new(Box::new(stream) as Box<dyn io::Write + Send>)));
@@ -1322,7 +1328,7 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
     let file_map = FileMap::new(&init.text);
     let version = init.version;
     let mut processed_version: i64 = -1;
-    let session = match LspSession::enter(base, config, &file_map) {
+    let session = match LspSession::enter(base, config, &modules, &file_map) {
         Ok(s) => {
             // Clear any transient setup/build/snapshot progress diagnostics before elaboration
             // starts (matching stock `FileWorker.lean:406`).

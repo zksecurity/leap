@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use super::artifacts::Artifacts;
 use super::checkpoint;
-use super::deps::DependencySet;
+use super::deps::{DependencySet, SetText};
 use super::driver::{
     self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, SET_UNEXPOSED_DEFS, Stages, apply_parser_effects,
     deps_snapshot_with_progress, enter_module, install_dependencies, lean_exception, message,
@@ -644,20 +644,30 @@ fn with_in_server_setting(settings: Option<&str>) -> String {
 /// ([`LspSession::enter`]).
 pub(crate) struct LspBase {
     cx: Cx,
+    /// The modules of the base.
+    set: DependencySet,
     base_key: Hash,
-    of: BaseOf,
     /// The base's working directory (the snapshot's link).
     work_dir: WorkDir,
     deps_lease: super::cache::Lease,
     kernel_lease: Option<driver::DependencyImage>,
-    /// Shared reader lease on `set_dir` keeping base artifacts unpruned while template and forked workers run.
-    #[allow(dead_code)]
-    set_reader_lease: Option<super::deps::SetLock>,
+}
+
+/// What a file's session opens over ([`LspSession::opening`]): its dependency set as one read found it. A build that
+/// changes the set's directory while the file opens, as another file's setup does, changes nothing of it.
+pub(crate) struct Opening {
+    pub(crate) base: BaseSpec,
+    /// The set the base is of.
+    pub(crate) set: SetText,
+    /// The modules the session restores over the base, with their artifacts, in the set's order.
+    pub(crate) modules: Vec<(String, Hash)>,
+    /// Keeps the set's artifacts in its directory until the file's worker holds a lease of its own.
+    pub(crate) lease: Option<super::deps::SetLock>,
 }
 
 /// What a template of file workers loads ([`LspBase::load`]): the base of a dependency set, the runtime's roots over
 /// it and the modules sessions build over it, and the native code of the set's precompiled modules; files whose
-/// sessions enter equal bases have equal specifications ([`LspSession::base_spec`]).
+/// sessions enter equal bases have equal specifications ([`LspSession::opening`]).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BaseSpec {
     pub(crate) set_dir: PathBuf,
@@ -672,19 +682,11 @@ pub(crate) struct BaseSpec {
 }
 
 impl LspBase {
-    /// Load the base `spec` specifies.
-    pub(crate) fn load(spec: BaseSpec, on_progress: &mut dyn FnMut(&str)) -> Result<Self, (usize, String)> {
-        let BaseSpec { set_dir, base: of, base_key: spec_key, mut roots, build_modules, natives, precompiled } = spec;
-        let set_reader_lease = super::deps::acquire_reader_lease(&set_dir);
-        let set = DependencySet::load(&set_dir);
-        // A set that changed since the specification, shorter than its base, is not split at the old length.
-        if matches!(of, BaseOf::Layer(n) if n > set.modules.len()) {
-            return Err((0, format!("{}: the dependency set changed while the file opened", set_dir.display())));
-        }
-        let (base, _) = base_set(set, &of);
-        if base.key() != spec_key {
-            return Err((0, format!("{}: the dependency set changed while the file opened", set_dir.display())));
-        }
+    /// Load the base `spec` specifies of the set `set`.
+    pub(crate) fn load(spec: BaseSpec, set: SetText, on_progress: &mut dyn FnMut(&str)) -> Result<Self, (usize, String)> {
+        let BaseSpec { set_dir, base: of, base_key, mut roots, build_modules, natives, precompiled } = spec;
+        let (base, _) = base_set(DependencySet::load_as(&set_dir, set), &of);
+        assert_eq!(base.key(), base_key, "{}: another base than the one specified", set_dir.display());
         let work_dir = std::env::temp_dir().join(format!("leap-lsp-base-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work_dir);
         let work_dir = WorkDir(work_dir);
@@ -708,7 +710,6 @@ impl LspBase {
         let deps_lease = deps_snapshot_with_progress(&base, &snap, &cache_source, on_progress)
             .map_err(|e| (0, format!("prepare dependency snapshot: {e}")))?;
         lsp_phase("open: dependency snapshot");
-        let base_key = base.key();
         let partial_axioms = bincode::deserialize(
             // The snapshot's own data from the snapshot itself; `snap` may be a run's mirror of it.
             &std::fs::read(deps_lease.path.join(SET_PARTIAL_AXIOMS)).map_err(|e| (0, e.to_string()))?,
@@ -870,9 +871,7 @@ impl LspBase {
             kernel_lease = install_dependencies(&mut cx, kernel_lease.take().expect("kernel image"));
         }
         lsp_phase("open: kernel dependencies");
-        let base_key = base.key();
-        drop(base);
-        Ok(LspBase { cx, base_key, of, work_dir, deps_lease, kernel_lease, set_reader_lease })
+        Ok(LspBase { cx, set: base, base_key, work_dir, deps_lease, kernel_lease })
     }
 }
 
@@ -1034,11 +1033,11 @@ fn base_roots<'a>(base: &DependencySet, imports: impl IntoIterator<Item = impl I
 }
 
 impl LspSession {
-    /// The base the session of `config`'s file, of text `text`, enters ([`LspSession::enter`]).
-    pub(crate) fn base_spec(config: &SessionConfig, text: &str) -> Result<BaseSpec, (usize, String)> {
+    /// What the session of `config`'s file, of text `text`, opens over ([`LspSession::enter`]).
+    pub(crate) fn opening(config: &SessionConfig, text: &str) -> Result<Opening, (usize, String)> {
         let (_, direct_imports) = plan::parse_imports(text)?;
-        let set = DependencySet::load(&config.set_dir);
-        let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
+        let (set, set_text) = DependencySet::load_with_text(&config.set_dir);
+        let (mut base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
             .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
@@ -1079,38 +1078,38 @@ impl LspSession {
             .map(str::to_owned)
             .collect();
         build_modules.sort();
-        Ok(BaseSpec {
-            set_dir: config.set_dir.clone(),
-            base: of,
-            base_key: base.key(),
-            roots,
-            build_modules,
-            natives: config.natives.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            precompiled: config.precompiled.clone(),
+        Ok(Opening {
+            lease: base.reader_lease.take(),
+            base: BaseSpec {
+                set_dir: config.set_dir.clone(),
+                base: of,
+                base_key: base.key(),
+                roots,
+                build_modules,
+                natives: config.natives.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                precompiled: config.precompiled.clone(),
+            },
+            set: set_text,
+            modules: extra.into_iter().map(|m| (m.header.module, m.hash)).collect(),
         })
     }
 
-    /// The session of the file `config` over `base`, which [`LspSession::base_spec`] of the file specifies, in a
-    /// worker forked from the base's template: the template keeps the base's working directory and cache leases.
-    pub(crate) fn enter(base: LspBase, config: SessionConfig, file_map: &FileMap) -> Result<Self, (usize, String)> {
+    /// The session of the file `config` over `base` and the modules `modules`, which [`LspSession::opening`] of the file
+    /// specifies, in a worker forked from the base's template: the template keeps the base's working directory and cache
+    /// leases.
+    pub(crate) fn enter(base: LspBase, config: SessionConfig, modules: &[(String, Hash)], file_map: &FileMap) -> Result<Self, (usize, String)> {
         let text = file_map.text();
         let (is_module, direct_imports) = plan::parse_imports(text)?;
         let header_key = ParsedHeaderKey::from_imports(is_module, &direct_imports);
         lsp_phase("open: begin");
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
-        let set = DependencySet::load(&config.set_dir);
-        let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
+        let extra = super::deps::modules_of(&config.set_dir, modules);
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
-        let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
-        std::mem::forget((work_dir, deps_lease, kernel_lease, base_reader_lease));
-        // The base the template loaded, whose kernel sections and artifacts the session takes, is the set's base now.
-        if of != base_of || base_deps.key() != base_key {
-            return Err((0, format!("{}: the dependency set changed while the file opened", config.set_dir.display())));
-        }
+        let LspBase { mut cx, set: base_deps, base_key, work_dir, deps_lease, kernel_lease } = base;
+        std::mem::forget((work_dir, deps_lease, kernel_lease));
         lean_meta::add_build_module(&config.module_name);
-        lsp_phase("open: dependency set partition");
+        lsp_phase("open: session module headers");
         // Read only `is_module` in parallel, dropping each `Artifact` immediately so we never hold
         // more than worker-count file descriptors open at once (`EMFILE` on >1000-module closures).
         let extra_is_module: Vec<bool> = super::par::map(&extra, |m| {
@@ -1202,6 +1201,8 @@ impl LspSession {
         }
 
         let extended = cx.artifacts.extended(&base_deps, &layout);
+        // The template's, in pages this worker shares with it.
+        std::mem::forget(base_deps);
         let old_artifacts = std::mem::replace(&mut cx.artifacts, extended);
         std::mem::forget(old_artifacts);
         cx.e.m.root_kernels.sources.workspace_start = Some(layout.deps as u32);
@@ -3704,9 +3705,9 @@ mod tests {
 
         if mode == "clean" {
             let fm2 = super::FileMap::new(v2_text);
-            let spec = super::LspSession::base_spec(&cfg, v2_text).expect("clean base_spec");
-            let base = super::LspBase::load(spec, &mut |_| {}).expect("clean LspBase::load");
-            let mut sess = super::LspSession::enter(base, cfg, &fm2).expect("clean enter");
+            let opening = super::LspSession::opening(&cfg, v2_text).expect("clean opening");
+            let base = super::LspBase::load(opening.base, opening.set, &mut |_| {}).expect("clean LspBase::load");
+            let mut sess = super::LspSession::enter(base, cfg, &opening.modules, &fm2).expect("clean enter");
             let mut clean_diags = Vec::new();
             let outcome = sess.elaborate(
                 &fm2,
@@ -3730,9 +3731,9 @@ mod tests {
 
         let fm1 = super::FileMap::new(v1_text);
         let fm2 = super::FileMap::new(v2_text);
-        let spec = super::LspSession::base_spec(&cfg, v1_text).expect("base_spec");
-        let base = super::LspBase::load(spec, &mut |_| {}).expect("LspBase::load");
-        let mut sess = super::LspSession::enter(base, cfg, &fm1).expect("LspSession::enter");
+        let opening = super::LspSession::opening(&cfg, v1_text).expect("opening");
+        let base = super::LspBase::load(opening.base, opening.set, &mut |_| {}).expect("LspBase::load");
+        let mut sess = super::LspSession::enter(base, cfg, &opening.modules, &fm1).expect("LspSession::enter");
 
         // Trigger a cooperative `textDocument/codeAction` right after `def linted` finishes (while
         // its deferred `unusedVariables` linter is pending), and flip the cancel flag during the

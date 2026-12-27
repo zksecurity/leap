@@ -113,7 +113,7 @@ pub fn lock_update(dir: &Path, exclusive: bool) -> Option<SetLock> {
 
 /// The layers of a set `leap build` wrote over the set `base` (its file `layers`, `toolchain N` and `base M`): its
 /// first `toolchain` modules are the toolchain's set, its first `base` modules `base`'s.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Layers {
     pub toolchain: usize,
     pub base: usize,
@@ -499,6 +499,73 @@ pub(crate) fn publish_complete_dir(staging: &Path, dir: &Path, is_complete: impl
     }
 }
 
+/// The files that say what a dependency set is, as one read found them: another process loads the same set from them
+/// ([`DependencySet::load_as`]) also when a build changed the set's directory since, while a reader's lease keeps the
+/// artifacts they name ([`acquire_reader_lease`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SetText {
+    /// `modules.txt`.
+    manifest: String,
+    layers: Option<Layers>,
+    /// [`LOSSY_MODULES`], if the set has it.
+    lossy: Option<String>,
+}
+
+impl SetText {
+    /// Read the set at `dir`, of this binary's artifact format; the caller holds its update lock.
+    fn read(dir: &Path) -> Self {
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{}: {e}", dir.join(name).display()));
+        let ours = crate::artifact::hex(&crate::artifact::toolchain());
+        assert_eq!(read("format").trim(), ours, "{}: a dependency set of another artifact format than this binary's", dir.display());
+        Self { manifest: read("modules.txt"), layers: Layers::read(dir), lossy: std::fs::read_to_string(dir.join(LOSSY_MODULES)).ok() }
+    }
+
+    fn hash(&self) -> Hash {
+        *blake3::hash(self.manifest.as_bytes()).as_bytes()
+    }
+
+    /// The modules the index at `dir` or the user cache's has of this manifest, if one has it and its artifacts are there.
+    fn indexed_modules(&self, dir: &Path) -> Option<Vec<Module>> {
+        let (toolchain, hash, n) = (crate::artifact::toolchain(), self.hash(), self.manifest.lines().count());
+        let index = try_read_set_index(&dir.join(SET_INDEX), &toolchain, &hash, n)
+            .or_else(|| try_read_set_index(&cache_index_path(&hash), &toolchain, &hash, n))?;
+        let store = dir.join("artifacts");
+        let present = |m: Option<&SetIndexEntry>| m.is_none_or(|m| crate::artifact::path(&store, &m.hash).is_file());
+        (present(index.first()) && present(index.last())).then(|| {
+            index.into_iter().map(|m| {
+                let path = crate::artifact::path(&store, &m.hash);
+                Module { directory: m.directory, header: m.header, hash: m.hash, path }
+            }).collect()
+        })
+    }
+
+    /// The modules, from their artifacts in `dir`.
+    fn modules(&self, dir: &Path) -> Vec<Module> {
+        let listed: Vec<(&str, Hash)> = self.manifest.lines().map(|line| {
+            let (module, hash) = line.rsplit_once(' ').unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
+            (module, crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}")))
+        }).collect();
+        modules_of(dir, &listed)
+    }
+
+    fn set(self, dir: &Path, modules: Vec<Module>, reader_lease: Option<SetLock>) -> DependencySet {
+        let lossy_modules = parse_lossy_modules(self.lossy.as_deref(), &modules);
+        DependencySet { dir: dir.to_path_buf(), modules, layers: self.layers, lossy_modules, reader_lease }
+    }
+}
+
+/// The modules `listed`, each with its artifact's hash, of the set at `dir`, their headers read from the artifacts.
+pub(crate) fn modules_of(dir: &Path, listed: &[(impl AsRef<str> + Sync, Hash)]) -> Vec<Module> {
+    let store = dir.join("artifacts");
+    super::par::map(listed, |(module, hash)| {
+        let module = module.as_ref();
+        let path = crate::artifact::path(&store, hash);
+        let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
+        assert_eq!(header.module, module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
+        Module { directory, header, hash: *hash, path }
+    })
+}
+
 /// Marker written when an update skipped pruning stale artifacts because an active reader held `.readers.lock`.
 /// While present, the next uncontended update runs a full `artifacts/` directory sweep and removes this marker.
 const UNPRUNED_MARKER: &str = ".unpruned";
@@ -681,69 +748,40 @@ impl DependencySet {
     }
 
     pub fn load(dir: &Path) -> DependencySet {
-        Self::load_with_cache(dir, true)
+        Self::load_with_text(dir).0
     }
 
-    fn load_uncached(dir: &Path) -> DependencySet {
-        Self::load_with_cache(dir, false)
-    }
-
-    fn load_with_cache(dir: &Path, use_cache: bool) -> DependencySet {
-        // Lock order: `.readers.lock` (SH) before `.update.lock` (SH), so metadata (`format`, `layers`, `modules.txt`,
-        // `lossy-modules.txt`) is read consistently and any artifacts named by `modules.txt` remain unpruned while
-        // `reader_lease` lives.
+    /// The set at `dir` and the text it was loaded from ([`DependencySet::load_as`]).
+    pub(crate) fn load_with_text(dir: &Path) -> (DependencySet, SetText) {
+        // Lock order: `.readers.lock` (SH) before `.update.lock` (SH), so the set's text is read consistently and any
+        // artifacts it names remain unpruned while `reader_lease` lives.
         let reader_lease = acquire_reader_lease(dir);
-        let (format, manifest, manifest_hash, layers, raw_lossy, cached_index) = {
+        let (text, indexed) = {
             let _update_guard = lock_update(dir, false);
-            let format = std::fs::read_to_string(dir.join("format")).unwrap_or_else(|e| panic!("{}: {e}", dir.join("format").display()));
-            let manifest = std::fs::read_to_string(dir.join("modules.txt")).unwrap_or_else(|e| panic!("{}: {e}", dir.join("modules.txt").display()));
-            let layers = Layers::read(dir);
-            let raw_lossy = std::fs::read_to_string(dir.join(LOSSY_MODULES)).ok();
-            let toolchain = crate::artifact::toolchain();
-            let manifest_hash = *blake3::hash(manifest.as_bytes()).as_bytes();
-            let cached_index = if use_cache {
-                let n = manifest.lines().count();
-                let local = dir.join(SET_INDEX);
-                try_read_set_index(&local, &toolchain, &manifest_hash, n)
-                    .or_else(|| try_read_set_index(&cache_index_path(&manifest_hash), &toolchain, &manifest_hash, n))
-            } else {
-                None
-            };
-            (format, manifest, manifest_hash, layers, raw_lossy, cached_index)
+            let text = SetText::read(dir);
+            let indexed = text.indexed_modules(dir);
+            (text, indexed)
         };
-        let toolchain = crate::artifact::toolchain();
-        let ours = crate::artifact::hex(&toolchain);
-        assert_eq!(format.trim(), ours, "{}: a dependency set of another artifact format than this binary's", dir.display());
-        let store = dir.join("artifacts");
-        let lines: Vec<&str> = manifest.lines().collect();
-        if let Some(index) = cached_index {
-            let first_ok = index.first().is_none_or(|m| crate::artifact::path(&store, &m.hash).is_file());
-            let last_ok = index.last().is_none_or(|m| crate::artifact::path(&store, &m.hash).is_file());
-            if first_ok && last_ok {
-                let modules: Vec<Module> = index.into_iter().map(|m| {
-                    let path = crate::artifact::path(&store, &m.hash);
-                    Module { directory: m.directory, header: m.header, hash: m.hash, path }
-                }).collect();
-                let lossy_modules = parse_lossy_modules(raw_lossy.as_deref(), &modules);
-                return DependencySet { dir: dir.to_path_buf(), modules, layers, lossy_modules, reader_lease };
+        let modules = indexed.unwrap_or_else(|| {
+            let modules = text.modules(dir);
+            if modules.len() >= 16 {
+                let hash = text.hash();
+                let index = encode_set_index(&crate::artifact::toolchain(), &hash, &IndexBase::default(), &modules.iter().map(Module::row).collect::<Vec<_>>());
+                if crate::cli::write_atomic(&dir.join(SET_INDEX), &index).is_err() {
+                    let _ = crate::cli::write_atomic(&cache_index_path(&hash), &index);
+                }
             }
-        }
-        let modules = super::par::map(&lines, |line| {
-            let (module, hash) = line.rsplit_once(' ').unwrap_or_else(|| panic!("{}: a line is a module and its artifact hash", dir.display()));
-            let hash = crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}"));
-            let path = crate::artifact::path(&store, &hash);
-            let (header, directory) = Artifact::header(&path, &hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-            assert_eq!(header.module, module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(&hash));
-            Module { directory, header, hash, path }
+            modules
         });
-        if modules.len() >= 16 {
-            let index = encode_set_index(&toolchain, &manifest_hash, &IndexBase::default(), &modules.iter().map(Module::row).collect::<Vec<_>>());
-            if crate::cli::write_atomic(&dir.join(SET_INDEX), &index).is_err() {
-                let _ = crate::cli::write_atomic(&cache_index_path(&manifest_hash), &index);
-            }
-        }
-        let lossy_modules = parse_lossy_modules(raw_lossy.as_deref(), &modules);
-        DependencySet { dir: dir.to_path_buf(), modules, layers, lossy_modules, reader_lease }
+        (text.clone().set(dir, modules, reader_lease), text)
+    }
+
+    /// The set at `dir` as another process loaded it from `text` ([`DependencySet::load_with_text`]), whatever the
+    /// directory holds now: a lease held since then keeps its artifacts there.
+    pub(crate) fn load_as(dir: &Path, text: SetText) -> DependencySet {
+        let reader_lease = acquire_reader_lease(dir);
+        let modules = text.indexed_modules(dir).unwrap_or_else(|| text.modules(dir));
+        text.set(dir, modules, reader_lease)
     }
 
     /// The set's modules that the stock export `export` lists (its `modules.txt`): a project's pinned export is the

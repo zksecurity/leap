@@ -2143,7 +2143,7 @@ for r in range(1, 5):
         assert len(d["infos"]) == 1 and d["infos"][0] in valid_vals, f"{name} unexpected infos: {d}"
     else:
         err = d.get("firstError") or ""
-        assert d["errors"] == 1 and ("the dependency set changed while the file opened" in err or "Dependencies are out of date" in err), f"{name} unexpected error: {d}"
+        assert d["errors"] == 1 and "Dependencies are out of date" in err, f"{name} unexpected error: {d}"
 dfinal = json.loads((out / "conc-repl-lsp-final.log").read_text().splitlines()[-1])
 assert dfinal["done"] and not dfinal["panicked"] and dfinal["errors"] == 0 and dfinal["infos"] == ["105"], f"final: {dfinal}"
 plans = state / "plans"

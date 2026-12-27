@@ -120,11 +120,14 @@ unsafe def fetchSource (installPath name : String) : IO Unit := do
   let some _ ← (entry.materialize config.lakeEnv config.wsDir dir).run?' (@MonadLog.logEntry _ logger)
     | IO.Process.exit 1
 
-/-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath`: Lake's
-`updateManifest`, which resolves the root's dependencies (all, or `packages` and what they require), materializes them,
-writes the manifest and runs the packages' post-update hooks, its log printed as Lake prints it. Exits 1 when it fails. -/
-unsafe def update (installPath : String) (packages : List String) : IO Unit := do
+/-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath` and Lake build
+hooks using `nativesSysroot`: Lake's `updateManifest`, which resolves the root's dependencies (all, or `packages`
+and what they require), materializes them, writes the manifest and runs the packages' post-update hooks, its log
+printed as Lake prints it. Exits 1 when it fails. -/
+unsafe def update (installPath nativesSysroot : String) (packages : List String) : IO Unit := do
   let config ← loadConfigHere installPath
+  let install ← LeanInstall.get (System.FilePath.mk nativesSysroot) (collocated := true)
+  let config := { config with lakeEnv := { config.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
   let toUpdate := packages.foldl (·.insert <| stringToLegalOrSimpleName ·) {}
   runConfigCLI config (updateManifest config toUpdate)
 
@@ -770,8 +773,24 @@ unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Un
   else
     IO.FS.writeFile out (← ws.runBuild job).compress
 
-/-- Build native inputs for the `PACKAGE LIBRARY` specs in `lines`, writing the result JSON to `out`. -/
-unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : System.FilePath) : IO Unit := do
+/-- Build custom Lake `target` declarations listed in `lines` (one `PACKAGE TARGET` line each). -/
+unsafe def customTargetsLines (ws : Workspace) (lines : Array String) : IO Unit := do
+  let specs ← lines.mapM fun line => do
+    let [pkg, target] := line.splitOn " " | throw <| IO.userError s!"custom-targets: a line is a package and a target: `{line}`"
+    let some p := ws.packages.find? (·.baseName.toString == pkg) | throw <| IO.userError s!"no package {pkg} in {ws.dir}"
+    let some decl := p.findTargetDecl? target.toName | throw <| IO.userError s!"no target {target} in package {pkg}"
+    unless decl.kind.isAnonymous do
+      throw <| IO.userError s!"{target} in package {pkg} is not a custom target"
+    return (p, decl.name)
+  let _ ← ws.runBuild do
+    let jobs ← specs.mapM fun (pkg, name) => withCurrPackage pkg do
+      return (← (pkg.target name).fetch).toOpaque
+    return Job.mixArray jobs
+
+/-- Build native inputs for the `PACKAGE LIBRARY` specs in `lines` (and any inline custom targets in
+`customTargetLines` inside the same native child-env window), writing the native result JSON to `out`. -/
+unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : System.FilePath)
+    (customTargetLines : Array String := #[]) : IO Unit := do
   let libs ← lines.mapM fun line => do
     let [pkg, lib] := line.splitOn " " | throw <| IO.userError s!"natives: a line is a package and a library: `{line}`"
     let some p := ws.packages.find? (·.baseName.toString == pkg) | throw <| IO.userError s!"no package {pkg} in {ws.dir}"
@@ -797,6 +816,8 @@ unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : Syst
             ("objects", toJson (os.map (·.toString))), ("libraries", toJson (ls.map (·.path.toString)))]
       return job
     return Job.collectArray jobs "natives"
+  if !customTargetLines.isEmpty then
+    customTargetsLines ws customTargetLines
   let tmp := System.FilePath.mk (out.toString ++ ".tmp")
   IO.FS.writeFile tmp (Json.arr rows).compress
   IO.FS.rename tmp out
@@ -1211,6 +1232,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     let rawLines := input.splitOn "\n" |>.map (fun s => s.trimAscii.toString) |>.filter (!·.isEmpty) |>.toArray
     let mut nativeLines : Array String := #[]
     let mut checkOnlyLines : Array String := #[]
+    let mut customTargetLines : Array String := #[]
     let mut stockReq : Option (String × String × String) := none
     for line in rawLines do
       if line.startsWith "@STOCK\t" then
@@ -1221,14 +1243,32 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         let parts := line.splitOn "\t"
         if parts.length == 2 && !parts[1]!.isEmpty then
           checkOnlyLines := checkOnlyLines.push parts[1]!
+      else if line.startsWith "@CUSTOM_TARGETS\t" then
+        let parts := line.splitOn "\t"
+        if parts.length == 2 && !parts[1]!.isEmpty then
+          customTargetLines := customTargetLines.push parts[1]!
       else
         nativeLines := nativeLines.push line
     if !nativeLines.isEmpty && nativesOut.toString != "@stdin" then
       let wsNat ← withNativesSysroot ws nativesSysroot
-      buildNativesLines wsNat nativeLines nativesOut
+      buildNativesLines wsNat nativeLines nativesOut customTargetLines
       let checkLines := (nativeLines ++ checkOnlyLines).qsort (· < ·) |>.foldl (init := #[]) fun acc s =>
         if acc.back? == some s then acc else acc.push s
       nativesCheckLines ws nativesSysroot checkLines (System.FilePath.mk (nativesOut.toString ++ ".check"))
+    else if !customTargetLines.isEmpty && nativesOut.toString != "@stdin" then
+      let envStartTmp := System.FilePath.mk (nativesOut.toString ++ ".env-start.tmp")
+      let envStart := System.FilePath.mk (nativesOut.toString ++ ".env-start")
+      IO.FS.writeFile envStartTmp ""
+      IO.FS.rename envStartTmp envStart
+      let wsCustom ← withNativesSysroot ws nativesSysroot
+      customTargetsLines wsCustom customTargetLines
+      let tmp := System.FilePath.mk (nativesOut.toString ++ ".tmp")
+      IO.FS.writeFile tmp "[]"
+      IO.FS.rename tmp nativesOut
+      if !checkOnlyLines.isEmpty then
+        let checkLines := checkOnlyLines.qsort (· < ·) |>.foldl (init := #[]) fun acc s =>
+          if acc.back? == some s then acc else acc.push s
+        nativesCheckLines ws nativesSysroot checkLines (System.FilePath.mk (nativesOut.toString ++ ".check"))
     else if !checkOnlyLines.isEmpty && nativesOut.toString != "@stdin" then
       -- Trigger `LEAP_OBSERVED_AFTER_RENAME` without touching `.env-start` so per-library `noBuild`
       -- verification runs under the ambient environment and never executes build actions twice on retry.
@@ -1243,18 +1283,14 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
       stock wsStock stockModules stockOut stockGithash
 
 /-- Build custom Lake `target` declarations listed in `targetsFile` (one `PACKAGE TARGET` line each). -/
-unsafe def customTargets (ws : Workspace) (targetsFile : System.FilePath) : IO Unit := do
-  let specs ← (← IO.FS.lines targetsFile).mapM fun line => do
-    let [pkg, target] := line.splitOn " " | throw <| IO.userError s!"{targetsFile}: a line is a package and a target"
-    let some p := ws.packages.find? (·.baseName.toString == pkg) | throw <| IO.userError s!"no package {pkg} in {ws.dir}"
-    let some decl := p.findTargetDecl? target.toName | throw <| IO.userError s!"no target {target} in package {pkg}"
-    unless decl.kind.isAnonymous do
-      throw <| IO.userError s!"{target} in package {pkg} is not a custom target"
-    return (p, decl.name)
-  let _ ← ws.runBuild do
-    let jobs ← specs.mapM fun (pkg, name) => withCurrPackage pkg do
-      return (← (pkg.target name).fetch).toOpaque
-    return Job.mixArray jobs
+unsafe def customTargets (ws : Workspace) (nativesSysroot targetsFile : System.FilePath) : IO Unit := do
+  let lines := (← IO.FS.lines targetsFile).map (fun s => s.trimAscii.toString) |>.filter (!·.isEmpty)
+  let envStartTmp := System.FilePath.mk (targetsFile.toString ++ ".env-start.tmp")
+  let envStart := System.FilePath.mk (targetsFile.toString ++ ".env-start")
+  IO.FS.writeFile envStartTmp ""
+  IO.FS.rename envStartTmp envStart
+  let wsCustom ← withNativesSysroot ws nativesSysroot
+  customTargetsLines wsCustom lines
 
 /-- The libraries the file `libraries` lists, a line `PACKAGE LIBRARY` each: each one's extra dependency targets built
 (its `extraDep` facet: `needs`, `extraDepTargets`, its package's), and what its precompiled modules' native code links
@@ -1322,15 +1358,15 @@ packages' modules the file KEEP lists (`plan`);
 `leap-lake-options natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`: the native inputs of the libraries the file LIBRARIES
 lists, built, in the file OUT (`natives`);
 `leap-lake-options natives-check LIBRARIES OUT PREFIX NATIVES-SYSROOT`: read-only freshness check of LIBRARIES (`nativesCheck`);
-`leap-lake-options custom-targets TARGETS PREFIX`: run custom Lake targets listed in TARGETS (`customTargets`);
+`leap-lake-options custom-targets TARGETS PREFIX NATIVES-SYSROOT`: run custom Lake targets listed in TARGETS (`customTargets`);
 `leap-lake-options stock MODULES OUT PREFIX GITHASH`: the modules the file MODULES lists whose `.olean` files are up to
 date for stock Lean of GITHASH, with their paths, in the file OUT (`stock`);
 `leap-lake-options stock-native MODULES OUT PREFIX GITHASH`: how Lake's build of the modules the file MODULES lists runs
 their `lean` and their native work, for stock Lean of GITHASH, in the file OUT (`stockNative`);
 `leap-lake-options driver KIND OUT PREFIX`: the root package's test or lint driver, in the file OUT (`driver`);
-`leap-lake-options script PACKAGE NAME PREFIX ARG…`: package PACKAGE's script NAME run with the ARGs (`script`);
-`leap-lake-options update PREFIX PACKAGE…`: `lake update` of the PACKAGEs, or of all (`update`). PREFIX is the
-toolchain's installation. -/
+`leap-lake-options script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`: package PACKAGE's script NAME run with the ARGs (`script`);
+`leap-lake-options update PREFIX NATIVES-SYSROOT PACKAGE…`: `lake update` of the PACKAGEs, or of all (`update`).
+PREFIX is the toolchain's installation. -/
 unsafe def runMain : List String → IO Unit
   | ["frontend-options"] => frontendOptions
   | ["pkg-config", out, installPath, lakefile, optsJson] => pkgConfig installPath out lakefile optsJson
@@ -1350,19 +1386,22 @@ unsafe def runMain : List String → IO Unit
       natives (← loadStandaloneWorkspace installPath pkgDir relCfg optsJson) nativesSysroot libraries out
   | ["pkg-natives-check", pkgDir, relCfg, optsJson, libraries, out, installPath, nativesSysroot] => do
       nativesCheck (← loadStandaloneWorkspace installPath pkgDir relCfg optsJson) nativesSysroot libraries out
-  | ["custom-targets", targetsFile, installPath] => do customTargets (← loadWorkspaceHere installPath) targetsFile
+  | ["custom-targets", targetsFile, installPath, nativesSysroot] => do
+      customTargets (← loadWorkspaceHere installPath) nativesSysroot targetsFile
   | ["stock", modules, out, installPath, githash] => do stock (← loadWorkspaceHere installPath) modules out githash
   | ["stock-native", modules, out, installPath, githash] => do
       stockNative (← loadWorkspaceHere installPath) modules out githash
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
-  | "script" :: pkg :: name :: installPath :: args => do script (← loadWorkspaceForCLI installPath) pkg name args
+  | "script" :: pkg :: name :: installPath :: nativesSysroot :: args => do
+      let ws ← withNativesSysroot (← loadWorkspaceForCLI installPath) nativesSysroot
+      script ws pkg name args
   | ["fetch-source", installPath, name] => fetchSource installPath name
-  | "update" :: installPath :: packages => do update installPath packages
+  | "update" :: installPath :: nativesSysroot :: packages => do update installPath nativesSysroot packages
   | _ => throw <| IO.userError <|
-      "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX`, " ++
-      "`custom-targets TARGETS PREFIX`, `stock MODULES OUT PREFIX GITHASH`, " ++
+      "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`, " ++
+      "`custom-targets TARGETS PREFIX NATIVES-SYSROOT`, `stock MODULES OUT PREFIX GITHASH`, " ++
       "`stock-native MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
-      "`script PACKAGE NAME PREFIX ARG…`, `fetch-source PREFIX NAME` or `update PREFIX PACKAGE…`"
+      "`script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`, `fetch-source PREFIX NAME` or `update PREFIX NATIVES-SYSROOT PACKAGE…`"
 
 end Leap.LakeOptions
 

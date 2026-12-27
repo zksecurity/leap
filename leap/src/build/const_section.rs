@@ -135,8 +135,7 @@ struct Writer<'a> {
     bignat_bytes: Vec<u8>,
 
     str_map: FxHashMap<u32, u32>,
-    str_offsets: Vec<u32>,
-    str_bytes: Vec<u8>,
+    strings: Vec<&'a [u8]>,
 
     kv_map: FxHashMap<KV, u32>,
     kv_offsets: Vec<u32>,
@@ -169,8 +168,7 @@ impl<'a> Writer<'a> {
             bignat_offsets: Vec::new(),
             bignat_bytes: Vec::new(),
             str_map: FxHashMap::default(),
-            str_offsets: Vec::new(),
-            str_bytes: Vec::new(),
+            strings: Vec::new(),
             kv_map: FxHashMap::default(),
             kv_offsets: Vec::new(),
             kv_bytes: Vec::new(),
@@ -301,12 +299,8 @@ impl<'a> Writer<'a> {
         if let Some(&local) = self.str_map.get(&i) {
             return local;
         }
-        let bytes = self.st.ex.strs[i as usize].as_bytes();
-        let off = u32::try_from(self.str_bytes.len()).expect("str bytes");
-        self.str_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        self.str_bytes.extend_from_slice(bytes);
-        let local = u32::try_from(self.str_offsets.len()).expect("local str count");
-        self.str_offsets.push(off);
+        let local = u32::try_from(self.strings.len()).expect("local str count");
+        self.strings.push(self.st.ex.strs[i as usize].as_bytes());
         self.str_map.insert(i, local);
         local
     }
@@ -666,6 +660,8 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         }
     }
 
+    // No more expressions to intern. Release the index before allocating the output copy of the nodes.
+    drop(w.expr_map);
     let mut out = vec![0u8; HEADER_LEN];
     let emit = |out: &mut Vec<u8>, align: usize, data: &[u8]| -> u32 {
         pad(out, align);
@@ -691,20 +687,32 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
     let off_level_lists = emit(&mut out, 4, bytemuck::cast_slice(&w.level_lists));
     let off_level_list_data = emit(&mut out, 4, bytemuck::cast_slice(&w.level_list_data));
 
-    // Pools blob: bignat_offsets, bignat_bytes, str_offsets, str_bytes, kv_offsets, kv_bytes with a 24-byte subheader.
-    let mut pools = Vec::new();
+    // Pool offsets are relative to the six-word subheader. Write straight into the section so
+    // large literals stay borrowed from the store until their final copy.
+    let off_pools = emit(&mut out, 4, &[0; 24]);
+    let pool = |out: &mut Vec<u8>, data: &[u8]| emit(out, 4, data) - off_pools;
     let mut psub = [0u32; 6];
-    pools.resize(24, 0);
-    psub[0] = emit(&mut pools, 4, bytemuck::cast_slice(&w.bignat_offsets));
-    psub[1] = emit(&mut pools, 4, &w.bignat_bytes);
-    psub[2] = emit(&mut pools, 4, bytemuck::cast_slice(&w.str_offsets));
-    psub[3] = emit(&mut pools, 4, &w.str_bytes);
-    psub[4] = emit(&mut pools, 4, bytemuck::cast_slice(&w.kv_offsets));
-    psub[5] = emit(&mut pools, 4, &w.kv_bytes);
-    pools[..24].copy_from_slice(bytemuck::cast_slice(&psub));
-    let off_pools = emit(&mut out, 4, &pools);
+    psub[0] = pool(&mut out, bytemuck::cast_slice(&w.bignat_offsets));
+    psub[1] = pool(&mut out, &w.bignat_bytes);
+    psub[2] = pool(&mut out, &[]);
+    let mut len = 0usize;
+    for bytes in &w.strings {
+        push_u32(&mut out, u32::try_from(len).expect("str bytes"));
+        len += 4 + bytes.len();
+    }
+    psub[3] = pool(&mut out, &[]);
+    let nodes = bytemuck::cast_slice(&w.nodes);
+    out.reserve_exact(len.next_multiple_of(4) + 4 * w.kv_offsets.len() + w.kv_bytes.len().next_multiple_of(4) + nodes.len());
+    for bytes in &w.strings {
+        push_u32(&mut out, u32::try_from(bytes.len()).expect("literal under 4 GiB"));
+        out.extend_from_slice(bytes);
+    }
+    psub[4] = pool(&mut out, bytemuck::cast_slice(&w.kv_offsets));
+    psub[5] = pool(&mut out, &w.kv_bytes);
+    let start = off_pools as usize;
+    out[start..start + 24].copy_from_slice(bytemuck::cast_slice(&psub));
 
-    let off_nodes = emit(&mut out, 4, bytemuck::cast_slice(&w.nodes));
+    let off_nodes = emit(&mut out, 4, nodes);
     pad(&mut out, 4);
 
     // Fill 128-byte header.
@@ -720,7 +728,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         w.level_lists.len() as u32,
         w.level_list_data.len() as u32,
         w.bignat_offsets.len() as u32,
-        w.str_offsets.len() as u32,
+        w.strings.len() as u32,
         w.kv_offsets.len() as u32,
         num_non_proof_nodes,
         w.nodes.len() as u32,
@@ -1655,6 +1663,31 @@ pub(crate) fn read_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn string_pool_offsets_count_bytes_and_include_each_length_prefix() {
+        let mut st = Store::empty();
+        let texts = ["", "α", "a\0b", "α", "z"];
+        let consts: Vec<_> = texts.iter().enumerate().map(|(i, s)| {
+            let id = st.ex.strs.intern((*s).into());
+            Const {
+                name: st.names.of(&format!("s{i}")), lparams: vec![], ty: st.mk(E::Str(id)),
+                kind: Kind::Axiom, unsafe_: false,
+            }
+        }).collect();
+        let bytes = write(&st, &consts.iter().collect::<Vec<_>>(), &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let offsets = &bytes[sec.pool_base(2)..sec.pool_base(3)];
+        assert_eq!(offsets, bytemuck::cast_slice::<u32, u8>(&[0, 4, 10, 17]));
+        assert_eq!(sec.pool_base(4) - sec.pool_base(3), 24); // 22 bytes and two padding bytes
+        let reader = Store::empty();
+        let mut memo = DecodeMemo::default();
+        for (i, expected) in texts.into_iter().enumerate() {
+            let c = sec.decode_const(i, None, &mut SharedStoreSink { st: &reader }, &mut memo);
+            let E::Str(id) = reader.ex.get(c.ty) else { panic!("expected a string literal") };
+            assert_eq!(reader.ex.strs[id as usize].as_ref(), expected);
+        }
+    }
 
     #[test]
     fn mapped_fold_visits_projection_then_child_and_deduplicates_names_and_nodes() {
