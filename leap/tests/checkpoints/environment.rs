@@ -9684,11 +9684,11 @@ fn a_module_that_ends_the_process_is_built_once() {
     fs::write(app.join("lakefile.toml"), "name = \"app\"\n[[lean_lib]]\nname = \"App\"\n").unwrap();
     for status in [1, 75, 76, 77] {
         let _ = fs::remove_file(app.join("runs.txt"));
-        fs::write(app.join("App.lean"), format!("import Lean\nrun_cmd do\n  IO.FS.withFile \"runs.txt\" .append (·.putStrLn \"run\")\n  IO.Process.exit {status}\n")).unwrap();
+        fs::write(app.join("App.lean"), format!("import Lean\nopen Lean Elab Command\nrun_cmd do\n  IO.FS.withFile \"runs.txt\" .append (·.putStrLn \"run\")\n  IO.Process.exit (α := Unit) {status}\n")).unwrap();
         let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(["build", "--no-olean", "App"]).env("HOME", &leap_home).env("ELAN_HOME", &elan)
             .env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
         let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(!out.status.success(), "status {status}: {text}");
-        assert_eq!(fs::read_to_string(app.join("runs.txt")).unwrap(), "run\n", "status {status}: {text}");
+        assert_eq!(fs::read_to_string(app.join("runs.txt")).unwrap_or_default(), "run\n", "status {status}: {text}");
     }
 }
