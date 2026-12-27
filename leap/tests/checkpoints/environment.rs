@@ -9492,23 +9492,26 @@ fn an_import_added_to_a_library_root_keeps_modules_that_ask_for_their_own() {
     let app = root.join("app");
     let write = |file: &str, text: &str| { let file = app.join(file); fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(file, text).unwrap(); };
     write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
-    write("lakefile.toml", "name = \"app\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n[[lean_lib]]\nname = \"Check\"\n");
-    // The function as Mathlib has it.
-    write("Check.lean", r##"import Lean
-open Lean
-def Mathlib.Linter.isInLibraryRoot (rootPath : System.FilePath) (modName : Name) : IO Bool := do
+    write("lakefile.toml", "name = \"app\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n[[lean_lib]]\nname = \"Mathlib\"\n");
+    // The function as Mathlib has it, in the module and with the visibility that it has there.
+    write("Mathlib/Tactic/Linter/Header.lean", r##"module
+public meta import Lean
+meta section
+open Lean Elab Command
+namespace Mathlib.Linter
+def isInLibraryRoot (rootPath : System.FilePath) (modName : Name) : IO Bool := do
   if ← rootPath.pathExists then
     let res ← parseImports' (← IO.FS.readFile rootPath) ""
     return res.imports.any (·.module == modName)
   else return false
 elab "#in_root" : command => do
   let some dir := (System.FilePath.mk (← getFileName)).parent | throwError "no root"
-  logInfo m!"{← getMainModule} in root: {← Mathlib.Linter.isInLibraryRoot (dir.withExtension "lean") (← getMainModule)}"
+  logInfo m!"{← getMainModule} in root: {← isInLibraryRoot (dir.withExtension "lean") (← getMainModule)}"
 elab "#root_length" : command => do logInfo m!"length: {(← IO.FS.readFile "App.lean").length}"
 "##);
     let root_file = |modules: &[&str]| write("App.lean", &modules.iter().map(|m| format!("import App.{m}\n")).collect::<String>());
-    for module in ["A", "B", "New"] { write(&format!("App/{module}.lean"), "import Check\n#in_root\n"); }
-    write("App/Reads.lean", "import Check\n#in_root\n#root_length\n");
+    for module in ["A", "B", "New"] { write(&format!("App/{module}.lean"), "import Mathlib.Tactic.Linter.Header\n#in_root\n"); }
+    write("App/Reads.lean", "import Mathlib.Tactic.Linter.Header\n#in_root\n#root_length\n");
     // The modules built, and what they say.
     let build = || -> (Vec<String>, String) {
         let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(["build", "App", "App.A"]).env("HOME", &leap_home).env("ELAN_HOME", &elan)
@@ -9522,7 +9525,7 @@ elab "#root_length" : command => do logInfo m!"length: {(← IO.FS.readFile "App
     };
     root_file(&["A", "B", "Reads"]);
     let (built, text) = build();
-    assert_eq!(built, ["App", "App.A", "App.B", "App.Reads", "Check"], "{text}");
+    assert_eq!(built, ["App", "App.A", "App.B", "App.Reads", "Mathlib.Tactic.Linter.Header"], "{text}");
     assert!(text.contains("App.A in root: true"), "{text}");
     root_file(&["A", "B", "Reads", "New"]);
     let (built, text) = build();

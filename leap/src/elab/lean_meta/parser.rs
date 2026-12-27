@@ -136,7 +136,7 @@ lean_rt::prim! {
 
 /// The check of Mathlib's header linter whether the root file of the module's library imports the module. Every module it
 /// lints asks this, so an artifact that depended on the root file's contents would be stale with each import added there.
-const LIBRARY_ROOT_CHECK: &str = "Mathlib.Linter.isInLibraryRoot";
+const LIBRARY_ROOT_CHECK: &str = "_private.Mathlib.Tactic.Linter.Header.0.Mathlib.Linter.isInLibraryRoot";
 
 /// [`LIBRARY_ROOT_CHECK`], on the root file's path and the module's name: its own code runs, and the artifact depends on the answer
 /// alone when the code read nothing but one file, whose imports give that answer.
