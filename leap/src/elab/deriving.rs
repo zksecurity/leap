@@ -77,18 +77,21 @@ impl<C: Core> Elab<C> {
 
     /// The `deriving instance C₁, … for T₁, …` command (hook in `elab_command_core`).
     pub(super) fn derive_command(&mut self, c: &Syntax, stx: &crate::parse::stx::Stx) -> R<()> {
+        let targets = c.arg(5);
+        let targets: Vec<&Syntax> = targets.args().iter().filter(|a| a.atom_val().is_none()).collect();
+        if !targets.iter().all(|t| t.is_ident()) { return self.delta_derive_command(stx); }
         let mut types = Vec::new();
         let mut delta = false;
-        for t in c.arg(5).args().iter().filter(|a| a.atom_val().is_none()) {
-            if !t.is_ident() { return self.delta_derive_command(stx) }
+        for &t in &targets {
             let n = self.resolve_deriving_ident(t)?;
+            self.add_const_info(t, n)?;
             delta |= matches!(self.m.find(n).map(|c| &c.kind), Some(crate::env::Kind::Def { .. }));
             types.push(n);
         }
         if delta {
             return self.delta_derive_command(stx);
         }
-        for (t, &n) in c.arg(5).args().iter().filter(|a| a.atom_val().is_none()).zip(&types) {
+        for (&t, &n) in targets.iter().zip(&types) {
             let e = self.m.st().cnst(n, &[]);
             self.check_term_deprecation(t, e, None, super::lean_meta::DeprecationHint::Ident)?;
         }
@@ -166,6 +169,7 @@ impl<C: Core> Elab<C> {
         // by the callers (`applyDerivingHandlers`' `Command.withoutCheckDeprecated`).
         let r = self.with_ref(&class, |me| {
             let name = me.resolve_deriving_ident(&class)?;
+            me.add_const_info(&class, name)?;
             let e = me.m.st().cnst(name, &[]);
             me.check_term_deprecation(&class, e, None, super::lean_meta::DeprecationHint::Ident)?;
             me.with_deprecation_context(true, |me| me.derive_targets(name, types.to_vec().into_iter()))

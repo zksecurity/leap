@@ -1160,7 +1160,9 @@ impl<C: Core> Elab<C> {
             && let [(e, fields)] = cs.as_slice()
             && fields.is_empty()
         {
-            return Ok(*e);
+            let e = *e;
+            self.add_term_info(&term, e, None, None, super::info_tree::Elaborator::Anonymous, false);
+            return Ok(e);
         }
         // `elabTermForElim`: without `errToSorry` and `heedElabAsElim`.
         let saved = std::mem::replace(&mut self.heed_elab_as_elim, false);

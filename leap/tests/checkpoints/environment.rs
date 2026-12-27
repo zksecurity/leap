@@ -6771,15 +6771,12 @@ call
     }
 }
 
-/// Native `syntax`, `syntax_abbrev`, `macro`, `notation`, `mixfix`, `macro_rules`, `elab`, `let rec`,
-/// and `where` commands must produce the same `InfoTree` references (`findModuleRefs`, including
-/// `Lean.Parser.Category.*`, parser aliases, `ParserDescr.*` annotations, binder `TermInfo`s, and
-/// `parentDecl?` contexts) as stock Lean 4.37.
-#[test]
-fn syntax_cmds_and_let_rec_info_tree_matches_stock() {
+/// The references that the commands of `check` record in their `InfoTree`s (`findModuleRefs`, with each one's `parentDecl?`), of at
+/// least `commands` commands, are those of stock Lean 4.37. `types` is the module `Types`, which `check` can import.
+fn references_match_stock(fixture: &'static str, types: &str, check: &str, commands: usize) {
     use std::process::Command;
 
-    let fixture = Project::temporary("syntax_info_tree");
+    let fixture = Project::temporary(fixture);
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
@@ -6814,6 +6811,57 @@ def dumpRefsLinter : Linter where
 initialize addLinter dumpRefsLinter
 "#;
 
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"refs\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"CheckLinter\"\n[[lean_lib]]\nname = \"Types\"\n[[lean_lib]]\nname = \"Check\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("CheckLinter.lean"), linter_src).unwrap();
+        std::fs::write(dir.join("Types.lean"), types).unwrap();
+        std::fs::write(dir.join("Check.lean"), check).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let extract_refs = |output: &str| -> Vec<String> {
+        output
+            .lines()
+            .filter_map(|line| line.find("REFS_CMD:").map(|i| line[i..].trim().to_string()))
+            .collect()
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
+    let stock_refs = extract_refs(&stock_out);
+    let leap_refs = extract_refs(&leap_out);
+    assert!(stock_refs.len() >= commands, "expected >= {commands} REFS_CMD lines from stock:\n{stock_out}");
+    assert_eq!(leap_refs, stock_refs, "leap InfoTree references differ from stock Lean 4.37");
+}
+
+/// Native `syntax`, `syntax_abbrev`, `macro`, `notation`, `mixfix`, `macro_rules`, `elab`, `let rec`,
+/// and `where` commands must produce the same `InfoTree` references (`findModuleRefs`, including
+/// `Lean.Parser.Category.*`, parser aliases, `ParserDescr.*` annotations, binder `TermInfo`s, and
+/// `parentDecl?` contexts) as stock Lean 4.37.
+#[test]
+fn syntax_cmds_and_let_rec_info_tree_matches_stock() {
     let check_src = r#"import CheckLinter
 
 def helper (n : Nat) : Nat := n + 1
@@ -6850,49 +6898,107 @@ def useWhere (n : Nat) : Nat :=
 where
   addOne (k : Nat) : Nat := helper k
 "#;
+    references_match_stock("syntax_info_tree", "", check_src, 9);
+}
 
-    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
-        std::fs::write(
-            dir.join("lakefile.toml"),
-            "name = \"stxinfo\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"CheckLinter\"\n[[lean_lib]]\nname = \"Check\"\n",
-        ).unwrap();
-        std::fs::write(dir.join("CheckLinter.lean"), linter_src).unwrap();
-        std::fs::write(dir.join("Check.lean"), check_src).unwrap();
-        let mut cmd = Command::new(bin);
-        cmd.current_dir(dir)
-            .args(["build"])
-            .env("ELAN_HOME", &elan)
-            .env("LAKE_NO_CACHE", "1")
-            .env_remove("LEAN_PATH")
-            .env_remove("LEAP_LEAN_PATH");
-        if let Some(h) = home {
-            cmd.env("HOME", h)
-                .env("LEAP_BUILD_CACHE", run_cache())
-                .env("LEAP_NATIVE", "off")
-                .env("LEAP_BUILD_LANES", "1")
-                .env("LEAP_NO_INSTR", "1");
-        }
-        let out = run_fixture_command(&mut cmd);
-        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
-        combined
-    };
+/// The editor finds and renames a name also in a pattern, a deriving clause, `open`, `export`, `using` and a quotation's kinds, and a
+/// recursive field call `l.size` at `size` alone (#1234).
+#[test]
+fn names_outside_terms_are_references() {
+    let types = r#"inductive T where
+  | leaf (n : Nat)
+  | node (l r : T)
 
-    let extract_refs = |output: &str| -> Vec<String> {
-        output
-            .lines()
-            .filter_map(|line| line.find("REFS_CMD:").map(|i| line[i..].trim().to_string()))
-            .collect()
-    };
+inductive U where
+  | one
+  | two (u : U)
 
-    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
-    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
-    let stock_refs = extract_refs(&stock_out);
-    let leap_refs = extract_refs(&leap_out);
-    assert!(stock_refs.len() >= 9, "expected >= 9 REFS_CMD lines from stock:\n{stock_out}");
-    assert_eq!(leap_refs, stock_refs, "leap InfoTree references differ from stock Lean 4.37");
+class HasOp (α : Type) where
+  op : α → α
+  other : α
+
+theorem T.recTwo {motive : T → Prop} (leaf : ∀ n, motive (.leaf n)) (node : ∀ l r, motive l → motive r → motive (.node l r)) (t : T) : motive t := by
+  induction t with
+  | leaf n => exact leaf n
+  | node l r hl hr => exact node l r hl hr
+"#;
+    let check = r#"import CheckLinter
+import Types
+
+deriving instance Repr, Inhabited for T, U
+
+def D := Nat
+
+def E (α : Type) := List α
+
+deriving instance Inhabited for D
+
+deriving instance BEq for D, E Nat
+
+namespace T
+
+def size (t : T) : Nat :=
+  match t with
+  | .leaf _ => 1
+  | .node l r => l.size + r.size
+
+def two : T → T → Nat
+  | T.leaf n, .leaf m => n + m
+  | node l _, .node _ r => two l r
+  | _, _ => 0
+
+def isLeaf (t : T) : Bool := t matches .leaf _
+
+def first : T → Nat := fun
+  | .leaf n => n
+  | .node l _ => first l
+
+end T
+
+def letPattern (u : U × T) : Nat :=
+  if let (.two .one, .leaf n) := u then n else 1
+
+section
+open T (size)
+example := size (.leaf 1)
+end
+
+section
+open T hiding two first
+example := isLeaf (.leaf 1)
+end
+
+section
+open T renaming size → count, two → pair
+example := count (.leaf 1)
+end
+
+export HasOp (op)
+
+example (t : T) : t = t := by
+  induction t using T.recTwo with
+  | leaf n => rfl
+  | node l r _ _ => rfl
+
+example (t : T) : t = t := by
+  cases t using T.recTwo
+  all_goals rfl
+
+example (t : T) : t = t := by
+  rcases t with n | ⟨l, r⟩
+  · rfl
+  · rfl
+
+open Lean Elab Term in
+def quoted (x : TSyntax `term) (i : Ident) : TermElabM Syntax := `(fun $i:ident => f $x:term)
+
+open Lean Elab Term in
+def quotedPattern : Syntax → TermElabM Syntax
+  | `(f $x:ident $y:term) => return y
+  | `(tactic| exact $e:term) => return e
+  | s => return s
+"#;
+    references_match_stock("names_outside_terms", types, check, 22);
 }
 
 /// Unnamed `syntax`, `declare_syntax_cat`, `macro`, `notation`, `mixfix`, and `elab` commands

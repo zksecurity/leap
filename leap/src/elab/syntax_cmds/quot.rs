@@ -330,15 +330,28 @@ impl<'a, H: Host> Q<'a, H> {
                 crate::parse::stx::Info::Synth { pos: l + 2, end: r - 1, canonical: true },
                 s.clone(),
             );
-            let decl = if self.h.find(k).is_some() {
-                k
-            } else {
-                let cat = self.n("Lean.Parser.Category");
-                self.h.st().names.append(cat, k)
-            };
-            self.h.add_const_term_info(&name, decl, None);
+            self.try_add_kind_info(&name, k);
         }
         k
+    }
+
+    /// `tryAddSyntaxNodeKindInfo`: `stx` names the syntax kind `k`, or the category of that name.
+    fn try_add_kind_info(&mut self, stx: &Stx, k: Name) {
+        let decl = if self.h.find(k).is_some() {
+            k
+        } else {
+            let cat = self.n("Lean.Parser.Category");
+            self.h.st().names.append(cat, k)
+        };
+        self.h.add_const_term_info(stx, decl, None);
+    }
+
+    /// The kind that the antiquotation `stx` names (`getAntiquotKindSpec?`), as in `$x:term`.
+    fn add_antiquot_kind_info(&mut self, stx: &Stx) {
+        if let Some((k, _)) = self.antiquot_kind(stx) {
+            let name = arg(&arg(stx, 3), 1);
+            if !matches!(name, Stx::Missing) { self.try_add_kind_info(&name, k); }
+        }
     }
 
     /// `getQuotKind`.
@@ -677,6 +690,7 @@ impl<'a, H: Host> Q<'a, H> {
             }
             Stx::Missing => Err("missing syntax in a quotation".into()),
             Stx::Node(_, k, args) => {
+                self.add_antiquot_kind_info(stx);
                 if self.is_antiquots(stx) && !self.is_escaped(&self.canonical_antiquot(stx)) {
                     let ks: Vec<Name> = self.antiquot_kinds(stx).into_iter().map(|x| x.0).collect();
                     let ks = self.q_names(&ks);
@@ -1115,6 +1129,7 @@ impl<H: Host> Q<'_, H> {
                 h => Head::At(*x, Box::new(h)),
             }),
             Pat::Quot(quoted) => {
+                self.add_antiquot_kind_info(quoted);
                 if matches!(quoted, Stx::Atom(..)) || kind_is(self.h, quoted, "patternIgnore") {
                     return Ok(Head::Unconditional(Bind::None));
                 }

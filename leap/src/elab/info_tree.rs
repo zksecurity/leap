@@ -571,9 +571,12 @@ impl<C: Core> Elab<C> {
     /// `Term.addTermInfo'`: a leaf for the term `e` that `stx` stands for, outside patterns (Lean annotates a
     /// pattern's terms instead, recorded once the pattern is elaborated).
     pub(crate) fn add_term_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>, lctx: Option<Ctx>, elaborator: Elaborator, is_binder: bool) {
-        if self.in_pattern || !self.info.enabled {
-            return;
-        }
+        if !self.in_pattern { self.push_term_info(stx, e, expected, lctx, elaborator, is_binder); }
+    }
+
+    /// [`Elab::add_term_info`] also in a pattern (`force := true`, and `addConstInfo`).
+    pub(crate) fn push_term_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>, lctx: Option<Ctx>, elaborator: Elaborator, is_binder: bool) {
+        if !self.info.enabled { return; }
         let made = self.mk_term_info(elaborator, stx, e, expected, lctx, is_binder);
         self.push_info_tree(match made {
             Made::Node(i) => Tree::Node(i, Vec::new()),

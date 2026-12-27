@@ -1288,7 +1288,8 @@ impl<C: Core> Elab<C> {
                         DottedResolution::Local(x) => x,
                     };
                     me.check_term_deprecation(reference, f, None, crate::elab::lean_meta::DeprecationHint::DotIdent)?;
-                    me.add_term_info(reference, f, expected, None, super::info_tree::Elaborator::Anonymous, false);
+                    // `forceTermInfo`: what the identifier resolves to is recorded also in a pattern.
+                    me.push_term_info(reference, f, expected, None, super::info_tree::Elaborator::Anonymous, false);
                     let e = me.elab_app_lvals(f, lvals, named, args, expected, explicit, ellipsis)?;
                     if overloaded { me.ensure_has_type(expected, e) } else { Ok(e) }
                 })?;
@@ -1590,7 +1591,8 @@ impl<C: Core> Elab<C> {
                     f = self.elab_app_args(pf, named2, args2, None, false, false, true)?;
                 }
                 LRes::LocalRec(base, fv) => {
-                    self.add_proj_term_info(reference, fv);
+                    let proj_stx = self.ident_component_syntax(reference, component);
+                    self.add_proj_term_info(&proj_stx, fv);
                     if last {
                         let (args2, named2) = self.add_lval_arg(base, f, args.clone(), named.clone(), fv, explicit)?;
                         return self.elab_app_args(fv, named2, args2, expected, explicit, ellipsis, true);

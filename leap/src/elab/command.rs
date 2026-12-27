@@ -3458,6 +3458,7 @@ impl<C: Core> Elab<C> {
         for id in c.arg(3).args() {
             let x = id.ident_name().unwrap_or(Name::ANON);
             let decl = self.resolve_name_using_namespaces(&nss, id)?;
+            self.add_const_info(id, decl)?;
             let alias = self.m.st().names.append(curr, x);
             let rec = crate::record::Record::Alias { name: alias, target: decl };
             self.pend_entry(rec);
