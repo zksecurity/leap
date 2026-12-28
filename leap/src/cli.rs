@@ -7783,7 +7783,7 @@ impl Workspace {
         let toolchain_len = toolchain.modules.len();
         let mut authority = Vec::new();
         for (m, (name, _, entry, _)) in closure.iter().zip(hits) {
-            let path = user.artifact(&entry.artifact);
+            let path = crate::artifact::path(user.store(), &entry.artifact);
             let a = crate::artifact::Artifact::map(&path, &entry.artifact).map_err(|e| format!("module {name}: {e}"))?;
             add(&name, entry.artifact, path, &a.header, a.directory())?;
             if m.package.as_deref() == Some(top) { authority.push(entry.artifact); }
