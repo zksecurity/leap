@@ -1794,3 +1794,35 @@ fn an_open_layer_does_not_hide_the_states_from_before_it() {
     states.select(&[(2, false)], Some(1));
     assert_eq!(states.state(), ("lean".into(), 1));
 }
+
+#[test]
+fn scope_point_refcounts_and_snapshot_eviction() {
+    let mut exts = Exts::default();
+    let v0 = exts.live_version_object();
+    assert_eq!(exts_version_and_scope(v0.borrow()).unwrap(), (0, Some((0, 0, 0))));
+    assert!(exts.has_live_scope_point_before(1));
+    assert!(!exts.has_live_scope_point_before(0));
+
+    let v0_clone = exts.version_object_at(0, Some((0, 0, 0)));
+    exts.scope_snapshots.insert((7, (0, 0, 0)), State::from(Obj::scalar(42)));
+    exts.scope_snapshots.insert((7, (0, 2, 0)), State::from(Obj::scalar(99)));
+    assert_eq!(exts.live_scope_points.get(&(0, 0, 0)).copied(), Some(2));
+
+    // A fresh scope view isolates live_scope_points from the earlier view.
+    let other_view = exts.alloc_scope_view();
+    exts.scope_view = other_view;
+    assert!(!exts.has_live_scope_point_before(1));
+    exts.scope_view = 0;
+    assert!(exts.has_live_scope_point_before(1));
+
+    drop(v0);
+    exts.drain_dead_scope_points();
+    assert_eq!(exts.live_scope_points.get(&(0, 0, 0)).copied(), Some(1));
+    assert!(exts.scope_snapshots.contains_key(&(7, (0, 0, 0))));
+
+    drop(v0_clone);
+    exts.drain_dead_scope_points();
+    assert!(!exts.live_scope_points.contains_key(&(0, 0, 0)));
+    assert!(!exts.scope_snapshots.contains_key(&(7, (0, 0, 0))));
+    assert!(exts.scope_snapshots.contains_key(&(7, (0, 2, 0))));
+}

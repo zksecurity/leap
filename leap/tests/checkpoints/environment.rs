@@ -9728,3 +9728,20 @@ fn a_library_with_a_lean_plugin_builds() {
         }
     }
 }
+
+/// Single-file `#guard_msgs in open ... in` and nested `section`/`open`/`end` saved `Environment`
+/// scope snapshots match stock (#1316).
+#[test]
+fn saved_env_scope_snapshot_matches_stock() {
+    check_project(&[("Aeneas", include_str!("../fixtures/saved_env_scope_snapshot.lean"))]);
+}
+
+/// Environments saved across top-level commands (in an `IO.Ref`, raw or modified on an unrelated
+/// extension) and across `open ... in` / top-level `open` keep their own scoped extension states.
+#[test]
+fn saved_env_scope_snapshot_across_commands() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/saved_env_scope_snapshot_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/saved_env_scope_snapshot_use.lean")),
+    ]);
+}

@@ -797,9 +797,21 @@ struct VersionUndo {
     through: usize,
 }
 
+/// Immutable scope snapshot token: `(scope_view, scope_log_len, scope_vis_gen)` at the moment a `Version` was created.
+type ScopePoint = (usize, usize, usize);
+
+#[derive(Default)]
+struct DeadVersions {
+    indices: Vec<usize>,
+    scope_points: Vec<ScopePoint>,
+}
+
 struct Version {
     index: usize,
-    dead: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    /// Scope snapshot token `(scope_log_len, scope_vis_gen)` visible to this environment, or `None` for an internal
+    /// handle (bootstrap, frozen realization, or temporary `scope_ops` overlay).
+    scope_point: Option<ScopePoint>,
+    dead: std::rc::Rc<std::cell::RefCell<DeadVersions>>,
     _scope: Option<realize::Root>,
 }
 
@@ -809,8 +821,12 @@ impl lean_rt::containers::ExternalKind for Version {
 
 impl Drop for Version {
     fn drop(&mut self) {
+        let mut dead = self.dead.borrow_mut();
         if self.index > 0 && self.index & (1 << 63) == 0 {
-            self.dead.borrow_mut().push(self.index);
+            dead.indices.push(self.index);
+        }
+        if let Some(point) = self.scope_point {
+            dead.scope_points.push(point);
         }
     }
 }
@@ -1541,7 +1557,7 @@ pub struct Exts {
     /// Each extension's `PersistentEnvExtension` and name when its states take the module's records (`decoded`), by
     /// extension index.
     record_takers: FxHashMap<usize, Option<(State, std::rc::Rc<str>)>>,
-    dead_versions: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    dead_versions: std::rc::Rc<std::cell::RefCell<DeadVersions>>,
     retired_objects: std::rc::Rc<std::cell::RefCell<Vec<State>>>,
     /// The imports of each module's environment, with its header.
     headers: FxHashMap<u32, Imported>,
@@ -1603,6 +1619,26 @@ pub struct Exts {
     /// them each scoped extension's state has had applied: a state takes them when it is read.
     scope_log: Shared<Vec<LoggedScopeOp>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
+    /// Monotonic identifier of the current view's `scope_log` instance, bumped when a fresh view starts.
+    scope_view: usize,
+    /// Next unused `scope_view` identifier across all views in this `Exts`.
+    next_scope_view: usize,
+    /// Incremented whenever `select_scope_ops` changes visibility of existing `scope_log` entries.
+    scope_vis_gen: usize,
+    /// For each `select_scope_ops` transition `g -> g + 1` in the current view, the first `scope_log` index
+    /// whose visibility changed. Any `scope_bases` entry at `pos <= first` for every transition between `g1`
+    /// and `g2` has an unchanged `scope_log[..pos]` prefix and remains reusable across generations.
+    scope_vis_first: Shared<Vec<usize>>,
+    /// Saved states of scoped extensions at earlier `ScopePoint`s that live `Version`s still reference.
+    scope_snapshots: Shared<FxHashMap<(usize, ScopePoint), State>>,
+    /// Base states `(scope_seen, scope_vis_gen, state)` of scoped extensions captured lazily before advancing
+    /// `base[i]` past `scope_seen == 0` (or after records/carries mutate `base[i]` at `scope_seen > 0`), so reads of
+    /// earlier `ScopePoint`s replay on demand without splitting the live path's `Leap.scopeOps` calls.
+    scope_bases: Shared<FxHashMap<usize, Vec<(usize, usize, State)>>>,
+    /// Reference counts of live `Version` objects pinned to each `ScopePoint`.
+    live_scope_points: FxHashMap<ScopePoint, usize>,
+    /// Visibility flags of `scope_log[..len]` snapshotted lazily in `select_scope_ops` before visibility flips.
+    live_scope_visibility: FxHashMap<ScopePoint, Vec<bool>>,
     /// Each extension's state with the scope changes it lacked, as the last deferred diagnostic that pinned the
     /// extension took it (`caught_up_pins`), with what it was made from. A native backtracking point restores the
     /// module's states (`restore_checkpoint`), dropping the scope changes they took; the next diagnostic it pins from
@@ -2000,12 +2036,77 @@ impl Exts {
     }
 
     #[inline(always)]
-    fn needs_scope_catch_up(&self, i: usize) -> bool {
-        let n = self.scope_log.len();
-        if n == 0 || self.scope_seen.get(&i).copied().unwrap_or(0) == n {
+    fn alloc_scope_view(&mut self) -> usize {
+        self.next_scope_view = self.next_scope_view.wrapping_add(1);
+        self.next_scope_view
+    }
+
+    #[inline(always)]
+    fn current_scope_point(&self) -> ScopePoint {
+        (self.scope_view, self.scope_log.len(), self.scope_vis_gen)
+    }
+
+    #[inline(always)]
+    fn needs_scope_catch_up_at(&self, i: usize, target: Option<ScopePoint>) -> bool {
+        let (target_view, target_len, target_gen) = target.unwrap_or_else(|| self.current_scope_point());
+        if target_view != self.scope_view {
+            return false;
+        }
+        let seen = self.scope_seen.get(&i).copied().unwrap_or(0);
+        if target_gen == self.scope_vis_gen && seen == target_len {
             return false;
         }
         self.scoped_descrs.as_ref().is_none_or(|m| m.contains_key(&i))
+    }
+
+    fn drain_dead_scope_points(&mut self) {
+        let dead: Vec<ScopePoint> = {
+            let mut d = self.dead_versions.borrow_mut();
+            if d.scope_points.is_empty() {
+                return;
+            }
+            std::mem::take(&mut d.scope_points)
+        };
+        for point in dead {
+            if let std::collections::hash_map::Entry::Occupied(mut e) = self.live_scope_points.entry(point) {
+                *e.get_mut() -= 1;
+                if *e.get() == 0 {
+                    e.remove();
+                    self.live_scope_visibility.remove(&point);
+                    if !self.scope_snapshots.is_empty() {
+                        self.scope_snapshots.retain(|&(_, sp), _| sp != point);
+                    }
+                }
+            }
+        }
+    }
+
+    fn has_scope_base_zero(&self, i: usize) -> bool {
+        self.scope_bases.get(&i).is_some_and(|entries| entries.iter().any(|&(p, _, _)| p == 0))
+    }
+
+    fn scope_prefix_unchanged(&self, pos: usize, g1: usize, g2: usize) -> bool {
+        if pos == 0 || g1 == g2 {
+            return true;
+        }
+        let (lo, hi) = if g1 < g2 { (g1, g2) } else { (g2, g1) };
+        hi <= self.scope_vis_first.len() && self.scope_vis_first[lo..hi].iter().all(|&first| pos <= first)
+    }
+
+    fn record_scope_base(&mut self, i: usize, pos: usize, state: &State) {
+        let g = if pos == 0 { 0 } else { self.scope_vis_gen };
+        let entries = self.scope_bases.entry(i).or_default();
+        if let Some(existing) = entries.iter_mut().rev().find(|e| e.0 == pos && e.1 == g) {
+            existing.2 = state.clone();
+        } else {
+            entries.push((pos, g, state.clone()));
+        }
+    }
+
+    fn has_live_scope_point_before(&mut self, n: usize) -> bool {
+        self.drain_dead_scope_points();
+        let (view, vis_gen) = (self.scope_view, self.scope_vis_gen);
+        self.live_scope_points.keys().any(|&(v, len, g)| v == view && g == vis_gen && len < n)
     }
 
     #[inline(always)]
@@ -2146,13 +2247,33 @@ impl Exts {
         lean_rt::obj::mark_impure();
         let scope = if index & (1 << 63) != 0 { index & !(1 << 63) }
             else if index != 0 { self.version_scopes[index - 1] } else { 0 };
-        Obj::<lean_rt::containers::External<Version>>::new(Version { index, dead: self.dead_versions.clone(),
+        Obj::<lean_rt::containers::External<Version>>::new(Version { index, scope_point: None, dead: self.dead_versions.clone(),
             _scope: (scope != 0).then(|| self.realizations.root(scope)) }).erase()
+    }
+
+    fn version_object_at(&mut self, index: usize, scope_point: Option<ScopePoint>) -> Obj {
+        lean_rt::obj::mark_impure();
+        if let Some(point) = scope_point {
+            *self.live_scope_points.entry(point).or_insert(0) += 1;
+        }
+        let scope = if index & (1 << 63) != 0 { index & !(1 << 63) }
+            else if index != 0 { self.version_scopes[index - 1] } else { 0 };
+        Obj::<lean_rt::containers::External<Version>>::new(Version { index, scope_point, dead: self.dead_versions.clone(),
+            _scope: (scope != 0).then(|| self.realizations.root(scope)) }).erase()
+    }
+
+    fn live_version_object(&mut self) -> Obj {
+        let point = self.current_scope_point();
+        self.version_object_at(0, Some(point))
     }
 
     fn push_version(&mut self, states: ExtensionStates, scope: usize) -> Obj {
         // The states come from versions read (`sync_version`) or from the module's: they hold its records so far.
-        self.push_marked_version(states, scope, Marks::through(super::record_revision()))
+        self.push_marked_version_at(states, scope, Marks::through(super::record_revision()), None)
+    }
+
+    fn push_version_at(&mut self, states: ExtensionStates, scope: usize, scope_point: Option<ScopePoint>) -> Obj {
+        self.push_marked_version_at(states, scope, Marks::through(super::record_revision()), scope_point)
     }
 
     #[cfg(test)]
@@ -2164,7 +2285,11 @@ impl Exts {
 
     /// A version of `states`, which hold the module's records through `records`.
     fn push_marked_version(&mut self, states: ExtensionStates, scope: usize, records: Marks) -> Obj {
-        let collect = self.dead_versions.borrow().len() >= 64;
+        self.push_marked_version_at(states, scope, records, None)
+    }
+
+    fn push_marked_version_at(&mut self, states: ExtensionStates, scope: usize, records: Marks, scope_point: Option<ScopePoint>) -> Obj {
+        let collect = self.dead_versions.borrow().indices.len() >= 64;
         if collect { self.collect_versions(); }
         let index = if let Some(index) = self.free_versions.pop() {
             self.versions[index - 1] = states;
@@ -2179,13 +2304,17 @@ impl Exts {
             self.version_records.push(records);
             self.versions.len()
         };
-        self.version_object(index)
+        self.version_object_at(index, scope_point)
     }
 
     /// A version of `states`, made of those of version `from`: Lean code's scopes there are its own too.
     fn push_version_of(&mut self, from: usize, states: ExtensionStates, scope: usize) -> Obj {
+        self.push_version_of_at(from, states, scope, None)
+    }
+
+    fn push_version_of_at(&mut self, from: usize, states: ExtensionStates, scope: usize, scope_point: Option<ScopePoint>) -> Obj {
         let changes = self.scope_changes(from);
-        let version = self.push_version(states, scope);
+        let version = self.push_version_at(states, scope, scope_point);
         self.set_scope_changes(&version, changes);
         version
     }
@@ -2205,7 +2334,7 @@ impl Exts {
     /// Release state maps after the last environment referencing them dies, including nested environments.
     fn collect_versions(&mut self) {
         loop {
-            let dead = std::mem::take(&mut *self.dead_versions.borrow_mut());
+            let dead = std::mem::take(&mut self.dead_versions.borrow_mut().indices);
             if dead.is_empty() { break; }
             for version in dead {
                 self.versions[version - 1] = self.empty_version.clone();
@@ -2215,6 +2344,7 @@ impl Exts {
                 self.free_versions.push(version);
             }
         }
+        self.drain_dead_scope_points();
     }
 
     pub(super) fn clear_envs(&mut self) {
@@ -2397,8 +2527,10 @@ fn build_module_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name, with_async
         Some(own) if constants_data(own.borrow()) == rt.host.exts.current_epoch => own,
         _ => constants_object(&rt.host.exts, rt.host.exts.current_epoch, &rt.host.exts.added_at, header.borrow()),
     };
-    let exts = rt.host.exts.forwarded_exts.as_ref().map_or_else(
-        || rt.host.exts.version_object(0), |states| states.clone().into_obj());
+    let exts = match rt.host.exts.forwarded_exts.as_ref() {
+        Some(states) => states.clone().into_obj(),
+        None => rt.host.exts.live_version_object(),
+    };
     let is_module = header.borrow().scalar_field::<u8>(8, 4) != 0;
     let env = State::from(new_environment_core(rt, consts, exts, header, with_async_consts)?);
     Ok((at_import_level(rt, module, is_module, env)?, true))
@@ -2565,13 +2697,14 @@ impl BranchExtensionStates {
             }
         }
         rt.host.exts.forwarded_exts = None;
+        let sp = rt.host.exts.current_scope_point();
         if !self.current.is_empty() {
             let states = self.current.into_iter().map(|(i, index)| (i, state(index))).collect();
-            rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version(states, 0)));
+            rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version_at(states, 0, Some(sp))));
         }
         let checked = if self.checked_is_current { None } else {
             let states = self.checked.into_iter().map(|(i, index)| (i, state(index))).collect();
-            Some(State::from(rt.host.exts.push_version(states, 0)))
+            Some(State::from(rt.host.exts.push_version_at(states, 0, Some(sp))))
         };
         rt.host.exts.clear_envs();
         let module = rt.elab().module;
@@ -2760,7 +2893,8 @@ pub(super) fn own_diagnostic_environment<C: Core>(
                 // from the owned base so unchanged fields witness the delta.
                 // The pinned states hold the module's records they had taken: those since join them when read.
                 let (caught_up, marks) = caught_up_pins(rt, &pinned)?;
-                let extensions = rt.host.exts.push_marked_version(caught_up, 0, marks);
+                let diag_sp = (rt.host.exts.scope_view, pinned.scope_log, rt.host.exts.scope_vis_gen);
+                let extensions = rt.host.exts.push_marked_version_at(caught_up, 0, marks, Some(diag_sp));
                 let environment = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| replace_field(kernel, 3, extensions)));
                 let environment = State::from(realize::updated_state(rt, environment.ref_handle(), base.ref_handle())?.0);
                 rt.host.exts.diagnostic_env.as_mut().expect("owned diagnostic base").extensions = Some((states, environment.clone()));
@@ -3684,19 +3818,24 @@ fn checked_exts<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Obj> {
 /// The extension version of the checked kernel environment of `env` (borrowed) without cloning the extensions object.
 #[inline(always)]
 fn checked_exts_version<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<usize> {
+    checked_exts_version_and_scope(rt, env).map(|(v, _)| v)
+}
+
+#[inline(always)]
+fn checked_exts_version_and_scope<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<(usize, Option<ScopePoint>)> {
     let task = env.field(2);
     if let Some(kernel) = task.task_result() {
-        return exts_version(kernel.field(3));
+        return exts_version_and_scope(kernel.field(3));
     }
     let kernel = lean_rt::calls::task_get(rt, Erased, task.to_owned())?;
-    exts_version(kernel.borrow().field(3))
+    exts_version_and_scope(kernel.borrow().field(3))
 }
 
 /// Carry completed synchronous and asynchronous extension changes across a native command boundary,
 /// retaining the current branch's local extension states.
 pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>) -> R<Obj> {
     let cv = checked_exts_version(rt, env.get())?;
-    let v = exts_version(env.exts())?;
+    let (v, sp) = exts_version_and_scope(env.exts())?;
     if cv == v || cv == 0 { return Ok(env.get().to_owned()); }
     let cv0 = checked_exts_version(rt, env0)?;
     for version in [v, cv, cv0] { sync_version(rt, version)?; }
@@ -3711,7 +3850,7 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
     }
     if !changed { return Ok(env.get().to_owned()); }
     let scope = realize::extension_scope(rt, v);
-    let exts = rt.host.exts.push_version_of(v, states, scope);
+    let exts = rt.host.exts.push_version_of_at(v, states, scope, sp);
     let base = env.get().field(0);
     let kernel = replace_field(base.field(0), 3, exts);
     Ok(replace_field(env.get(), 0, replace_field(base, 0, kernel)))
@@ -4596,13 +4735,16 @@ pub struct ForwardedStart {
     applied: Shared<realize::Applied>,
     carried: Shared<rustc_hash::FxHashSet<usize>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
+    scope_snapshots: Shared<FxHashMap<(usize, ScopePoint), State>>,
+    scope_bases: Shared<FxHashMap<usize, Vec<(usize, usize, State)>>>,
     layered_bases: Shared<FxHashMap<usize, LayeredBase>>,
 }
 
 pub fn forwarded_start<C: Core>(rt: &Rt<H<C>>) -> ForwardedStart {
     let exts = &rt.host.exts;
     ForwardedStart { base: exts.base.clone(), applied: exts.applied.clone(), carried: exts.carried.clone(),
-        scope_seen: exts.scope_seen.clone(), layered_bases: exts.layered_bases.clone() }
+        scope_seen: exts.scope_seen.clone(), scope_snapshots: exts.scope_snapshots.clone(),
+        scope_bases: exts.scope_bases.clone(), layered_bases: exts.layered_bases.clone() }
 }
 
 /// How many commands Lean code elaborated natively in the running Lean commands.
@@ -4627,6 +4769,8 @@ pub fn end_forwarded<C: Core>(rt: &mut Rt<H<C>>, mark: usize, env: Env<'_>) {
         let kept: FxHashMap<RecordLayer, bool> = exts.record_layers.bound.iter().map(|b| (b.layer, exts.sees_epoch(seen, b.epoch))).collect();
         select_scope_ops(exts, &|layer| kept.get(&layer).copied());
         exts.scope_seen = start.scope_seen;
+        exts.scope_snapshots = start.scope_snapshots;
+        exts.scope_bases = start.scope_bases;
         // A state saved before a layer the command's work took up has that work's scope changes and records.
         exts.layered_bases = start.layered_bases;
         exts.clear_envs();
@@ -5031,8 +5175,13 @@ fn retired_view<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, seen: usize) -> 
 /// The state of extension `ext` (borrowed) at extension version `v` of environment `env` (borrowed): one the version
 /// does not hold a state of its own for is the module's, with the retired records the environment's epoch sees.
 fn env_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, v: usize, env: Env<'_>) -> R<State> {
+    let sp = exts_scope_point(env.exts()).ok().flatten();
+    env_state_at(rt, ext, v, sp, env)
+}
+
+fn env_state_at<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, v: usize, scope_point: Option<ScopePoint>, env: Env<'_>) -> R<State> {
     super::layers::select_for_read(rt, env).map_err(Trap)?;
-    let (s, own) = state_of(rt, ext, v)?;
+    let (s, own) = state_of_at(rt, ext, v, scope_point)?;
     if own || !env.engine() { return Ok(s); }
     retired_view(rt, ext_idx(ext), s, env.epoch())
 }
@@ -8450,6 +8599,22 @@ pub(crate) fn exts_version(exts: Ref<'_>) -> R<usize> {
     }
 }
 
+#[inline(always)]
+fn exts_version_and_scope(exts: Ref<'_>) -> R<(usize, Option<ScopePoint>)> {
+    match exts.external::<Version>() {
+        Some(v) => {
+            let v = v.get();
+            Ok((v.index, v.scope_point))
+        }
+        None => trap("extension states that are not the engine's"),
+    }
+}
+
+#[inline(always)]
+fn exts_scope_point(exts: Ref<'_>) -> R<Option<ScopePoint>> {
+    exts_version_and_scope(exts).map(|(_, sp)| sp)
+}
+
 /// The live module and frozen contexts publish their roots at the source.
 /// Only numbered versions have a separate table to revisit on publication.
 pub(super) fn published_extension(ext: Ref<'_>) -> bool {
@@ -8465,13 +8630,14 @@ pub(super) fn differing_extension_states<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'
     let checked = Env::of(env0)?;
     let (exts0, exts) = (checked.exts(), env.exts());
     if lean_states(exts0) || lean_states(exts) { return Ok(indices.to_vec()); }
-    let (v0, v) = (exts_version(exts0)?, exts_version(exts)?);
+    let ((v0, sp0), (v, sp)) = (exts_version_and_scope(exts0)?, exts_version_and_scope(exts)?);
     // The states can differ by retired records only if one environment sees a record the other does not: whether a
     // record is still kept (some environment, an info tree's or a message's, holds its epoch) must not decide it.
     let (e0, e1) = (checked.epoch(), env.epoch());
     let exts_ = &rt.host.exts;
     let same_epoch = e0 == e1 || exts_.retired.iter().all(|r| exts_.sees_epoch(e0, r.epoch) == exts_.sees_epoch(e1, r.epoch));
-    if v == v0 && same_epoch { return Ok(Vec::new()); }
+    let same_scope = sp == sp0;
+    if v == v0 && same_epoch && same_scope { return Ok(Vec::new()); }
     sync_version(rt, v0)?;
     sync_version(rt, v)?;
     let special = |rt: &Rt<H<C>>, version: usize| version & (1 << 63) != 0
@@ -8480,9 +8646,10 @@ pub(super) fn differing_extension_states<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'
         || realize::extension_scope(rt, version) != 0;
     if !same_epoch || special(rt, v0) || special(rt, v) { return Ok(indices.to_vec()); }
     // A version holds the states set in it; one it does not hold, it reads from the module's live states (version 0).
+    let is_scoped = |i: usize| rt.host.exts.scoped_descrs.as_ref().is_none_or(|m| m.contains_key(&i));
     let at = |rt: &Rt<H<C>>, version: usize, index: usize| realize::version_state(rt, version, index)
         .or_else(|| rt.host.exts.base.get(&index).cloned());
-    Ok(indices.iter().copied().filter(|&i| at(rt, v, i) != at(rt, v0, i)).collect())
+    Ok(indices.iter().copied().filter(|&i| (!same_scope && is_scoped(i)) || at(rt, v, i) != at(rt, v0, i)).collect())
 }
 
 /// The `Lean.Parser.parserExtension` entries (`addSyntaxNodeKind`, `addToken`, etc.) a Lean command added between
@@ -8713,7 +8880,8 @@ impl Exts {
         }
         let same_exts = match &self.forwarded_exts {
             Some(fexts) => checked.exts().same(fexts.ref_handle()),
-            None => exts_version(checked.exts()).ok() == Some(0),
+            None => exts_version_and_scope(checked.exts()).ok()
+                .is_some_and(|(v, sp)| v == 0 && sp.is_none_or(|p| p == self.current_scope_point())),
         };
         same_exts && (self.retired.is_empty() || checked.epoch() == self.current_epoch)
     }
@@ -8724,7 +8892,7 @@ pub(super) fn overlay_diff<C: Core>(
 ) -> R<OverlayDiff> {
     let checked0 = Env::of(env0)?;
     let (exts0, exts) = (checked0.exts(), env.exts());
-    let (v0, v) = (exts_version(exts0)?, exts_version(exts)?);
+    let ((v0, sp0), (v, sp)) = (exts_version_and_scope(exts0)?, exts_version_and_scope(exts)?);
     let changed = if v == v0 || v == 0 || v & (1 << 63) != 0 {
         Vec::new()
     } else {
@@ -8754,7 +8922,8 @@ pub(super) fn overlay_diff<C: Core>(
         });
     }
     let same_epoch = !has_retired || checked0.epoch() == env.epoch();
-    if v == v0 && same_epoch {
+    let same_scope = sp == sp0;
+    if v == v0 && same_epoch && same_scope {
         return Ok(OverlayDiff { ordinary: true, has_retired, changed, compare: Vec::new() });
     }
     sync_version(rt, v0)?;
@@ -8763,7 +8932,7 @@ pub(super) fn overlay_diff<C: Core>(
         || rt.host.exts.checked_views.contains_key(&version)
         || rt.host.exts.frozen_lsp_versions.contains(&version)
         || realize::extension_scope(rt, version) != 0;
-    if !same_epoch || special(rt, v0) || special(rt, v) {
+    if !same_epoch || !same_scope || special(rt, v0) || special(rt, v) {
         return Ok(OverlayDiff {
             ordinary: false,
             has_retired,
@@ -8895,7 +9064,10 @@ pub(super) fn environments_equivalent<C: Core>(
             return Ok(false);
         }
     }
-    let (v1, v2) = (exts_version(e1.exts())?, exts_version(e2.exts())?);
+    let ((v1, sp1), (v2, sp2)) = (exts_version_and_scope(e1.exts())?, exts_version_and_scope(e2.exts())?);
+    if sp1 != sp2 {
+        return Ok(false);
+    }
     if v1 == v2 {
         return Ok(true);
     }
@@ -9556,7 +9728,7 @@ pub(super) fn built_persistent_state_view<C: Core>(rt: &mut Rt<H<C>>, ext: Ref, 
 }
 
 fn built_state_active<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>) -> R<Option<State>> {
-    let v = exts_version(env.exts())?;
+    let (v, sp) = exts_version_and_scope(env.exts())?;
     let i = ext_idx(ext);
     if let Some(s) = realize::version_state(rt, v, i)
     {
@@ -9567,7 +9739,8 @@ fn built_state_active<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>) ->
             let s = if pending_records(rt, i) {
                 import_work(rt, |rt| catch_up(rt, i, s))?
             } else { s };
-            scope_catch_up(rt, i, s).map(Some)
+            let target = sp.unwrap_or_else(|| rt.host.exts.current_scope_point());
+            scope_catch_up_to(rt, i, s, target).map(Some)
         }
         None => Ok(None),
     }
@@ -9653,7 +9826,12 @@ fn catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
         s
     } else {
         let state = State::from(Obj::ctor(0, [s.ref_handle().field(0).to_owned(), st], 0));
-        install_state(rt, i, state, "catch_up")?
+        let installed = install_state(rt, i, state, "catch_up")?;
+        let seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
+        if seen > 0 && scoped_ext(rt, i)?.is_some() {
+            rt.host.exts.record_scope_base(i, seen, &installed);
+        }
+        installed
     };
     rt.host.exts.applied.insert(i, (p, last));
     Ok(out)
@@ -9974,17 +10152,21 @@ pub(super) fn decoded<C: Core>(rt: &mut Rt<H<C>>, name: &str) -> R<bool> {
 }
 
 fn state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<State> {
-    state_of(rt, ext, version).map(|(s, _)| s)
+    state_at(rt, ext, version, None)
 }
 
-/// [`state`], with whether the version holds a state of its own for the extension (a frozen version holds all of its
+fn state_at<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize, scope_point: Option<ScopePoint>) -> R<State> {
+    state_of_at(rt, ext, version, scope_point).map(|(s, _)| s)
+}
+
+/// [`state_at`], with whether the version holds a state of its own for the extension (a frozen version holds all of its
 /// context's) rather than the module's.
-fn state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<(State, bool)> {
+fn state_of_at<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize, scope_point: Option<ScopePoint>) -> R<(State, bool)> {
     let _meter = super::meters::enter(super::meters::Kind::ExtensionBuild);
     if !rt.host.exts.checked_views.is_empty() && let Some(&viewed) = rt.host.exts.checked_views.get(&version) {
         let i = ext_idx(ext);
         if rt.host.exts.checked_extensions.contains(&i) {
-            return state_of(rt, ext, viewed);
+            return state_of_at(rt, ext, viewed, scope_point);
         }
         return import_state(rt, ext).map(|s| (s, true));
     }
@@ -10025,7 +10207,8 @@ fn state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<(Stat
     let s = if pending_records(rt, i) {
         import_work(rt, |rt| catch_up(rt, i, s))?
     } else { s };
-    scope_catch_up(rt, i, s).map(|s| (s, false))
+    let target = scope_point.unwrap_or_else(|| rt.host.exts.current_scope_point());
+    scope_catch_up_to(rt, i, s, target).map(|s| (s, false))
 }
 
 /// What a persistent extension's imported state depends on besides the extension: the module, the modules it sees and
@@ -10144,8 +10327,8 @@ fn import_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<State> {
 pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>, provisional: &[Const]) -> R<State> {
     let module = rt.elab().module;
     let env = environment(rt, module)?;
-    let viewed = exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)?;
-    let view = rt.host.exts.push_version(ExtensionStates::default(), 0);
+    let (viewed, viewed_sp) = exts_version_and_scope(Env::of(env.ref_handle()).map(|e| e.exts())?)?;
+    let view = rt.host.exts.push_version_at(ExtensionStates::default(), 0, viewed_sp);
     let index = exts_version(view.borrow())?;
     rt.host.exts.checked_views.insert(index, viewed);
     let encoded: Vec<(Name, Obj)> = provisional
@@ -12712,6 +12895,14 @@ fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.pinned_catch_ups.clear();
     rt.host.exts.scope_log.clear();
     rt.host.exts.scope_seen.clear();
+    rt.host.exts.scope_view = rt.host.exts.alloc_scope_view();
+    rt.host.exts.scope_vis_gen = 0;
+    rt.host.exts.scope_vis_first.clear();
+    rt.host.exts.scope_snapshots.clear();
+    rt.host.exts.scope_bases.clear();
+    rt.host.exts.live_scope_points.clear();
+    rt.host.exts.live_scope_visibility.clear();
+    rt.host.exts.dead_versions.borrow_mut().scope_points.clear();
     rt.host.exts.module_changes = None;
     rt.host.exts.base.clear();
     rt.host.exts.not_regular_init_key = None;
@@ -12747,28 +12938,54 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     if let Some(exts) = &rt.host.exts.forwarded_exts {
         // The enclosing Lean command selects which environment it keeps. Publishing to the
         // module here would let its saved environments read this branch through the base.
-        let from = exts_version(exts.ref_handle())?;
+        let (from, from_sp) = exts_version_and_scope(exts.ref_handle())?;
         sync_version(rt, from)?;
         let mut states = realize::version_states(rt, from);
         for i in idxs {
             states.insert(*i, rt.host.exts.versions[v - 1][i].clone());
         }
         let scope = realize::extension_scope(rt, from);
-        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version_of(from, states, scope)));
+        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version_of_at(from, states, scope, from_sp)));
         rt.host.exts.clear_envs();
         return Ok(());
     }
     rt.host.exts.module_changes = rt.host.exts.scope_changes(v);
+    let n = rt.host.exts.scope_log.len();
+    let preserve_scopes = n > 0 && rt.host.exts.has_live_scope_point_before(n);
     for &i in idxs {
+        if preserve_scopes && !rt.host.exts.has_scope_base_zero(i) && let Some(ext_state) = scoped_ext(rt, i)? {
+            let prev_seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
+            if prev_seen == 0 {
+                let base_s = match rt.host.exts.base.get(&i).cloned() {
+                    Some(s) => s,
+                    None => {
+                        let ext_base = ext_state
+                            .ref_handle()
+                            .downcast::<lean::ScopedEnvExtension<Any, Any, Any>>()
+                            .map_err(Trap)?
+                            .ext()
+                            .to_env_extension()
+                            .erase()
+                            .to_owned();
+                        import_built(rt, ext_base.borrow(), i)?
+                    }
+                };
+                rt.host.exts.record_scope_base(i, 0, &base_s);
+            }
+        }
         let s = rt.host.exts.versions[v - 1][&i].clone();
-        install_state(rt, i, s, "carry")?;
+        let installed = install_state(rt, i, s, "carry")?;
         // The carried state has already taken the journal through this version's mark
         // and all scope operations through the current scope log.
         let through = rt.host.exts.version_records[v - 1].of(i);
         if let Some((_, taken)) = rt.host.exts.applied.get_mut(&i) {
             *taken = through;
         }
-        rt.host.exts.scope_seen.insert(i, rt.host.exts.scope_log.len());
+        let new_seen = rt.host.exts.scope_log.len();
+        rt.host.exts.scope_seen.insert(i, new_seen);
+        if new_seen > 0 && scoped_ext(rt, i)?.is_some() {
+            rt.host.exts.record_scope_base(i, new_seen, &installed);
+        }
         rt.host.exts.carried.insert(i);
         rt.host.exts.carry_layered_state(i);
     }
@@ -12785,6 +13002,21 @@ pub fn scope_op<C: Core>(rt: &mut Rt<H<C>>, op: ScopeOp) -> R<()> {
     }
     let layer = rt.elab().effects.entries.layer;
     rt.host.exts.scope_log.push(LoggedScopeOp { op, layer, visible: true });
+    let new_sp = rt.host.exts.current_scope_point();
+    if let Some(fexts) = rt.host.exts.forwarded_exts.clone() {
+        let (v, sp) = exts_version_and_scope(fexts.ref_handle())?;
+        if v & realize::FROZEN == 0 && sp != Some(new_sp) {
+            let next = if v == 0 {
+                rt.host.exts.version_object_at(0, Some(new_sp))
+            } else {
+                let states = rt.host.exts.versions[v - 1].clone();
+                let scope = realize::extension_scope(rt, v);
+                rt.host.exts.push_version_of_at(v, states, scope, Some(new_sp))
+            };
+            rt.host.exts.forwarded_exts = Some(State::from(next));
+        }
+    }
+    rt.host.exts.clear_envs();
     Ok(())
 }
 
@@ -12847,51 +13079,159 @@ fn apply_forwarded_scope_op<C: Core>(rt: &mut Rt<H<C>>, op: ScopeOp) -> R<()> {
     Ok(())
 }
 
-/// The module state `s` of extension `i` with the scope changes it has not had applied, through Lean's own
-/// operations on scoped extensions (an extension of another kind takes none), as the module's state from now on.
-fn scope_catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
-    let n = rt.host.exts.scope_log.len();
-    let seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
-    if seen == n {
-        return Ok(s);
-    }
-    let Some(ext_state) = scoped_ext(rt, i)? else {
-        rt.host.exts.scope_seen.insert(i, n);
-        return Ok(s);
-    };
-    let exts = &mut rt.host.exts;
-    // The state before the first scope change of a layer Lean code can still drop, as `catch_up` keeps it for records.
-    if !exts.layered_bases.contains_key(&i) && exts.scope_log[seen..].iter().any(|logged| logged.layer > exts.settled_record_layer) {
-        let taken = exts.applied.get(&i).map_or(0, |&(_, taken)| taken);
-        exts.layered_bases.insert(i, LayeredBase::new(s.clone(), taken, seen));
-    }
-    let pending = pending_scope_ops(visible_scope_ops(&exts.scope_log[seen..]));
-    exts.scope_seen.insert(i, n);
+fn apply_scope_ops_list<C: Core>(
+    rt: &mut Rt<H<C>>,
+    i: usize,
+    ext: &Obj<lean::ScopedEnvExtension<Any, Any, Any>>,
+    cur_state: State,
+    pending: &[ScopeOp],
+) -> R<State> {
     if pending.is_empty() {
-        return Ok(s);
+        return Ok(cur_state);
     }
-    let ext = ext_state.ref_handle().downcast::<lean::ScopedEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_owned();
-    let ops = encode_scope_ops(rt, &pending);
+    let ops = encode_scope_ops(rt, pending);
     let module = rt.elab().module;
     let mut env = environment(rt, module)?.into_obj();
-    if rt.host.exts.forwarded_exts.is_some() {
-        // The module's own states, not those of the Lean caller that a command runs for.
-        let own = rt.host.exts.version_object(0);
-        env = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.borrow(), |kernel| replace_field(kernel, 3, own));
-    }
-    // Of the environment that is selected now, whatever the module's present one sees.
+    // Place `cur_state` in a temporary 1-entry overlay so `Leap.scopeOps` transforms `cur_state`
+    // directly without recursively triggering `scope_catch_up_to` on `exts.base[i]`.
+    let mut states = ExtensionStates::default();
+    states.insert(i, cur_state.clone());
+    let temp_exts = rt.host.exts.push_version(states, 0);
+    env = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.borrow(), |kernel| {
+        replace_field(kernel, 3, temp_exts)
+    });
     let live_reads = std::mem::replace(&mut rt.host.exts.live_reads, true);
-    let env1 = lean_rt::calls::scope_ops(rt, env, ext, ops.borrow());
+    let env1 = lean_rt::calls::scope_ops(rt, env, ext.clone(), ops.borrow());
     rt.host.exts.live_reads = live_reads;
     let env1 = env1?;
     let v = exts_version(Env::of(env1.borrow()).map(|e| e.exts())?)?;
     if v == 0 || v & realize::FROZEN != 0 {
+        return Ok(cur_state);
+    }
+    Ok(rt.host.exts.versions[v - 1].get(&i).cloned().unwrap_or(cur_state))
+}
+
+fn apply_scope_ops_to_state<C: Core>(
+    rt: &mut Rt<H<C>>,
+    i: usize,
+    ext: &Obj<lean::ScopedEnvExtension<Any, Any, Any>>,
+    cur_state: State,
+    from_pos: usize,
+    to_pos: usize,
+) -> R<State> {
+    let pending = pending_scope_ops(visible_scope_ops(&rt.host.exts.scope_log[from_pos..to_pos]));
+    apply_scope_ops_list(rt, i, ext, cur_state, &pending)
+}
+
+/// The module state `s` of extension `i` with the scope changes through the current `scope_log`.
+fn scope_catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
+    let cur = rt.host.exts.current_scope_point();
+    scope_catch_up_to(rt, i, s, cur)
+}
+
+/// The module state `s` of extension `i` with the scope changes through `target` (`(scope_view, scope_log_len, vis_gen)`).
+/// The live current path advances `exts.base[i]` in a single `Leap.scopeOps` call (cancelling balanced push/pop
+/// pairs via `pending_scope_ops`) after recording `scope_bases[i]` once at `scope_seen == 0`. Reads at an earlier
+/// `ScopePoint` replay lazily from `scope_bases[i]` / `layered_bases[i]` without mutating live `exts.base[i]`.
+fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: ScopePoint) -> R<State> {
+    let (cur_view, cur_vis_gen) = (rt.host.exts.scope_view, rt.host.exts.scope_vis_gen);
+    if target.0 != cur_view {
         return Ok(s);
     }
-    let Some(s) = rt.host.exts.versions[v - 1].get(&i).cloned() else {
+    let log_len = rt.host.exts.scope_log.len();
+    let target_len = target.1.min(log_len);
+    let target = (target.0, target_len, target.2);
+    let seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
+    if target.2 == cur_vis_gen && seen == target_len {
+        return Ok(s);
+    }
+    let Some(ext_state) = scoped_ext(rt, i)? else {
+        if target.2 == cur_vis_gen && target_len == log_len {
+            rt.host.exts.scope_seen.insert(i, target_len);
+        }
         return Ok(s);
     };
-    install_state(rt, i, s, "scope")
+    let ext = ext_state
+        .ref_handle()
+        .downcast::<lean::ScopedEnvExtension<Any, Any, Any>>()
+        .map_err(Trap)?
+        .to_owned();
+
+    // Live path: advance `exts.base[i]` directly from `seen` to `log_len` in one shot.
+    if target.2 == cur_vis_gen && target_len == log_len {
+        let exts = &mut rt.host.exts;
+        if (seen == 0 && !exts.has_scope_base_zero(i)) || !exts.scope_bases.contains_key(&i) {
+            exts.record_scope_base(i, seen, &s);
+        }
+        // The state before the first scope change of a layer Lean code can still drop, as `catch_up` keeps it for records.
+        if !exts.layered_bases.contains_key(&i)
+            && exts.scope_log[seen..target_len].iter().any(|logged| logged.layer > exts.settled_record_layer)
+        {
+            let taken = exts.applied.get(&i).map_or(0, |&(_, taken)| taken);
+            exts.layered_bases.insert(i, LayeredBase::new(s.clone(), taken, seen));
+        }
+        let cur_state = apply_scope_ops_to_state(rt, i, &ext, s, seen, target_len)?;
+        let installed = install_state(rt, i, cur_state, "scope")?;
+        rt.host.exts.scope_seen.insert(i, target_len);
+        return Ok(installed);
+    }
+
+    // Saved / non-current `ScopePoint`: replay lazily on demand without mutating live `exts.base[i]`.
+    rt.host.exts.drain_dead_scope_points();
+    if let Some(snap) = rt.host.exts.scope_snapshots.get(&(i, target)).cloned() {
+        return Ok(snap);
+    }
+    let mut best: Option<(usize, State)> =
+        if seen <= target_len && rt.host.exts.scope_prefix_unchanged(seen, cur_vis_gen, target.2) {
+            Some((seen, s.clone()))
+        } else {
+            None
+        };
+    if let Some(lb) = rt.host.exts.layered_bases.get(&i)
+        && lb.base.seen == 0
+        && best.is_none()
+    {
+        best = Some((0, lb.base.state.clone()));
+    }
+    if let Some(entries) = rt.host.exts.scope_bases.get(&i) {
+        for &(pos, g, ref st) in entries {
+            if pos <= target_len
+                && rt.host.exts.scope_prefix_unchanged(pos, g, target.2)
+                && best.as_ref().is_none_or(|&(p, _)| pos > p)
+            {
+                best = Some((pos, st.clone()));
+            }
+        }
+    }
+    let (base_pos, base_state) = match best {
+        Some(b) => b,
+        None => return Ok(s),
+    };
+    let pending = if target.2 == cur_vis_gen {
+        pending_scope_ops(visible_scope_ops(&rt.host.exts.scope_log[base_pos..target_len]))
+    } else {
+        let vis = rt.host.exts.live_scope_visibility.get(&target).cloned();
+        match vis {
+            Some(ref vis) if vis.len() >= target_len => pending_scope_ops(
+                rt.host.exts.scope_log[base_pos..target_len]
+                    .iter()
+                    .zip(&vis[base_pos..target_len])
+                    .filter(|&(_, &v)| v)
+                    .map(|(logged, _)| logged.op),
+            ),
+            _ => pending_scope_ops(visible_scope_ops(&rt.host.exts.scope_log[base_pos..target_len])),
+        }
+    };
+    let state = if pending.is_empty() {
+        base_state
+    } else {
+        let applied = apply_scope_ops_list(rt, i, &ext, base_state.clone(), &pending)?;
+        State::from(realize::updated_state(rt, applied.ref_handle(), base_state.ref_handle())?.0)
+    };
+    if rt.host.exts.live_scope_points.contains_key(&target) {
+        rt.host.exts.scope_snapshots.insert((i, target), state.clone());
+    }
+    Ok(state)
 }
 
 /// An extension only needs a scope it observed or one still open. In a suffix it has not read,
@@ -12939,9 +13279,25 @@ fn visible_scope_ops(ops: &[LoggedScopeOp]) -> impl Iterator<Item = ScopeOp> + '
 pub(super) fn select_scope_ops(exts: &mut Exts, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> Option<usize> {
     let changes = |logged: &LoggedScopeOp| visibility(logged.layer).is_some_and(|visible| visible != logged.visible);
     let first = exts.scope_log.iter().position(changes)?;
+    exts.drain_dead_scope_points();
+    let cur_view = exts.scope_view;
+    let to_snapshot: Vec<ScopePoint> = exts
+        .live_scope_points
+        .keys()
+        .copied()
+        .filter(|sp| sp.0 == cur_view && sp.1 > first && !exts.live_scope_visibility.contains_key(sp))
+        .collect();
+    for sp in to_snapshot {
+        let len = sp.1.min(exts.scope_log.len());
+        let mask: Vec<bool> = exts.scope_log[..len].iter().map(|l| l.visible).collect();
+        exts.live_scope_visibility.insert(sp, mask);
+    }
     for logged in &mut exts.scope_log[first..] {
         if let Some(visible) = visibility(logged.layer) { logged.visible = visible; }
     }
+    exts.scope_vis_first.push(first);
+    exts.scope_vis_gen = exts.scope_vis_gen.wrapping_add(1);
+    exts.clear_envs();
     Some(first)
 }
 
@@ -15533,7 +15889,10 @@ fn state_from_array<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Ref<'_>) -> 
             ir_state(rt, module, ext)
         }
         Some((K_SERVER_EXTS, data)) => server_state(rt, ext, data),
-        _ => state(rt, ext, exts_version(exts)?),
+        _ => {
+            let (v, sp) = exts_version_and_scope(exts)?;
+            state_at(rt, ext, v, sp)
+        }
     }
 }
 
@@ -15544,10 +15903,11 @@ pub(super) fn lean_states(exts: Ref<'_>) -> bool {
 
 /// The states a completed task returns have no surrounding environment to select.
 fn engine_extension_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Ref<'_>) -> R<Obj> {
-    if let Some(ver) = exts.external::<Version>()
-        && let Some(obj) = with_env_state_fast(rt, ext, ver.get().index, None, |r| r.to_owned())
-    {
-        return Ok(obj);
+    if let Some(ver) = exts.external::<Version>() {
+        let (index, sp) = { let v = ver.get(); (v.index, v.scope_point) };
+        if let Some(obj) = with_env_state_fast(rt, ext, index, sp, None, |r| r.to_owned()) {
+            return Ok(obj);
+        }
     }
     Ok(state_from_array(rt, ext, exts)?.into_obj())
 }
@@ -15594,12 +15954,12 @@ pub(crate) fn own_extension_version<C: Core>(rt: &mut Rt<H<C>>, objects: &mut su
 fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) -> R<Obj> {
     let mode = ext.field(2);
     if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(ext_idx(ext)); }
-    let v = exts_version(exts)?;
+    let (v, sp) = exts_version_and_scope(exts)?;
     sync_version(rt, v)?;
     let scope = realize::extension_scope(rt, v);
     let mut m = if v == 0 || v & (1 << 63) != 0 { ExtensionStates::default() } else { rt.host.exts.versions[v - 1].clone() };
     m.insert(ext_idx(ext), State::from(s));
-    Ok(rt.host.exts.push_version_of(v, m, scope))
+    Ok(rt.host.exts.push_version_of_at(v, m, scope, sp))
 }
 
 /// Set an owned extension array, reusing a unique version as Lean's `Array.set` does.
@@ -15817,13 +16177,13 @@ fn get_state_unsafe_in<C: Core>(
     if let Some(state) = branch_module_uses(rt, checked_env, ext, async_mode)? {
         return Ok(state.into_obj());
     }
-    let v = if checked { checked_exts_version(rt, env.borrow())? } else { exts_version(checked_env.exts())? };
+    let (v, sp) = if checked { checked_exts_version_and_scope(rt, env.borrow())? } else { exts_version_and_scope(checked_env.exts())? };
     let retired_epoch = checked_env.engine().then(|| checked_env.epoch());
     // A read that selects other record layers takes the slow path, which selects them.
-    if !super::layers::selects_for_read(rt, checked_env) && let Some(obj) = with_env_state_fast(rt, ext, v, retired_epoch, |r| r.to_owned()) {
+    if !super::layers::selects_for_read(rt, checked_env) && let Some(obj) = with_env_state_fast(rt, ext, v, sp, retired_epoch, |r| r.to_owned()) {
         return Ok(obj);
     }
-    let s = env_state(rt, ext, v, checked_env)?;
+    let s = env_state_at(rt, ext, v, sp, checked_env)?;
     Ok(s.into_obj())
 }
 
@@ -16007,7 +16367,7 @@ lean_rt::prim! {
 /// `state_of` bookkeeping on the common path.
 #[inline]
 fn with_env_state_fast<C: Core, T>(
-    rt: &mut Rt<H<C>>, ext_base: Ref<'_>, mut v: usize, retired_epoch: Option<usize>,
+    rt: &mut Rt<H<C>>, ext_base: Ref<'_>, mut v: usize, scope_point: Option<ScopePoint>, retired_epoch: Option<usize>,
     f: impl FnOnce(Ref<'_>) -> T,
 ) -> Option<T> {
     let i = ext_idx(ext_base);
@@ -16046,7 +16406,7 @@ fn with_env_state_fast<C: Core, T>(
                 return None;
             }
         }
-        if exts.needs_scope_catch_up(i) {
+        if exts.needs_scope_catch_up_at(i, scope_point) {
             return None;
         }
     }
@@ -16071,13 +16431,13 @@ fn with_env_state_fast<C: Core, T>(
 /// Direct read of a persistent or simple persistent extension's payload without intermediate `State` clones.
 #[inline]
 fn with_persistent_state_fast<C: Core, T>(
-    rt: &mut Rt<H<C>>, ext_base: Ref<'_>, v: usize, env: Env<'_>, simple: bool,
+    rt: &mut Rt<H<C>>, ext_base: Ref<'_>, v: usize, scope_point: Option<ScopePoint>, env: Env<'_>, simple: bool,
     f: impl FnOnce(Ref<'_>) -> T,
 ) -> Option<T> {
     // A read that selects other record layers takes the slow path, which selects them.
     if super::layers::selects_for_read(rt, env) { return None; }
     let retired_epoch = env.engine().then(|| env.epoch());
-    with_env_state_fast(rt, ext_base, v, retired_epoch, |s| {
+    with_env_state_fast(rt, ext_base, v, scope_point, retired_epoch, |s| {
         let r = s.field(1);
         f(if simple { r.field(1) } else { r })
     })
@@ -16085,9 +16445,9 @@ fn with_persistent_state_fast<C: Core, T>(
 
 #[inline]
 fn persistent_state_fast<C: Core>(
-    rt: &mut Rt<H<C>>, ext_base: Ref<'_>, v: usize, env: Env<'_>, simple: bool,
+    rt: &mut Rt<H<C>>, ext_base: Ref<'_>, v: usize, scope_point: Option<ScopePoint>, env: Env<'_>, simple: bool,
 ) -> Option<Obj> {
-    with_persistent_state_fast(rt, ext_base, v, env, simple, |r| r.to_owned())
+    with_persistent_state_fast(rt, ext_base, v, scope_point, env, simple, |r| r.to_owned())
 }
 
 /// `PersistentEnvExtension.getState._redArg`'s state of the persistent extension `ext` in `env` read in `async_mode`:
@@ -16096,8 +16456,8 @@ fn persistent_state_fast<C: Core>(
 fn persistent_state_raw<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, async_mode: Ref<'_>) -> R<State> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
-    let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
-    env_state(rt, ext.field(0), v, env)
+    let (v, sp) = if checked { checked_exts_version_and_scope(rt, env.get())? } else { exts_version_and_scope(env.exts())? };
+    env_state_at(rt, ext.field(0), v, sp, env)
 }
 
 /// Read `PersistentEnvExtension.getState` using the extension's own default `asyncMode`
@@ -16144,7 +16504,10 @@ pub(super) fn parser_state_matches_frontend<C: Core>(rt: &mut Rt<H<C>>, env: Env
     {
         return Ok(false);
     }
-    let v = exts_version(env.exts())?;
+    let (v, sp) = exts_version_and_scope(env.exts())?;
+    if sp.is_some_and(|p| p != rt.host.exts.current_scope_point()) {
+        return Ok(false);
+    }
     if !parser_version_matches_live_scope(&rt.host.exts, v) {
         return Ok(false);
     }
@@ -16169,12 +16532,12 @@ pub(super) fn parser_state_matches_frontend<C: Core>(rt: &mut Rt<H<C>>, env: Env
 pub(super) fn persistent_state_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, async_mode: Ref<'_>) -> R<Obj> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
-    let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
+    let (v, sp) = if checked { checked_exts_version_and_scope(rt, env.get())? } else { exts_version_and_scope(env.exts())? };
     let ext_base = ext.field(0);
-    if let Some(val) = persistent_state_fast(rt, ext_base, v, env, false) {
+    if let Some(val) = persistent_state_fast(rt, ext_base, v, sp, env, false) {
         return Ok(val);
     }
-    let s = env_state(rt, ext_base, v, env)?;
+    let s = env_state_at(rt, ext_base, v, sp, env)?;
     Ok(s.ref_handle().field(1).to_owned())
 }
 
@@ -16208,13 +16571,13 @@ pub(super) fn with_simple_state<C: Core, T>(
 ) -> R<T> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
-    let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
+    let (v, sp) = if checked { checked_exts_version_and_scope(rt, env.get())? } else { exts_version_and_scope(env.exts())? };
     let ext_base = ext.field(0);
     let mut f = Some(f);
-    if let Some(res) = with_persistent_state_fast(rt, ext_base, v, env, true, |val| f.take().unwrap()(val)) {
+    if let Some(res) = with_persistent_state_fast(rt, ext_base, v, sp, env, true, |val| f.take().unwrap()(val)) {
         return res;
     }
-    let s = env_state(rt, ext_base, v, env)?;
+    let s = env_state_at(rt, ext_base, v, sp, env)?;
     f.take().unwrap()(s.ref_handle().field(1).field(1))
 }
 
@@ -16223,12 +16586,12 @@ pub(super) fn with_simple_state<C: Core, T>(
 pub(super) fn simple_state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, async_mode: Ref<'_>) -> R<Obj> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
-    let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
+    let (v, sp) = if checked { checked_exts_version_and_scope(rt, env.get())? } else { exts_version_and_scope(env.exts())? };
     let ext_base = ext.field(0);
-    if let Some(val) = persistent_state_fast(rt, ext_base, v, env, true) {
+    if let Some(val) = persistent_state_fast(rt, ext_base, v, sp, env, true) {
         return Ok(val);
     }
-    let s = env_state(rt, ext_base, v, env)?;
+    let s = env_state_at(rt, ext_base, v, sp, env)?;
     Ok(s.ref_handle().field(1).field(1).to_owned())
 }
 
@@ -16937,14 +17300,14 @@ lean_rt::prim! {
 /// `modifyStateImpl` of `ext` (borrowed) on `exts` with `f` (both consumed).
 fn modify_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Obj, f: Obj) -> R<Obj> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
-    let v = exts_version(exts.borrow())?;
+    let (v, sp) = exts_version_and_scope(exts.borrow())?;
     sync_version(rt, v)?;
     // `Array.modify` transfers a unique array's element into the callback. Removing the map entry
     // also lets a unique persistent-map path transfer its state without an extra reference.
     let s = if v != 0 && v & (1 << 63) == 0 && exts.is_exclusive() {
         rt.host.exts.versions[v - 1].remove(&ext_idx(ext))
     } else { None };
-    let s = match s { Some(s) => s, None => state(rt, ext, v)? };
+    let s = match s { Some(s) => s, None => state_at(rt, ext, v, sp)? };
     let witness = rt.host.has_elab() && scope_witness(rt)? == Some(ext_idx(ext));
     let before = witness.then(|| scope_depth(s.ref_handle()));
     let s2: Obj = {
