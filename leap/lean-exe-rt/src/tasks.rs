@@ -361,6 +361,7 @@ impl TaskManager {
             .stack_size(stack_bytes)
             .spawn(move || {
                 crate::install_stack_overflow_handler();
+                crate::with_rt(|_| {});
                 worker_loop(m);
             })
             .expect("spawn leap task worker thread");
@@ -395,6 +396,7 @@ impl TaskManager {
                 .stack_size(stack_bytes)
                 .spawn(move || {
                     crate::install_stack_overflow_handler();
+                    crate::with_rt(|_| {});
                     run_ready_job(job);
                     let mut st = m.state.lock().unwrap();
                     st.active_dedicated = st.active_dedicated.saturating_sub(1);
