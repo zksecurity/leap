@@ -2845,6 +2845,9 @@ fn run_standalone_plan_build(
     for lib in dynlibs {
         build.arg("--load-dynlib").arg(lib);
     }
+    if !cfg.olean_only {
+        build.arg("--check-only");
+    }
     build
         .arg(module_name)
         .env("LEAP_BUILD_LANES", cfg.jobs.unwrap_or(1).to_string());
@@ -5289,12 +5292,13 @@ impl Workspace {
             base_dir
         };
         let base = base_dir;
-        let mut built_raw = if update_set || cfg.output == OutputMode::LakeThenRun { built_modules(&run_out) } else { Vec::new() };
+        let (mut built_raw, mut left_out) = if update_set || cfg.output == OutputMode::LakeThenRun { built_modules(&run_out) } else { Default::default() };
         if !update_set {
             // `leap lean`: the imports it built stay, as the `.olean` files of `lake lean` do, and the file, which it checked and
             // did not build, goes. A dependency's own overrides are in no shared set.
             built_raw.retain(|(m, _)| !modules.contains(m));
-            if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) { built_raw.clear(); }
+            left_out.retain(|m| !modules.contains(m));
+            if plan.modules.iter().any(|m| m.package != plan.root && m.is_ad_hoc_override()) { built_raw.clear(); left_out.clear(); }
         }
         if update_set || !built_raw.is_empty() {
             let _set_lock = lock_file(&self.state.join(".set.lock"), true)
@@ -5334,7 +5338,7 @@ impl Workspace {
                 let mut sources = self.sources.take();
                 sources.add(plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())));
                 crate::build::found::record(&set_dir, &earlier, &crate::build::found::Made { dir: &self.dir, workspace: &plan.workspace, sources: &sources,
-                    names: &made, begun: *COMMAND_BEGUN }).unwrap_or_else(|e| fail(&e));
+                    names: &made, left_out: &left_out, begun: *COMMAND_BEGUN }).unwrap_or_else(|e| fail(&e));
             }
         }
         // The modules converted from stock's `.olean` files, in this build's own output directory.
@@ -8998,7 +9002,12 @@ impl Workspace {
         let mut baseline = None;
         imports.iter().position(|import| {
             if found.has(import) || found.stock(import).is_some_and(|olean| olean.is_file()) { return false; }
-            if !plan.modules.iter().any(|m| m.name == *import && m.package != plan.root) { return true; }
+            // The workspace's set loses a build once an import has another: the command makes it again, or finds it in the cache.
+            let Some(module) = plan.modules.iter().find(|m| m.name == *import) else { return true };
+            if module.package == plan.root {
+                let package = plan.workspace.owners([(import.as_str(), Some(module.file.as_path()))])[0];
+                return !package.is_some_and(|k| found.has_lost(import, &plan.workspace.packages[k].lean_lib_dir));
+            }
             if let Some(set) = baseline.get_or_insert_with(|| self.baseline_set(plan).map(|dir| load_manifest(&dir))) {
                 return !set.names().any(|name| name == import);
             }
@@ -12661,7 +12670,7 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     if !status.success() || !out.join("status.jsonl").is_file() {
         return Err(error_with_log(&format!("the build ended with {status}"), &log).into());
     }
-    let built = built_modules(&out);
+    let built = built_modules(&out).0;
     if built.is_empty() {
         let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_default();
         if !messages.trim().is_empty() {
@@ -12870,16 +12879,16 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
 }
 
 /// The modules the build in `out` built, in build order, with their artifacts: those with an artifact, whose imports
-/// have one too.
-fn built_modules(out: &Path) -> Vec<(String, crate::artifact::Hash)> {
-    std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines().filter_map(|l| {
-        let row: serde_json::Value = serde_json::from_str(l).expect("a status row");
-        if row["ifaceHit"] == true {
-            return None;
-        }
-        let hash = crate::artifact::of_hex(row["artifact"].as_str()?).expect("an artifact hash");
-        Some((row["module"].as_str().expect("a status row's module").to_owned(), hash))
-    }).collect()
+/// have one too. Then those whose artifact is over an earlier build of an import, to which the later one is the same.
+fn built_modules(out: &Path) -> (Vec<(String, crate::artifact::Hash)>, rustc_hash::FxHashSet<String>) {
+    let (mut built, mut earlier) = (Vec::new(), rustc_hash::FxHashSet::default());
+    for line in std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines() {
+        let row: serde_json::Value = serde_json::from_str(line).expect("a status row");
+        let Some(artifact) = row["artifact"].as_str() else { continue };
+        let module = row["module"].as_str().expect("a status row's module").to_owned();
+        if row["ifaceHit"] == true { earlier.insert(module); } else { built.push((module, crate::artifact::of_hex(artifact).expect("an artifact hash"))); }
+    }
+    (built, earlier)
 }
 
 /// `cmd`, a build of leap's own that this process starts, as a build of its own: without the variables that make a

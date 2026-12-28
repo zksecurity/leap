@@ -1035,25 +1035,28 @@ impl Names {
         if count > self.len() {
             return None;
         }
-        let mut h = blake3::Hasher::new();
-        h.update(b"LEAP-NAMES-PREFIX-V1");
-        h.update(&(count as u64).to_le_bytes());
+        use std::io::{BufWriter, Write};
+        // Feed BLAKE3 several chunks at once so it can hash them in parallel.
+        let mut h = BufWriter::with_capacity(16 * 1024, blake3::Hasher::new());
+        let mut emit = |bytes: &[u8]| h.write_all(bytes).expect("write to the in-memory hasher");
+        emit(b"LEAP-NAMES-PREFIX-V1");
+        emit(&(count as u64).to_le_bytes());
         for i in 0..count {
             let node = self.node(Name(i as u32));
-            h.update(&node.pre.to_le_bytes());
+            emit(&node.pre.to_le_bytes());
             if node.num == 0 {
-                h.update(&[0u8]);
+                emit(&[0u8]);
                 if i > 0 {
                     let s = self.sym_str(node.val as u32).as_bytes();
-                    h.update(&(s.len() as u64).to_le_bytes());
-                    h.update(s);
+                    emit(&(s.len() as u64).to_le_bytes());
+                    emit(s);
                 }
             } else {
-                h.update(&[1u8]);
-                h.update(&node.val.to_le_bytes());
+                emit(&[1u8]);
+                emit(&node.val.to_le_bytes());
             }
         }
-        Some(*h.finalize().as_bytes())
+        Some(*h.into_inner().expect("flush the in-memory hasher").finalize().as_bytes())
     }
 }
 
@@ -1146,6 +1149,33 @@ impl NameDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_fingerprint_matches_the_v1_byte_stream_across_buffers() {
+        let mut names = Names::new();
+        let pairs = 2048u64;
+        let mut bytes = b"LEAP-NAMES-PREFIX-V1".to_vec();
+        bytes.extend((1 + 2 * pairs).to_le_bytes());
+        // The anonymous node is a numeric zero with prefix zero.
+        bytes.extend(0u32.to_le_bytes());
+        bytes.push(1);
+        bytes.extend(0u64.to_le_bytes());
+        for i in 0..pairs {
+            let n = names.num(Name::ANON, i);
+            bytes.extend(0u32.to_le_bytes());
+            bytes.push(1);
+            bytes.extend(i.to_le_bytes());
+            names.str(n, "α");
+            bytes.extend(n.0.to_le_bytes());
+            bytes.push(0);
+            bytes.extend(2u64.to_le_bytes());
+            bytes.extend_from_slice("α".as_bytes());
+        }
+        let count = names.len();
+        names.of("Outside");
+        assert_eq!(names.prefix_fingerprint(count), Some(*blake3::hash(&bytes).as_bytes()));
+        assert_eq!(names.prefix_fingerprint(names.len() + 1), None);
+    }
 
     #[test]
     fn lean_hash_matches_runtime_computed_fields_across_name_extensions() {

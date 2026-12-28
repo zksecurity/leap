@@ -119,4 +119,27 @@ p.write_text(p.read_text().replace(sys.argv[2], sys.argv[3]))
 grep -q 'Built Dep ' "$work/changed.log" || { cat "$work/changed.log" >&2; exit 1; }
 find "$libs" -name '*.so' ! -name '*.exports.so' | sort > "$work/changed-libs"
 [ -n "$(comm -13 "$work/first-libs" "$work/changed-libs")" ] || { echo "leap-build smoke: reused stale native code" >&2; exit 1; }
+# Standalone `leap lean FILE` check-only: repeat hit reproduces diagnostics and #eval output without writing a
+# `.oleap` artifact, files with errors are never cached, and multi-lane (`-j 2`) behaves alike.
+standalone=$work/standalone
+mkdir -p "$standalone"
+cp "$work/root/lean-toolchain" "$standalone/"
+printf '#check (42 : Nat)\n#eval 40 + 2\ntheorem ok : True := trivial\n' > "$standalone/Good.lean"
+printf 'theorem bad : False := by exact (sorry : True)\n' > "$standalone/Bad.lean"
+arts_before=$(find "$HOME/.cache/leap/artifacts" -name '*.oleap' 2>/dev/null | wc -l)
+out1=$( (cd "$standalone" && exec -a leap "$leap" lean Good.lean) 2>&1 ) || { echo "leap-build smoke: standalone Good.lean failed: $out1" >&2; exit 1; }
+out2=$( (cd "$standalone" && exec -a leap "$leap" lean Good.lean) 2>&1 ) || { echo "leap-build smoke: standalone Good.lean repeat failed: $out2" >&2; exit 1; }
+[ "$out1" = "$out2" ] || { echo "leap-build smoke: standalone repeat output differed: '$out1' vs '$out2'" >&2; exit 1; }
+echo "$out1" | grep -q '42 : Nat' || { echo "leap-build smoke: missing #check output: $out1" >&2; exit 1; }
+echo "$out1" | grep -q '^42$' || { echo "leap-build smoke: missing #eval output: $out1" >&2; exit 1; }
+arts_after=$(find "$HOME/.cache/leap/artifacts" -name '*.oleap' 2>/dev/null | wc -l)
+[ "$arts_before" = "$arts_after" ] || { echo "leap-build smoke: standalone check-only wrote .oleap artifacts ($arts_before -> $arts_after)" >&2; exit 1; }
+! (cd "$standalone" && exec -a leap "$leap" lean Bad.lean) > "$work/bad1.log" 2>&1 || { echo "leap-build smoke: Bad.lean succeeded" >&2; exit 1; }
+! (cd "$standalone" && exec -a leap "$leap" lean Bad.lean) > "$work/bad2.log" 2>&1 || { echo "leap-build smoke: Bad.lean repeat succeeded" >&2; exit 1; }
+diff -u "$work/bad1.log" "$work/bad2.log"
+printf '#check (7 : Nat)\n#eval 3 + 4\n' > "$standalone/GoodMulti.lean"
+m1=$( (cd "$standalone" && exec -a leap "$leap" lean -j 2 GoodMulti.lean) 2>&1 ) || { echo "leap-build smoke: -j 2 GoodMulti.lean failed: $m1" >&2; exit 1; }
+m2=$( (cd "$standalone" && exec -a leap "$leap" lean -j 2 GoodMulti.lean) 2>&1 ) || { echo "leap-build smoke: -j 2 GoodMulti.lean repeat failed: $m2" >&2; exit 1; }
+[ "$m1" = "$m2" ] || { echo "leap-build smoke: -j 2 repeat output differed: '$m1' vs '$m2'" >&2; exit 1; }
+! (cd "$standalone" && exec -a leap "$leap" lean -j 2 Bad.lean) > "$work/badm.log" 2>&1 || { echo "leap-build smoke: -j 2 Bad.lean succeeded" >&2; exit 1; }
 echo "leap-build smoke: pass"

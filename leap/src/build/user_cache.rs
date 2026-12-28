@@ -655,6 +655,8 @@ where
 struct RawIndexEntry {
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     path_dependent: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    check_only: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
     artifact: RawOptString,
     #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
@@ -1167,6 +1169,101 @@ impl UserCache {
             return None;
         }
         self.parse_candidate(entry, &path, norm_src, Some((norm_src, real_src)), stock_files, true, true, inputs, false)
+    }
+
+    /// Look up a check-only standalone entry (`leap lean FILE`) under its dedicated workspace- and source-scoped key.
+    /// Applies full strict validation (`set_has`, `inputs`, `reads`, `linter_reads`, `untracked`, `observed_path`,
+    /// lexical + canonical source path, workspace) and never returns or requires an `.oleap` artifact.
+    pub(crate) fn lookup_check_only(
+        &self,
+        key: &Hash,
+        source: &Path,
+        workspace: &Path,
+        inputs: Option<&str>,
+    ) -> Option<String> {
+        let canon_ws = canonical_path(workspace);
+        let norm_src = normalize_source(source);
+        let real_src = canonical_path(&norm_src);
+        let ckey = check_only_key(key, &canon_ws, &norm_src, &real_src);
+        let (_, entry) = self.read_index_typed(&ckey)?;
+        if entry.check_only != Some(true) {
+            return None;
+        }
+        if entry.workspace.as_str() != Some(canon_ws.to_string_lossy().as_ref())
+            || entry.source_path.as_str() != Some(norm_src.to_string_lossy().as_ref())
+            || entry.real_source_path.as_str() != Some(real_src.to_string_lossy().as_ref())
+        {
+            return None;
+        }
+        if !self.set_has(&entry.imported) {
+            return None;
+        }
+        if entry.inputs.as_deref() != inputs {
+            return None;
+        }
+        let at = |(named, real): &(String, String)| Path::new(named) == norm_src && Path::new(real) == real_src;
+        if entry.untracked == Some(true) || entry.observed_path.as_ref().is_some_and(|p| !at(p)) {
+            return None;
+        }
+        let mut reads = entry.reads?;
+        reads.extend(entry.linter_reads.unwrap_or_default());
+        self.validate_reads_typed(&reads, &norm_src, Some(&canon_ws))?;
+        match entry.messages {
+            RawOptString::Str(s) => Some(s),
+            RawOptString::Missing | RawOptString::Other => None,
+        }
+    }
+
+    /// Record a check-only standalone result (messages + strict observed inputs, no `.oleap` artifact) under its
+    /// dedicated workspace- and source-scoped key, leaving normal `index/<key>` and `modules/<module>` untouched so
+    /// `leap build`, importers, `--run`, and exact/interface lookups never consume it.
+    pub(super) fn record_check_only(
+        &self,
+        key: &Hash,
+        messages: &str,
+        observed: &Observed<'_>,
+        source: &Path,
+        workspace: &Path,
+        module_name: Option<&str>,
+    ) -> bool {
+        if output::skip_cache_writes() { return false; }
+        let norm_src = normalize_source(source);
+        let real_src = canonical_path(&norm_src);
+        let canon_ws = canonical_path(workspace);
+        let roots = {
+            let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
+            let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
+            [Some(normalize_source(workspace)), mod_root, canon_mod_root].into_iter().flatten().collect::<Vec<_>>()
+        };
+        let mut untracked = observed.files.untracked;
+        let mut recorded = |reads: &[ObservedRead]| -> Vec<serde_json::Value> {
+            let rows: Vec<_> = reads.iter().filter_map(|read| recorded_read(read, &norm_src, &canon_ws, &roots)).collect();
+            untracked |= rows.len() < reads.len();
+            rows
+        };
+        let (reads, linter_reads) = (recorded(&observed.files.files), recorded(&observed.files.linter_files));
+        let mut entry = serde_json::json!({
+            "check_only": true,
+            "messages": messages,
+            "reads": reads,
+            "workspace": canon_ws.to_string_lossy(),
+            "source_path": norm_src.to_string_lossy(),
+            "real_source_path": real_src.to_string_lossy(),
+        });
+        if !linter_reads.is_empty() { entry["linter_reads"] = linter_reads.into(); }
+        if untracked { entry["untracked"] = true.into(); }
+        if observed.files.path_observed {
+            entry["observed_path"] = serde_json::json!([norm_src.to_string_lossy(), real_src.to_string_lossy()]);
+        }
+        if let Some(inputs) = observed.inputs { entry["inputs"] = inputs.into(); }
+        if let Some(imported) = observed.imported {
+            entry["no_interface"] = true.into();
+            if !imported.is_empty() {
+                entry["imported"] = imported.iter().map(|(m, hash)| serde_json::json!([m, crate::artifact::hex(hash)])).collect();
+            }
+        }
+        self.write_index(&check_only_key(key, &canon_ws, &norm_src, &real_src), &entry);
+        !output::skip_cache_writes()
     }
 
     /// Whether `norm_src` is the file that `lean` checks ([`UserCache::for_lean_file`]).
@@ -1919,6 +2016,22 @@ fn key_for_path(key: &Hash, source: &Path, real_source: &Path) -> Hash {
 fn stand_in_key(key: &Hash, workspace: &Path, source: &Path, real_source: &Path) -> Hash {
     static H: std::sync::LazyLock<blake3::Hasher> =
         std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v4: stand-in"));
+    let mut h = H.clone();
+    h.update(key);
+    for part in [
+        workspace.as_os_str().as_encoded_bytes(),
+        source.as_os_str().as_encoded_bytes(),
+        real_source.as_os_str().as_encoded_bytes(),
+    ] {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    *h.finalize().as_bytes()
+}
+
+fn check_only_key(key: &Hash, workspace: &Path, source: &Path, real_source: &Path) -> Hash {
+    static H: std::sync::LazyLock<blake3::Hasher> =
+        std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v4: check-only"));
     let mut h = H.clone();
     h.update(key);
     for part in [
@@ -3560,5 +3673,125 @@ mod tests {
         assert!(cache.lookup_in(&iface_key, &src1, &ws1, false).is_none(), "iface key must not be written");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn check_only_cache_isolates_from_builds_and_validates_all_strict_inputs() {
+        let temp = crate::cli::TempDir::new("leap-check-only-cache");
+        let root = temp.path();
+        let cache_dir = root.join("cache");
+        let build = root.join("build");
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let target_a = ws.join("TargetA.lean");
+        let target_b = ws.join("TargetB.lean");
+        let link_src = ws.join("Link.lean");
+        let inc_file = ws.join("data.txt");
+        let linter_file = ws.join("lint.cfg");
+        std::fs::write(&target_a, b"def x := 1\n").unwrap();
+        std::fs::write(&target_b, b"def x := 1\n").unwrap();
+        std::os::unix::fs::symlink(&target_a, &link_src).unwrap();
+        std::fs::write(&inc_file, b"v1").unwrap();
+        std::fs::write(&linter_file, b"l1").unwrap();
+
+        let set_dir = |name: &str, dep_hash: [u8; 32]| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("modules.txt"),
+                format!("Init {}\nDep.Dyn {}\n", crate::artifact::hex(&[1u8; 32]), crate::artifact::hex(&dep_hash)),
+            ).unwrap();
+            dir
+        };
+
+        let cache = super::UserCache::open_in(cache_dir.clone(), None).for_lean_file(Some(&link_src));
+        cache.over(&set_dir("set1", [55u8; 32]));
+
+        let mod_key = [10u8; 32];
+        let key = [20u8; 32];
+        let key_changed_import = [21u8; 32];
+        let reads = FileReads {
+            files: vec![abs_read(inc_file.clone())],
+            linter_files: vec![abs_read(linter_file.clone())],
+            untracked: false,
+            path_observed: true,
+            dynamic_imports: Some(vec!["Dep.Dyn".to_owned()]),
+        };
+        let obs = Observed {
+            files: &reads,
+            inputs: Some("nat-in-1"),
+            imported: Some(&[("Dep.Dyn".to_owned(), [55u8; 32])]),
+            path_dependent: true,
+        };
+        assert!(cache.record_check_only(&key, "warning: hello\n", &obs, &link_src, &ws, Some("_standalone")));
+
+        // 1. Repeat hit returns diagnostics and wrote zero files to the artifact store.
+        assert_eq!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).as_deref(), Some("warning: hello\n"));
+        let store_files = std::fs::read_dir(cache_dir.join("artifacts")).unwrap().count();
+        assert_eq!(store_files, 0, "check-only must not write any .oleap artifact");
+
+        // 2. Normal `leap build` lookup and `has_module` ignore check-only entries.
+        let build_cache = super::UserCache::open_in(cache_dir.clone(), None);
+        build_cache.over(&set_dir("set1", [55u8; 32]));
+        assert!(!build_cache.has_module(&mod_key));
+        assert!(build_cache.lookup_in(&key, &link_src, &ws, false).is_none());
+
+        // 3. Altering direct import (key) misses.
+        assert!(cache.lookup_check_only(&key_changed_import, &link_src, &ws, Some("nat-in-1")).is_none());
+
+        // 4. Altering dynamic dependency misses.
+        cache.over(&set_dir("set2", [56u8; 32]));
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_none());
+        cache.over(&set_dir("set1", [55u8; 32]));
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_some());
+
+        // 5. Altering include_str file misses.
+        std::fs::write(&inc_file, b"v2").unwrap();
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_none());
+        std::fs::write(&inc_file, b"v1").unwrap();
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_some());
+
+        // 6. Altering linter read misses.
+        std::fs::write(&linter_file, b"l2").unwrap();
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_none());
+        std::fs::write(&linter_file, b"l1").unwrap();
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_some());
+
+        // 7. Retargeting symlink (identical bytes) misses.
+        std::fs::remove_file(&link_src).unwrap();
+        std::os::unix::fs::symlink(&target_b, &link_src).unwrap();
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_none());
+        std::fs::remove_file(&link_src).unwrap();
+        std::os::unix::fs::symlink(&target_a, &link_src).unwrap();
+        assert!(cache.lookup_check_only(&key, &link_src, &ws, Some("nat-in-1")).is_some());
+
+        // 8. Prior build -> strict lean miss -> check-only record -> subsequent build keeps original artifact intact.
+        let art = *blake3::hash(b"normal-build-art").as_bytes();
+        let art_path = crate::artifact::path(&build, &art);
+        std::fs::create_dir_all(art_path.parent().unwrap()).unwrap();
+        std::fs::write(&art_path, b"normal-build-art").unwrap();
+        let untracked_reads = FileReads { untracked: true, ..Default::default() };
+        assert!(build_cache.record_module(
+            &mod_key,
+            &key,
+            None,
+            None,
+            &art,
+            "build-msg\n",
+            &Observed { files: &untracked_reads, inputs: Some("nat-in-1"), imported: None, path_dependent: false },
+            &link_src,
+            &ws,
+            Some("Link"),
+            &build,
+        ));
+        // Strict `lean` misses normal entry because `untracked == true`.
+        assert!(cache.lookup_in(&key, &link_src, &ws, false).is_none());
+        // Recording check-only leaves the normal build entry untouched.
+        assert!(cache.record_check_only(&key, "lean-msg\n", &obs, &link_src, &ws, Some("Link")));
+        let still_there = build_cache.lookup_in(&key, &link_src, &ws, false).expect("prior build entry preserved");
+        assert_eq!(still_there.artifact, art);
+        assert_eq!(still_there.messages, "build-msg\n");
     }
 }

@@ -1829,6 +1829,100 @@ fn lean_checks_a_file_over_the_last_build() {
     }
 }
 
+/// The workspace's set loses the build of a module when an import has another one: `lean FILE` under `lake env` has it all the same, over
+/// what is there now. A module that was never built stays missing.
+#[test]
+fn lean_checks_a_file_over_builds_that_the_set_has_lost() {
+    use std::fs;
+    for is_module in [true, false] {
+        let fixture = Project::temporary(if is_module { "lost-builds-module" } else { "lost-builds" });
+        let root = &fixture.0;
+        let (leap, leap_home, elan) = leap_install(root);
+        let checkout = |name: &str| {
+            let dir = root.join(name);
+            fs::create_dir_all(dir.join("Top")).unwrap();
+            let (module, public) = if is_module { ("module\n", "public ") } else { ("", "") };
+            let write = |file: &str, text: String| fs::write(dir.join(file), text).unwrap();
+            write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").into());
+            write("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Top\"]\n[[lean_lib]]\nname = \"Top\"\n[[lean_lib]]\nname = \"Never\"\n".into());
+            write("Top/Low.lean", format!("{module}{public}theorem low (n : Nat) : 0 + n = n := by rw [Nat.zero_add]\n"));
+            write("Top/Mid.lean", format!("{module}{public}import Top.Low\n{public}theorem mid (n : Nat) : 0 + n = n := low n\n"));
+            write("Top/Else.lean", format!("{module}{public}theorem other : 1 = 1 := rfl\n"));
+            write("Top.lean", format!("{module}{public}import Top.Mid\n{public}import Top.Else\n"));
+            write("Never.lean", "import Top\n".into());
+            for (file, import) in [("Use", "Top"), ("UseMid", "Top.Mid"), ("UseNever", "Never")] { write(&format!("{file}.lean"), format!("import {import}\n#check @mid\n")); }
+            dir
+        };
+        let run = |dir: &std::path::Path, args: &[&str]| {
+            let out = run_fixture_command(Command::new(&leap).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(dir).args(args)
+                .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+        };
+        let build = |dir: &std::path::Path, targets: &[&str]| {
+            let (ok, text) = run(dir, &[&["build", "--no-olean"], targets].concat());
+            assert!(ok, "{text}");
+            let mut built: Vec<String> = text.lines().filter_map(|l| l.split_once("Built ")?.1.split_whitespace().next()).map(str::to_owned).collect();
+            built.sort();
+            built
+        };
+        let finds = |dir: &std::path::Path, when: &str| for file in ["UseMid.lean", "Use.lean"] {
+            let (ok, text) = run(dir, &["env", "lean", file]);
+            assert!(ok && text.contains("mid : \u{2200} (n : Nat), 0 + n = n"), "{file}, {when}: {text}");
+        };
+        let first = checkout("first");
+        let low = first.join("Top/Low.lean");
+        let edit = |from: &str, to: &str| {
+            let text = fs::read_to_string(&low).unwrap();
+            assert!(text.contains(from), "{text}");
+            fs::write(&low, text.replacen(from, to, 1)).unwrap();
+        };
+        assert_eq!(build(&first, &[]).len(), 4);
+        finds(&first, "after a first build");
+        // What an importer of the module system does not see leaves the modules above as they are.
+        let above: &[&str] = if is_module { &["Top.Low"] } else { &["Top", "Top.Low", "Top.Mid"] };
+        for (from, to, what) in [("by rw [Nat.zero_add]", "by have h := Nat.zero_add n; rw [h]", "another proof"), ("theorem low", "\n\ntheorem low", "blank lines")] {
+            // `public` is before the blank lines.
+            edit(from, to);
+            assert_eq!(build(&first, &[]), above, "{what}");
+            finds(&first, what);
+            finds(&first, "and once more");
+        }
+        edit("\n\ntheorem low", "\n\n\ntheorem low");
+        assert_eq!(build(&first, &[]), above);
+        assert!(build(&first, &[]).is_empty());
+        finds(&first, "after a build with nothing to do");
+        // A build of one module alone, which the others see.
+        let text = fs::read_to_string(&low).unwrap();
+        fs::write(&low, format!("{text}{}theorem more : 1 = 1 := rfl\n", if is_module { "public " } else { "" })).unwrap();
+        assert_eq!(build(&first, &["Top.Low"]), ["Top.Low"]);
+        finds(&first, "after a build of one module");
+        let (ok, text) = run(&first, &["env", "lean", "UseNever.lean"]);
+        assert!(!ok && text.contains("unknown module prefix 'Never'"), "{text}");
+        // In another checkout of other text that importers do not see, over the same cache, the set never had some.
+        let second = checkout("second");
+        assert_eq!(build(&second, &[]), Vec::<String>::new(), "the cache has all of the first text");
+        let text = fs::read_to_string(second.join("Top/Low.lean")).unwrap();
+        fs::remove_dir_all(second.join(".lake")).unwrap();
+        fs::write(second.join("Top/Low.lean"), format!("{text}\n-- Nothing.\n")).unwrap();
+        build(&second, &[]);
+        finds(&second, "in a new checkout");
+        // `leap lean FILE` checks a file and builds its imports alone; a module that failed was not built either.
+        fs::remove_dir_all(second.join(".lake")).unwrap();
+        fs::write(second.join("Top/Low.lean"), format!("\n{text}")).unwrap_or_else(|e| panic!("{e}"));
+        let (ok, text) = run(&second, &["lean", "Top/Mid.lean"]);
+        assert!(ok, "{text}");
+        let (ok, text) = run(&second, &["env", "lean", "UseMid.lean"]);
+        assert!(!ok && text.contains("of module Top.Mid does not exist"), "{text}");
+        let never = fs::read_to_string(second.join("Never.lean")).unwrap();
+        fs::write(second.join("Never.lean"), format!("{never}#check absent\n")).unwrap();
+        assert!(!run(&second, &["build", "--no-olean", "Never"]).0);
+        fs::write(second.join("Never.lean"), never).unwrap();
+        let (ok, text) = run(&second, &["env", "lean", "UseNever.lean"]);
+        assert!(!ok && text.contains("unknown module prefix 'Never'"), "{text}");
+        finds(&second, "after a build that failed above");
+    }
+}
+
 /// What a file or script imports is the builds that are there, leap's and stock's side by side, whatever the sources are by now. No
 /// source is built for a script, and its command leaves the workspace's builds as they are.
 #[test]
