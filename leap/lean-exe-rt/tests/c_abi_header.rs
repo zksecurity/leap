@@ -303,12 +303,18 @@ int main(void) {
 
     let mut cc = Command::new("cc");
     cc.arg("-O2")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg(format!("-I{}", inc.display()))
         .arg(&c_path)
         .arg(&lib)
-        .args(["-lm", "-lpthread", "-ldl"])
-        .arg("-o")
-        .arg(&bin_path);
+        .args(["-lm", "-lpthread", "-ldl"]);
+    if cfg!(target_os = "macos") {
+        cc.arg("-Wl,-dead_strip");
+    } else {
+        cc.arg("-Wl,--gc-sections");
+    }
+    cc.arg("-o").arg(&bin_path);
     let out = cc.output().expect("run cc");
     assert!(
         out.status.success(),
@@ -394,12 +400,18 @@ int main(void) {
 
     let mut cc = Command::new("cc");
     cc.arg("-O2")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg(format!("-I{}", inc.display()))
         .arg(&c_path)
         .arg(&lib)
-        .args(["-lm", "-lpthread", "-ldl"])
-        .arg("-o")
-        .arg(&bin_path);
+        .args(["-lm", "-lpthread", "-ldl"]);
+    if cfg!(target_os = "macos") {
+        cc.arg("-Wl,-dead_strip");
+    } else {
+        cc.arg("-Wl,--gc-sections");
+    }
+    cc.arg("-o").arg(&bin_path);
     let out = cc.output().expect("run cc");
     assert!(
         out.status.success(),
