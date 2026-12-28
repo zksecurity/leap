@@ -189,6 +189,15 @@ static lean_object* init_once_val(void) {
     return lean_mk_string("from-c-once");
 }
 
+static lean_object* c_task_work(lean_object* unit) {
+    (void)unit;
+    return lean_box(21);
+}
+
+static lean_object* c_task_double(lean_object* x) {
+    return lean_box(lean_unbox(x) * 2);
+}
+
 int main(void) {
     /* 1. Cross-boundary alloc/free across small (<=1024) and large (>1024) sizes, both directions. */
     size_t sizes[] = {32, 512, 1024, 2048, 8192};
@@ -273,6 +282,16 @@ int main(void) {
     assert(lean_array_size(arr) == 2);
     assert(lean_object_data_byte_size(arr) == 24 + 2 * sizeof(void*));
     lean_dec(arr);
+
+    /* 7. Task manager C ABI via lean.h (`lean_task_spawn`, `lean_task_map`, `lean_task_get`). */
+    lean_init_task_manager_using(2);
+    lean_object* work_fn = lean_alloc_closure((void*)c_task_work, 1, 0);
+    lean_object* t1 = lean_task_spawn_core(work_fn, 0, false);
+    lean_object* dbl_fn = lean_alloc_closure((void*)c_task_double, 1, 0);
+    lean_object* t2 = lean_task_map_core(dbl_fn, t1, 0, false, false);
+    assert(lean_unbox(lean_task_get(t2)) == 42);
+    lean_dec(t2);
+    lean_finalize_task_manager();
 
     puts("C_ABI_HEADER_OK");
     return 0;

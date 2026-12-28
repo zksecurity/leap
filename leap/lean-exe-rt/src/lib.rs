@@ -6,6 +6,7 @@
 //! `lean-rt`'s runtime primitives (`Init`/`Std`/`IO`/`UV`).
 
 mod c_abi;
+mod tasks;
 
 use lean_rt::externs::{self, Extern};
 use lean_rt::interp::{Host, Prim, R, Rt, trap};
@@ -209,6 +210,7 @@ static PRIM_INDEX: LazyLock<PrimIndex> = LazyLock::new(|| {
         by_lean.insert(ext.lean, id);
         by_sym.entry(ext.symbol).or_insert(id);
     }
+    tasks::install_overrides(&mut prims, &by_lean, &by_sym);
     if let Some(&id) = by_sym.get("lean_io_initializing") {
         prims[id as usize] = |_, _| Ok(c_abi::is_initializing() as u64);
     }
@@ -693,6 +695,7 @@ pub extern "C" fn leap_exe_run_main(
             }
             drop(init_obj);
             c_abi::lean_io_mark_end_initialization();
+            tasks::init_task_manager();
 
             let res_word = match main_arity {
                 1 => {
@@ -713,6 +716,7 @@ pub extern "C" fn leap_exe_run_main(
                 _ => fatal("invalid main arity"),
             };
 
+            tasks::finalize_task_manager();
             with_rt(|rt| lean_rt::tasks::finish(rt));
 
             // SAFETY: `res_word` is an owned `EStateM.Result IO.Error (Unit | UInt32)`.
