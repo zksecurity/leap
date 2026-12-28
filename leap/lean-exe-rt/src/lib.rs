@@ -5,6 +5,9 @@
 //! dispatch (`lean_apply_1..16`, `lean_apply_n`, `lean_apply_m`) and thread-local access to
 //! `lean-rt`'s runtime primitives (`Init`/`Std`/`IO`/`UV`).
 
+extern crate leap_exe_kernel;
+extern crate leap_exe_lean;
+
 mod c_abi;
 mod tasks;
 

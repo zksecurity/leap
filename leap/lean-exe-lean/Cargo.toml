@@ -1,0 +1,22 @@
+[package]
+name = "lean-exe-lean"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Standalone Lean library runtime helpers (Expr, Level, MetavarContext, ImportedConsts, utilities) for direct-LLVM leap executables"
+
+[lib]
+name = "leap_exe_lean"
+crate-type = ["rlib"]
+
+[dependencies]
+lean-rt = { path = "../lean-rt", features = ["direct-alloc"] }
+libc = "0.2"
+num-bigint = "0.4"
+rustc-hash = "2"
+smallvec = "1"
+
+[profile.release]
+debug = 1
+panic = "abort"

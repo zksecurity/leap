@@ -1,0 +1,23 @@
+[package]
+name = "lean-exe-kernel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "In-process standalone kernel bridge (`libleap_exe_kernel.a`) over leap_kernel::parse::Input"
+
+[lib]
+name = "leap_exe_kernel"
+crate-type = ["rlib"]
+
+[dependencies]
+leap-kernel = { path = "../../kernel" }
+lean-rt = { path = "../lean-rt", features = ["direct-alloc"] }
+num-bigint = "0.4"
+num-traits = "0.2"
+rustc-hash = "2"
+smallvec = "1"
+
+[profile.release]
+debug = 1
+panic = "abort"

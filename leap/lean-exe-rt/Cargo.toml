@@ -11,6 +11,8 @@ name = "leap_exe_rt"
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+lean-exe-kernel = { path = "../lean-exe-kernel" }
+lean-exe-lean = { path = "../lean-exe-lean" }
 lean-rt = { path = "../lean-rt", features = ["direct-alloc"] }
 libc = "0.2"
 mimalloc = { version = "0.1", default-features = false }
