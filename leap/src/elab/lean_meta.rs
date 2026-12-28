@@ -2427,33 +2427,11 @@ struct LoadedSubpack {
     entries: Vec<([u8; 32], PackedSection)>,
 }
 
-/// Minimum `(num, den)` fraction of sections and bytes a subpack must cover to be reused.
-/// Dependency warmup and large builds require 75% so they do not stay on a toolchain-only subpack.
-/// Smaller builds accept 25% because they only read existing packs.
-fn subpack_min_ratio(allow_create: bool) -> (usize, usize) {
-    if allow_create { (3, 4) } else { (1, 4) }
-}
-
-/// Reuse an existing region pack whose sections cover at least 75% of the requested sections and bytes
-/// (either a prefix subpack or a superset pack whose extra sections remain demand-paged and untouched).
-/// Verify the pack's own versioned key before using any of its packed pointers.
-#[cfg(test)]
-fn workspace_subpack(
-    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize,
-) -> Option<([u8; 32], std::path::PathBuf, std::path::PathBuf)> {
-    workspace_subpack_min(dir, hashes, bytes, 3, 4)
-}
-
-#[cfg(test)]
-fn workspace_subpack_min(
-    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize, min_num: usize, min_den: usize,
-) -> Option<([u8; 32], std::path::PathBuf, std::path::PathBuf)> {
-    workspace_subpack_loaded(dir, hashes, bytes, min_num, min_den)
-        .map(|s| (s.key, s.pack_path, s.idx_path))
-}
-
+/// A writer requires 75% coverage of the request before forgoing a new pack. Read-only builds
+/// also use a pack that covers a quarter of the request or is itself at least 75% in use. A
+/// workspace can grow much larger than its toolchain pack while still using the entire pack.
 fn workspace_subpack_loaded(
-    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize, min_num: usize, min_den: usize,
+    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize, allow_create: bool,
 ) -> Option<LoadedSubpack> {
     let mut best: Option<(usize, std::cmp::Reverse<usize>, LoadedSubpack)> = None;
     for file in std::fs::read_dir(dir).ok()?.flatten() {
@@ -2464,13 +2442,23 @@ fn workspace_subpack_loaded(
         if entries.len() > hashes.len().saturating_mul(4) { continue; }
         let mut matched_count = 0usize;
         let mut matched_bytes = 0usize;
+        let mut unused_bytes = 0usize;
         for (hash, e) in &entries {
             if hashes.contains(hash) {
                 matched_count += 1;
-                matched_bytes += e.size;
+                matched_bytes = matched_bytes.saturating_add(e.size);
+            } else {
+                unused_bytes = unused_bytes.saturating_add(e.size);
             }
         }
-        if matched_count * min_den < hashes.len() * min_num || matched_bytes * min_den < bytes * min_num { continue; }
+        if matched_count == 0 { continue; }
+        let enough = if allow_create {
+            matched_count >= hashes.len() - hashes.len() / 4 && matched_bytes >= bytes - bytes / 4
+        } else {
+            (matched_count >= hashes.len().div_ceil(4) && matched_bytes >= bytes.div_ceil(4))
+                || (entries.len() - matched_count <= matched_count / 3 && unused_bytes <= matched_bytes / 3)
+        };
+        if !enough { continue; }
         let score = (matched_bytes, std::cmp::Reverse(entries.len()));
         if best.as_ref().is_some_and(|(b_bytes, b_len, _)| score <= (*b_bytes, *b_len)) { continue; }
         let pack = path.with_extension("pack");
@@ -2829,16 +2817,9 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
         (load_from_paths(key, &pack_path, &idx_path), true)
     } else {
         let seen_hashes: rustc_hash::FxHashSet<[u8; 32]> = keys.iter().map(|(h, _)| *h).collect();
-        let (min_num, min_den) = subpack_min_ratio(allow_create);
-        if (allow_create || !is_multi_module_build())
-            && let Some(sub) = workspace_subpack_loaded(
-                pack_path.parent().expect("region-packs dir"),
-                &seen_hashes,
-                total_bytes,
-                min_num,
-                min_den,
-            )
-        {
+        if let Some(sub) = workspace_subpack_loaded(
+            pack_path.parent().expect("region-packs dir"), &seen_hashes, total_bytes, allow_create,
+        ) {
             let mut entries = DigestHashMap::with_capacity_and_hasher(sub.entries.len(), Default::default());
             for (h, sec) in sub.entries {
                 entries.insert(h, sec);
@@ -6868,10 +6849,8 @@ mod startup_cache_tests {
     }
 
     #[test]
-    fn workspace_subpack_min_respects_threshold_ratio() {
-        use super::{PackedSection, startup_pack_key, subpack_min_ratio, workspace_subpack, workspace_subpack_loaded, workspace_subpack_min};
-        assert_eq!(subpack_min_ratio(true), (3, 4));
-        assert_eq!(subpack_min_ratio(false), (1, 4));
+    fn workspace_subpack_matches_by_request_or_by_pack_coverage() {
+        use super::{PackedSection, startup_pack_key, workspace_subpack_loaded};
         let dir = std::env::temp_dir().join(format!("leap-subpack-ratio-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -6891,24 +6870,33 @@ mod startup_cache_tests {
         std::fs::write(&idx_path, bincode::serialize(&(key, 200usize, entries.clone())).unwrap()).unwrap();
 
         let wanted: rustc_hash::FxHashSet<[u8; 32]> = [h1, h2, h3, h4].into_iter().collect();
-        let (c_num, c_den) = subpack_min_ratio(true);
-        assert!(workspace_subpack(&dir, &wanted, 400).is_none());
-        assert!(workspace_subpack_loaded(&dir, &wanted, 400, c_num, c_den).is_none());
-        let (r_num, r_den) = subpack_min_ratio(false);
-        let hit = workspace_subpack_min(&dir, &wanted, 400, r_num, r_den).expect("1/4 threshold should accept 50% subpack");
-        assert_eq!(hit.0, key);
-        assert_eq!(hit.1, pack_path);
-        assert_eq!(hit.2, idx_path);
-        let loaded = workspace_subpack_loaded(&dir, &wanted, 400, r_num, r_den).expect("loaded subpack");
+        assert!(workspace_subpack_loaded(&dir, &wanted, 400, true).is_none());
+        let loaded = workspace_subpack_loaded(&dir, &wanted, 400, false).unwrap();
+        assert_eq!(loaded.pack_path, pack_path);
+        assert_eq!(loaded.idx_path, idx_path);
         assert_eq!(loaded.key, key);
         assert_eq!(loaded.pack_len, 200);
         assert_eq!(loaded.entries, entries);
+
+        // A quarter of the request suffices even when half of the pack goes unused.
+        let quarter = [h1, h3, h4, [5; 32]].into_iter().collect();
+        assert!(workspace_subpack_loaded(&dir, &quarter, 400, false).is_some());
+        assert!(workspace_subpack_loaded(&dir, &quarter, 401, false).is_none());
+
+        // A small base still serves the whole of its contents after the workspace grows.
+        let mut large: rustc_hash::FxHashSet<_> = (1..=16).map(|i| [i; 32]).collect();
+        assert!(workspace_subpack_loaded(&dir, &large, 1600, true).is_none());
+        assert_eq!(workspace_subpack_loaded(&dir, &large, 1600, false).unwrap().key, key);
+        large.remove(&h2);
+        assert!(workspace_subpack_loaded(&dir, &large, 1500, false).is_none());
+        large.remove(&h1);
+        assert!(workspace_subpack_loaded(&dir, &large, 1400, false).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn workspace_subpack_requires_compatible_sections_and_version() {
-        use super::{PackedSection, startup_pack_key, workspace_subpack};
+        use super::{PackedSection, startup_pack_key, workspace_subpack_loaded};
         let root = std::env::temp_dir().join(format!("leap-subpack-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let entries: Vec<_> = (0..3u8).map(|i| ([i; 32], PackedSection {
@@ -6920,13 +6908,14 @@ mod startup_cache_tests {
             std::fs::write(root.join("test.idx"), bincode::serialize(&(version, 12288usize, &entries)).unwrap()).unwrap();
         };
         write(key);
-        assert!(workspace_subpack(&root, &requested, 16384).is_none());
+        assert!(workspace_subpack_loaded(&root, &requested, 16384, true).is_none());
         std::fs::File::create(root.join("test.pack")).unwrap().set_len(12288).unwrap();
-        assert_eq!(workspace_subpack(&root, &requested, 16384).unwrap().0, key);
+        assert_eq!(workspace_subpack_loaded(&root, &requested, 16384, true).unwrap().key, key);
         let unrelated = (1..5u8).map(|i| [i; 32]).collect();
-        assert!(workspace_subpack(&root, &unrelated, 16384).is_none());
+        assert!(workspace_subpack_loaded(&root, &unrelated, 16384, true).is_none());
         write([0; 32]);
-        assert!(workspace_subpack(&root, &requested, 16384).is_none());
+        assert!(workspace_subpack_loaded(&root, &requested, 16384, true).is_none());
+        assert!(workspace_subpack_loaded(&root, &requested, 16384, false).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
