@@ -529,7 +529,20 @@ fn data_value_eq(a: Ref<'_>, b: Ref<'_>) -> bool {
     if a.obj_tag() != b.obj_tag() {
         return false;
     }
-    unsafe { lean_data_value_beq(a.to_owned().into_raw(), b.to_owned().into_raw()) != 0 }
+    #[cfg(not(test))]
+    {
+        unsafe { lean_data_value_beq(a.to_owned().into_raw(), b.to_owned().into_raw()) != 0 }
+    }
+    #[cfg(test)]
+    {
+        match a.obj_tag() {
+            0 => a.field(0).bytes() == b.field(0).bytes(),
+            1 => a.scalar_field::<u8>(0, 0) == b.scalar_field::<u8>(0, 0),
+            2 => name_eq(a.field(0), b.field(0)),
+            3 => nat_cmp(a.field(0), b.field(0)) == Ordering::Equal,
+            _ => false,
+        }
+    }
 }
 
 fn data_value_lt(a: Ref<'_>, b: Ref<'_>) -> bool {
