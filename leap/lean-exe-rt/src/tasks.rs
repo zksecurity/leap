@@ -18,10 +18,10 @@
 use crate::{StandaloneHost, apply_standalone};
 use lean_rt::capi::lean_register_external_class;
 use lean_rt::interp::Prim;
-use lean_rt::obj::{O, Obj, PROMISE, Ref, TASK, bx, mark_mt};
+use lean_rt::obj::{O, Obj, PROMISE, Ref, TASK, mark_mt};
 use lean_rt::typed::Erased;
 use rustc_hash::FxHashMap;
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,10 +63,11 @@ impl SendObj {
     }
 
     #[inline]
-    fn into_raw(self) -> O {
+    fn into_obj(self) -> Obj {
         let p = self.0;
         std::mem::forget(self);
-        p
+        // SAFETY: `SendObj` owned one reference to `p`, now transferred to `Obj`.
+        unsafe { Obj::from_word(p as u64) }
     }
 }
 
@@ -206,10 +207,12 @@ unsafe extern "C" fn task_node_foreach(data: *mut c_void, f: O) {
     if data.is_null() {
         return;
     }
-    // SAFETY: `mark_mt`/`mark_persistent` traverses a live `TASK` cell whose `m_fun` owns `data`.
+    // SAFETY: `mark_mt`/`mark_persistent` traverses a live `TASK` cell whose `m_fun` owns `data`
+    // and passes `f` borrowed (`b_lean_obj_arg`); `apply_owned` consumes one owned reference to `f`.
     let node = unsafe { &*(data as *const TaskNode) };
     if let Some(res) = node.result.get() {
-        let _ = unsafe { apply_standalone(f as u64, &[res.clone_obj().into_raw() as u64]) };
+        let f_owned = unsafe { Ref::from_word(f as u64).to_owned() };
+        let _ = apply_owned(f_owned, res.clone_obj(), None);
     }
 }
 
@@ -245,13 +248,22 @@ fn ptr_of<T>(r: Ref<'_, T>) -> O {
     r.addr() as O
 }
 
-/// Fast-path result check for a Lean `TASK` (checks `TaskNode::result` first for standalone tasks,
-/// falling back to `t.task_result()` for `Task.pure` and libuv promise tasks).
-fn task_finished_result(t: Ref<'_>) -> Option<O> {
+/// Fast-path result check for a Lean `TASK` returning an owned clone of the finished value
+/// (checks `TaskNode::result` first for standalone tasks, falling back to `t.task_result()` for
+/// `Task.pure` and libuv promise tasks).
+fn task_finished_owned(t: Ref<'_>) -> Option<Obj> {
     if let Some(node) = task_node_of(t) {
-        return node.result.get().map(|s| s.0);
+        return node.result.get().map(SendObj::clone_obj);
     }
-    t.task_result().map(ptr_of)
+    t.task_result().map(Ref::to_owned)
+}
+
+#[inline]
+fn task_is_finished(t: Ref<'_>) -> bool {
+    if let Some(node) = task_node_of(t) {
+        return node.result.get().is_some();
+    }
+    t.task_result().is_some()
 }
 
 /// Allocate a Lean `TASK` object wired to `node`, marking it MT-safe immediately.
@@ -627,20 +639,17 @@ fn run_ready_job(job: ReadyJob) {
     let _guard = CurrentTaskGuard::enter(&node);
     match work {
         TaskWork::Spawn { f } => {
-            let f_obj = unsafe { Obj::from_word(f.into_raw() as u64) };
-            let res = apply_owned(f_obj, Obj::scalar(0), None);
+            let res = apply_owned(f.into_obj(), Obj::scalar(0), None);
             finish_node(&node, res);
         }
         TaskWork::Map { f, is_io, .. } => {
-            let f_obj = unsafe { Obj::from_word(f.into_raw() as u64) };
-            let arg = unsafe { Obj::from_word(job.arg.expect("map source value").into_raw() as u64) };
-            let res = apply_owned(f_obj, arg, is_io.then(|| Obj::scalar(0)));
+            let arg = job.arg.expect("map source value").into_obj();
+            let res = apply_owned(f.into_obj(), arg, is_io.then(|| Obj::scalar(0)));
             finish_node(&node, res);
         }
         TaskWork::Bind { f, is_io, .. } => {
-            let f_obj = unsafe { Obj::from_word(f.into_raw() as u64) };
-            let arg = unsafe { Obj::from_word(job.arg.expect("bind source value").into_raw() as u64) };
-            let inner_task = apply_owned(f_obj, arg, is_io.then(|| Obj::scalar(0)));
+            let arg = job.arg.expect("bind source value").into_obj();
+            let inner_task = apply_owned(f.into_obj(), arg, is_io.then(|| Obj::scalar(0)));
             attach_forward(&inner_task, node);
         }
     }
@@ -648,9 +657,7 @@ fn run_ready_job(job: ReadyJob) {
 
 /// Forward the result of `inner_task` into `target` once `inner_task` finishes.
 fn attach_forward(inner_task: &Obj, target: Arc<TaskNode>) {
-    if let Some(val_raw) = task_finished_result(inner_task.borrow()) {
-        // SAFETY: `inner_task` is live and owns `val_raw`.
-        let val = unsafe { Ref::from_word(val_raw as u64).to_owned() };
+    if let Some(val) = task_finished_owned(inner_task.borrow()) {
         finish_node(&target, val);
         return;
     }
@@ -725,9 +732,7 @@ pub(crate) fn task_map_or_bind(
     keep_alive: bool,
 ) -> Obj {
     // Fast path for synchronous continuations on an already-finished source task.
-    if sync && let Some(val_raw) = task_finished_result(source.borrow()) {
-        // SAFETY: `source` is live and owns `val_raw`.
-        let val = unsafe { Ref::from_word(val_raw as u64).to_owned() };
+    if sync && let Some(val) = task_finished_owned(source.borrow()) {
         let res = apply_owned(f, val, is_io.then(|| Obj::scalar(0)));
         return if is_bind { res } else { task_pure(res) };
     }
@@ -742,9 +747,7 @@ pub(crate) fn task_map_or_bind(
     let task = make_task_obj(&node);
 
     // Check if `source` already completed.
-    if let Some(val_raw) = task_finished_result(source.borrow()) {
-        // SAFETY: `source` is live and owns `val_raw`.
-        let val = unsafe { Ref::from_word(val_raw as u64).to_owned() };
+    if let Some(val) = task_finished_owned(source.borrow()) {
         let job = ReadyJob { node, arg: Some(SendObj::from_obj(val)) };
         if sync {
             run_sync_job(job);
@@ -820,9 +823,29 @@ pub(crate) fn wait_task_borrowed(t: Ref<'_>) -> O {
 }
 
 pub(crate) fn wait_task_owned(t: Ref<'_>) -> Obj {
-    let raw = wait_task_borrowed(t);
-    // SAFETY: `t` owns the completed result while borrowed.
-    unsafe { Ref::from_word(raw as u64).to_owned() }
+    drain_sync_queue();
+    if let Some(node) = task_node_of(t) {
+        if let Some(res) = node.result.get() {
+            return res.clone_obj();
+        }
+        let _blocking = BlockingGuard::enter(manager());
+        let mut inner = node.mu.lock().unwrap();
+        while inner.state != STATE_FINISHED {
+            inner = node.cv.wait(inner).unwrap();
+        }
+        drop(inner);
+        return node.result.get().expect("live finished task has result").clone_obj();
+    }
+    if let Some(val) = t.task_result() {
+        return val.to_owned();
+    }
+    let _blocking = BlockingGuard::enter(manager());
+    loop {
+        if let Some(val) = t.task_result() {
+            return val.to_owned();
+        }
+        thread::yield_now();
+    }
 }
 
 pub(crate) fn task_cancel(t: Ref<'_>) {
@@ -859,14 +882,14 @@ pub(crate) fn task_state(t: Ref<'_>) -> u8 {
 }
 
 /// Wait for the first task in `task_list` to finish and return that winning `Task` (borrowed).
-pub(crate) fn wait_any_task(task_list: Ref<'_>) -> O {
+pub(crate) fn wait_any_task<'a>(task_list: Ref<'a>) -> Ref<'a> {
     drain_sync_queue();
-    let mut tasks: Vec<Ref<'_>> = Vec::new();
+    let mut tasks: Vec<Ref<'a>> = Vec::new();
     let mut cur = task_list;
     while !cur.is_scalar() {
         let head = cur.field(0);
-        if task_finished_result(head).is_some() {
-            return ptr_of(head);
+        if task_is_finished(head) {
+            return head;
         }
         tasks.push(head);
         cur = cur.field(1);
@@ -878,13 +901,13 @@ pub(crate) fn wait_any_task(task_list: Ref<'_>) -> O {
         cv: Condvar::new(),
     });
     for (idx, &t_ref) in tasks.iter().enumerate() {
-        if task_finished_result(t_ref).is_some() {
-            return ptr_of(t_ref);
+        if task_is_finished(t_ref) {
+            return t_ref;
         }
         if let Some(node) = task_node_of(t_ref) {
             let mut inner = node.mu.lock().unwrap();
             if inner.state == STATE_FINISHED {
-                return ptr_of(t_ref);
+                return t_ref;
             }
             inner.wait_any.push((Arc::clone(&gate), idx));
         }
@@ -897,7 +920,7 @@ pub(crate) fn wait_any_task(task_list: Ref<'_>) -> O {
         }
         w.unwrap()
     };
-    ptr_of(tasks[winner])
+    tasks[winner]
 }
 
 // ============================================================================
@@ -959,17 +982,17 @@ fn option_get_or_block_obj(opt: Obj) -> Obj {
 // ============================================================================
 
 struct RawMutex {
-    mu: libc::pthread_mutex_t,
+    mu: UnsafeCell<libc::pthread_mutex_t>,
 }
 
 unsafe extern "C" fn raw_mutex_finalize(data: *mut c_void) {
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` was allocated by `Box::into_raw` in `new_pthread_mutex`.
+    // SAFETY: `data` was allocated by `Box::into_raw` in `new_pthread_mutex` and no live reference remains.
     unsafe {
-        let mut boxed = Box::from_raw(data as *mut RawMutex);
-        libc::pthread_mutex_destroy(&mut boxed.mu);
+        let boxed = Box::from_raw(data as *mut RawMutex);
+        libc::pthread_mutex_destroy(boxed.mu.get());
     }
 }
 
@@ -978,8 +1001,8 @@ static MUTEX_CLASS: LazyLock<usize> = LazyLock::new(|| {
 });
 
 fn new_pthread_mutex(recursive: bool) -> Obj {
-    let mut boxed = Box::new(RawMutex {
-        mu: libc::PTHREAD_MUTEX_INITIALIZER,
+    let boxed = Box::new(RawMutex {
+        mu: UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER),
     });
     // SAFETY: `boxed.mu` is owned and initialized once before publishing.
     unsafe {
@@ -987,10 +1010,10 @@ fn new_pthread_mutex(recursive: bool) -> Obj {
             let mut attr: libc::pthread_mutexattr_t = std::mem::zeroed();
             libc::pthread_mutexattr_init(&mut attr);
             libc::pthread_mutexattr_settype(&mut attr, libc::PTHREAD_MUTEX_RECURSIVE);
-            libc::pthread_mutex_init(&mut boxed.mu, &attr);
+            libc::pthread_mutex_init(boxed.mu.get(), &attr);
             libc::pthread_mutexattr_destroy(&mut attr);
         } else {
-            libc::pthread_mutex_init(&mut boxed.mu, std::ptr::null());
+            libc::pthread_mutex_init(boxed.mu.get(), std::ptr::null());
         }
     }
     let ptr = Box::into_raw(boxed) as usize;
@@ -1001,23 +1024,25 @@ fn new_pthread_mutex(recursive: bool) -> Obj {
 
 #[inline]
 fn mutex_ptr(r: Ref<'_>) -> *mut libc::pthread_mutex_t {
-    let (_, data) = r.external_word().expect("pthread mutex external");
-    // SAFETY: `data` points to a live `RawMutex` kept alive by borrowed external `r`.
-    unsafe { &mut (*(data as *mut RawMutex)).mu as *mut libc::pthread_mutex_t }
+    let (kind, data) = r.external_word().expect("pthread mutex external");
+    assert!(kind == *MUTEX_CLASS && data != 0, "expected RawMutex external");
+    // SAFETY: `kind == *MUTEX_CLASS` ensures `data` is a live `RawMutex` kept alive by borrowed `r`;
+    // `UnsafeCell::get()` returns a raw pointer without asserting exclusive `&mut` access.
+    unsafe { (*(data as *const RawMutex)).mu.get() }
 }
 
 struct RawRwLock {
-    rw: libc::pthread_rwlock_t,
+    rw: UnsafeCell<libc::pthread_rwlock_t>,
 }
 
 unsafe extern "C" fn raw_rwlock_finalize(data: *mut c_void) {
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` was allocated by `Box::into_raw` in `new_pthread_rwlock`.
+    // SAFETY: `data` was allocated by `Box::into_raw` in `new_pthread_rwlock` and no live reference remains.
     unsafe {
-        let mut boxed = Box::from_raw(data as *mut RawRwLock);
-        libc::pthread_rwlock_destroy(&mut boxed.rw);
+        let boxed = Box::from_raw(data as *mut RawRwLock);
+        libc::pthread_rwlock_destroy(boxed.rw.get());
     }
 }
 
@@ -1026,12 +1051,12 @@ static RWLOCK_CLASS: LazyLock<usize> = LazyLock::new(|| {
 });
 
 fn new_pthread_rwlock() -> Obj {
-    let mut boxed = Box::new(RawRwLock {
-        rw: libc::PTHREAD_RWLOCK_INITIALIZER,
+    let boxed = Box::new(RawRwLock {
+        rw: UnsafeCell::new(libc::PTHREAD_RWLOCK_INITIALIZER),
     });
     // SAFETY: `boxed.rw` is owned and initialized once before publishing.
     unsafe {
-        libc::pthread_rwlock_init(&mut boxed.rw, std::ptr::null());
+        libc::pthread_rwlock_init(boxed.rw.get(), std::ptr::null());
     }
     let ptr = Box::into_raw(boxed) as usize;
     let ext = Obj::external_word(*RWLOCK_CLASS, ptr);
@@ -1041,23 +1066,25 @@ fn new_pthread_rwlock() -> Obj {
 
 #[inline]
 fn rwlock_ptr(r: Ref<'_>) -> *mut libc::pthread_rwlock_t {
-    let (_, data) = r.external_word().expect("pthread rwlock external");
-    // SAFETY: `data` points to a live `RawRwLock` kept alive by borrowed external `r`.
-    unsafe { &mut (*(data as *mut RawRwLock)).rw as *mut libc::pthread_rwlock_t }
+    let (kind, data) = r.external_word().expect("pthread rwlock external");
+    assert!(kind == *RWLOCK_CLASS && data != 0, "expected RawRwLock external");
+    // SAFETY: `kind == *RWLOCK_CLASS` ensures `data` is a live `RawRwLock` kept alive by borrowed `r`;
+    // `UnsafeCell::get()` returns a raw pointer without asserting exclusive `&mut` access.
+    unsafe { (*(data as *const RawRwLock)).rw.get() }
 }
 
 struct RawCondvar {
-    cv: libc::pthread_cond_t,
+    cv: UnsafeCell<libc::pthread_cond_t>,
 }
 
 unsafe extern "C" fn raw_condvar_finalize(data: *mut c_void) {
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` was allocated by `Box::into_raw` in `new_pthread_condvar`.
+    // SAFETY: `data` was allocated by `Box::into_raw` in `new_pthread_condvar` and no live reference remains.
     unsafe {
-        let mut boxed = Box::from_raw(data as *mut RawCondvar);
-        libc::pthread_cond_destroy(&mut boxed.cv);
+        let boxed = Box::from_raw(data as *mut RawCondvar);
+        libc::pthread_cond_destroy(boxed.cv.get());
     }
 }
 
@@ -1066,12 +1093,12 @@ static CONDVAR_CLASS: LazyLock<usize> = LazyLock::new(|| {
 });
 
 fn new_pthread_condvar() -> Obj {
-    let mut boxed = Box::new(RawCondvar {
-        cv: libc::PTHREAD_COND_INITIALIZER,
+    let boxed = Box::new(RawCondvar {
+        cv: UnsafeCell::new(libc::PTHREAD_COND_INITIALIZER),
     });
     // SAFETY: `boxed.cv` is owned and initialized once before publishing.
     unsafe {
-        libc::pthread_cond_init(&mut boxed.cv, std::ptr::null());
+        libc::pthread_cond_init(boxed.cv.get(), std::ptr::null());
     }
     let ptr = Box::into_raw(boxed) as usize;
     let ext = Obj::external_word(*CONDVAR_CLASS, ptr);
@@ -1081,9 +1108,11 @@ fn new_pthread_condvar() -> Obj {
 
 #[inline]
 fn condvar_ptr(r: Ref<'_>) -> *mut libc::pthread_cond_t {
-    let (_, data) = r.external_word().expect("pthread condvar external");
-    // SAFETY: `data` points to a live `RawCondvar` kept alive by borrowed external `r`.
-    unsafe { &mut (*(data as *mut RawCondvar)).cv as *mut libc::pthread_cond_t }
+    let (kind, data) = r.external_word().expect("pthread condvar external");
+    assert!(kind == *CONDVAR_CLASS && data != 0, "expected RawCondvar external");
+    // SAFETY: `kind == *CONDVAR_CLASS` ensures `data` is a live `RawCondvar` kept alive by borrowed `r`;
+    // `UnsafeCell::get()` returns a raw pointer without asserting exclusive `&mut` access.
+    unsafe { (*(data as *const RawCondvar)).cv.get() }
 }
 
 // ============================================================================
@@ -1150,9 +1179,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     fn prim_io_wait_any[](_rt: StandaloneHost, _t: Erased, tasks: Ref, _w: Erased) -> Obj {
-        let winner = wait_any_task(tasks);
-        // SAFETY: `winner` is a task element kept alive by borrowed `tasks`.
-        Ok(wait_task_owned(unsafe { Ref::from_word(winner as u64) }))
+        Ok(wait_task_owned(wait_any_task(tasks)))
     }
 }
 
@@ -1445,7 +1472,7 @@ def_task_c_abi! {
     lean_task_get(t: b) -> O => wait_task_borrowed(t);
     lean_io_cancel_core(t: b) -> () => task_cancel(t);
     lean_io_get_task_state_core(t: b) -> u8 => task_state(t);
-    lean_io_wait_any_core(task_list: b) -> O => wait_any_task(task_list);
+    lean_io_wait_any_core(task_list: b) -> O => ptr_of(wait_any_task(task_list));
 }
 
 #[cfg(test)]
@@ -1453,21 +1480,21 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    extern "C" fn ret_const_fn(val: O, _unit: O) -> O {
+    unsafe extern "C" fn ret_const_fn(val: O, _unit: O) -> O {
         val
     }
 
-    extern "C" fn add_one_fn(x: O) -> O {
+    unsafe extern "C" fn add_one_fn(x: O) -> O {
         let n = unsafe { Ref::from_word(x as u64) }.unbox();
         Obj::scalar(n + 1).into_raw()
     }
 
-    extern "C" fn bind_pure_add_fn(x: O) -> O {
+    unsafe extern "C" fn bind_pure_add_fn(x: O) -> O {
         let n = unsafe { Ref::from_word(x as u64) }.unbox();
         task_pure(Obj::scalar(n + 1)).into_raw()
     }
 
-    extern "C" fn spin_until_canceled_fn(counter_box: O, _unit: O) -> O {
+    unsafe extern "C" fn spin_until_canceled_fn(counter_box: O, _unit: O) -> O {
         let ptr = unsafe { Ref::from_word(counter_box as u64) }.unbox() as *const AtomicUsize;
         unsafe { (*ptr).fetch_add(1, Ordering::Relaxed) };
         while !task_check_canceled() {
@@ -1476,7 +1503,7 @@ mod tests {
         Obj::scalar(99).into_raw()
     }
 
-    extern "C" fn contender_lock_fn(mu_obj: O, _unit: O) -> O {
+    unsafe extern "C" fn contender_lock_fn(mu_obj: O, _unit: O) -> O {
         let mu = unsafe { Ref::from_word(mu_obj as u64) };
         unsafe {
             libc::pthread_mutex_lock(mutex_ptr(mu));
@@ -1486,12 +1513,12 @@ mod tests {
         Obj::scalar(1).into_raw()
     }
 
-    extern "C" fn sleep_ret_41_fn(_unit: O) -> O {
+    unsafe extern "C" fn sleep_ret_41_fn(_unit: O) -> O {
         thread::sleep(std::time::Duration::from_millis(15));
         Obj::scalar(41).into_raw()
     }
 
-    extern "C" fn holder_mutex_wait_fn(mu_obj: O, _unit: O) -> O {
+    unsafe extern "C" fn holder_mutex_wait_fn(mu_obj: O, _unit: O) -> O {
         let mu = unsafe { Obj::from_word(mu_obj as u64) };
         unsafe { libc::pthread_mutex_lock(mutex_ptr(mu.borrow())) };
         let c1 = Obj::closure_from_ptr(contender_lock_fn as *const () as usize, 2, 1, |_| mu.clone());
@@ -1574,7 +1601,7 @@ mod tests {
                 list = Obj::ctor(1, [t, list], 0);
             }
             let winner = wait_any_task(list.borrow());
-            let val = wait_task_owned(unsafe { Ref::from_word(winner as u64) });
+            let val = wait_task_owned(winner);
             assert!((10..18).contains(&val.borrow().unbox()));
         }
     }
