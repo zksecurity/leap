@@ -301,6 +301,10 @@ int main(void) {
     let bin_path = tmp.join("harness");
     std::fs::write(&c_path, c_src).expect("write harness.c");
 
+    // Link with `--gc-sections` / `-dead_strip` (matching the standalone linker in `exe_build.rs`):
+    // `libleap_exe_rt.a`'s `c_abi.rs` calls `Init/System/IOError.lean` exports (`lean_mk_io_user_error`,
+    // `lean_io_error_to_string`) supplied by `libInit.a` in emitted Lean executables, so standalone C
+    // harnesses without `libInit.a` discard unreferenced sections cleanly.
     let mut cc = Command::new("cc");
     cc.arg("-O2")
         .arg("-ffunction-sections")
@@ -398,6 +402,10 @@ int main(void) {
     let bin_path = tmp.join("shutdown");
     std::fs::write(&c_path, c_src).expect("write shutdown.c");
 
+    // Link with `--gc-sections` / `-dead_strip` (matching the standalone linker in `exe_build.rs`):
+    // `libleap_exe_rt.a`'s `c_abi.rs` calls `Init/System/IOError.lean` exports (`lean_mk_io_user_error`,
+    // `lean_io_error_to_string`) supplied by `libInit.a` in emitted Lean executables, so standalone C
+    // harnesses without `libInit.a` discard unreferenced sections cleanly.
     let mut cc = Command::new("cc");
     cc.arg("-O2")
         .arg("-ffunction-sections")
