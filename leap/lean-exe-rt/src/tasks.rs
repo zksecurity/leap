@@ -1597,15 +1597,23 @@ mod tests {
     }
 
     unsafe extern "C" fn allocate_and_report_heartbeats_fn(_unit: O) -> O {
-        // Record heartbeats before allocating, then allocate many constructors so the next task
-        // running on the same worker must observe reset heartbeats (0), not this task's count.
-        let before = lean_rt::obj::heartbeats();
+        // Call the real `IO.getNumHeartbeats` primitive (`lean_io_get_num_heartbeats`) before and
+        // after allocating 200 constructors so each task on a worker observes 0 at start and exact
+        // stock allocation count (200) inside the task.
+        let before = unsafe { Obj::from_word(crate::invoke_prim_by_sym("lean_io_get_num_heartbeats", &[0])) }
+            .borrow()
+            .unbox();
         let mut acc = Obj::scalar(0);
         for i in 0..200usize {
             acc = Obj::ctor(1, [Obj::scalar(i), acc], 0);
         }
+        let after = unsafe { Obj::from_word(crate::invoke_prim_by_sym("lean_io_get_num_heartbeats", &[0])) }
+            .borrow()
+            .unbox();
         drop(acc);
-        Obj::scalar(before as usize).into_raw()
+        assert_eq!(before, 0, "worker must reset heartbeats to 0 before each task");
+        assert_eq!(after, 200, "200 constructor allocations must charge 200 heartbeats");
+        Obj::scalar(after).into_raw()
     }
 
     #[test]
@@ -1628,7 +1636,7 @@ mod tests {
         for _ in 0..16 {
             let c = Obj::closure_from_ptr(allocate_and_report_heartbeats_fn as *const () as usize, 1, 0, |_| unreachable!());
             let t = task_spawn(c, 0, false, true);
-            assert_eq!(wait_task_owned(t.borrow()).borrow().unbox(), 0);
+            assert_eq!(wait_task_owned(t.borrow()).borrow().unbox(), 200);
         }
     }
 
