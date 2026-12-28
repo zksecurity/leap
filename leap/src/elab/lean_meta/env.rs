@@ -1703,6 +1703,8 @@ pub struct Exts {
     imported_consts_cache: FxHashMap<(usize, NameKey), (Obj, Obj)>,
     /// The views of `Environment.asyncConstsMap`'s collections Lean code can reach (`async_consts`).
     async_views: Vec<State>,
+    /// Geometric threshold for sweeping `async_views` in `forget_terms`.
+    async_views_sweep_at: usize,
     /// The private and public collection of `asyncConstsMap` materialized last.
     async_cache: [Option<async_consts::Cached>; 2],
     /// The entry key of each extension's state after an import layer (`scoped_state`), and the entry keys by
@@ -2024,6 +2026,7 @@ impl Exts {
         self.async_cache = Default::default();
         loop {
             let views_before = self.async_views.len();
+            self.sweep_async_views();
             self.forget_terms();
             self.retired_bindings.collect();
             self.journal_payloads.collect();
@@ -2222,6 +2225,12 @@ impl Exts {
         self.resolve_env = None;
     }
 
+    fn sweep_async_views(&mut self) {
+        // A view only the table holds is out of Lean code's reach.
+        self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
+        self.async_views_sweep_at = (self.async_views.len() * 2).max(64);
+    }
+
     pub fn forget_terms(&mut self) {
         self.resolve_env = None;
         self.retired_views.clear();
@@ -2233,12 +2242,14 @@ impl Exts {
         self.checked_env = None;
         self.find_memo.clear();
         crate::shared::clear_map(&mut self.consts);
-        // A view only the table holds is out of Lean code's reach.
-        self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
+        if self.async_views.len() >= self.async_views_sweep_at {
+            self.sweep_async_views();
+        }
         self.collect_realizations();
     }
 
     fn finish_module(&mut self) {
+        self.sweep_async_views();
         self.published_declarations = Default::default();
         self.published_extensions = Default::default();
         self.realizations.end_module();
@@ -16939,20 +16950,47 @@ fn modify_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Obj, f: Obj) -> 
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let v = exts_version(exts.borrow())?;
     sync_version(rt, v)?;
-    // `Array.modify` transfers a unique array's element into the callback. Removing the map entry
-    // also lets a unique persistent-map path transfer its state without an extra reference.
-    let s = if v != 0 && v & (1 << 63) == 0 && exts.is_exclusive() {
-        rt.host.exts.versions[v - 1].remove(&ext_idx(ext))
-    } else { None };
-    let s = match s { Some(s) => s, None => state(rt, ext, v)? };
-    let witness = rt.host.has_elab() && scope_witness(rt)? == Some(ext_idx(ext));
+    let idx = ext_idx(ext);
+    let exclusive = v != 0 && v & (1 << 63) == 0 && exts.is_exclusive();
+    if exclusive && !rt.host.exts.dead_versions.borrow().is_empty() {
+        // Reclaim dead cloned versions before mutating in place so shared HAMT nodes drop their extra
+        // references and `f` receives an exclusive state.
+        rt.host.exts.collect_versions();
+    }
+    // `Array.modify` transfers a unique array's element into the callback. Replacing the map entry
+    // in place transfers the sole reference without deleting and reinserting the trie key.
+    let (s, slot_taken) = if exclusive {
+        if let Some(slot) = rt.host.exts.versions[v - 1].get_mut(&idx) {
+            (std::mem::replace(slot, State::from(Obj::scalar(0))), true)
+        } else {
+            (state(rt, ext, v)?, false)
+        }
+    } else {
+        (state(rt, ext, v)?, false)
+    };
+    let witness = rt.host.has_elab() && scope_witness(rt)? == Some(idx);
     let before = witness.then(|| scope_depth(s.ref_handle()));
     let s2: Obj = {
         let _callback = super::meters::pause();
-        rt.apply_obj(f, [s.into_obj()])?
+        match rt.apply_obj(f, [s.into_obj()]) {
+            Ok(s2) => s2,
+            Err(e) => {
+                if slot_taken {
+                    rt.host.exts.versions[v - 1].remove(&idx);
+                }
+                return Err(e);
+            }
+        }
     };
     let after = before.map(|before| (before, scope_depth(s2.borrow())));
-    let exts = set_owned_version(rt, exts, ext, s2)?;
+    let exts = if slot_taken {
+        let mode = ext.field(2);
+        if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(idx); }
+        *rt.host.exts.versions[v - 1].get_mut(&idx).expect("exclusive version slot") = State::from(s2);
+        exts
+    } else {
+        set_owned_version(rt, exts, ext, s2)?
+    };
     if let Some((before, after)) = after && before != after { note_scope_change(rt, exts.borrow(), before, after)?; }
     Ok(exts)
 }

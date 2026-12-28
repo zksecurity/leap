@@ -7791,9 +7791,12 @@ fn try_check_wire_direct(
 
 fn reset_request_terms(kernel: &mut Kernel, store: &mut Store) {
     kernel.to.reset();
-    if store.ex.local_len() > 0 {
+    let local_len = store.ex.local_len();
+    if local_len > 0 {
         store.ex.rewind();
-        store.ex.release_unused_pages();
+        if local_len >= (1 << 20) {
+            store.ex.release_unused_pages();
+        }
     }
     if store.lv.len() > 1 {
         store.lv.rewind();

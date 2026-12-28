@@ -284,6 +284,22 @@ impl Published {
         true
     }
 
+    /// True when every field of a small (`<= 2`-field) non-root compound is immediately pure (scalar,
+    /// startup pack object, leaf, or empty compound). Checked before `Published::nodes` with zero child
+    /// chasing so leaf wrappers (`IR.Arg.var`, `LCNF.Arg.fvar`, `Name.str anonymous _`) never hash.
+    #[inline(always)]
+    fn is_depth1_pure(fields: &[Ref<'_>], images: &super::ImageRanges) -> bool {
+        for &f in fields {
+            if f.is_scalar() || images.in_startup_pack(f.addr()) { continue; }
+            match f.graph_node() {
+                lean_rt::obj::GraphNode::Leaf => {}
+                lean_rt::obj::GraphNode::Compound(fs) if fs.is_empty() => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// True when a non-root compound's fields form a linear chain of at most 4 small (`<= 2`-field)
     /// pure constructors terminating at scalars, startup pack objects, leaves, or empty compounds (e.g. `IR.Arg.var`,
     /// `Name.str`, `Name.num`, `LCNF.Arg.fvar`). Such nodes are acyclic and immutable and cheaper to
@@ -354,8 +370,9 @@ impl Published {
                 if rc == 0 {
                     if images.contains(addr) || persistent.contains(addr) { return Some(tail_ok); }
                 } else {
-                    if !is_root && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { return Some(tail_ok); }
+                    if !is_root && fields.len() <= 2 && Self::is_depth1_pure(fields, images) { return Some(tail_ok); }
                     if self.contains_id(o.id()) { return Some(tail_ok); }
+                    if !is_root && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { return Some(tail_ok); }
                 }
                 if self.unstable.contains(&addr) { return Some(false); }
             }
@@ -469,8 +486,9 @@ impl Published {
                 if rc == 0 {
                     if images.contains(addr) || persistent.contains(addr) { continue; }
                 } else {
-                    if !o.same(root) && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { continue; }
+                    if !o.same(root) && fields.len() <= 2 && Self::is_depth1_pure(fields, images) { continue; }
                     if self.contains_id(o.id()) { continue; }
+                    if !o.same(root) && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { continue; }
                 }
                 if self.unstable.contains(&addr) {
                     if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
@@ -570,8 +588,9 @@ impl Published {
             if rc == 0 {
                 if images.contains(addr) || persistent.contains(addr) { return Some(true); }
             } else {
-                if !is_root && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { return Some(true); }
+                if !is_root && fields.len() <= 2 && Self::is_depth1_pure(fields, images) { return Some(true); }
                 if self.contains_id(o.id()) { return Some(true); }
+                if !is_root && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { return Some(true); }
             }
             if self.unstable.contains(&addr) { return Some(false); }
         }

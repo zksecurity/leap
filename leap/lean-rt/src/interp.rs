@@ -384,8 +384,9 @@ unsafe fn val(fp: *mut u64, a: u32) -> u64 {
 /// has one ([`crate::tasks`]).
 pub(crate) struct Stack {
     base: *mut u64,
-    /// Words in use, and reserved.
+    /// Words in use, high-water mark since last release, and reserved capacity.
     top: usize,
+    high_water: usize,
     cap: usize,
 }
 
@@ -399,23 +400,31 @@ impl Stack {
         // SAFETY: anonymous private mapping of `cap * 8` bytes; checked against `MAP_FAILED` below.
         let base = unsafe { libc::mmap(std::ptr::null_mut(), cap * 8, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
         assert!(base != libc::MAP_FAILED, "reserving the interpreter's stack");
-        Stack { base: base as *mut u64, top: 0, cap }
+        Stack { base: base as *mut u64, top: 0, high_water: 0, cap }
     }
     /// A stack with no room, the place of one a fiber took.
     pub(crate) fn none() -> Stack {
-        Stack { base: std::ptr::null_mut(), top: 0, cap: 0 }
+        Stack { base: std::ptr::null_mut(), top: 0, high_water: 0, cap: 0 }
     }
-    /// Release the frames and the pages they touched, keeping the reservation.
+    /// Release the frames and pages touched above a warm 64 KiB prefix, keeping the reservation.
     pub(crate) fn release(&mut self) {
         self.top = 0;
+        let high_bytes = self.high_water * 8;
+        self.high_water = 0;
         if !self.base.is_null() {
-            #[cfg(all(not(miri), target_os = "macos"))]
-            let advice = libc::MADV_FREE_REUSABLE;
-            #[cfg(all(not(miri), not(target_os = "macos")))]
-            let advice = libc::MADV_DONTNEED;
-            #[cfg(not(miri))]
-            // SAFETY: `self.base..self.base + self.cap * 8` is our exclusive `mmap` reservation with no live frames (`top == 0`).
-            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, advice) };
+            let page = leap_sys::mmap::page_size();
+            let kept = (64usize << 10).next_multiple_of(page);
+            let end = high_bytes.next_multiple_of(page).min(self.cap * 8);
+            if end > kept {
+                #[cfg(all(not(miri), target_os = "macos"))]
+                let advice = libc::MADV_FREE_REUSABLE;
+                #[cfg(all(not(miri), not(target_os = "macos")))]
+                let advice = libc::MADV_DONTNEED;
+                #[cfg(not(miri))]
+                // SAFETY: `self.base..self.base + self.cap * 8` is our exclusive `mmap` reservation with no live frames
+                // (`top == 0`), and `kept < end <= self.cap * 8`.
+                unsafe { libc::madvise((self.base as *mut u8).add(kept) as *mut libc::c_void, end - kept, advice) };
+            }
         }
     }
     /// A frame of `n` variables.
@@ -427,6 +436,9 @@ impl Stack {
         // SAFETY: `self.top + n <= self.cap` within the `mmap` reservation at `self.base`.
         let fp = unsafe { self.base.add(self.top) };
         self.top += n as usize;
+        if self.top > self.high_water {
+            self.high_water = self.top;
+        }
         Ok(fp)
     }
     /// A frame for body `p` after `extra` words, its erased-argument variable set.

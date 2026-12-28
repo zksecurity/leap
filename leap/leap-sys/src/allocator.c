@@ -16,9 +16,10 @@ void leap_configure_build_allocator(void) {
 }
 
 void leap_configure_lane_allocator(void) {
-    // A module reuses scratch pages across commands. Give the next command time to allocate
-    // them before mimalloc returns them to the OS. Explicit collections still purge immediately.
-    mi_option_set(mi_option_purge_delay, 10);
+    // A module reuses scratch pages across commands (including across short external tool calls
+    // such as SAT solvers). Give the next command time to reuse freed segments before mimalloc
+    // purges them to the OS. Explicit collections still purge immediately.
+    mi_option_set(mi_option_purge_delay, 250);
 }
 
 void leap_allocator_after_fork(void) {

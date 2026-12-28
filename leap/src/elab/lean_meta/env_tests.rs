@@ -112,6 +112,73 @@ fn extension_versions_live_with_their_environments_and_release_nested_branches()
 }
 
 #[test]
+fn forget_terms_sweeps_async_views_geometrically_and_finish_module_sweeps_all() {
+    let mut exts = Exts::default();
+    let live: Vec<Obj> = (0..10).map(|i| Obj::string(&format!("live-{i}"))).collect();
+    for o in &live {
+        exts.async_views.push(State::of(o.borrow()));
+    }
+    // Initial watermark is 0: first `forget_terms` sweeps and raises the watermark to `max(2 * 10, 64) = 64`.
+    exts.forget_terms();
+    assert_eq!(exts.async_views.len(), 10);
+    assert_eq!(exts.async_views_sweep_at, 64);
+    // Dead views added below the watermark stay until the watermark is reached or `finish_module` runs.
+    let dead = Obj::string("dead-below-watermark");
+    exts.async_views.push(State::of(dead.borrow()));
+    drop(dead);
+    exts.forget_terms();
+    assert_eq!(exts.async_views.len(), 11);
+    // Reaching the watermark triggers a sweep that drops dead entries and keeps live ones.
+    for i in 0..53 {
+        let tmp = Obj::string(&format!("tmp-{i}"));
+        exts.async_views.push(State::of(tmp.borrow()));
+    }
+    assert_eq!(exts.async_views.len(), 64);
+    exts.forget_terms();
+    assert_eq!(exts.async_views.len(), 10);
+    // `finish_module` always sweeps even below the watermark.
+    let dead2 = Obj::string("dead-at-finish");
+    exts.async_views.push(State::of(dead2.borrow()));
+    drop(dead2);
+    exts.finish_module();
+    assert_eq!(exts.async_views.len(), 10);
+    drop(live);
+    exts.finish_module();
+    assert!(exts.async_views.is_empty());
+}
+
+#[test]
+fn modify_state_reclaims_dead_sibling_version_so_callback_receives_exclusive_state() {
+    use lean_rt::interp::{Own, Rt};
+    type Native = crate::meta::Meta;
+    let mut rt = Rt::new(H::<Native>::empty());
+    let ext = Obj::ctor(0, [Obj::scalar(3), Obj::scalar(0), Obj::scalar(0)], 0);
+    let payload = Obj::string("exclusive-payload");
+    let mut states = ExtensionStates::default();
+    states.insert(3, State::from(payload));
+    let v1 = rt.host.exts.push_version(states.clone(), 0);
+    let v2 = rt.host.exts.push_version(states, 0);
+    // Drop `v1` so it sits in `dead_versions` (below the 64-entry push threshold) while sharing the HAMT node with `v2`.
+    drop(v1);
+    assert_eq!(rt.host.exts.dead_versions.borrow().len(), 1);
+    lean_rt::prim! {
+        fn check_exclusive(_rt, arg: Obj) -> Obj {
+            assert_eq!(arg.borrow().ref_count(), 1, "callback should receive sole reference after dead sibling collection");
+            Ok(arg)
+        }
+    }
+    let fid = rt.fun_id_of(Obj::<lean::Name>::of_str("modifyStateExclusiveCheck").borrow());
+    let h = check_exclusive::<H<Native>>();
+    rt.fns[fid as usize].kind = lean_rt::interp::Kind::prim(h.imp, Own::Typed(h.sig));
+    let closure = Obj::closure_of(fid, 1, Vec::new());
+    let v2_addr = v2.borrow().addr();
+    let out = modify_state(&mut rt, ext.borrow(), v2, closure).unwrap();
+    assert_eq!(out.borrow().addr(), v2_addr);
+    assert!(rt.host.exts.dead_versions.borrow().is_empty());
+    drop((out, ext));
+}
+
+#[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
 fn owned_extension_updates_reuse_unique_versions_and_preserve_shared_branches() {
     std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {

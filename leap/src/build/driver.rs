@@ -1340,6 +1340,7 @@ fn build_with(
             cx.e.m.kernel_replayed.clear();
             cx.e.m.kernel_replayed.shrink_to_fit();
             crate::elab::return_freed_memory();
+            leap_sys::allocator::configure_lane_allocator();
             in_process_single = true;
             if crate::instr::enabled() {
                 let unit = serde_json::json!({"unit": "startup", "module": null, "stage": "startup", "instructions": shared.0,
@@ -1482,6 +1483,7 @@ fn build_with(
             cx.e.m.kernel_replayed.shrink_to_fit();
             crate::elab::return_freed_memory();
         }
+        leap_sys::allocator::configure_lane_allocator();
         out
     };
     // Each line one write, so a build that aborts leaves whole lines.
@@ -1963,6 +1965,7 @@ fn build_with(
             // The module's discarded terms: their pages, reused by each declaration of the module, go back at its end.
             cx.e.m.st.ex.release_unused_pages();
             cx.e.m.st.ex.release_file_pages();
+            lean_rt::obj::reclaim_unused_small_objects_now();
             // Module exports own their live allocations; return the completed command's free pages.
             crate::elab::return_freed_memory();
             stages.elaborated(i0, meta0, workers0);

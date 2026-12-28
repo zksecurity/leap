@@ -79,6 +79,9 @@ fn command() {
     let command = args.get(1).map(String::as_str);
     if matches!(command, Some("build" | "build-worker" | "kernel-worker" | "lsp-worker" | "lsp-template")) {
         leap_sys::allocator::configure_build_allocator();
+        if matches!(command, Some("kernel-worker")) {
+            leap_sys::allocator::configure_lane_allocator();
+        }
     }
     match command {
         Some("serve") => std::process::exit(lsp::serve(&args[2..], false)),
