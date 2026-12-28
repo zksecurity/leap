@@ -1622,8 +1622,8 @@ impl DependencySet {
     }
 }
 
-/// Locate `hash` across candidate artifact `stores` in priority order, then where this process checked it aside
-/// ([`super::user_cache::in_place`]); the first store's place when it is nowhere, so that callers produce the standard error path.
+/// Locate `hash` across candidate artifact `stores` in priority order (falling back to the last store if absent so
+/// callers produce the standard error path).
 fn resolve_artifact_path(stores: &[&Path], hash: &Hash) -> PathBuf {
     for store in stores {
         let p = crate::artifact::path(store, hash);
@@ -1631,7 +1631,7 @@ fn resolve_artifact_path(stores: &[&Path], hash: &Hash) -> PathBuf {
             return p;
         }
     }
-    super::user_cache::in_place(hash).unwrap_or_else(|| crate::artifact::path(stores[0], hash))
+    crate::artifact::path(stores[0], hash)
 }
 
 /// Put the user's cache's artifact in the place of each of `given_up` in the set `dir`, whose update lock the caller holds,

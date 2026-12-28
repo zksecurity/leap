@@ -233,10 +233,8 @@ pub(crate) struct UserCache {
     modules: PathBuf,
     stamps_dir: Option<PathBuf>,
     file_stamps: RwLock<Option<FileStampStore>>,
-    /// The indices of what is being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
-    staged: Vec<PathBuf>,
-    /// The files of artifacts that this one's caller checked outside the store ([`UserCache::with_staged`]).
-    checked: FxHashMap<Hash, PathBuf>,
+    /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
+    staged: Option<PathBuf>,
     /// The file `lean` checks ([`UserCache::for_lean_file`]).
     lean_file: Option<PathBuf>,
     /// The dependency set the lookups are over ([`UserCache::over`]).
@@ -745,36 +743,6 @@ enum StandInLookup {
     Miss,
 }
 
-/// What lies aside in the read-only home cache and this process found to be its workspace's modules'
-/// ([`crate::build::dependency_cache::InPlace::admit`]): the index entries' files by key, and the checked artifacts' by hash.
-#[derive(Default)]
-struct FoundInPlace {
-    entries: std::collections::BTreeMap<Hash, PathBuf>,
-    artifacts: std::collections::BTreeMap<Hash, PathBuf>,
-}
-static IN_PLACE: Mutex<FoundInPlace> = Mutex::new(FoundInPlace { entries: std::collections::BTreeMap::new(), artifacts: std::collections::BTreeMap::new() });
-
-/// Let the lookups of this process find `entries`, each a key with its index entry's file, where the index has none, and
-/// `artifacts`, each checked in the file named with it, where the store has none.
-pub(crate) fn find_in_place(entries: Vec<(Hash, PathBuf)>, artifacts: Vec<(Hash, PathBuf)>) {
-    let mut found = IN_PLACE.lock().expect("what is aside");
-    found.entries.extend(entries);
-    found.artifacts.extend(artifacts);
-}
-
-/// The file of the artifact `hash` that this process checked where a download set it aside ([`find_in_place`]).
-pub(crate) fn in_place(hash: &Hash) -> Option<PathBuf> {
-    IN_PLACE.lock().expect("what is aside").artifacts.get(hash).cloned()
-}
-
-/// The artifact that the index entry `text` names, when the text is of an entry's form.
-pub(crate) fn entry_artifact(text: &[u8]) -> Result<Hash, String> {
-    let entry: serde_json::Value = serde_json::from_slice(text).map_err(|e| e.to_string())?;
-    let of_form = entry["reads"].is_array() && entry["messages"].is_string();
-    serde_json::from_slice::<RawIndexEntry>(text).map_err(|e| e.to_string())?;
-    entry["artifact"].as_str().filter(|_| of_form).and_then(|h| crate::artifact::of_hex(h).ok()).ok_or_else(|| "not an index entry".into())
-}
-
 impl UserCache {
     pub(crate) fn open() -> UserCache {
         UserCache::open_in(crate::elab::lean_meta::cache_dir(), crate::elab::lean_meta::cache_base_dir())
@@ -800,8 +768,7 @@ impl UserCache {
             modules,
             stamps_dir,
             file_stamps: RwLock::new(None),
-            staged: Vec::new(),
-            checked: Default::default(),
+            staged: None,
             lean_file: None,
             set: Mutex::new(None),
         }
@@ -840,11 +807,10 @@ impl UserCache {
     /// The user's cache with `staged`, the index entries of a downloaded archive not yet admitted, read where its own
     /// index has none: what a lookup of the archive's package's modules finds once it is admitted, from which `leap cache
     /// get` computes the keys it admits. It keeps no file stamps.
-    pub(crate) fn with_staged(staged: &[PathBuf], checked: &[(Hash, PathBuf)]) -> UserCache {
+    pub(crate) fn with_staged(staged: PathBuf) -> UserCache {
         let mut cache = UserCache::open();
-        cache.checked = checked.iter().cloned().collect();
         cache.stamps_dir = None;
-        cache.staged = staged.to_vec();
+        cache.staged = Some(staged);
         cache
     }
 
@@ -1018,14 +984,6 @@ impl UserCache {
     /// The store, where each artifact is the file its hash names.
     pub(crate) fn store(&self) -> &Path {
         &self.read_store
-    }
-
-    /// The file of the artifact `hash`: in the store, or one its caller or this process checked where a download set it aside
-    /// ([`in_place`]).
-    pub(crate) fn artifact(&self, hash: &Hash) -> PathBuf {
-        let stored = crate::artifact::path(&self.read_store, hash);
-        if stored.exists() { return stored; }
-        self.checked.get(hash).cloned().or_else(|| in_place(hash)).unwrap_or(stored)
     }
 
     /// Look up `key` for `source` in `workspace`: prefers Leap's own source-built entry (portable or
@@ -1287,7 +1245,7 @@ impl UserCache {
         }
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let stored = self.artifact(&artifact);
+        let stored = crate::artifact::path(&self.read_store, &artifact);
         if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
@@ -1360,10 +1318,9 @@ impl UserCache {
         let name = crate::artifact::hex(key);
         let local = self.read_index.join(&name);
         // An archive's staged entry is read where the cache has none.
-        let path = match self.staged.iter().map(|dir| dir.join(&name)).find(|staged| staged.exists()) {
-            _ if local.exists() => local,
-            Some(staged) => staged,
-            None => IN_PLACE.lock().expect("what is aside").entries.get(key).cloned().unwrap_or(local),
+        let path = match self.staged.as_ref().map(|dir| dir.join(&name)) {
+            Some(staged) if !local.exists() && staged.exists() => staged,
+            _ => local,
         };
         match std::fs::read_to_string(&path) {
             Ok(text) => Some((path, text)),
@@ -1457,7 +1414,7 @@ impl UserCache {
 
     /// The store's artifact `artifact` in the build's store `build` as well.
     pub(crate) fn fetch(&self, artifact: &Hash, build: &Path) {
-        let (source, target) = (self.artifact(artifact), crate::artifact::path(build, artifact));
+        let (source, target) = (crate::artifact::path(&self.read_store, artifact), crate::artifact::path(build, artifact));
         let Err(e) = link(&source, &target) else { return };
         // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
         if let Err(unreadable) = std::fs::File::open(&source) {
@@ -1987,7 +1944,7 @@ pub(crate) fn stand_in(cache: &UserCache, entry: &Entry) -> bool {
 }
 
 fn leap_built_artifact(cache: &UserCache, artifact: &Hash) -> bool {
-    let path = cache.artifact(artifact);
+    let path = crate::artifact::path(cache.store(), artifact);
     crate::artifact::Artifact::map(&path, artifact).and_then(|a| {
         let own = a.header.origin != crate::artifact::Origin::StandIn;
         Ok(own && a.manifest()?.iter().all(|i| !i.stand_in))
@@ -2779,8 +2736,7 @@ mod tests {
                 read_modules: root.join("modules"),
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
-                staged: Vec::new(),
-            checked: Default::default(),
+                staged: None,
                 lean_file: None,
                 set: std::sync::Mutex::new(None),
             };
@@ -2847,8 +2803,7 @@ mod tests {
             read_modules: root.join("modules"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
-            staged: Vec::new(),
-            checked: Default::default(),
+            staged: None,
             lean_file: None,
             set: std::sync::Mutex::new(None),
         };
@@ -2924,8 +2879,7 @@ mod tests {
             read_modules: root.join("modules"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
-            staged: Vec::new(),
-            checked: Default::default(),
+            staged: None,
             lean_file: None,
             set: std::sync::Mutex::new(None),
         };

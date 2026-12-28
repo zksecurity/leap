@@ -89,7 +89,7 @@ fn program_set(exe: &Path, toolchain: &DependencySet, modules: &str, base_layer:
         if crate::elab::lean_meta::cache_base_dir().is_some() {
             let user = crate::build::user_cache::UserCache::open();
             for (_, h) in own {
-                if !crate::artifact::path(&store, h).is_file() && user.artifact(h).is_file() {
+                if !crate::artifact::path(&store, h).is_file() && crate::artifact::path(user.store(), h).is_file() {
                     user.fetch(h, &store);
                 }
             }

@@ -399,12 +399,6 @@ pub(crate) fn record(cache: &Path, hash: &Hash) -> Result<Option<Record>, String
     serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The record of the artifact `hash`, partial in the user's cache or, of a run that caches apart from it, aside there ([`crate::artifact::record_path`]).
-pub(crate) fn record_here(hash: &Hash) -> Result<Option<Record>, String> {
-    let path = crate::artifact::record_path(hash);
-    record(path.parent().and_then(Path::parent).expect("a cache's record"), hash)
-}
-
 /// A name for a file written beside its place in `dir` and renamed into it, of the artifact `hash`: one of its own in
 /// this process, so that two writers of the same artifact never share one.
 fn temp(dir: &Path, what: &str, hash: &Hash) -> PathBuf {
@@ -445,29 +439,21 @@ pub(crate) fn admit(cache: &Path, hash: &Hash, record: &Record, staged: &Path) -
     if path.try_exists().map_err(|e| format!("{}: {e}", path.display()))? { return Ok(()); }
     write(cache, hash, record)?;
     std::fs::create_dir_all(path.parent().expect("the store")).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::rename(staged, &path).map_err(|e| format!("{}: {e}", path.display()))
+    step(true)?;
+    // Linked, not renamed: a build stores the artifact whole without the lock, and a link never replaces it.
+    match std::fs::hard_link(staged, &path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
-/// Put the whole artifact `hash` that lies aside in `aside`, a directory laid out as the user's cache `cache`, in the place of its
-/// prefix in the store: nothing when it is no whole there, or no prefix here. Who completes what is aside and who admits
-/// a prefix of it into the store each calls this after its own part, so that the later of the two leaves the store with the whole.
-pub(crate) fn take_whole(cache: &Path, aside: &Path, hash: &Hash) -> Result<(), String> {
-    let _lock = lock(cache, hash)?;
-    let Some(record) = record(cache, hash)? else { return Ok(()) };
-    let [stored, whole] = [cache, aside].map(|dir| crate::artifact::path(&dir.join("artifacts"), hash));
-    let len = |path: &Path| match std::fs::metadata(path) {
-        Ok(m) => Ok(Some(m.len())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    };
-    if len(&stored)? != Some(record.cut) || len(&whole)?.is_none_or(|len| len == record.cut) { return Ok(()); }
-    let temp = temp(&cache.join("artifacts"), "whole", hash);
-    let taken = std::fs::hard_link(&whole, &temp).map_err(|e| format!("{}: {e}", whole.display()))
-        .and_then(|()| Artifact::map(&temp, hash).and_then(|a| a.verify()))
-        .and_then(|()| std::fs::rename(&temp, &stored).map_err(|e| format!("{}: {e}", stored.display())));
-    if taken.is_err() { let _ = std::fs::remove_file(&temp); }
-    taken
-}
+/// A place between two changes to the user's cache, where the process may end or another change it: a test does either there
+/// ([`tests::at_steps`]). `locked` when an artifact's lock is held.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn step(_locked: bool) -> Result<(), String> { Ok(()) }
+#[cfg(test)]
+pub(crate) fn step(locked: bool) -> Result<(), String> { tests::at_step(locked) }
 
 /// The variable that forbids this process and those it starts to download from the leap cache (`--offline`,
 /// `--no-cache`): a deferred part it needs is then a cache failure.
@@ -578,6 +564,7 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
         std::io::Write::write_all(&mut file, suffix).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         Artifact::map(&temp, hash).and_then(|a| a.verify())?;
+        step(true)?;
         std::fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))
     })();
     if let Err(e) = written {
@@ -587,33 +574,31 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
     Ok(path)
 }
 
-/// Complete the partial artifacts among `artifacts`, each with the directory laid out as the user's cache that has it (the cache,
-/// what a download set aside there): for `leap cache get --full`, a workspace's dependency set, the sections a kernel image is
-/// written from. The frames of the deferred packs their records name
+/// Complete the partial artifacts among `hashes` in the user's cache `cache` (`leap cache get --full`, a workspace's
+/// dependency set's, the sections a kernel image is written from): the frames of the deferred packs their records name
 /// downloaded once each, a run of frames adjacent in a pack by one range request, one run after another, each frame
 /// decompressed once, the frames of a run in parallel, and the artifacts completed from them. How many it completed.
-pub(crate) fn complete_all(artifacts: &[(PathBuf, Hash)]) -> Result<usize, CacheError> {
+pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, CacheError> {
     let fail = |hash: &Hash, cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause };
     // By pack, by frame, the artifacts still partial.
-    let mut by_pack: std::collections::BTreeMap<String, std::collections::BTreeMap<(u64, u64), Vec<&(PathBuf, Hash)>>> = Default::default();
-    let artifacts: std::collections::BTreeSet<&(PathBuf, Hash)> = artifacts.iter().collect();
-    for artifact in artifacts {
-        let (cache, hash) = artifact;
+    let mut by_pack: std::collections::BTreeMap<String, std::collections::BTreeMap<(u64, u64), Vec<Hash>>> = Default::default();
+    let hashes: std::collections::BTreeSet<&Hash> = hashes.iter().collect();
+    for hash in hashes {
         let Some(record) = record(cache, hash).map_err(|e| fail(hash, e))? else { continue };
         let path = crate::artifact::path(&cache.join("artifacts"), hash);
         let len = std::fs::metadata(&path).map_err(|e| fail(hash, format!("{}: {e}", path.display())))?.len();
         if len == record.cut {
             let d = record.deferred;
-            by_pack.entry(d.url).or_default().entry((d.frame_at, d.frame)).or_default().push(artifact);
+            by_pack.entry(d.url).or_default().entry((d.frame_at, d.frame)).or_default().push(*hash);
         }
     }
     let mut completed = 0;
     for (url, frames) in by_pack {
         for run in frame_runs(frames) {
-            let (cache, first) = run[0].1[0];
-            fetch_allowed().map_err(|e| fail(first, e))?;
+            let first = run[0].1[0];
+            fetch_allowed().map_err(|e| fail(&first, e))?;
             let (start, end) = (run[0].0.0, run.last().map(|&((at, len), _)| at + len).expect("a run's frame"));
-            let range = temp(&records(cache), "frames", first);
+            let range = temp(&records(cache), "frames", &first);
             let downloaded = (|| {
                 let mut curl = std::process::Command::new("curl");
                 curl.args(["--silent", "--show-error", "--location", "--fail", "--retry", "2", "--range"])
@@ -632,20 +617,21 @@ pub(crate) fn complete_all(artifacts: &[(PathBuf, Hash)]) -> Result<usize, Cache
                 Ok(file) => file,
                 Err(e) => {
                     let _ = std::fs::remove_file(&range);
-                    return Err(fail(first, e));
+                    return Err(fail(&first, e));
                 }
             };
-            let results = super::par::map(&run, |&((at, len), ref artifacts)| -> Result<usize, CacheError> {
+            let results = super::par::map(&run, |&((at, len), ref hashes)| -> Result<usize, CacheError> {
                 use std::os::unix::fs::FileExt;
-                let mut compressed = vec![0; usize::try_from(len).map_err(|_| fail(&artifacts[0].1, format!("{url}: a frame past memory")))?];
-                file.read_exact_at(&mut compressed, at - start).map_err(|e| fail(&artifacts[0].1, format!("{url}: {e}")))?;
-                let bytes = decode_frame(&url, &compressed).map_err(|e| fail(&artifacts[0].1, e))?;
-                for (cache, hash) in artifacts {
+                let mut compressed = vec![0; usize::try_from(len).map_err(|_| fail(&hashes[0], format!("{url}: a frame past memory")))?];
+                file.read_exact_at(&mut compressed, at - start).map_err(|e| fail(&hashes[0], format!("{url}: {e}")))?;
+                let bytes = decode_frame(&url, &compressed).map_err(|e| fail(&hashes[0], e))?;
+                for hash in hashes {
+                    step(false).map_err(|e| fail(hash, e))?;
                     let _lock = lock(cache, hash).map_err(|e| fail(hash, e))?;
                     let path = crate::artifact::path(&cache.join("artifacts"), hash);
                     complete_locked(cache, hash, &path, |_| Ok(&bytes[..]))?;
                 }
-                Ok(artifacts.len())
+                Ok(hashes.len())
             });
             let _ = std::fs::remove_file(&range);
             for result in results { completed += result?; }
@@ -673,14 +659,12 @@ fn frame_runs<T>(frames: std::collections::BTreeMap<(u64, u64), T>) -> Vec<Vec<(
 /// up to 16 times. One that this leaves partial, [`try_kernel_section`] completes or reports.
 pub(crate) fn complete_sections(ats: &[crate::kernel::worker::SectionAt]) {
     if fetch_allowed().is_err() || crate::elab::lean_meta::cache_base_dir().is_some() { return; }
-    let cache = crate::artifact::user_cache();
-    let artifacts: Vec<(PathBuf, Hash)> = ats.iter()
+    let hashes: Vec<Hash> = ats.iter()
         .filter(|at| !std::fs::metadata(&at.path).is_ok_and(|m| at.offset.checked_add(at.len).is_some_and(|end| end <= m.len())))
         .filter_map(|at| crate::artifact::hash_of(&at.path))
-        .map(|hash| (cache.clone(), hash))
         .collect();
-    if artifacts.is_empty() { return; }
-    let _ = complete_all(&artifacts);
+    if hashes.is_empty() { return; }
+    let _ = complete_all(&crate::artifact::user_cache(), &hashes);
 }
 
 /// The file of the artifact `hash` at `path` complete: as it is when whole, else, a partial artifact's prefix, the
@@ -785,8 +769,26 @@ pub(crate) mod tests {
     }
 
     /// [`artifact`] with the ColdEntries section `cold`, which its deferred part holds.
-    pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash {
-        artifact_of("P", store, records, cold)
+    pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash { artifact_of("P", store, records, cold) }
+
+    thread_local! {
+        /// What this thread does at each step ([`step`]).
+        static AT_STEPS: std::cell::RefCell<Option<Box<dyn FnMut(bool) -> Result<(), String>>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// `run`, with `at` at each of its steps ([`step`]), but for those of `at` itself.
+    pub(in crate::build) fn at_steps<T>(at: impl FnMut(bool) -> Result<(), String> + 'static, run: impl FnOnce() -> T) -> T {
+        AT_STEPS.set(Some(Box::new(at)));
+        let result = run();
+        AT_STEPS.set(None);
+        result
+    }
+
+    pub(super) fn at_step(locked: bool) -> Result<(), String> {
+        let Some(mut at) = AT_STEPS.take() else { return Ok(()) };
+        let result = at(locked);
+        AT_STEPS.set(Some(at));
+        result
     }
 
     /// [`artifact_with`] of the module `module`.

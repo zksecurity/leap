@@ -5953,7 +5953,9 @@ pub(crate) fn home_cache_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("HOME").expect("HOME")).join(".cache/leap")
 }
 
-use crate::artifact::RUN_CACHE_DIR;
+/// Names a run's cache ([`claim_workspace`], [`prepare_script_cache`]) for the processes the run starts. Not a setting: a run
+/// sets it, and one that finds it set uses that cache.
+const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
 
 /// The home cache's entries a run's cache links in: what resolving the workspace and starting a process read, the image
 /// hashes, and the libraries linked from a workspace's own native code (keyed by their inputs' content), but nothing that
@@ -5983,7 +5985,6 @@ pub(crate) fn claim_workspace(workspace: &std::path::Path) -> Result<(), String>
     let Some(home) = read_only_home()? else { return Ok(()) };
     let dir = make_run_cache(&home, &workspace)
         .map_err(|e| format!("{} is read-only and no cache could be made in {}/.lake/leap: {e}", home.display(), workspace.display()))?;
-    leap_sys::process::set_env_var(crate::artifact::RUN_ASIDES, crate::artifact::asides(&home));
     leap_sys::process::set_env_var(RUN_CACHE_DIR, &dir);
     Ok(())
 }
@@ -6017,7 +6018,6 @@ pub(crate) fn prepare_script_cache() -> Result<(), String> {
     leap_sys::process::remove_dir_at_exit(dir.clone());
     let made = RUN_CACHE_LINKED.iter().try_for_each(|sub| link_tree(&home.join(sub), &dir.join(sub)));
     made.map_err(|e| format!("{} is read-only and no cache could be made in {}: {e}", home.display(), dir.display()))?;
-    leap_sys::process::set_env_var(crate::artifact::RUN_ASIDES, crate::artifact::asides(&home));
     leap_sys::process::set_env_var(RUN_CACHE_DIR, &dir);
     Ok(())
 }
@@ -7171,7 +7171,7 @@ fn artifact_image_with(
             }
             let (name, path, hash, directory) = (module.to_string(), d.path.clone(), d.hash, d.directory.clone());
             // The partial artifact's record names the extensions its cold entries hold, as its module data does.
-            let exts = crate::build::partial::record_here(&d.hash).unwrap_or_else(|cause| {
+            let exts = crate::build::partial::record(&crate::artifact::user_cache(), &d.hash).unwrap_or_else(|cause| {
                 crate::build::partial::fatal(&crate::build::partial::CacheError { artifact: d.hash, module: Some(module.to_string()), theorem: None, cause })
             }).and_then(|r| r.cold_exts);
             static COLD_FP_HASHER: std::sync::LazyLock<blake3::Hasher> =

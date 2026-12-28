@@ -19,8 +19,6 @@
 # - in the language server, the proof with the server down beside a file that needs no deferred part, and a partial
 #   set without its kernel image;
 # - a build that succeeds online, whose background completion (`leap cache complete`) completes the artifacts after it.
-# - a dependency's module that the workspace did not import at the get: it stays aside until a build imports it, and then comes from
-#   there, checked, with the server down, also when the home is read-only and the build caches in its workspace; one damaged there builds from source.
 # - a baseline (`leap cache get --baseline=ID`): the dependencies as a published producer built them, the workspace's
 #   dependency set as it is, offline too, refused when it or the workspace's inputs are not those it is of.
 # It passes when each does.
@@ -65,8 +63,8 @@ stop() { [ -z "$server" ] || { kill "$server"; wait "$server" 2> /dev/null || tr
 mkdir -p "$work/base"
 printf 'import Lake\nopen Lake DSL\n\npackage base\n\n@[default_target]\nlean_lib Base where\n  globs := #[.andSubmodules `Base]\n' > "$work/base/lakefile.lean"
 mkdir "$work/base/Base"
-printf 'def Base.one : Nat := 1\n' > "$work/base/Base.lean"
 printf 'import Base\n\ntheorem Base.more : Base.one + 1 = 2 := by decide\n' > "$work/base/Base/More.lean"
+printf 'def Base.one : Nat := 1\n' > "$work/base/Base.lean"
 cp "$repo/bench/leap-build/root/lean-toolchain" "$work/base/"
 git -C "$work/base" init -q -b main
 git -C "$work/base" add -A
@@ -550,88 +548,23 @@ stop
 leap build --offline Proof > "$work/background-offline.log" 2>&1 || { cat "$work/background-offline.log" >&2; fail "background: the offline build reading a proof failed"; }
 no_cache_failure "$work/background-offline.log"
 ! grep -q "building it from source" "$work/background-offline.log" || { cat "$work/background-offline.log" >&2; fail "background: the offline build evicted an artifact"; }
-# 8b. What the workspace does not import yet: the get leaves it aside, out of the cache's index, and plans no package for it. A build
-# that imports it takes it from there, nothing said of it, and builds the workspace's module alone, with the server down too once the
-# first build's completion ran, which completes what is aside with the rest.
-aside() { ls "$HOME"/.cache/leap/downloads/*/*.aside/aside.json 2> /dev/null; }
-indexed() { python3 - "$HOME/.cache/leap" "$(aside)" <<'PY'
-import json, os, sys
-keys = [k for m in json.load(open(sys.argv[2]))['modules'] for k in m['keys']]
-print(sum(os.path.exists(os.path.join(sys.argv[1], 'index', k)) for k in keys), 'of', len(keys))
-PY
-}
-# importing: the workspace built and its dependencies completed, the server stopped, and a module that imports what is aside.
-importing() {
-  leap build Root > "$work/before.log" 2>&1 || { cat "$work/before.log" >&2; fail "$consumer: the build before the import failed"; }
+# 8b. A module that the workspace does not import stays out of the cache. A build that comes to import it downloads its package again and
+# builds the workspace's module alone; one without the server builds it from source.
+for how in online "with the server down" "with a home that cannot be written"; do
+  consumer "later-${how##* }"
+  grep -qx "without Base.More" "$HOME"/.cache/leap/downloads/*/* || { cat "$HOME"/.cache/leap/downloads/*/* >&2; fail "later: the get did not leave Base.More out"; }
+  leap build Root > "$work/before.log" 2>&1 || { cat "$work/before.log" >&2; fail "later: the build before the import failed"; }
   settle
-  stop
-  [ ! -e .lake/leap/completion-pending ] || { cat .lake/leap/completion.log >&2; fail "$consumer: the first build's completion did not end well"; }
+  case $how in *down) stop;; *written) chmod -R a-w "$HOME/.cache/leap";; esac
   printf 'import Dep\nimport Base.More\n\ntheorem Later.more : Base.one + 1 = 2 := Base.more\n' > Later.lean
   printf '\nlean_lib Later\n' >> lakefile.lean
-}
-consumer later
-[ "$(aside | wc -l)" = 1 ] || { find "$HOME/.cache/leap/downloads" >&2; fail "later: the get set aside something else than base's module"; }
-grep -q '"module":"Base.More"' "$(aside)" && ! grep -q '"module":"Base"' "$(aside)" || { cat "$(aside)" >&2; fail "later: not Base.More alone is aside"; }
-[ "$(indexed)" = "0 of 1" ] || fail "later: the get indexed the module that is aside ($(indexed))"
-importing
-[ "$(indexed)" = "0 of 1" ] || fail "later: a build that does not import the module took it"
-leap build Later > "$work/later.log" 2>&1 || { cat "$work/later.log" >&2; fail "later: the build that imports the module failed with the server down"; }
-grep -q "Built Later" "$work/later.log" && ! grep -q "Built Base\|Built Dep\|downloaded\|warning: the leap cache" "$work/later.log" || { cat "$work/later.log" >&2; fail "later: the module did not come from aside, or not silently"; }
-[ "$(indexed)" = "1 of 1" ] || fail "later: the module is not in the cache's index after the build that took it"
-# Another workspace that imports what is aside, of base alone: base is its top package, whose archive it has, and it asks for what the
-# build derived from base's modules, which no manifest names. What is aside needs no answer of the server's, nor a build that may ask.
-for offline in "" --offline; do
-  consumer "alone$offline"
-  importing
-  alone=$work/$consumer-ws/alone
-  mkdir "$alone"
-  cp "$repo/bench/leap-build/root/lean-toolchain" "$alone/"
-  printf 'import Lake\nopen Lake DSL\n\npackage alone\n\nrequire base from git "%s" @ "main"\n\n@[default_target]\nlean_lib Alone\n' "$work/base" > "$alone/lakefile.lean"
-  printf 'import Base.More\n\ntheorem Alone.more : Base.one + 1 = 2 := Base.more\n' > "$alone/Alone.lean"
-  (cd "$alone" && exec -a lake "$leap" update) > "$work/alone-update.log" 2>&1 || { cat "$work/alone-update.log" >&2; fail "alone: lake update failed"; }
-  (cd "$alone" && leap build $offline) > "$work/alone.log" 2>&1 || { cat "$work/alone.log" >&2; fail "alone: the build $offline failed"; }
-  grep -q "Built Alone" "$work/alone.log" && ! grep -q "Built Base\|warning: the leap cache: base: .*index entry" "$work/alone.log" \
-    || { cat "$work/alone.log" >&2; fail "alone: the module did not come from aside in a build $offline"; }
+  leap build Later > "$work/later.log" 2>&1 || { chmod -R u+w "$HOME/.cache/leap"; cat "$work/later.log" >&2; fail "later: the build that imports the module failed $how"; }
+  chmod -R u+w "$HOME/.cache/leap"
+  case $how in
+    online) grep -q "^downloaded base (2 modules" "$work/later.log" && ! grep -q "Built \(Dep\|Base\)" "$work/later.log";;
+    *) grep -q "Built Base.More" "$work/later.log" && ! grep -q "Built \(Dep\|Base \)" "$work/later.log";;
+  esac && grep -q "Built Later" "$work/later.log" || { cat "$work/later.log" >&2; fail "later: $how, the module came from elsewhere"; }
 done
-# A home that cannot be written, as an agent's sandbox has it: the build caches in the workspace and reads the module where it lies.
-# read_only [0|1]: the home cache read-only, or as it was.
-read_only() { if [ "$1" = 1 ]; then chmod -R a-w "$HOME/.cache/leap"; else chmod -R u+w "$HOME/.cache/leap"; fi; }
-consumer readonly
-importing
-read_only 1
-before=$(cd "$HOME/.cache/leap" && find . -type f | sort | sha256sum)
-leap build Root Later > "$work/readonly.log" 2>&1 || { read_only 0; cat "$work/readonly.log" >&2; fail "readonly: the build that imports the module failed"; }
-[ -d .lake/leap/run-cache ] || { read_only 0; fail "readonly: the build did not cache in its workspace"; }
-[ "$(cd "$HOME/.cache/leap" && find . -type f | sort | sha256sum)" = "$before" ] || { read_only 0; fail "readonly: the home cache changed"; }
-grep -q "Built Later" "$work/readonly.log" && ! grep -q "Built Base\|Built Dep\|warning: the leap cache" "$work/readonly.log" \
-  || { read_only 0; cat "$work/readonly.log" >&2; fail "readonly: the module did not come from aside"; }
-damage() {
-  python3 - "$(aside)" <<'PY'
-import json, os, sys
-[m] = json.load(open(sys.argv[1]))['modules']
-path = os.path.join(os.path.dirname(sys.argv[1]), 'artifacts', m['artifact'] + '.oleap')
-data = bytearray(open(path, 'rb').read())
-# A byte of a section, which its hash covers: the zeros between two sections are no module's content.
-at = next(i for i in range(len(data) // 2, len(data)) if data[i])
-data[at] ^= 1
-os.chmod(path, 0o644)
-open(path, 'wb').write(data)
-PY
-}
-# One whose bytes are not its hash's any more is refused, there and in a home that can be written, and builds from source.
-read_only 0
-damage
-read_only 1
-leap build Root Later > "$work/readonly-damaged.log" 2>&1 || { read_only 0; cat "$work/readonly-damaged.log" >&2; fail "readonly: the build over a damaged module failed"; }
-read_only 0
-grep -q "warning: the leap cache: base: " "$work/readonly-damaged.log" && grep -q "Built Base.More" "$work/readonly-damaged.log" \
-  || { cat "$work/readonly-damaged.log" >&2; fail "readonly: a damaged module aside was not refused and built from source"; }
-rm -rf .lake/leap
-consumer damaged
-importing
-damage
-leap build Later > "$work/damaged.log" 2>&1 || { cat "$work/damaged.log" >&2; fail "damaged: the build failed"; }
-grep -q "warning: the leap cache: base: " "$work/damaged.log" && grep -q "Built Base.More" "$work/damaged.log" || { cat "$work/damaged.log" >&2; fail "damaged: a damaged module aside was not refused and built from source"; }
 
 # 9. A baseline: the workspace's dependencies as a published producer built them (here this binary's baseline of the
 # producer's workspace, whose metadata the server serves as producer ID's and, with its baseline manifests copied under
