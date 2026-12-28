@@ -138,7 +138,12 @@ impl Drop for Guard {
 /// The endpoint of `slot` checks `declarations`, of `module`.
 pub(super) fn begin<'a>(slot: u32, module: &str, declarations: impl ExactSizeIterator<Item = &'a crate::env::Const>, names: &crate::name::Names) -> Guard {
     let count = declarations.len();
-    let mut shown: Vec<String> = declarations.take(NAMED).map(|c| format!("`{}`", names.display(c.name))).collect();
+    begin_names(slot, module, count, declarations.take(NAMED).map(|c| names.display(c.name).to_string()))
+}
+
+/// The endpoint of `slot` checks `count` declarations of `module`, the first few named by `first_names`.
+pub(super) fn begin_names(slot: u32, module: &str, count: usize, first_names: impl Iterator<Item = String>) -> Guard {
+    let mut shown: Vec<String> = first_names.take(NAMED).map(|n| format!("`{n}`")).collect();
     if count > NAMED { shown.push(format!("{} more", count - NAMED)); }
     let last = shown.pop().unwrap_or_else(|| "a term".into());
     let declarations = if shown.is_empty() { last } else { format!("{} and {last}", shown.join(", ")) };

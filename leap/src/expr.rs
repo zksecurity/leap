@@ -277,11 +277,16 @@ impl StoredNode {
     }
 
     /// The hash of the node interned as this one: an application's without its cached spine.
-    #[inline]
+    #[inline(always)]
     fn hash(&self) -> u32 {
-        let mut n = self.unpack();
-        if n.tag == T_APP { (n.c, n.d) = (0, 0); }
-        hash_node(&n)
+        let tag = u32::from(self.tag);
+        let a = self.a;
+        let b = self.b;
+        if tag == T_APP {
+            hash_app(a, b)
+        } else {
+            hash_packed(u64::from(tag) | (u64::from(a) << 32), u64::from(b) | (u64::from(self.c) << 32), self.d)
+        }
     }
 }
 
@@ -379,6 +384,25 @@ impl LocalTable {
         } else {
             ((u64::from(h & self.mask) * len as u64) >> self.bits) as usize
         }
+    }
+    /// The first empty slot on the probe chain for hash `h`, when no existing entry can match.
+    #[inline(always)]
+    fn find_empty_slot(&self, h: u32) -> usize {
+        let len = self.slots.len();
+        let mask = self.mask as usize;
+        if len == mask + 1 {
+            let mut i = (h & self.mask) as usize;
+            while self.slots[i].load(Ordering::Relaxed) != 0 {
+                i = (i + 1) & mask;
+            }
+            return i;
+        }
+        let mut i = self.home(h);
+        while self.slots[i].load(Ordering::Relaxed) != 0 {
+            i += 1;
+            if i == len { i = 0; }
+        }
+        i
     }
     /// The local index of a node equal to `n`, or the slot where it would go.
     #[inline(always)]
@@ -1583,6 +1607,36 @@ impl Exprs {
         e
     }
 
+    /// The earliest index in `self.nodes.persisted()` that could hold an application of `(f, a)`:
+    /// persisted nodes are strictly append-only, so a parent's index is greater than every persisted child's.
+    #[inline(always)]
+    fn min_persisted_app(&self, f: u32, a: u32) -> usize {
+        let child = f.max(a);
+        if child >= self.private_persist_start {
+            (child - self.private_persist_start) as usize + 1
+        } else {
+            0
+        }
+    }
+
+    /// The earliest index in `self.nodes.persisted()` that could hold `n`.
+    #[inline(always)]
+    fn min_persisted_node(&self, n: &Node) -> usize {
+        let child = match n.tag & 0xff {
+            T_APP => n.a.max(n.b),
+            T_LAM | T_PI => n.b.max(n.c),
+            T_LET => n.b.max(n.c).max(n.d),
+            T_PROJ => n.c,
+            T_MDATA => n.b,
+            _ => return 0,
+        };
+        if child >= self.private_persist_start {
+            (child - self.private_persist_start) as usize + 1
+        } else {
+            0
+        }
+    }
+
     fn intern_persisted_app(&mut self, f: Expr, a: Expr, h: u32) -> Option<Expr> {
         let n = Node { tag: T_APP, a: f.0, b: a.0, c: 0, d: 0 };
         if f.0 < self.base_len && a.0 < self.base_len
@@ -1593,12 +1647,13 @@ impl Exprs {
         if let Some(e) = self.lasting_local(&n, h) {
             return Some(e);
         }
+        let min_idx = self.min_persisted_app(f.0, a.0);
         if let Some(z) = &self.zygote_index
-            && let Some(idx) = z.find_app(h, f.0, a.0, self.nodes.persisted())
+            && let Some(idx) = z.find_app_from(min_idx, h, f.0, a.0, self.nodes.persisted())
         {
             return Some(Expr(self.private_persist_start + idx));
         }
-        let slot = match self.pindex.get_mut().runs.find_or_slot_app(h, f.0, a.0, self.nodes.persisted()) {
+        let slot = match self.pindex.get_mut().runs.find_or_slot_app_from(min_idx, h, f.0, a.0, self.nodes.persisted()) {
             Ok(idx) => return Some(Expr(self.private_persist_start + idx)),
             Err(slot) => slot,
         };
@@ -1742,9 +1797,18 @@ impl Exprs {
                 if self.app_table_exact {
                     Insert::LocalAppExact
                 } else {
-                    match self.local.find_app(h, f.0, a.0, self.nodes.local()) {
-                        Ok(idx) => return Expr(self.local_start + idx),
-                        Err(slot) => Insert::LocalApp(slot),
+                    let local_len = self.nodes.len();
+                    let latest_local = local_len > 0 && {
+                        let last = self.local_start + (local_len - 1) as u32;
+                        f.0 == last || a.0 == last
+                    };
+                    if latest_local {
+                        Insert::LocalApp(self.local.find_empty_slot(h))
+                    } else {
+                        match self.local.find_app(h, f.0, a.0, self.nodes.local()) {
+                            Ok(idx) => return Expr(self.local_start + idx),
+                            Err(slot) => Insert::LocalApp(slot),
+                        }
                     }
                 }
             } else {
@@ -1753,14 +1817,15 @@ impl Exprs {
                 {
                     return e;
                 }
+                let min_idx = self.min_persisted_app(f.0, a.0);
                 if self.closed_persisted {
                     let pslot = if self.nodes.plen() > 0 {
                         let persisted = self.nodes.persisted();
-                        if let Some(idx) = self.zygote_index.as_ref().and_then(|z| z.find_app(h, f.0, a.0, persisted)) {
+                        if let Some(idx) = self.zygote_index.as_ref().and_then(|z| z.find_app_from(min_idx, h, f.0, a.0, persisted)) {
                             self.note_persisted_use((self.private_persist_start - persist_start + idx) as usize);
                             return Expr(self.private_persist_start + idx);
                         }
-                        let probe = self.pindex.get_mut().runs.find_or_slot_app(h, f.0, a.0, persisted);
+                        let probe = self.pindex.get_mut().runs.find_or_slot_app_from(min_idx, h, f.0, a.0, persisted);
                         match probe {
                             Ok(idx) => {
                                 self.note_persisted_use((self.private_persist_start - persist_start + idx) as usize);
@@ -1778,7 +1843,7 @@ impl Exprs {
                     }
                     Insert::PersistedApp(pslot)
                 } else {
-                    if self.nodes.plen() > 0 && let Some(idx) = self.persisted_find_app_mut(h, f.0, a.0) {
+                    if self.nodes.plen() > min_idx && let Some(idx) = self.persisted_find_app_mut(min_idx, h, f.0, a.0) {
                         self.note_persisted_use((self.private_persist_start - persist_start + idx) as usize);
                         return Expr(self.private_persist_start + idx);
                     }
@@ -1805,14 +1870,15 @@ impl Exprs {
                 {
                     return e;
                 }
+                let min_idx = self.min_persisted_node(&n);
                 if self.closed_persisted {
                     let pslot = if self.nodes.plen() > 0 {
                         let persisted = self.nodes.persisted();
-                        if let Some(idx) = self.zygote_index.as_ref().and_then(|z| z.find(h, &n, persisted)) {
+                        if let Some(idx) = self.zygote_index.as_ref().and_then(|z| z.find_from(min_idx, h, &n, persisted)) {
                             self.note_persisted_use((self.private_persist_start - persist_start + idx) as usize);
                             return Expr(self.private_persist_start + idx);
                         }
-                        let probe = self.pindex.get_mut().runs.find_or_slot(h, &n, persisted);
+                        let probe = self.pindex.get_mut().runs.find_or_slot_from(min_idx, h, &n, persisted);
                         match probe {
                             Ok(idx) => {
                                 self.note_persisted_use((self.private_persist_start - persist_start + idx) as usize);
@@ -1830,7 +1896,7 @@ impl Exprs {
                     }
                     Insert::Persisted(pslot)
                 } else {
-                    if self.nodes.plen() > 0 && let Some(idx) = self.persisted_find_mut(h, &n) {
+                    if self.nodes.plen() > min_idx && let Some(idx) = self.persisted_find_mut(min_idx, h, &n) {
                         self.note_persisted_use((self.private_persist_start - persist_start + idx) as usize);
                         return Expr(self.private_persist_start + idx);
                     }
@@ -1998,12 +2064,13 @@ impl Exprs {
         if let Some(e) = self.lasting_local(&n, h) {
             return Some(e);
         }
+        let min_idx = self.min_persisted_node(&n);
         if let Some(z) = &self.zygote_index
-            && let Some(idx) = z.find(h, &n, self.nodes.persisted())
+            && let Some(idx) = z.find_from(min_idx, h, &n, self.nodes.persisted())
         {
             return Some(Expr(self.private_persist_start + idx));
         }
-        let slot = match self.pindex.get_mut().runs.find_or_slot(h, &n, self.nodes.persisted()) {
+        let slot = match self.pindex.get_mut().runs.find_or_slot_from(min_idx, h, &n, self.nodes.persisted()) {
             Ok(idx) => return Some(Expr(self.private_persist_start + idx)),
             Err(slot) => slot,
         };
@@ -2077,12 +2144,13 @@ impl Exprs {
         if let Some(e) = self.lasting_local(&n, h) {
             return Some(e);
         }
+        let min_idx = self.min_persisted_node(&n);
         if let Some(z) = &self.zygote_index
-            && let Some(idx) = z.find(h, &n, self.nodes.persisted())
+            && let Some(idx) = z.find_from(min_idx, h, &n, self.nodes.persisted())
         {
             return Some(Expr(self.private_persist_start + idx));
         }
-        let slot = match self.pindex.borrow().runs.find_or_slot(h, &n, self.nodes.persisted()) {
+        let slot = match self.pindex.borrow().runs.find_or_slot_from(min_idx, h, &n, self.nodes.persisted()) {
             Ok(idx) => return Some(Expr(self.private_persist_start + idx)),
             Err(slot) => slot,
         };
@@ -2100,14 +2168,14 @@ impl Exprs {
     /// The position in the persistent segment of the persisted term equal to `n` (hash `h`): the zygote's, then this
     /// process's own.
     #[inline]
-    fn persisted_find_mut(&mut self, h: u32, n: &Node) -> Option<u32> {
+    fn persisted_find_mut(&mut self, min_idx: usize, h: u32, n: &Node) -> Option<u32> {
         let persisted = self.nodes.persisted();
-        self.zygote_index.as_ref().and_then(|z| z.find(h, n, persisted)).or_else(|| self.pindex.get_mut().runs.find(h, n, persisted))
+        self.zygote_index.as_ref().and_then(|z| z.find_from(min_idx, h, n, persisted)).or_else(|| self.pindex.get_mut().runs.find_from(min_idx, h, n, persisted))
     }
     #[inline]
-    fn persisted_find_app_mut(&mut self, h: u32, f: u32, a: u32) -> Option<u32> {
+    fn persisted_find_app_mut(&mut self, min_idx: usize, h: u32, f: u32, a: u32) -> Option<u32> {
         let persisted = self.nodes.persisted();
-        self.zygote_index.as_ref().and_then(|z| z.find_app(h, f, a, persisted)).or_else(|| self.pindex.get_mut().runs.find_app(h, f, a, persisted))
+        self.zygote_index.as_ref().and_then(|z| z.find_app_from(min_idx, h, f, a, persisted)).or_else(|| self.pindex.get_mut().runs.find_app_from(min_idx, h, f, a, persisted))
     }
     /// In a lane just forked from the zygote: the persisted index becomes a read-only layer under a fresh one for the
     /// terms the lane persists, so that the lane's interning writes no page of the zygote's index.
@@ -2308,26 +2376,37 @@ struct RunDirectory {
     open: Run,
 }
 
-/// A filter has one writer. Publication makes all earlier bits visible.
-/// Setting more bits can only add false positives for older readers.
+/// A two-bit single-word filter with one writer. Publication makes all earlier
+/// bits visible; setting more bits can only add false positives for older readers.
 #[derive(Clone, Default)]
 struct RunFilter(Arc<[AtomicU64]>);
 
 impl RunFilter {
-    #[inline]
-    fn may_hold(&self, h: u32, shift: u32) -> bool {
+    #[inline(always)]
+    fn word_and_mask(h: u32, shift: u32) -> (usize, u64) {
         let b = (h >> shift) as usize;
-        self.0.get(b >> 6).is_some_and(|w| w.load(Ordering::Relaxed) & (1 << (b & 63)) != 0)
+        let b2 = (h.wrapping_mul(0x9E37_79B1) >> 26) as usize;
+        (b >> 6, (1u64 << (b & 63)) | (1u64 << b2))
     }
 
-    #[inline]
+    fn with_shift(shift: u32) -> Self {
+        Self((0..(1usize << (32 - shift - 6))).map(|_| AtomicU64::new(0)).collect())
+    }
+
+    #[inline(always)]
+    fn may_hold(&self, h: u32, shift: u32) -> bool {
+        let (word, mask) = Self::word_and_mask(h, shift);
+        self.0.get(word).is_some_and(|w| w.load(Ordering::Relaxed) & mask == mask)
+    }
+
+    #[inline(always)]
     fn note(&mut self, h: u32, shift: u32) {
         if self.0.is_empty() {
-            self.0 = (0..(1usize << (32 - shift - 6))).map(|_| AtomicU64::new(0)).collect();
+            *self = Self::with_shift(shift);
         }
-        let b = (h >> shift) as usize;
-        let w = &self.0[b >> 6];
-        w.store(w.load(Ordering::Relaxed) | (1 << (b & 63)), Ordering::Relaxed);
+        let (word, mask) = Self::word_and_mask(h, shift);
+        let w = &self.0[word];
+        w.store(w.load(Ordering::Relaxed) | mask, Ordering::Relaxed);
     }
 }
 
@@ -2335,28 +2414,42 @@ impl RunDirectory {
     /// The position in the persistent segment of a term of this index equal to `n` (hash `h`).
     #[inline]
     fn find(&self, h: u32, n: &Node, persisted: &[StoredNode]) -> Option<u32> {
-        if !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
-            && let Some(i) = self.closed.iter().find_map(|run| run.find(h, n, persisted))
+        self.find_from(0, h, n, persisted)
+    }
+    /// The position at or after `min_idx` of a term of this index equal to `n` (hash `h`).
+    #[inline]
+    fn find_from(&self, min_idx: usize, h: u32, n: &Node, persisted: &[StoredNode]) -> Option<u32> {
+        if min_idx >= self.open.end() {
+            return None;
+        }
+        if min_idx < self.open.from && !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
+            && let Some(i) = self.closed.iter().rev().take_while(|run| run.end() > min_idx).find_map(|run| run.find(h, n, persisted))
         {
             return Some(i);
         }
         self.open.find(h, n, persisted)
     }
     #[inline]
-    fn find_app(&self, h: u32, f: u32, a: u32, persisted: &[StoredNode]) -> Option<u32> {
-        if !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
-            && let Some(i) = self.closed.iter().find_map(|run| run.find_app(h, f, a, persisted))
+    fn find_app_from(&self, min_idx: usize, h: u32, f: u32, a: u32, persisted: &[StoredNode]) -> Option<u32> {
+        if min_idx >= self.open.end() {
+            return None;
+        }
+        if min_idx < self.open.from && !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
+            && let Some(i) = self.closed.iter().rev().take_while(|run| run.end() > min_idx).find_map(|run| run.find_app(h, f, a, persisted))
         {
             return Some(i);
         }
         self.open.find_app(h, f, a, persisted)
     }
-    /// The position of a term of the closed runs equal to `n`, else the open run's, else the slot where the open run
-    /// takes it.
+    /// The position at or after `min_idx` of a term of the closed runs equal to `n`, else the open run's, else the
+    /// slot where the open run takes it.
     #[inline]
-    fn find_or_slot(&self, h: u32, n: &Node, persisted: &[StoredNode]) -> Result<u32, usize> {
-        if !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
-            && let Some(i) = self.closed.iter().find_map(|run| run.find(h, n, persisted))
+    fn find_or_slot_from(&self, min_idx: usize, h: u32, n: &Node, persisted: &[StoredNode]) -> Result<u32, usize> {
+        if min_idx >= self.open.end() {
+            return Err(self.open.table.find_empty_slot(h));
+        }
+        if min_idx < self.open.from && !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
+            && let Some(i) = self.closed.iter().rev().take_while(|run| run.end() > min_idx).find_map(|run| run.find(h, n, persisted))
         {
             return Ok(i);
         }
@@ -2364,9 +2457,12 @@ impl RunDirectory {
         self.open.table.find(h, n, &persisted[from..]).map(|i| i + from as u32)
     }
     #[inline]
-    fn find_or_slot_app(&self, h: u32, f: u32, a: u32, persisted: &[StoredNode]) -> Result<u32, usize> {
-        if !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
-            && let Some(i) = self.closed.iter().find_map(|run| run.find_app(h, f, a, persisted))
+    fn find_or_slot_app_from(&self, min_idx: usize, h: u32, f: u32, a: u32, persisted: &[StoredNode]) -> Result<u32, usize> {
+        if min_idx >= self.open.end() {
+            return Err(self.open.table.find_empty_slot(h));
+        }
+        if min_idx < self.open.from && !self.closed.is_empty() && self.filter.may_hold(h, 32 - INDEX_BITS)
+            && let Some(i) = self.closed.iter().rev().take_while(|run| run.end() > min_idx).find_map(|run| run.find_app(h, f, a, persisted))
         {
             return Ok(i);
         }
@@ -2392,10 +2488,15 @@ impl PersistedIndex {
         self.runs.open.note(h);
         let filter_bits = 32 - self.runs.open.shift;
         if self.runs.open.table.len * 16 > 1 << filter_bits && filter_bits < OPEN_BITS {
-            let mut grown = Run::new(from, (filter_bits + 2).min(OPEN_BITS));
-            for &hh in &self.open_hashes { grown.note(hh); }
-            self.runs.open.filter = grown.filter;
-            self.runs.open.shift = grown.shift;
+            let new_shift = 32 - (filter_bits + 2).min(OPEN_BITS);
+            let mut filter = RunFilter::with_shift(new_shift);
+            let words = Arc::get_mut(&mut filter.0).expect("fresh open filter");
+            for &hh in &self.open_hashes {
+                let (word, mask) = RunFilter::word_and_mask(hh, new_shift);
+                *words[word].get_mut() |= mask;
+            }
+            self.runs.open.filter = filter;
+            self.runs.open.shift = new_shift;
         }
         if self.runs.open.table.len < OPEN_RUN { return; }
         for &hh in &self.open_hashes {
@@ -2403,20 +2504,29 @@ impl PersistedIndex {
         }
         self.open_hashes.clear();
         let next = Run::new(persisted.len(), OPEN_MIN_BITS);
-        self.runs.closed.push(Arc::new(std::mem::replace(&mut self.runs.open, next)));
-        // As a binary counter: two runs of one size become one of twice it, so a run holds a power of two of
-        // `OPEN_RUN` terms and there are at most as many runs as the bits of the count.
-        while let [.., a, b] = self.runs.closed.as_slice() && a.table.len <= b.table.len {
-            let merged = Run::build(a.from, b.from + b.table.len, persisted);
-            self.runs.closed.truncate(self.runs.closed.len() - 2);
+        let closed_open = std::mem::replace(&mut self.runs.open, next);
+        // As a binary counter: collapse the full carry chain before building the merged run once, so a run holds a
+        // power of two of `OPEN_RUN` terms and there are at most as many runs as the bits of the count.
+        let mut merged_from = closed_open.from;
+        let mut merged_len = closed_open.table.len;
+        while let Some(prev) = self.runs.closed.last() && prev.table.len <= merged_len {
+            merged_from = prev.from;
+            merged_len += prev.table.len;
+            self.runs.closed.pop();
+        }
+        if merged_from < closed_open.from {
+            drop(closed_open);
+            let merged = Run::build(merged_from, merged_from + merged_len, persisted);
             self.runs.closed.push(Arc::new(merged));
+        } else {
+            self.runs.closed.push(Arc::new(closed_open));
         }
     }
 }
 
 /// The terms at positions from `from` of the persistent segment that a run of a [`PersistedIndex`] holds: hash slots
-/// (positions relative to `from`) and a one-bit filter of their hashes, which most lookups of other terms stop at, empty
-/// until the run's first term.
+/// (positions relative to `from`) and a two-bit single-word filter of their hashes, which most lookups of other terms
+/// stop at, empty until the run's first term.
 #[derive(Clone)]
 struct Run {
     from: usize,
@@ -2429,16 +2539,41 @@ impl Run {
     fn new(from: usize, bits: u32) -> Run {
         Run { from, table: LocalTable::new(), filter: RunFilter::default(), shift: 32 - bits }
     }
+    #[inline(always)]
+    fn end(&self) -> usize {
+        self.from + self.table.len
+    }
     /// The closed run of the terms at positions `from..to`, its table two-thirds full and its filter of eight bits per
     /// term.
     fn build(from: usize, to: usize, persisted: &[StoredNode]) -> Run {
         let n = to - from;
         let bits = (n * 8).next_power_of_two().trailing_zeros().clamp(12, 30);
-        let mut run = Run::new(from, bits);
-        let hashes: Vec<u32> = persisted[from..to].iter().map(|node| hash_node(&node.unpack().canonical())).collect();
-        run.table.rebuild((n + n / 2).max(1 << 12), hashes.iter().enumerate().map(|(i, &h)| (i as u32, h)));
-        for &h in &hashes { run.note(h); }
-        run
+        let shift = 32 - bits;
+        let cap = (n + n / 2).max(1 << 12);
+        let mut table = LocalTable::with_capacity(cap);
+        let mut filter = RunFilter::with_shift(shift);
+        let slots = Arc::get_mut(&mut table.slots).expect("fresh run table");
+        let words = Arc::get_mut(&mut filter.0).expect("fresh run filter");
+        let mask = table.mask;
+        let pow2 = cap == (mask as usize) + 1;
+        let table_bits = table.bits;
+        for (idx, node) in persisted[from..to].iter().enumerate() {
+            let h = node.hash();
+            let (word, fmask) = RunFilter::word_and_mask(h, shift);
+            *words[word].get_mut() |= fmask;
+            let mut i = if pow2 {
+                (h & mask) as usize
+            } else {
+                ((u64::from(h & mask) * cap as u64) >> table_bits) as usize
+            };
+            while *slots[i].get_mut() != 0 {
+                i += 1;
+                if i == cap { i = 0; }
+            }
+            *slots[i].get_mut() = (idx as u32 + 1) | (h & !mask);
+        }
+        table.len = n;
+        Run { from, table, filter, shift }
     }
     #[inline]
     fn note(&mut self, h: u32) {
@@ -2982,5 +3117,62 @@ mod tests {
         let late_lam = st.mk(E::Lam(Name(1), BI::Default, f, late_fvar));
         assert_eq!(st.mk(E::Lam(Name(1), BI::Default, f, late_fvar)), late_lam);
         assert_eq!(st.app(cur, late_fvar), st.app(cur, late_fvar));
+    }
+
+    #[test]
+    fn persisted_monotonicity_deduplicates_across_closed_open_and_lane_runs() {
+        let mut st = crate::env::Store::empty();
+        st.ex.persist_closed();
+        // Seed a base leaf and grow across two closed runs plus an open tail.
+        let leaf = st.bvar(0);
+        let mut chain = vec![leaf];
+        let total = OPEN_RUN + 512;
+        for i in 1..total {
+            let prev = chain[i - 1];
+            let next = if i % 5 == 0 {
+                st.lam(Name(1), BI::Default, leaf, prev)
+            } else if i % 5 == 1 {
+                st.pi(Name(2), BI::Implicit, prev, leaf)
+            } else if i % 5 == 2 {
+                st.mk(E::Let(Name(3), leaf, prev, leaf, false))
+            } else if i % 5 == 3 {
+                st.proj(Name(4), i as u32, prev)
+            } else {
+                st.app(prev, leaf)
+            };
+            chain.push(next);
+        }
+        // Clear front/app caches so every lookup exercises the persisted index directly.
+        st.ex.rewind();
+        let before_plen = st.ex.nodes.plen();
+        for i in 1..total {
+            let prev = chain[i - 1];
+            let found = if i % 5 == 0 {
+                st.lam(Name(1), BI::Default, leaf, prev)
+            } else if i % 5 == 1 {
+                st.pi(Name(2), BI::Implicit, prev, leaf)
+            } else if i % 5 == 2 {
+                st.mk(E::Let(Name(3), leaf, prev, leaf, false))
+            } else if i % 5 == 3 {
+                st.proj(Name(4), i as u32, prev)
+            } else {
+                st.app(prev, leaf)
+            };
+            assert_eq!(found, chain[i], "mismatch at {i}");
+        }
+        assert_eq!(st.ex.nodes.plen(), before_plen);
+
+        // Fork a lane layer and verify parents referencing zygote and lane children alike.
+        st.ex.layer_for_lane();
+        let old_child = chain[42];
+        let last_zygote = *chain.last().unwrap();
+        let lane_a = st.app(old_child, last_zygote);
+        let lane_b = st.app(lane_a, old_child);
+        let lane_m = st.mk(E::MData(KV(st.ex.kvs.persist_shared(Box::new([]))), lane_b));
+        st.ex.rewind();
+        assert_eq!(st.app(old_child, last_zygote), lane_a);
+        assert_eq!(st.app(lane_a, old_child), lane_b);
+        assert_eq!(st.ex.intern_persisted_shared(&st.lv, st.ex.node(lane_m)), Some(lane_m));
+        assert_eq!(st.ex.intern_persisted(&st.lv, st.ex.node(chain[100])), Some(chain[100]));
     }
 }

@@ -1268,7 +1268,7 @@ fn map_readonly_file(path: &std::path::Path, len: u64, random: bool) -> Result<O
     // SAFETY: the file is named by its content and replaced only by rename; the mapping lives for the process.
     unsafe {
         let at = libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0);
-        if at == libc::MAP_FAILED { return Err(io::Error::last_os_error().into()); }
+        if at == libc::MAP_FAILED { return Err(leap_sys::mmap::unless_limit(io::Error::last_os_error()).into()); }
         let advice = if random { libc::MADV_RANDOM } else { libc::MADV_SEQUENTIAL };
         if libc::madvise(at, size, advice) != 0 { return Err(io::Error::last_os_error().into()); }
         Ok(Some(std::slice::from_raw_parts(at as *const u8, size)))

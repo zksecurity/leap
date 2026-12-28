@@ -37,6 +37,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {
     cli::configure_release_env();
     kernel::configure_rules();
+    // The kernel's worker reports to the process that started it.
+    if std::env::args_os().nth(1).is_none_or(|command| command != "kernel-worker") { leap_sys::mmap::end_at_limit(build::partial::at_limit); }
     stack::run(command)
 }
 

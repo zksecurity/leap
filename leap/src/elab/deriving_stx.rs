@@ -213,6 +213,19 @@ impl<C: Core> Elab<C> {
     /// `match d₁, … with | p₁, … => rhs …`.
     pub(super) fn ds_match(&mut self, discrs: Vec<Syntax>, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
         let discrs: Vec<Syntax> = discrs.into_iter().map(|d| self.stx("(Lean.Parser.Term.matchDiscr (null) $d)", &[("d", One(d))])).collect();
+        self.ds_match_discrs(discrs, alts)
+    }
+
+    /// `match h : d with | p => rhs …`.
+    pub(super) fn ds_match_named(&mut self, h: Syntax, discr: Syntax, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
+        let discr = self.stx(
+            r#"(Lean.Parser.Term.matchDiscr (null $h ":") $d)"#,
+            &[("h", One(h)), ("d", One(discr))],
+        );
+        self.ds_match_discrs(vec![discr], alts)
+    }
+
+    fn ds_match_discrs(&mut self, discrs: Vec<Syntax>, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
         let discrs = sep(discrs, ",");
         let alts: Vec<Syntax> = alts
             .into_iter()

@@ -2592,3 +2592,11 @@ end S
     );
     assert!(messages.contains("c0=2 c1=9"), "expected reset mvarCounter c0=2 c1=9 after failing sibling in:\n{messages}");
 }
+
+/// Native `deriving Ord` matches stock Lean's `Lean.Elab.Deriving.Ord` across enums, structures,
+/// proof/dependent fields, recursive/mutual/nested/empty inductives, linear construction, private
+/// constructors under `@[expose]`, and non-inductive rejection.
+#[test]
+fn deriving_ord_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/deriving_ord_native.lean"))]);
+}

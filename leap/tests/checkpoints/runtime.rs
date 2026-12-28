@@ -877,6 +877,11 @@ fn formatter_concat_preserves_structure_and_state() {
     check_project(&[("Aeneas", include_str!("../fixtures/formatter_concat.lean"))]);
 }
 
+#[test]
+fn pp_category_native_matches_stock() {
+    check_project(&[("Aeneas", include_str!("../fixtures/pp_category_native.lean"))]);
+}
+
 /// A checked compiler result affects both the next compilation and any
 /// command that executes the generated code. Exercise both consumers
 /// across a switch to an in-place command, with the same closed terms.

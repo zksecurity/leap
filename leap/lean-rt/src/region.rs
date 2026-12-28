@@ -137,7 +137,7 @@ impl CompactedMapping {
     /// Map `path`, whose pointers may also point into `deps`, and resolve each closure's function: the image holds its
     /// function's name, which `fun_of_name` resolves to this process's function.
     pub fn read(path: &std::path::Path, deps: &[Region], mut fun_of_name: impl FnMut(Ref<'_, crate::views::Name>) -> usize) -> Result<CompactedMapping, Error> {
-        let r = read(path, deps)?;
+        let r = read_mapped(path, deps, map_private)?;
         for c in closures(&r) {
             // SAFETY: a closure object of the region's private writable mapping, whose function field holds the
             // address of its function's name.
@@ -209,12 +209,17 @@ impl std::fmt::Display for Error {
 }
 
 /// Map external `.olean`/`.ir` image `path`, whose pointers may also point into the regions `deps`,
-/// validating its header against the active Lean patch version.
+/// validating its header against the active Lean patch version. The process keeps it ([`keep_file_range`]).
 pub fn read(path: &std::path::Path, deps: &[Region]) -> Result<Region, Error> {
+    read_mapped(path, deps, keep_file_range)
+}
+
+/// [`read`], with the file's bytes where `map` puts them.
+fn read_mapped(path: &std::path::Path, deps: &[Region], map: MapRange) -> Result<Region, Error> {
     let f = File::open(path)?;
     let metadata = f.metadata()?;
     let fingerprint = file_fingerprint(&metadata, deps);
-    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version)
+    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version, map)
 }
 
 /// Cached header metadata for a single compacted-region artifact section, keyed by its 32-byte
@@ -309,10 +314,10 @@ pub fn map_section_cached(
     {
         let probe = Region { base: hdr.base, begin: hdr.base, size, map_begin: hdr.base, map_len: size, root: std::ptr::null_mut(), fingerprint };
         if let Some(root) = decode_ptr(&probe, hdr.root_rel) {
-            return map_region_bytes(path, file, offset, size, hdr.base, root, fingerprint, &[]);
+            return region_of(path, keep_file_range(file, offset, size, hdr.base)?, size, hdr.base, root, fingerprint, &[]);
         }
     }
-    map_file(path, file, offset, size, fingerprint, &[], BASE_LEAN_VERSION)
+    map_file(path, file, offset, size, fingerprint, &[], BASE_LEAN_VERSION, keep_file_range)
 }
 
 struct FileMap {
@@ -322,6 +327,38 @@ struct FileMap {
     map_begin: usize,
     /// Length passed to `mmap`.
     map_len: usize,
+}
+
+/// How a region's bytes get into memory, given the file, their offset and size there, and the address that their pointers assume.
+type MapRange = fn(&File, usize, usize, usize) -> Result<FileMap, Error>;
+
+/// A mapping of its own, which can be unmapped: a [`CompactedMapping`]'s.
+fn map_private(f: &File, offset: usize, size: usize, base: usize) -> Result<FileMap, Error> {
+    map_file_range(f, offset, size, base, false)
+}
+
+/// The bytes of a region that this process keeps, which is never unmapped: mapped from the file while there is a place for one more mapping
+/// ([`leap_sys::mmap::Kept`]), else copied.
+fn keep_file_range(f: &File, offset: usize, size: usize, base: usize) -> Result<FileMap, Error> {
+    if let Some(place) = leap_sys::mmap::Kept::place() {
+        match map_file_range(f, offset, size, base, false) {
+            Err(Error::Io(e)) if leap_sys::mmap::is_limit(&e) => {}
+            mapped => {
+                // Regions stay while the process runs.
+                std::mem::forget(place);
+                return mapped;
+            }
+        }
+    }
+    copy_file_range(f, offset, size).map_err(|e| match e {
+        Error::Io(e) => leap_sys::mmap::unless_limit(e).into(),
+        e => e,
+    })
+}
+
+fn copy_file_range(f: &File, offset: usize, size: usize) -> Result<FileMap, Error> {
+    let begin = leap_sys::mmap::copy_kept(f, offset, size)?.as_mut_ptr().expose_provenance();
+    Ok(FileMap { begin, map_begin: begin, map_len: size })
 }
 
 fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_shared: bool) -> Result<FileMap, Error> {
@@ -370,11 +407,10 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     }
 }
 
-fn map_region_bytes(
-    path: &std::path::Path, f: &File, offset: usize, size: usize,
-    base: usize, unrelocated_root: O, fingerprint: [u8; 32], deps: &[Region],
+/// The region whose bytes, of the file at `path` with the preferred address `base`, are at `mapped`, its pointers those of its place.
+fn region_of(
+    path: &std::path::Path, mapped: FileMap, size: usize, base: usize, unrelocated_root: O, fingerprint: [u8; 32], deps: &[Region],
 ) -> Result<Region, Error> {
-    let mapped = map_file_range(f, offset, size, base, false)?;
     let begin = mapped.begin;
     let mut r = Region { base, begin, size, map_begin: mapped.map_begin, map_len: mapped.map_len, root: std::ptr::null_mut(), fingerprint };
     if begin == base && deps.iter().all(|d| d.begin == d.base) {
@@ -574,7 +610,8 @@ pub fn release_arena_slice(bytes: &[u8]) {
     RegionRange { begin: bytes.as_ptr() as usize, size: aligned }.release_pages();
 }
 
-fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region], expected_version: &str) -> Result<Region, Error> {
+fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region], expected_version: &str,
+    map: MapRange) -> Result<Region, Error> {
     if size < FIRST_OBJ {
         return Err(Error::Format(format!("{}: too short", path.display())));
     }
@@ -593,7 +630,7 @@ fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, finger
         return Err(Error::Format(format!("{}: invalid olean data size {data_size} for file of {size} bytes", path.display())));
     }
     let root = std::ptr::with_exposed_provenance_mut(usize::from_le_bytes(hdr[DATA_OFFSET..FIRST_OBJ].try_into().unwrap()));
-    map_region_bytes(path, f, offset, size, base, root, fingerprint, deps)
+    region_of(path, map(f, offset, size, base)?, size, base, root, fingerprint, deps)
 }
 
 /// Identity of the open file supplying a mapping and the regions its pointers may reference.
@@ -1946,6 +1983,47 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A region that Lean code reads and frees has a mapping of its own, also when the regions that the process keeps are copied,
+    /// and takes none of their places.
+    #[test]
+    fn freed_regions_have_their_own_mappings() {
+        const CHILD: &str = "LEAP_TEST_FREED_REGIONS";
+        if std::env::var_os(CHILD).is_none() {
+            // Every place is taken, which other tests would notice.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "region::tests::freed_regions_have_their_own_mappings", "--nocapture"]).env(CHILD, "1").output().unwrap();
+            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("leap-region-free-{}.olean", std::process::id()));
+        // Larger than a page, so that unmapping a part of a shared block would reach its neighbours.
+        let long = "entry".repeat(5000);
+        let root = Obj::ctor(1, [Obj::string(&long)], 0);
+        let image = compact(root.borrow(), 0x5a5b_0000_0000, &mut |_| Ok(Obj::scalar(0))).unwrap();
+        std::fs::write(&path, &image.bytes).unwrap();
+        let read_and_free = || {
+            let r = CompactedMapping::read(&path, &[], |_| unreachable!()).unwrap();
+            assert_eq!(r.root().field(0).str(), long);
+            let begin = r.0.map_begin;
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            assert!(maps.lines().any(|l| l.starts_with(&format!("{begin:x}-")) && l.ends_with(path.to_str().unwrap())), "{maps}");
+            let (size, base, offset) = r.layout();
+            let mut object = Obj::ctor(0, [Obj::string("file"), r.root().to_owned()], 25);
+            object.set_scalar_field(2, 0, size);
+            object.set_scalar_field(2, 8, base);
+            object.set_scalar_field(2, 16, offset);
+            CompactedMapping::of_object(object.borrow()).free(object.borrow());
+        };
+        let mut places = vec![leap_sys::mmap::Kept::place().expect("a place")];
+        for _ in 0..3 { read_and_free(); }
+        places.extend(std::iter::from_fn(leap_sys::mmap::Kept::place));
+        assert_eq!(places.len(), leap_sys::mmap::max_mappings() / 2, "a freed region kept a place");
+        let kept: Vec<Region> = (0..3).map(|_| { let kept = read(&path, &[]).unwrap(); read_and_free(); kept }).collect();
+        for r in &kept { assert_eq!(r.root().field(0).str(), long); }
+        assert!(kept.iter().all(|r| r.begin % page_size() != 0), "the kept regions were not copied");
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn written_region_reads_back() {
         let dir = std::env::temp_dir().join(format!("leap-region-write-{}", std::process::id()));
@@ -1975,6 +2053,13 @@ mod tests {
         let displaced = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, Some(cached)).unwrap();
         assert_ne!(displaced.begin, displaced.base);
         assert_eq!(displaced.root().field(0).array_get(0).str(), "entry");
+        // Copied, without a mapping of its own, it is the same.
+        let copy = copy_file_range(&File::open(&path).unwrap(), page, entries.bytes.len()).unwrap();
+        let copied = region_of(&path, copy, r.size, r.base, r.root, r.fingerprint, &[]).unwrap();
+        assert_ne!(copied.begin, copied.base);
+        assert_eq!(copied.root().field(0).array_get(0).str(), "entry");
+        assert!(copied.root().is_persistent() && copied.root().field(0).array_get(0).same(copied.root().field(1)));
+        crate::obj::unregister_immutable_range(copied.begin, copied.size);
         let root = r.root();
         let a = root.field(0);
         assert_eq!(a.array_size(), 4);

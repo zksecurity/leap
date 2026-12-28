@@ -286,6 +286,14 @@ pub(super) fn bool_in(opts: Ref<'_, lean::Options>, name: Ref<'_, lean::Name>, d
     }
 }
 
+/// The `Nat` option `name` of `opts` as `usize`, or `default` when absent, or `None` if it does not fit.
+pub(super) fn nat_in_small(opts: Ref<'_, lean::Options>, name: Ref<'_, lean::Name>, default: usize) -> Option<usize> {
+    match find(opts.map(), name).map(|v| v.view()) {
+        Some(lean::DataValueView::OfNat(n)) => n.v().to_machine(),
+        _ => Some(default),
+    }
+}
+
 /// `Option.get opts opt` of a `Nat` option: its value in `opts`, else its default.
 fn nat_in<'a>(opts: Ref<'a, lean::Options>, opt: Ref<'a, lean::LeanOption<lean_rt::view::Nat>>) -> Ref<'a, lean_rt::view::Nat> {
     match find(opts.map(), opt.name()).map(|v| v.view()) {

@@ -6584,6 +6584,52 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
         self.replay(e)
     }
 
+    fn pretty_print_category(
+        &mut self,
+        e: &mut crate::elab::Elab<crate::meta::Meta>,
+        cat: Name,
+        stx: &crate::parse::stx::Stx,
+        mode: crate::elab::PrettyMode,
+        opts: crate::elab::PrettyOpts,
+        text: &str,
+        allow_par: &mut dyn FnMut(Name) -> bool,
+        allow_fmt: &mut dyn FnMut(Name) -> bool,
+    ) -> Option<Result<crate::elab::PrettyOut, String>> {
+        use crate::elab::{PrettyMode, PrettyOut};
+        let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
+        let mut src = crate::parse::parsers::Src::new(e, boot);
+        let tokens = &self.fe.scope().tokens;
+        let fmt_opts = crate::pretty::formatter::Opts { unicode: opts.pp_unicode, indent: opts.indent };
+        let res = match mode {
+            PrettyMode::All => {
+                let sanitized = if opts.sanitize_names {
+                    Some(crate::pretty::sanitize::Sanitizer::new(opts.format_unicode).sanitize_syntax(src.names_mut(), stx))
+                } else {
+                    None
+                };
+                let input = sanitized.as_ref().unwrap_or(stx);
+                crate::pretty::parenthesizer::Parenthesizer::new(&mut self.ps, &mut src, opts.force_parens, allow_par)
+                    .parenthesize_category(cat, input)
+                    .and_then(|parenthesized| {
+                        crate::pretty::formatter::Formatter::new(&mut self.ps, &mut src, tokens, fmt_opts, text, allow_fmt)
+                            .format_category(cat, &parenthesized)
+                            .map(PrettyOut::Format)
+                    })
+            }
+            PrettyMode::Parenthesize => {
+                crate::pretty::parenthesizer::Parenthesizer::new(&mut self.ps, &mut src, opts.force_parens, allow_par)
+                    .parenthesize_category(cat, stx)
+                    .map(PrettyOut::Stx)
+            }
+            PrettyMode::Format => {
+                crate::pretty::formatter::Formatter::new(&mut self.ps, &mut src, tokens, fmt_opts, text, allow_fmt)
+                    .format_category(cat, stx)
+                    .map(PrettyOut::Format)
+            }
+        };
+        Some(res)
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }

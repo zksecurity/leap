@@ -8,6 +8,8 @@ mod find;
 pub(crate) use find::tests::syntax_visit_case;
 mod metadata;
 pub(super) use metadata::{lean_metadata_syntax, metadata_syntax};
+mod pretty;
+pub(super) use pretty::PrettyAttrCache;
 use super::MetaHost;
 use crate::core::Core;
 use crate::name::{Name, Part};
@@ -199,6 +201,7 @@ pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     rt.over_sig(file_map::<C>());
     rt.over_sig(trim_ascii::<C>());
     rt.over_sig(format_pretty::<C>());
+    pretty::register(rt);
 }
 
 /// The `FileMap` of `source`. Lean strings contain UTF-8: every newline byte is a complete character, and its
@@ -372,14 +375,27 @@ pub(super) fn same_name(names: &crate::name::Names, mut n: Name, mut o: Ref<'_>)
     }
 }
 
-/// Lean's `SourceInfo` of `i`, spanning the current module's text: `original` (with the leading and trailing
-/// whitespace as `Substring.Raw`s), `synthetic` or `none`.
-fn info_to_lean<C: Core>(h: &mut MetaHost<C>, i: Info) -> Obj<lean::SourceInfo> {
+/// Lean's `SourceInfo` of `i`, spanning the current module's text, encoding synthetic positions through `pos_to_lean`.
+fn info_to_lean_with<C: Core>(
+    h: &mut MetaHost<C>,
+    i: Info,
+    pos_to_lean: &impl Fn(u32) -> Obj,
+) -> Obj<lean::SourceInfo> {
     match i {
         Info::None => Obj::<lean::SourceInfo>::none_(),
         Info::Orig { .. } => super::parser::encode_info(h.source.borrow(), i),
-        Info::Synth { pos, end, canonical } => synthetic_info_typed(pos, end, canonical),
+        Info::Synth { pos, end, canonical } => {
+            let pos = pos_to_lean(pos).downcast::<Nat>().expect("Nat position");
+            let end = pos_to_lean(end).downcast::<Nat>().expect("Nat position");
+            Obj::<lean::SourceInfo>::synthetic(pos, end, canonical as u8)
+        }
     }
+}
+
+/// Lean's `SourceInfo` of `i`, spanning the current module's text: `original` (with the leading and trailing
+/// whitespace as `Substring.Raw`s), `synthetic` or `none`.
+fn info_to_lean<C: Core>(h: &mut MetaHost<C>, i: Info) -> Obj<lean::SourceInfo> {
+    info_to_lean_with(h, i, &synth_pos_to_lean)
 }
 
 /// Lean's `SourceInfo.synthetic` of native positions `pos` and `end`.
@@ -483,11 +499,15 @@ pub(super) fn to_lean_cached<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean:
     lean_stx
 }
 
-/// A native syntax tree owned by the Lean caller.
-pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::Syntax> {
+/// A native syntax tree owned by the Lean caller, converting synthetic positions with `pos_to_lean`.
+pub(super) fn to_lean_with_positions<C: Core>(
+    h: &mut MetaHost<C>,
+    s: &Stx,
+    pos_to_lean: &impl Fn(u32) -> Obj,
+) -> Obj<lean::Syntax> {
     match &*s.0 {
         Node::Missing => Obj::<lean::Syntax>::missing(),
-        Node::Atom(a) => Obj::<lean::Syntax>::atom(info_to_lean(h, s.1), Obj::string_of(a)),
+        Node::Atom(a) => Obj::<lean::Syntax>::atom(info_to_lean_with(h, s.1, pos_to_lean), Obj::string_of(a)),
         Node::Ident(n, meta) => {
             let val = lean_name_owned(h, *n);
             let raw = if let Some(text) = meta.raw_val() {
@@ -510,15 +530,25 @@ pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::
                     }
                 })
                 .collect();
-            Obj::<lean::Syntax>::ident(info_to_lean(h, s.1), raw, val, Obj::<List<lean::Preresolved>>::list_of(pres.into_iter()))
+            Obj::<lean::Syntax>::ident(
+                info_to_lean_with(h, s.1, pos_to_lean),
+                raw,
+                val,
+                Obj::<List<lean::Preresolved>>::list_of(pres.into_iter()),
+            )
         }
         Node::Node(k, args) => {
             let kind = lean_name_owned(h, *k);
-            let a: Vec<Obj<lean::Syntax>> = args.iter().map(|x| to_lean_owned(h, x)).collect();
-            let info = info_to_lean(h, s.1);
+            let a: Vec<Obj<lean::Syntax>> = args.iter().map(|x| to_lean_with_positions(h, x, pos_to_lean)).collect();
+            let info = info_to_lean_with(h, s.1, pos_to_lean);
             Obj::<lean::Syntax>::node(info, kind, Obj::<Array<lean::Syntax>>::array_of(a.into_iter()))
         }
     }
+}
+
+/// A native syntax tree owned by the Lean caller.
+pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::Syntax> {
+    to_lean_with_positions(h, s, &synth_pos_to_lean)
 }
 
 /// The `rawVal` of an identifier of name `n` without source text (`default_ident_raw`), memoized by

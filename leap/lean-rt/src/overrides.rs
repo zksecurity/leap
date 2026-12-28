@@ -6594,3 +6594,51 @@ impl Signature for LratProofToString {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 
+/// `Lean.PrettyPrinter.ppCategory : Lean.Name → Lean.Syntax → Lean.Core.CoreM Std.Format`
+pub enum PrettyPrinterPpCategory {}
+
+impl ParamAt<0> for PrettyPrinterPpCategory { type T = Name; }
+impl ParamAt<1> for PrettyPrinterPpCategory { type T = Syntax; }
+impl ParamAt<2> for PrettyPrinterPpCategory { type T = CoreContext; }
+impl ParamAt<3> for PrettyPrinterPpCategory { type T = StRef<CoreState>; }
+impl Signature for PrettyPrinterPpCategory {
+    const NAME: &'static str = "Lean.PrettyPrinter.ppCategory";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Format>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Syntax>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Format>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+
+/// `Lean.PrettyPrinter.parenthesizeCategory : Lean.Name → Lean.Syntax → Lean.Core.CoreM Lean.Syntax`
+pub enum PrettyPrinterParenthesizeCategory {}
+
+impl ParamAt<0> for PrettyPrinterParenthesizeCategory { type T = Name; }
+impl ParamAt<1> for PrettyPrinterParenthesizeCategory { type T = Syntax; }
+impl ParamAt<2> for PrettyPrinterParenthesizeCategory { type T = CoreContext; }
+impl ParamAt<3> for PrettyPrinterParenthesizeCategory { type T = StRef<CoreState>; }
+impl Signature for PrettyPrinterParenthesizeCategory {
+    const NAME: &'static str = "Lean.PrettyPrinter.parenthesizeCategory";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Syntax>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Syntax>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Syntax>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+
+/// `Lean.PrettyPrinter.formatCategory : Lean.Name → Lean.Syntax → Lean.Core.CoreM Std.Format`
+pub enum PrettyPrinterFormatCategory {}
+
+impl ParamAt<0> for PrettyPrinterFormatCategory { type T = Name; }
+impl ParamAt<1> for PrettyPrinterFormatCategory { type T = Syntax; }
+impl ParamAt<2> for PrettyPrinterFormatCategory { type T = CoreContext; }
+impl ParamAt<3> for PrettyPrinterFormatCategory { type T = StRef<CoreState>; }
+impl Signature for PrettyPrinterFormatCategory {
+    const NAME: &'static str = "Lean.PrettyPrinter.formatCategory";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Format>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Syntax>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Format>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+

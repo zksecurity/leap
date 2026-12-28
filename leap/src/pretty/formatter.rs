@@ -77,33 +77,84 @@ struct State {
     stack: Vec<Format>,
 }
 
-pub struct Formatter<'a, 'b> {
+#[derive(Clone, Copy)]
+struct KindIds {
+    choice: Name,
+    null: Name,
+    ident: Name,
+    atom: Name,
+    missing: Name,
+    token_antiquot: Name,
+    interpolated_str_lit: Name,
+    hexnum: Name,
+    field_idx: Name,
+    raw_stx: Name,
+    num: Name,
+    scientific: Name,
+    ch: Name,
+    str_lit: Name,
+    term_ident: Name,
+    term_num: Name,
+    term_scientific: Name,
+    term_char: Name,
+    term_str: Name,
+}
+
+impl KindIds {
+    fn new(names: &mut Names) -> Self {
+        Self {
+            choice: names.of("choice"),
+            null: names.of("null"),
+            ident: names.of("ident"),
+            atom: names.of("atom"),
+            missing: names.of("missing"),
+            token_antiquot: names.of("token_antiquot"),
+            interpolated_str_lit: names.of("interpolatedStrLitKind"),
+            hexnum: names.of("hexnum"),
+            field_idx: names.of("fieldIdx"),
+            raw_stx: names.of("rawStx"),
+            num: names.of("num"),
+            scientific: names.of("scientific"),
+            ch: names.of("char"),
+            str_lit: names.of("str"),
+            term_ident: names.of("Lean.Parser.Term.ident"),
+            term_num: names.of("Lean.Parser.Term.num"),
+            term_scientific: names.of("Lean.Parser.Term.scientific"),
+            term_char: names.of("Lean.Parser.Term.char"),
+            term_str: names.of("Lean.Parser.Term.str"),
+        }
+    }
+}
+
+pub struct Formatter<'a, 'b, 'c> {
     pub ps: &'a mut Parsers,
     pub src: &'a mut Src<'b>,
     /// The token table (the environment's, `Parser.getTokenTable`).
     pub tokens: &'a TokenTable,
     /// The categories, for reading parser declarations.
     pub cats: FxHashSet<Name>,
+    k: KindIds,
+    cat: Name,
     pub opts: Opts,
     /// The text source information of the syntax refers to (empty for syntax that has none).
     pub text: &'a str,
+    allow_kind: &'c mut dyn FnMut(Name) -> bool,
     st: State,
 }
 
-fn kind_of(names: &Names, s: &Stx) -> String {
-    match s {
-        Stx::Missing => "missing".into(),
-        Stx::Atom(..) => "atom".into(),
-        Stx::Ident(..) => "ident".into(),
-        Stx::Node(_, k, _) => names.display(*k),
-    }
-}
-
-impl<'a, 'b> Formatter<'a, 'b> {
-    pub fn new(ps: &'a mut Parsers, src: &'a mut Src<'b>, tokens: &'a TokenTable, opts: Opts, text: &'a str) -> Formatter<'a, 'b> {
+impl<'a, 'b, 'c> Formatter<'a, 'b, 'c> {
+    pub fn new(
+        ps: &'a mut Parsers,
+        src: &'a mut Src<'b>,
+        tokens: &'a TokenTable,
+        opts: Opts,
+        text: &'a str,
+        allow_kind: &'c mut dyn FnMut(Name) -> bool,
+    ) -> Formatter<'a, 'b, 'c> {
+        let k = KindIds::new(src.names_mut());
         let cats = FxHashSet::default();
         let st = State { trav: Trav { cur: Stx::Missing, parents: Vec::new(), idxs: Vec::new() }, lead_word: String::new(), lead_word_ident: false, is_ungrouped: false, must_be_grouped: true, stack: Vec::new() };
-        Formatter { ps, src, tokens, cats, opts, text, st }
+        Formatter { ps, src, tokens, cats, k, cat: Name::ANON, opts, text, allow_kind, st }
     }
 
     /// `formatCategory cat stx`.
@@ -129,8 +180,21 @@ impl<'a, 'b> Formatter<'a, 'b> {
     fn cur(&self) -> &Stx {
         &self.st.trav.cur
     }
-    fn cur_kind(&self) -> String {
-        kind_of(self.src.names(), &self.st.trav.cur)
+    fn cur_kind_name(&self) -> Name {
+        match self.cur() {
+            Stx::Missing => self.k.missing,
+            Stx::Atom(..) => self.k.atom,
+            Stx::Ident(..) => self.k.ident,
+            Stx::Node(_, k, _) => *k,
+        }
+    }
+    fn cur_ends_with_antiquot(&self) -> bool {
+        let Stx::Node(_, k, _) = self.cur() else { return false };
+        self.names().last_str(*k).is_some_and(|s| s.ends_with("antiquot") || s.ends_with("antiquot_scope"))
+    }
+    fn cur_ends_with_antiquot_suffix_splice(&self) -> bool {
+        let Stx::Node(_, k, _) = self.cur() else { return false };
+        self.names().last_str(*k).is_some_and(|s| s.ends_with("antiquot_suffix_splice"))
     }
 
     fn push(&mut self, f: Format) {
@@ -215,9 +279,9 @@ impl<'a, 'b> Formatter<'a, 'b> {
     fn check_kind(&mut self, k: Name) -> R<()> {
         let ok = match self.cur() {
             Stx::Node(_, j, _) => *j == k,
-            Stx::Ident(..) => self.names().display(k) == "ident",
+            Stx::Ident(..) => k == self.k.ident,
             Stx::Atom(..) => false,
-            Stx::Missing => self.names().display(k) == "missing",
+            Stx::Missing => k == self.k.missing,
         };
         if ok { Ok(()) } else { Err(Fail::Backtrack) }
     }
@@ -254,8 +318,8 @@ impl<'a, 'b> Formatter<'a, 'b> {
                 self.visit_args(|f| {
                     f.run(q)?;
                     // The leading term, which `q` does not produce.
-                    let foo = f.n("foo");
-                    f.category(foo)
+                    let cat = f.cat;
+                    f.category(cat)
                 })
             }
             P::Error(_) | P::ErrorAtSavedPos(..) | P::CheckPrec(_) | P::CheckLhsPrec(_) | P::SetLhsPrec(_) | P::Lookahead(_) | P::NotFollowedBy(..) => Ok(()),
@@ -278,7 +342,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
             }
             P::ManyNoAntiquot(q) | P::Many1NoAntiquot(q) => self.many(q),
             P::Many1Unbox(q) => {
-                if self.cur_kind() == "null" { self.many(q) } else { self.run(q) }
+                if self.cur_kind_name() == self.k.null { self.many(q) } else { self.run(q) }
             }
             P::SepByNoAntiquot { p: q, sep, .. } => {
                 let n = self.cur().args().len();
@@ -302,17 +366,11 @@ impl<'a, 'b> Formatter<'a, 'b> {
                 self.unicode_symbol(sym, ascii, &w)
             }
             P::TokenWithAntiquot(q) => {
-                if self.cur_kind() == "token_antiquot" { self.visit_args(|f| f.run(q)) } else { self.run(q) }
+                if self.cur_kind_name() == self.k.token_antiquot { self.visit_args(|f| f.run(q)) } else { self.run(q) }
             }
             P::Lit(lit) => self.visit_atom(Some(lit.kind)),
-            P::HexnumNoAntiquot => {
-                let k = self.n("hexnum");
-                self.visit_atom(Some(k))
-            }
-            P::FieldIdxFn => {
-                let k = self.n("fieldIdx");
-                self.visit_atom(Some(k))
-            }
+            P::HexnumNoAntiquot => self.visit_atom(Some(self.k.hexnum)),
+            P::FieldIdxFn => self.visit_atom(Some(self.k.field_idx)),
             P::CommentBody => self.visit_atom(None),
             P::IdentNoAntiquot => self.ident(false),
             P::RawIdentNoAntiquot | P::IdentEq(_) => self.ident(true),
@@ -323,7 +381,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
             P::Category(cat, _) => self.category(cat),
             P::WithAntiquot(anti, q, _) => self.orelse_fmt(anti, q),
             P::WithAntiquotSuffixSplice(_, q, suffix) => {
-                if self.cur_kind().ends_with("antiquot_suffix_splice") {
+                if self.cur_ends_with_antiquot_suffix_splice() {
                     self.visit_args(|f| {
                         f.run(suffix)?;
                         f.run(q)
@@ -386,7 +444,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
     }
 
     fn orelse_fmt(&mut self, a: Pid, b: Pid) -> R<()> {
-        if self.cur_kind() == "choice" {
+        if self.cur_kind_name() == self.k.choice {
             // The last choice only.
             self.visit_args(|f| f.orelse_fmt(a, b))
         } else {
@@ -406,11 +464,10 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
     /// `sepByIndent.formatter`.
     fn sep_by_indent(&mut self, q: Pid, psep: Pid) -> R<()> {
-        let args = self.cur().args().to_vec();
-        let n = args.len();
-        let null = self.n("null");
+        let n = self.cur().args().len();
+        let null = self.k.null;
         let is_empty_null = |s: &Stx| matches!(s, Stx::Node(_, k, a) if *k == null && a.is_empty());
-        let has_newline_sep = args.iter().enumerate().any(|(i, a)| i % 2 == 1 && is_empty_null(a) && i != n - 1);
+        let has_newline_sep = self.cur().args().iter().enumerate().any(|(i, a)| i % 2 == 1 && is_empty_null(a) && i != n - 1);
         self.visit_args(|f| {
             for i in (0..n).rev() {
                 if i % 2 == 0 {
@@ -438,7 +495,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
     }
 
     fn interpolated_str(&mut self, q: Pid) -> R<()> {
-        let k = self.n("interpolatedStrLitKind");
+        let k = self.k.interpolated_str_lit;
         let chunks: Vec<Stx> = self.cur().args().iter().rev().cloned().collect();
         self.visit_args(|f| {
             for c in chunks {
@@ -458,30 +515,31 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
     /// `symbolNoAntiquot.formatter sym`: the atom `sym` (as written in the parser).
     fn symbol(&mut self, trimmed: &str, written: &str) -> R<()> {
-        let stx = self.cur().clone();
-        match &stx {
-            Stx::Atom(info, v) if v.trim() == trimmed.trim() => {
-                let info = *info;
-                self.with_maybe_tag(Self::expr_pos(&stx), |f| f.push_token(info, written, false))?;
-                self.st.trav.left();
-                Ok(())
-            }
-            _ => Err(Fail::Backtrack),
-        }
+        let (info, pos) = match self.cur() {
+            Stx::Atom(info, v) if v.trim() == trimmed.trim() => (*info, Self::expr_pos(self.cur())),
+            _ => return Err(Fail::Backtrack),
+        };
+        self.with_maybe_tag(pos, |f| f.push_token(info, written, false))?;
+        self.st.trav.left();
+        Ok(())
     }
 
     /// `unicodeSymbolNoAntiquot.formatter`.
     fn unicode_symbol(&mut self, sym: &str, ascii: &str, w: &Written) -> R<()> {
-        let stx = self.cur().clone();
-        let Stx::Atom(info, v) = &stx else { return Err(Fail::Backtrack) };
-        let (uses_unicode, uses_ascii) = (v.trim() == sym.trim(), v.trim() == ascii.trim());
-        if !(uses_unicode || uses_ascii) {
-            return Err(Fail::Backtrack);
-        }
-        let info = *info;
-        let written_ascii = w.ascii.clone().unwrap_or_else(|| ascii.into());
-        let tk = if self.opts.unicode && (!w.preserve || uses_unicode) { w.sym.to_string() } else { written_ascii.to_string() };
-        self.with_maybe_tag(Self::expr_pos(&stx), |f| f.push_token(info, &tk, false))?;
+        let (info, pos, uses_unicode) = match self.cur() {
+            Stx::Atom(info, v) => {
+                let (u, a) = (v.trim() == sym.trim(), v.trim() == ascii.trim());
+                if !(u || a) { return Err(Fail::Backtrack); }
+                (*info, Self::expr_pos(self.cur()), u)
+            }
+            _ => return Err(Fail::Backtrack),
+        };
+        let tk: &str = if self.opts.unicode && (!w.preserve || uses_unicode) {
+            &w.sym
+        } else {
+            w.ascii.as_deref().unwrap_or(ascii)
+        };
+        self.with_maybe_tag(pos, |f| f.push_token(info, tk, false))?;
         self.st.trav.left();
         Ok(())
     }
@@ -491,12 +549,14 @@ impl<'a, 'b> Formatter<'a, 'b> {
         if let Some(k) = k {
             self.check_kind(k)?;
         }
-        let stx = self.cur().clone();
-        let atom = match &stx {
-            Stx::Node(_, _, a) => a.first().cloned().unwrap_or(Stx::Missing),
-            s => s.clone(),
+        let (info, v) = match self.cur() {
+            Stx::Node(_, _, a) => match a.first() {
+                Some(Stx::Atom(info, v)) => (*info, v.clone()),
+                _ => return err("not an atom"),
+            },
+            Stx::Atom(info, v) => (*info, v.clone()),
+            _ => return err("not an atom"),
         };
-        let Stx::Atom(info, v) = atom else { return err("not an atom") };
         self.push_token(info, &v, false)?;
         self.st.trav.left();
         Ok(())
@@ -504,17 +564,18 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
     /// `identNoAntiquot.formatter` (`raw`: `rawIdentNoAntiquot.formatter`).
     fn ident(&mut self, raw: bool) -> R<()> {
-        let stx = self.cur().clone();
-        let Stx::Ident(info, _, id, _) = &stx else { return Err(Fail::Backtrack) };
+        let (info, pos, id) = match self.cur() {
+            Stx::Ident(info, _, id, _) => (*info, Self::expr_pos(self.cur()), *id),
+            _ => return Err(Fail::Backtrack),
+        };
         let s = if raw {
-            super::names::to_string_with_token(self.src.names(), *id, &|_| false)
+            super::names::to_string_with_token(self.src.names(), id, &|_| false)
         } else {
-            let id = super::names::simp_macro_scopes(self.src.names_mut(), *id);
+            let id = super::names::simp_macro_scopes(self.src.names_mut(), id);
             let tokens = self.tokens;
             super::names::to_string_with_token(self.src.names(), id, &|s| tokens.contains(s))
         };
-        let info = *info;
-        self.with_maybe_tag(Self::expr_pos(&stx), |f| f.push_token(info, &s, true))?;
+        self.with_maybe_tag(pos, |f| f.push_token(info, &s, true))?;
         self.st.trav.left();
         Ok(())
     }
@@ -533,10 +594,12 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
     /// `pushToken`.
     fn push_token(&mut self, info: Info, tk: &str, ident: bool) -> R<()> {
-        // The comments before the token.
-        if let Info::Orig { lead, pos, .. } = info {
-            let ss = self.text.get(lead as usize..pos as usize).unwrap_or("").to_string();
-            self.push_comments_before(&ss);
+        // Trailing comments (pushed before the token in right-to-left traversal).
+        if let Info::Orig { end, trail, .. } = info
+            && end < trail
+        {
+            let ss = self.text.get(end as usize..trail as usize).unwrap_or("");
+            self.push_comments_before(ss);
         }
         if !self.st.lead_word.is_empty() && tk.trim_ascii_end() == tk {
             let insert_space = if ident && self.st.lead_word_ident {
@@ -567,10 +630,12 @@ impl<'a, 'b> Formatter<'a, 'b> {
             self.st.lead_word = if tk.trim_ascii_start() == tk { tk.to_string() } else { String::new() };
             self.st.lead_word_ident = ident;
         }
-        // The comments after the token.
-        if let Info::Orig { trail, end, .. } = info {
-            let ss = self.text.get(end as usize..trail as usize).unwrap_or("").to_string();
-            self.push_comments_after(&ss)?;
+        // Leading comments (pushed after the token in right-to-left traversal).
+        if let Info::Orig { lead, pos, .. } = info
+            && lead < pos
+        {
+            let ss = self.text.get(lead as usize..pos as usize).unwrap_or("");
+            self.push_comments_after(ss)?;
         }
         Ok(())
     }
@@ -635,24 +700,29 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
     /// `categoryFormatterCore cat`.
     fn category_core(&mut self, cat: Name) -> R<()> {
+        let saved_cat = self.cat;
+        self.cat = cat;
         self.st.must_be_grouped = true;
         self.st.is_ungrouped = false;
-        if self.cur_kind() == "choice" {
-            self.visit_args(|f| {
-                let k = f.cur().node_kind().unwrap_or(Name::ANON);
-                f.for_kind(k)
-            })?;
-        } else if self.cur_kind().ends_with("antiquot") {
-            return err("an antiquotation in pretty-printed syntax");
-        } else {
-            let k = match self.cur() {
-                Stx::Ident(..) => self.n("ident"),
-                Stx::Missing => self.n("missing"),
-                Stx::Node(_, k, _) => *k,
-                Stx::Atom(..) => return err(format!("an atom where category {} is", self.names().display(cat))),
-            };
-            self.for_kind(k)?;
-        }
+        let r = (|| {
+            let k = self.cur_kind_name();
+            if k == self.k.choice {
+                self.visit_args(|f| {
+                    let k = f.cur().node_kind().unwrap_or(Name::ANON);
+                    f.for_kind(k)
+                })
+            } else if cat == self.k.raw_stx {
+                err("rawStx formatted by Lean")
+            } else if self.cur_ends_with_antiquot() {
+                err("an antiquotation in pretty-printed syntax")
+            } else if k == self.k.atom {
+                err(format!("an atom where category {} is", self.names().display(cat)))
+            } else {
+                self.for_kind(k)
+            }
+        })();
+        self.cat = saved_cat;
+        r?;
         let was = self.st.must_be_grouped;
         self.st.must_be_grouped = true;
         self.st.is_ungrouped = !was;
@@ -662,27 +732,36 @@ impl<'a, 'b> Formatter<'a, 'b> {
     /// `formatterForKind k`: the formatter of the parser declaration of kind `k`, the literals' that of their term
     /// parsers.
     fn for_kind(&mut self, k: Name) -> R<()> {
-        let ks = self.names().display(k);
-        if ks == "missing" {
+        if k == self.k.missing {
             self.push(Format::text("<missing>"));
             self.st.trav.left();
             return Ok(());
         }
-        let decl = match ks.as_str() {
-            "ident" => self.n("Lean.Parser.Term.ident"),
-            "num" => self.n("Lean.Parser.Term.num"),
-            "scientific" => self.n("Lean.Parser.Term.scientific"),
-            "char" => self.n("Lean.Parser.Term.char"),
-            "str" => self.n("Lean.Parser.Term.str"),
-            _ => k,
-        };
-        if self.cats.is_empty() {
-            self.cats = self.ps.builtin.cats.keys().copied().collect();
+        if !(self.allow_kind)(k) {
+            return err(format!("custom formatter for kind {}", self.names().display(k)));
         }
-        let cats = self.cats.clone();
+        let decl = if k == self.k.ident {
+            self.k.term_ident
+        } else if k == self.k.num {
+            self.k.term_num
+        } else if k == self.k.scientific {
+            self.k.term_scientific
+        } else if k == self.k.ch {
+            self.k.term_char
+        } else if k == self.k.str_lit {
+            self.k.term_str
+        } else {
+            k
+        };
         let (_, p) = match self.ps.cached_decl(self.src, decl) {
             Some(r) => r,
-            None => self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {ks}: {e}")))?,
+            None => {
+                if self.cats.is_empty() {
+                    self.cats = self.ps.builtin.cats.keys().copied().collect();
+                }
+                let cats = self.cats.clone();
+                self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {}: {e}", self.names().display(k))))?
+            }
         };
         let pos = Self::expr_pos(self.cur());
         self.with_maybe_tag(pos, |f| f.run(p))

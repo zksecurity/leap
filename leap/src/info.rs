@@ -1702,7 +1702,7 @@ impl SimpSets {
     /// The sets `save` wrote to `path`, for the snapshot with `stamp`, mapped.
     fn try_map(path: &std::path::Path, stamp: u64, validate_contents: bool) -> Result<SimpSets, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mmap = crate::artifact::map_snapshot(&file, validate_contents).map_err(|e| format!("{}: {e}", path.display()))?;
         mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
         let data: &[u8] = &mmap;

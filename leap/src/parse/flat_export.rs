@@ -435,7 +435,7 @@ impl FlatExport {
         names: &mut Names,
     ) -> Option<(serde_json::Value, FxHashMap<String, Module>)> {
         let file = File::open(path).ok()?;
-        let mmap = Arc::new(crate::artifact::map_immutable(&file).ok()?);
+        let mmap = Arc::new(leap_sys::mmap::try_map_immutable(&file).ok()?);
         let inner = Self::validate(mmap).ok()?;
         let flat = Self { inner: Arc::new(inner) };
         let pre_raw = flat.bytes(SEC_PRE_NAMES);

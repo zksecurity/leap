@@ -1461,6 +1461,7 @@ impl UserCache {
         let Err(e) = link(&source, &target) else { return };
         // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
         if let Err(unreadable) = std::fs::File::open(&source) {
+            let unreadable = leap_sys::mmap::unless_limit(unreadable);
             super::partial::refused(artifact, None, &format!("{}: {unreadable}", source.display()));
         }
         output::fatal(format_args!("fetch artifact into {}", target.display()), e)

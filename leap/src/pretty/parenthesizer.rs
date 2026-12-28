@@ -87,21 +87,100 @@ struct State {
     visited_token: bool,
 }
 
-pub struct Parenthesizer<'a, 'b> {
+#[derive(Clone, Copy)]
+struct KindIds {
+    choice: Name,
+    null: Name,
+    ident: Name,
+    atom: Name,
+    missing: Name,
+    token_antiquot: Name,
+    interpolated_str_lit: Name,
+    term: Name,
+    tactic: Name,
+    level: Name,
+    raw_stx: Name,
+    decl_body: Name,
+    binder_default: Name,
+    by_tactic: Name,
+    term_ident: Name,
+    num: Name,
+    scientific: Name,
+    ch: Name,
+    str_lit: Name,
+    term_num: Name,
+    term_scientific: Name,
+    term_char: Name,
+    term_str: Name,
+    term_paren: Name,
+    hygienic_lparen: Name,
+    hygiene_info: Name,
+    tactic_paren: Name,
+    tactic_seq: Name,
+    tactic_seq1: Name,
+    level_paren: Name,
+}
+
+impl KindIds {
+    fn new(names: &mut Names) -> Self {
+        Self {
+            choice: names.of("choice"),
+            null: names.of("null"),
+            ident: names.of("ident"),
+            atom: names.of("atom"),
+            missing: names.of("missing"),
+            token_antiquot: names.of("token_antiquot"),
+            interpolated_str_lit: names.of("interpolatedStrLitKind"),
+            term: names.of("term"),
+            tactic: names.of("tactic"),
+            level: names.of("level"),
+            raw_stx: names.of("rawStx"),
+            decl_body: names.of("Lean.Parser.Command.declBody"),
+            binder_default: names.of("Lean.Parser.Term.binderDefault"),
+            by_tactic: names.of("Lean.Parser.Term.byTactic"),
+            term_ident: names.of("Lean.Parser.Term.ident"),
+            num: names.of("num"),
+            scientific: names.of("scientific"),
+            ch: names.of("char"),
+            str_lit: names.of("str"),
+            term_num: names.of("Lean.Parser.Term.num"),
+            term_scientific: names.of("Lean.Parser.Term.scientific"),
+            term_char: names.of("Lean.Parser.Term.char"),
+            term_str: names.of("Lean.Parser.Term.str"),
+            term_paren: names.of("Lean.Parser.Term.paren"),
+            hygienic_lparen: names.of("Lean.Parser.Term.hygienicLParen"),
+            hygiene_info: names.of("hygieneInfo"),
+            tactic_paren: names.of("Lean.Parser.Tactic.paren"),
+            tactic_seq: names.of("Lean.Parser.Tactic.tacticSeq"),
+            tactic_seq1: names.of("Lean.Parser.Tactic.tacticSeq1Indented"),
+            level_paren: names.of("Lean.Parser.Level.paren"),
+        }
+    }
+}
+
+pub struct Parenthesizer<'a, 'b, 'c> {
     pub ps: &'a mut Parsers,
     pub src: &'a mut Src<'b>,
     cats: FxHashSet<Name>,
+    k: KindIds,
     /// `pp.parens`.
     force_parens: bool,
     /// The category of the Pratt parser call being parenthesized (`Context.cat`).
     cat: Name,
+    allow_kind: &'c mut dyn FnMut(Name) -> bool,
     st: State,
 }
 
-impl<'a, 'b> Parenthesizer<'a, 'b> {
-    pub fn new(ps: &'a mut Parsers, src: &'a mut Src<'b>, force_parens: bool) -> Parenthesizer<'a, 'b> {
+impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
+    pub fn new(
+        ps: &'a mut Parsers,
+        src: &'a mut Src<'b>,
+        force_parens: bool,
+        allow_kind: &'c mut dyn FnMut(Name) -> bool,
+    ) -> Parenthesizer<'a, 'b, 'c> {
+        let k = KindIds::new(src.names_mut());
         let st = State { trav: Trav { cur: Stx::Missing, parents: Vec::new(), idxs: Vec::new() }, cont_prec: None, cont_cat: Name::ANON, min_prec: None, trail_prec: None, trail_cat: Name::ANON, visited_token: false };
-        Parenthesizer { ps, src, cats: FxHashSet::default(), force_parens, cat: Name::ANON, st }
+        Parenthesizer { ps, src, cats: FxHashSet::default(), k, force_parens, cat: Name::ANON, allow_kind, st }
     }
 
     /// `parenthesizeCategory cat stx`.
@@ -126,13 +205,21 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
     fn cur(&self) -> &Stx {
         &self.st.trav.cur
     }
-    fn cur_kind(&self) -> String {
+    fn cur_kind_name(&self) -> Name {
         match self.cur() {
-            Stx::Missing => "missing".into(),
-            Stx::Atom(..) => "atom".into(),
-            Stx::Ident(..) => "ident".into(),
-            Stx::Node(_, k, _) => self.names().display(*k),
+            Stx::Missing => self.k.missing,
+            Stx::Atom(..) => self.k.atom,
+            Stx::Ident(..) => self.k.ident,
+            Stx::Node(_, k, _) => *k,
         }
+    }
+    fn cur_ends_with_antiquot(&self) -> bool {
+        let Stx::Node(_, k, _) = self.cur() else { return false };
+        self.names().last_str(*k).is_some_and(|s| s.ends_with("antiquot") || s.ends_with("antiquot_scope"))
+    }
+    fn cur_ends_with_antiquot_suffix_splice(&self) -> bool {
+        let Stx::Node(_, k, _) = self.cur() else { return false };
+        self.names().last_str(*k).is_some_and(|s| s.ends_with("antiquot_suffix_splice"))
     }
 
     /// `addPrecCheck`.
@@ -170,13 +257,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
         }
     }
     fn check_kind(&mut self, k: Name) -> R<()> {
-        let ok = match self.cur() {
-            Stx::Node(_, j, _) => *j == k,
-            Stx::Ident(..) => self.names().display(k) == "ident",
-            Stx::Atom(..) => self.names().display(k) == "atom",
-            Stx::Missing => self.names().display(k) == "missing",
-        };
-        if ok { Ok(()) } else { Err(Fail::Backtrack) }
+        if self.cur_kind_name() == k { Ok(()) } else { Err(Fail::Backtrack) }
     }
     fn is_token(&self, sym: &str) -> bool {
         matches!(self.cur(), Stx::Atom(_, v) if v.trim() == sym.trim())
@@ -185,15 +266,13 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
     /// The parenthesizer of parser `p`.
     fn run(&mut self, p: Pid) -> R<()> {
         if let Some((d, _, _)) = self.g().decl_node_get(p) {
-            match self.names().display(d).as_str() {
+            if d == self.k.decl_body {
                 // `declBody.parenthesizer`.
-                "Lean.Parser.Command.declBody" => {
-                    let term = self.n("term");
-                    return self.category(term, 0);
-                }
+                return self.category(self.k.term, 0);
+            }
+            if d == self.k.binder_default {
                 // `binderDefault.parenthesizer`: `:= by tac` parenthesized, apart from `binderTactic`.
-                "Lean.Parser.Term.binderDefault" => return self.binder_default(),
-                _ => {}
+                return self.binder_default();
             }
         }
         let node = self.g().node_owned(p);
@@ -245,7 +324,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             P::OptionalNoAntiquot(q) => self.visit_args(|f| f.run(q)),
             P::ManyNoAntiquot(q) | P::Many1NoAntiquot(q) => self.many(q),
             P::Many1Unbox(q) => {
-                if self.cur_kind() == "null" { self.many(q) } else { self.run(q) }
+                if self.cur_kind_name() == self.k.null { self.many(q) } else { self.run(q) }
             }
             P::SepByNoAntiquot { p: q, sep, .. } => {
                 let n = self.cur().args().len();
@@ -265,12 +344,11 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             }
             P::Ch(..) | P::Lit(..) | P::HexnumNoAntiquot | P::FieldIdxFn | P::CommentBody | P::RawIdentNoAntiquot | P::IdentEq(_) => self.visit_token(),
             P::IdentNoAntiquot => {
-                let k = self.n("ident");
-                self.check_kind(k)?;
+                self.check_kind(self.k.ident)?;
                 self.visit_token()
             }
             P::TokenWithAntiquot(q) => {
-                if self.cur_kind() == "token_antiquot" { self.visit_args(|f| f.run(q)) } else { self.run(q) }
+                if self.cur_kind_name() == self.k.token_antiquot { self.visit_args(|f| f.run(q)) } else { self.run(q) }
             }
             P::HygieneInfoNoAntiquot(_) | P::PushNone => {
                 self.st.trav.left();
@@ -278,11 +356,10 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             }
             P::Category(cat, prec) => self.category(cat, prec),
             P::WithAntiquot(anti, q, _) => {
-                let k = self.cur_kind();
-                if k.ends_with("antiquot") || k.ends_with("antiquot_scope") { self.orelse_par(anti, q) } else { self.run(q) }
+                if self.cur_ends_with_antiquot() { self.orelse_par(anti, q) } else { self.run(q) }
             }
             P::WithAntiquotSuffixSplice(_, q, suffix) => {
-                if self.cur_kind().ends_with("antiquot_suffix_splice") {
+                if self.cur_ends_with_antiquot_suffix_splice() {
                     self.visit_args(|f| {
                         f.run(suffix)?;
                         f.run(q)
@@ -292,7 +369,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
                 }
             }
             P::InterpolatedStr(q) => {
-                let k = self.n("interpolatedStrLitKind");
+                let k = self.k.interpolated_str_lit;
                 let chunks: Vec<bool> = self.cur().args().iter().rev().map(|c| c.node_kind() == Some(k)).collect();
                 self.visit_args(|f| {
                     for lit in chunks {
@@ -320,7 +397,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
     }
 
     fn orelse_par(&mut self, a: Pid, b: Pid) -> R<()> {
-        if self.cur_kind() == "choice" {
+        if self.cur_kind_name() == self.k.choice {
             let n = self.cur().args().len();
             self.visit_args(|f| {
                 for _ in 0..n {
@@ -345,7 +422,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
 
     /// `binderDefault.parenthesizer`.
     fn binder_default(&mut self) -> R<()> {
-        let by = self.n("Lean.Parser.Term.byTactic");
+        let by = self.k.by_tactic;
         let prec = match self.cur().args().get(1) {
             Some(Stx::Node(_, k, _)) if *k == by => MAX_PREC,
             _ => 0,
@@ -359,20 +436,21 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
     /// `categoryParser.parenthesizer cat prec`: the category's parenthesizer (`term`, `tactic` and `level` have
     /// one), or none.
     fn category(&mut self, cat: Name, prec: u32) -> R<()> {
-        match self.names().display(cat).as_str() {
-            "term" => self.term(prec),
-            "tactic" | "level" => self.maybe_parenthesize(cat, false, prec, |f| f.category_core(cat)),
-            "rawStx" => {
-                self.st.trav.left();
-                Ok(())
-            }
-            _ => self.category_core(cat),
+        if cat == self.k.term {
+            self.term(prec)
+        } else if cat == self.k.tactic || cat == self.k.level {
+            self.maybe_parenthesize(cat, false, prec, |f| f.category_core(cat))
+        } else if cat == self.k.raw_stx {
+            self.st.trav.left();
+            Ok(())
+        } else {
+            self.category_core(cat)
         }
     }
 
     /// `term.parenthesizer`.
     fn term(&mut self, prec: u32) -> R<()> {
-        let term = self.n("term");
+        let term = self.k.term;
         self.maybe_parenthesize(term, true, prec, |f| f.category_core(term))
     }
 
@@ -381,7 +459,8 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
         let saved = self.cat;
         self.cat = cat;
         let r = (|| {
-            if self.cur_kind() == "choice" {
+            let k = self.cur_kind_name();
+            if k == self.k.choice {
                 let n = self.cur().args().len();
                 self.visit_args(|f| {
                     for _ in 0..n {
@@ -389,15 +468,9 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
                     }
                     Ok(())
                 })
-            } else if self.cur_kind().ends_with("antiquot") {
+            } else if self.cur_ends_with_antiquot() {
                 err("an antiquotation in pretty-printed syntax")
             } else {
-                let k = match self.cur() {
-                    Stx::Ident(..) => self.n("ident"),
-                    Stx::Missing => self.n("missing"),
-                    Stx::Atom(..) => self.n("atom"),
-                    Stx::Node(_, k, _) => *k,
-                };
                 self.for_kind(k)
             }
         })();
@@ -409,25 +482,34 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
 
     /// `parenthesizerForKind k`.
     fn for_kind(&mut self, k: Name) -> R<()> {
-        let ks = self.names().display(k);
-        if ks == "missing" {
+        if k == self.k.missing {
             return Ok(());
         }
-        let decl = match ks.as_str() {
-            "ident" => self.n("Lean.Parser.Term.ident"),
-            "num" => self.n("Lean.Parser.Term.num"),
-            "scientific" => self.n("Lean.Parser.Term.scientific"),
-            "char" => self.n("Lean.Parser.Term.char"),
-            "str" => self.n("Lean.Parser.Term.str"),
-            _ => k,
-        };
-        if self.cats.is_empty() {
-            self.cats = self.ps.builtin.cats.keys().copied().collect();
+        if !(self.allow_kind)(k) {
+            return err(format!("custom parenthesizer for kind {}", self.names().display(k)));
         }
-        let cats = self.cats.clone();
+        let decl = if k == self.k.ident {
+            self.k.term_ident
+        } else if k == self.k.num {
+            self.k.term_num
+        } else if k == self.k.scientific {
+            self.k.term_scientific
+        } else if k == self.k.ch {
+            self.k.term_char
+        } else if k == self.k.str_lit {
+            self.k.term_str
+        } else {
+            k
+        };
         let (_, p) = match self.ps.cached_decl(self.src, decl) {
             Some(r) => r,
-            None => self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no parenthesizer for kind {ks}: {e}")))?,
+            None => {
+                if self.cats.is_empty() {
+                    self.cats = self.ps.builtin.cats.keys().copied().collect();
+                }
+                let cats = self.cats.clone();
+                self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no parenthesizer for kind {}: {e}", self.names().display(k))))?
+            }
         };
         self.run(p)
     }
@@ -435,16 +517,21 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
     /// `maybeParenthesize cat canJuxtapose mkParen prec x`.
     fn maybe_parenthesize(&mut self, cat: Name, can_juxtapose: bool, prec: u32, x: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         let idx = self.st.trav.idx();
-        let st = self.st.clone();
-        self.st = State { trav: st.trav.clone(), cont_prec: None, cont_cat: Name::ANON, min_prec: None, trail_prec: None, trail_cat: Name::ANON, visited_token: false };
+        let has_parents = !self.st.trav.parents.is_empty();
+        let saved_cont_prec = self.st.cont_prec.take();
+        let saved_cont_cat = std::mem::replace(&mut self.st.cont_cat, Name::ANON);
+        let saved_min_prec = self.st.min_prec.take();
+        let saved_trail_prec = self.st.trail_prec.take();
+        let saved_trail_cat = std::mem::replace(&mut self.st.trail_cat, Name::ANON);
+        let saved_visited_token = std::mem::replace(&mut self.st.visited_token, false);
         x(self)?;
         let Some(min_prec) = self.st.min_prec else {
             // A syntax tree without precedences: left as it is.
             return Ok(());
         };
         let (trail_prec, trail_cat) = (self.st.trail_prec, self.st.trail_cat);
-        let juxtaposed = can_juxtapose && matches!((trail_prec, st.cont_prec), (Some(t), Some(c)) if trail_cat == st.cont_cat && t <= c);
-        if (self.force_parens && !st.trav.parents.is_empty() && min_prec < MAX_PREC) || prec > min_prec || juxtaposed {
+        let juxtaposed = can_juxtapose && matches!((trail_prec, saved_cont_prec), (Some(t), Some(c)) if trail_cat == saved_cont_cat && t <= c);
+        if (self.force_parens && has_parents && min_prec < MAX_PREC) || prec > min_prec || juxtaposed {
             if idx > 0 {
                 self.st.trav.right();
             }
@@ -470,14 +557,14 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             self.st.trail_prec = None;
         }
         let trail_prec = self.st.trail_prec;
-        if st.visited_token {
-            self.st.trail_prec = st.trail_prec;
-            self.st.trail_cat = st.trail_cat;
+        if saved_visited_token {
+            self.st.trail_prec = saved_trail_prec;
+            self.st.trail_cat = saved_trail_cat;
         } else {
             self.st.trail_prec = Some(trail_prec.map_or(prec, |t| t.min(prec)));
             self.st.trail_cat = cat;
         }
-        self.st.min_prec = st.min_prec;
+        self.st.min_prec = saved_min_prec;
         Ok(())
     }
 
@@ -485,27 +572,26 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
     /// parentheses), the source information of `stx` moved to the parentheses.
     fn wrap(&mut self, cat: Name, stx: Stx) -> R<Stx> {
         let a = |s: &str| Stx::Atom(Info::None, s.into());
-        match self.names().display(cat).as_str() {
-            "term" => {
-                // `SourceInfo.fromRef stx`.
-                let info = match (stx.head_info(), stx.tail_info()) {
-                    (Some(h), Some(t)) => match (pos_of(h), end_of(t)) {
-                        (Some(p), Some(e)) => Info::Synth { pos: p, end: e, canonical: false },
-                        _ => Info::None,
-                    },
+        if cat == self.k.term {
+            // `SourceInfo.fromRef stx`.
+            let info = match (stx.head_info(), stx.tail_info()) {
+                (Some(h), Some(t)) => match (pos_of(h), end_of(t)) {
+                    (Some(p), Some(e)) => Info::Synth { pos: p, end: e, canonical: false },
                     _ => Info::None,
-                };
-                let inner = set_info_none(&stx);
-                let hyg = self.hygiene_info();
-                let lparen = Stx::node(self.n("Lean.Parser.Term.hygienicLParen"), vec![a("("), hyg]);
-                Ok(Stx::Node(info, self.n("Lean.Parser.Term.paren"), vec![lparen, inner, a(")")].into()))
-            }
-            "tactic" => {
-                let seq = self.tactic_seq(stx);
-                Ok(Stx::node(self.n("Lean.Parser.Tactic.paren"), vec![a("("), seq, a(")")]))
-            }
-            "level" => Ok(Stx::node(self.n("Lean.Parser.Level.paren"), vec![a("("), stx, a(")")])),
-            c => err(format!("parentheses for category {c}")),
+                },
+                _ => Info::None,
+            };
+            let inner = set_info_none(&stx);
+            let hyg = self.hygiene_info();
+            let lparen = Stx::node(self.k.hygienic_lparen, vec![a("("), hyg]);
+            Ok(Stx::Node(info, self.k.term_paren, vec![lparen, inner, a(")")].into()))
+        } else if cat == self.k.tactic {
+            let seq = self.tactic_seq(stx);
+            Ok(Stx::node(self.k.tactic_paren, vec![a("("), seq, a(")")]))
+        } else if cat == self.k.level {
+            Ok(Stx::node(self.k.level_paren, vec![a("("), stx, a(")")]))
+        } else {
+            err(format!("parentheses for category {}", self.names().display(cat)))
         }
     }
 
@@ -520,15 +606,12 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
             names.num(h, 1)
         };
         let pre = ["Lean.PrettyPrinter.Parenthesizer.term", "Lean.Syntax.MonadTraverser", "Std.Format", "Lean.Parser", "Lean.Core"].iter().map(|s| Pre::Namespace(self.n(s))).collect();
-        Stx::node(self.n("hygieneInfo"), vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, pre)])
+        Stx::node(self.k.hygiene_info, vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, pre)])
     }
 
     /// `(tacticSeq| $stx)` as the tactic parentheses hold it.
     fn tactic_seq(&mut self, stx: Stx) -> Stx {
-        let null = self.n("null");
-        let one = self.n("Lean.Parser.Tactic.tacticSeq1Indented");
-        let seq = self.n("Lean.Parser.Tactic.tacticSeq");
-        Stx::node(seq, vec![Stx::node(one, vec![Stx::node(null, vec![stx])])])
+        Stx::node(self.k.tactic_seq, vec![Stx::node(self.k.tactic_seq1, vec![Stx::node(self.k.null, vec![stx])])])
     }
 }
 

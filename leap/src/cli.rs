@@ -12522,7 +12522,8 @@ fn program_set_cached(base: &Path, kind: &str, module: &str, source: &str) -> bo
 /// Keep a nested cache failure distinct until the caller can decide how to recover.
 /// The CLI propagates the status to its retry loop. The template notifies the watchdog.
 enum ProgramError {
-    Cache(String),
+    /// The message, and whether it is recorded for the command that runs this one again, which then tells it (`partial::EVICT_VAR`).
+    Cache { message: String, is_recorded: bool },
     /// Lean's errors in the program: all of the module's `messages`, as its build recorded them in `work`, the directory it leaves.
     Rejected { module: String, work: PathBuf, messages: String },
     Other(String),
@@ -12535,12 +12536,12 @@ impl From<String> for ProgramError {
 impl ProgramError {
     /// Leave the build's directory `work`, whose log the error names.
     fn keep_log(&self, work: &mut TempPath) {
-        if !matches!(self, Self::Cache(_)) { work.disarm(); }
+        if !matches!(self, Self::Cache { .. }) { work.disarm(); }
     }
 
     fn message(self) -> String {
         match self {
-            Self::Cache(message) | Self::Other(message) => message,
+            Self::Cache { message, .. } | Self::Other(message) => message,
             Self::Rejected { module, work, messages } =>
                 format!("leap's build of {module} failed (log: {}):\n{}", work.join("build.log").display(), messages.trim()),
         }
@@ -12551,8 +12552,8 @@ impl ProgramError {
         match self {
             rejected @ Self::Rejected { .. } => fail(&rejected.message()),
             Self::Other(message) => fail(&message),
-            Self::Cache(message) => {
-                if std::env::var_os(crate::build::partial::EVICT_VAR).is_none() {
+            Self::Cache { message, is_recorded } => {
+                if !is_recorded {
                     clear_any_transient();
                     eprintln!("error: {message}");
                 }
@@ -12859,11 +12860,19 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
     use crate::build::partial;
     if code != Some(partial::EXIT) { return Ok(()); }
     let log = std::fs::read_to_string(log).unwrap_or_default();
-    let message = partial::failure_in(&log).map(str::to_owned).or_else(|| {
+    let recorded = || {
         let file = std::env::var_os(partial::EVICT_VAR)?;
         partial::read_failures(Path::new(&file), false).ok()?.pop().map(|f| f.message)
-    }).unwrap_or_else(|| "the leap cache: an artifact could not be completed".into());
-    Err(ProgramError::Cache(message.trim_start_matches("error: ").to_owned()))
+    };
+    let (message, is_recorded) = match partial::failure_in(&log) {
+        Some(message) => (message.to_owned(), false),
+        None => match recorded() {
+            Some(message) => (message, true),
+            // The command that runs this one again knows of it, or says that it ended.
+            None => ("the leap cache: an artifact could not be completed".into(), std::env::var_os(partial::EVICT_VAR).is_some()),
+        },
+    };
+    Err(ProgramError::Cache { message: message.trim_start_matches("error: ").to_owned(), is_recorded })
 }
 
 /// The modules the build in `out` built, in build order, with their artifacts: those with an artifact, whose imports
@@ -17110,7 +17119,11 @@ package dep
         std::fs::write(log.path(), "other output\nerror: the leap cache: missing proof\n").unwrap();
         assert!(super::check_cache_failure(Some(1), log.path()).is_ok());
         let err = super::check_cache_failure(Some(crate::build::partial::EXIT), log.path()).unwrap_err();
-        assert!(matches!(err, super::ProgramError::Cache(message) if message == "the leap cache: missing proof"));
+        assert!(matches!(err, super::ProgramError::Cache { message, is_recorded: false } if message == "the leap cache: missing proof"));
+        // A limit that the helper could not record, as at the limit on open files, is told by this process.
+        std::fs::write(log.path(), "other output\nerror: leap reached a limit of this system: Too many open files\n").unwrap();
+        let err = super::check_cache_failure(Some(crate::build::partial::EXIT), log.path()).unwrap_err();
+        assert!(matches!(err, super::ProgramError::Cache { message, is_recorded: false } if message == "leap reached a limit of this system: Too many open files"));
     }
 
     #[test]

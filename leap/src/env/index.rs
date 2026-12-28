@@ -33,8 +33,8 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
     if nodes == 0 {
         return (&[], &[], &[]);
     }
-    let info_file = File::open(dir.join("info.bin")).expect("info.bin");
-    let table_file = File::open(dir.join("table.bin")).expect("table.bin");
+    let info_file = File::open(dir.join("info.bin")).map_err(leap_sys::mmap::unless_limit).expect("info.bin");
+    let table_file = File::open(dir.join("table.bin")).map_err(leap_sys::mmap::unless_limit).expect("table.bin");
     let info_id = lean_rt::region::file_identity(&info_file.metadata().expect("info.bin identity"));
     let table_meta = table_file.metadata().expect("table.bin identity");
     let table_id = lean_rt::region::file_identity(&table_meta);

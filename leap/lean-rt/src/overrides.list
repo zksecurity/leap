@@ -422,3 +422,6 @@ Lean.Linter.getDeclsByBody as LinterGetDeclsByBody
 _private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save as GrindSave
 Std.Tactic.BVDecide.LRAT.parseLRATProof as ParseLratProof
 Std.Tactic.BVDecide.LRAT.lratProofToString as LratProofToString
+Lean.PrettyPrinter.ppCategory as PrettyPrinterPpCategory
+Lean.PrettyPrinter.parenthesizeCategory as PrettyPrinterParenthesizeCategory
+Lean.PrettyPrinter.formatCategory as PrettyPrinterFormatCategory

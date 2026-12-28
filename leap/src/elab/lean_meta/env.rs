@@ -14227,7 +14227,7 @@ fn map_pending_section<C: Core>(
         let artifact = crate::artifact::hash_of(&path).expect("an artifact named by its hash");
         crate::build::partial::refused(&artifact, Some(&rt.host.exts.module_name(id).to_string()), &cause)
     };
-    let file = std::fs::File::open(&path).unwrap_or_else(|e| refused(format!("{}: {e}", path.display())));
+    let file = std::fs::File::open(&path).unwrap_or_else(|e| refused(format!("{}: {}", path.display(), leap_sys::mmap::unless_limit(e))));
     let packed = if !rt.host.exts.lane_mode && immutable != Some(false) { zygote_pack_append(&file, offset, len, &hash) } else { None };
     let (region, immutable) = match packed {
         Some(region) => (region, true),
@@ -15941,6 +15941,38 @@ fn persistent_state_raw<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, 
 pub(super) fn persistent_state_default_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>) -> R<Obj> {
     let async_mode = ext.field(0).field(2);
     persistent_state_in(rt, ext, env, async_mode)
+}
+
+/// Whether `env`'s parser state matches the live `Elab::parser_frontend` (no rolled-back record layers, no
+/// non-engine environment, no uncommitted Lean-side changes to `Lean.Parser.parserExtension`, and no pending
+/// native parser effects).
+pub(super) fn parser_state_matches_frontend<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<bool> {
+    if !env.engine() || lean_states(env.exts()) || super::layers::selects_for_read(rt, env) {
+        return Ok(false);
+    }
+    if !rt.host.has_elab() || !rt.elab().effects.parser.is_empty() {
+        return Ok(false);
+    }
+    let v = exts_version(env.exts())?;
+    if v == 0 {
+        return Ok(true);
+    }
+    if v & realize::FROZEN != 0 {
+        return Ok(false);
+    }
+    let idx = if let Some(idx) = rt.host.exts.parser_ext_idx {
+        idx
+    } else {
+        let keys: Vec<usize> = rt.host.exts.versions[v - 1].keys().copied().collect();
+        for k in keys {
+            if persistent_ext_name(rt, k)?.as_deref() == Some("Lean.Parser.parserExtension") {
+                rt.host.exts.parser_ext_idx = Some(k);
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    };
+    Ok(!rt.host.exts.versions[v - 1].contains_key(&idx))
 }
 
 pub(super) fn persistent_state_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, async_mode: Ref<'_>) -> R<Obj> {
@@ -18212,6 +18244,7 @@ fn decode_decls<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<Vec<crate::elab::de
         vec![d]
     };
     let mut aux = Vec::new();
+    let mut expr_memo = FxHashMap::default();
     for x in decls {
         // A `mutualDefnDecl` lists `DefinitionVal`s, the others hold their value in field 0.
         let (t, v) = if mutual { (1, x.field(0)) } else { (d.obj_tag(), d.field(0)) };
@@ -18221,10 +18254,11 @@ fn decode_decls<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<Vec<crate::elab::de
         let lparams = super::scopes::names_of(&mut rt.host, cv.field(1).downcast().map_err(Trap)?);
         let ty = super::handles::to_expr_closed(&mut rt.host, cv.field(2))?;
         // `AxiomVal`: object toConstantVal, scalar isUnsafe; an axiom has no value.
-        let value = if t == 0 {
-            ty
-        } else {
-            super::handles::to_expr_closed(&mut rt.host, v.field(1))?
+        // Theorem proofs are never converted back to Lean objects, so decode them ephemerally.
+        let value = match t {
+            0 => ty,
+            2 => super::handles::to_expr_ephemeral(&mut rt.host, v.field(1), &mut expr_memo)?,
+            _ => super::handles::to_expr_closed(&mut rt.host, v.field(1))?,
         };
         let mut unsafe_ = false;
         let mut partial = false;

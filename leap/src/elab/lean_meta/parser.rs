@@ -56,6 +56,9 @@ pub struct Parsing<C: Core + 'static> {
     /// Last successful header in this task's command. A hit consumes fewer heartbeats, so
     /// switching tasks must preserve the caller's entry and start each child with an empty one.
     pub(super) parsed_header: Option<(Obj<Str>, usize, Obj<lean::ModuleHeader>)>,
+    /// Cached `KeyedDeclsAttribute` handles and `(state_addr, kind) -> is_standard` checks for native
+    /// `ppCategory` / `parenthesizeCategory` / `formatCategory`.
+    pub(super) pp_attrs: super::syntax::PrettyAttrCache,
 }
 
 impl<C: Core + 'static> Default for Parsing<C> {
@@ -68,6 +71,7 @@ impl<C: Core + 'static> Default for Parsing<C> {
             input_cache: None,
             file_map_cache: None,
             parsed_header: None,
+            pp_attrs: Default::default(),
         }
     }
 }
@@ -78,6 +82,7 @@ impl<C: Core + 'static> Parsing<C> {
         self.input_cache = None;
         self.file_map_cache = None;
         self.parsed_header = None;
+        self.pp_attrs.clear();
     }
 }
 

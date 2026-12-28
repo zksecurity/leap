@@ -171,7 +171,8 @@ impl FormatCheck {
         for (delab, paren, want) in items {
             self.total += 1;
             let mut format = |ps: &mut crate::parse::parsers::Parsers, src: &mut crate::parse::parsers::Src, stx: &crate::parse::stx::Stx| {
-                super::formatter::Formatter::new(ps, src, tokens, super::formatter::Opts::default(), "").format_category(term, stx).map(|f| f.pretty(super::format::DEF_WIDTH, 0, 0))
+                let mut allow = |_| true;
+                super::formatter::Formatter::new(ps, src, tokens, super::formatter::Opts::default(), "", &mut allow).format_category(term, stx).map(|f| f.pretty(super::format::DEF_WIDTH, 0, 0))
             };
             // The formatter alone.
             let stock_paren = stx_of_json(src.names_mut(), &paren);
@@ -183,7 +184,8 @@ impl FormatCheck {
             // The sanitizer and parenthesizer.
             let stx = stx_of_json(src.names_mut(), &delab);
             let stx = super::sanitize::Sanitizer::new(true).sanitize_syntax(src.names_mut(), &stx);
-            let ours = super::parenthesizer::Parenthesizer::new(ps, src, false).parenthesize_category(term, &stx);
+            let mut allow_par = |_| true;
+            let ours = super::parenthesizer::Parenthesizer::new(ps, src, false, &mut allow_par).parenthesize_category(term, &stx);
             let ours = match ours {
                 Ok(s) => s,
                 Err(e) => {

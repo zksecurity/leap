@@ -327,7 +327,7 @@ struct AlignedEmpty([u8; 64]);
 static ALIGNED_EMPTY: AlignedEmpty = AlignedEmpty([0; 64]);
 
 fn map(path: &Path) -> &'static [u8] {
-    let f = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let f = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {}", path.display(), leap_sys::mmap::unless_limit(e)));
     if f.metadata().unwrap_or_else(|e| panic!("{}: {e}", path.display())).len() == 0 {
         return &ALIGNED_EMPTY.0[..0];
     }
@@ -909,7 +909,7 @@ impl Names {
             if len % 4 != 0 || !(len / 4).is_power_of_two() {
                 return None;
             }
-            let m = crate::artifact::map_immutable(&f).ok()?;
+            let m = leap_sys::mmap::try_map_immutable(&f).ok()?;
             if m.len() as u64 != len {
                 return None;
             }

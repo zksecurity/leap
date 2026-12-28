@@ -499,13 +499,18 @@ pub fn record_path(hash: &Hash) -> PathBuf {
 /// artifact is a prefix of its file, which the record admits wherever the prefix lies (the user's store, a build's, a
 /// dependency set's); none for an artifact the cache has no record of.
 pub fn recorded_cut(hash: &Hash) -> Result<Option<usize>, String> {
+    recorded_cut_by(hash, leap_sys::mmap::unless_limit)
+}
+
+/// [`recorded_cut`], an error of reading the record passed through `met`.
+pub fn recorded_cut_by(hash: &Hash, met: fn(io::Error) -> io::Error) -> Result<Option<usize>, String> {
     #[derive(serde::Deserialize)]
     struct Cut { cut: u64 }
     let path = record_path(hash);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {}", path.display(), met(e))),
     };
     let Cut { cut } = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     usize::try_from(cut).map(Some).map_err(|_| format!("{}: cut {cut}", path.display()))
@@ -654,6 +659,11 @@ pub fn map_immutable(file: &std::fs::File) -> io::Result<memmap2::Mmap> {
     leap_sys::mmap::map_immutable(file)
 }
 
+/// Map a file of a snapshot: an optional one for a caller that goes on without it, also at a limit.
+pub fn map_snapshot(file: &std::fs::File, is_optional: bool) -> io::Result<memmap2::Mmap> {
+    if is_optional { leap_sys::mmap::try_map_immutable(file) } else { leap_sys::mmap::map_immutable(file) }
+}
+
 /// Map a byte range of an immutable file read-only from the host page it starts in, returning `(mmap, prefix)`
 /// where `&mmap[prefix..prefix + len]` is the requested slice.
 pub fn map_immutable_range(file: &std::fs::File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
@@ -690,7 +700,7 @@ impl Artifact {
     /// bytes are taken as named ([`Artifact::verify`] checks them).
     pub fn map(path: &Path, hash: &Hash) -> Result<Artifact, String> {
         let fail = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
         advise(&map).map_err(|e| fail(e.to_string()))?;
         let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &map, &map, 0, map.len()).map_err(fail)?;
@@ -702,7 +712,7 @@ impl Artifact {
     pub fn read_origin(path: &Path) -> Result<Origin, String> {
         use std::io::Read;
         let fail = |e: String| format!("{}: {e}", path.display());
-        let mut file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let mut file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         let file_len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
         let prefix_len = 16 + LEAN.len() + 8;
         let mut buf = vec![0u8; prefix_len];
@@ -729,7 +739,7 @@ impl Artifact {
     pub fn header(path: &Path, hash: &Hash) -> Result<(Header, Directory), String> {
         use std::os::unix::fs::FileExt;
         let fail = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         // Only the pages read: readahead around them would read the artifact's first sections into the page cache.
         lean_rt::region::try_advise_random(&file, 0, 0).map_err(|e| fail(e.to_string()))?;
         let len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
@@ -756,7 +766,7 @@ impl Artifact {
     /// [`Artifact::directory`]).
     pub fn remap(path: &Path, hash: &Hash, header: &Header, directory: &Directory) -> Result<Artifact, String> {
         let fail = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
         advise(&map).map_err(|e| fail(e.to_string()))?;
         directory.readable(hash, map.len()).map_err(fail)?;

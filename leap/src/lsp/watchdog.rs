@@ -1575,7 +1575,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     let cache_failure = std::fs::read_to_string(&failure_file).ok()
                         .filter(|_| exit.is_none_or(|code| code == crate::build::partial::EXIT))
                         .or_else(|| (exit == Some(crate::build::partial::EXIT)).then(|| {
-                            "error: the leap cache: the file's worker ended on a cache failure; `leap cache get --full` downloads every artifact whole".to_string()
+                            "error: the file's worker ended on a failure of the leap cache or at a limit of this system, which its error output names".to_string()
                         }));
                     let _ = std::fs::remove_file(&failure_file);
                     if let Some(message) = cache_failure {

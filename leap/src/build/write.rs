@@ -10,8 +10,11 @@ use crate::name::{Name, Part};
 use rustc_hash::FxHashMap;
 
 // A kernel batch can touch just a few terms in each populated block of the persistent store.
+// Two-level sparse directory: each L1 chunk covers 256 * 128 = 32,768 persisted expressions.
 const EXPR_BLOCK: usize = 128;
-const EXPR_WINDOW: usize = 4_096_000;
+const EXPR_L2: usize = 256;
+
+type ExprChunk = Box<[Option<Box<[u32; EXPR_BLOCK]>>; EXPR_L2]>;
 
 pub struct Writer<'a> {
     st: &'a Store,
@@ -21,7 +24,7 @@ pub struct Writer<'a> {
     levels: FxHashMap<Level, u64>,
     exprs: FxHashMap<Expr, u32>,
     persist_start: u32,
-    persisted_exprs: Vec<Option<Box<[u32; EXPR_BLOCK]>>>,
+    persisted_exprs: Vec<Option<ExprChunk>>,
     stack: Vec<(Expr, bool)>,
     /// Each distinct Expr contributes at most one record. The store excludes u32::MAX,
     /// so zero-based record IDs fit in u32 with u32::MAX free for an empty slot.
@@ -39,7 +42,7 @@ mod tests {
         let st = Store::empty();
         let start = st.ex.persist_start();
         let mut w = Writer::new(&st);
-        let offsets = [0, EXPR_BLOCK - 1, EXPR_BLOCK, EXPR_BLOCK * 3, EXPR_WINDOW - 1, EXPR_WINDOW];
+        let offsets = [0, EXPR_BLOCK - 1, EXPR_BLOCK, EXPR_BLOCK * 3, 4_096_000 - 1, 4_096_000, 12_000_000];
         for (i, offset) in offsets.into_iter().enumerate() {
             let e = Expr(start + offset as u32);
             assert_eq!(w.get_expr(e), None);
@@ -401,11 +404,11 @@ impl<'a> Writer<'a> {
     fn get_expr(&self, e: Expr) -> Option<u32> {
         if e.0 >= self.persist_start {
             let idx = (e.0 - self.persist_start) as usize;
-            if idx < EXPR_WINDOW {
-                let page = self.persisted_exprs.get(idx / EXPR_BLOCK)?.as_deref()?;
-                let v = page[idx % EXPR_BLOCK];
-                return (v != u32::MAX).then_some(v);
-            }
+            let l1 = idx / (EXPR_BLOCK * EXPR_L2);
+            let l2 = (idx / EXPR_BLOCK) % EXPR_L2;
+            let page = self.persisted_exprs.get(l1)?.as_deref()?[l2].as_deref()?;
+            let v = page[idx % EXPR_BLOCK];
+            return (v != u32::MAX).then_some(v);
         }
         self.exprs.get(&e).copied()
     }
@@ -414,15 +417,15 @@ impl<'a> Writer<'a> {
     fn put_expr(&mut self, e: Expr, id: u32) {
         if e.0 >= self.persist_start {
             let idx = (e.0 - self.persist_start) as usize;
-            if idx < EXPR_WINDOW {
-                let page_idx = idx / EXPR_BLOCK;
-                if page_idx >= self.persisted_exprs.len() {
-                    self.persisted_exprs.resize_with(page_idx + 1, || None);
-                }
-                let page = self.persisted_exprs[page_idx].get_or_insert_with(|| Box::new([u32::MAX; EXPR_BLOCK]));
-                page[idx % EXPR_BLOCK] = id;
-                return;
+            let l1 = idx / (EXPR_BLOCK * EXPR_L2);
+            let l2 = (idx / EXPR_BLOCK) % EXPR_L2;
+            if l1 >= self.persisted_exprs.len() {
+                self.persisted_exprs.resize_with(l1 + 1, || None);
             }
+            let chunk = self.persisted_exprs[l1].get_or_insert_with(|| Box::new([const { None }; EXPR_L2]));
+            let page = chunk[l2].get_or_insert_with(|| Box::new([u32::MAX; EXPR_BLOCK]));
+            page[idx % EXPR_BLOCK] = id;
+            return;
         }
         self.exprs.insert(e, id);
     }

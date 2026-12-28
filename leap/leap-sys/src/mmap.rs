@@ -4,7 +4,8 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
 /// pages read around it, and pages pushed out before their use are read again.
@@ -25,6 +26,112 @@ fn reads_ahead_with(available: Option<u64>) -> bool {
 /// The advice for a mapped file whose readers touch pages scattered over it (see [`reads_ahead`]).
 pub fn scattered_reads() -> memmap2::Advice {
     if reads_ahead() { memmap2::Advice::Normal } else { memmap2::Advice::Random }
+}
+
+/// Linux's default limit on the mappings of a process, which holds where the system does not tell.
+const DEFAULT_MAPPINGS: usize = 65530;
+
+/// How many mappings a process may have (`vm.max_map_count`).
+pub fn max_mappings() -> usize {
+    static MAX: OnceLock<usize> = OnceLock::new();
+    *MAX.get_or_init(|| std::fs::read_to_string("/proc/sys/vm/max_map_count").ok().and_then(|n| n.trim().parse().ok()).unwrap_or(DEFAULT_MAPPINGS))
+}
+
+/// The mappings of this process now, where the system tells.
+pub fn mappings() -> Option<usize> {
+    std::fs::read_to_string("/proc/self/maps").ok().map(|maps| maps.lines().count())
+}
+
+/// The mappings of parts of files that this process keeps ([`Kept`]), those it inherited from its parent included.
+static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// A place for one more mapping of a part of a file that a process keeps while it runs, one per module and section. They
+/// take up to half of what a process may have ([`max_mappings`]): the rest is for its memory, its threads and its libraries,
+/// whose mappings no one here counts. Without a place, the part is copied ([`copy_kept`]).
+pub struct Kept(());
+
+impl Kept {
+    pub fn place() -> Option<Kept> {
+        Self::place_of(max_mappings() / 2)
+    }
+
+    fn place_of(most: usize) -> Option<Kept> {
+        KEPT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < most).then_some(n + 1)).ok().map(|_| Kept(()))
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) { KEPT.fetch_sub(1, Ordering::Relaxed); }
+}
+
+/// Copy the `len` bytes at `offset` of `file` into memory that this process keeps while it runs, at a multiple of 64 bytes that
+/// does not start a page: a region at the address its file asks for, which starts one, is therefore a mapping of the file, whose
+/// pages can be released and read again. The copies share blocks of memory, so that any number of them takes few mappings.
+pub fn copy_kept(file: &File, offset: usize, len: usize) -> io::Result<&'static mut [u8]> {
+    use std::os::unix::fs::FileExt;
+    const BLOCK: usize = 8 << 20;
+    const ALIGN: usize = 64;
+    static REST: Mutex<&'static mut [u8]> = Mutex::new(&mut []);
+    let mut rest = REST.lock().unwrap_or_else(|e| e.into_inner());
+    let skipped = |rest: &[u8]| {
+        let aligned = rest.as_ptr().align_offset(ALIGN);
+        aligned + if (rest.as_ptr().addr() + aligned).is_multiple_of(4096) { ALIGN } else { 0 }
+    };
+    if rest.len() < skipped(&rest).saturating_add(len) {
+        let size = BLOCK.max(len + 2 * ALIGN);
+        // Asked for first, so that a machine without the memory gives an error.
+        let mut block: Vec<u8> = Vec::new();
+        block.try_reserve_exact(size).map_err(|_| io::Error::from_raw_os_error(libc::ENOMEM))?;
+        block.resize(size, 0);
+        *rest = block.leak();
+    }
+    let block = std::mem::take(&mut *rest);
+    let (_, block) = block.split_at_mut(skipped(block));
+    let (copy, left) = block.split_at_mut(len);
+    *rest = left;
+    drop(rest);
+    file.read_exact_at(copy, offset as u64)?;
+    Ok(copy)
+}
+
+/// Whether `e` says that the process or the system has no more of something (memory or mappings, open files), which says nothing
+/// of the file it was about.
+pub fn is_limit(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENOMEM | libc::EMFILE | libc::ENFILE))
+}
+
+/// How the program ends at a limit ([`end_at_limit`]), and an open file that it gives up then.
+static AT_LIMIT: OnceLock<(fn(String) -> !, Mutex<Option<File>>)> = OnceLock::new();
+
+/// End this program with `end` at a limit that [`unless_limit`] meets, given what to tell the user. It can then open one file at a
+/// time, also when the limit is on open files.
+pub fn end_at_limit(end: fn(String) -> !) {
+    let _ = AT_LIMIT.set((end, Mutex::new(File::open("/dev/null").ok())));
+}
+
+/// The error `e` of opening or mapping a file, or of reserving memory, unless it is a limit ([`is_limit`]) and the program ends at
+/// those ([`end_at_limit`]): it would fare no better with another file.
+pub fn unless_limit(e: io::Error) -> io::Error {
+    if is_limit(&e) && let Some((end, spare)) = AT_LIMIT.get() {
+        let advice = limit_advice(&e);
+        drop(spare.lock().unwrap_or_else(|e| e.into_inner()).take());
+        end(format!("{e}: {advice}"))
+    }
+    e
+}
+
+/// What to do about the error `e`, a limit ([`is_limit`]).
+pub fn limit_advice(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(libc::EMFILE) => "this process has as many files open as it may: allow more with `ulimit -n`".into(),
+        Some(libc::ENFILE) => "the system has as many files open as it may (`fs.file-max`)".into(),
+        _ => match mappings() {
+            Some(n) if n >= max_mappings() / 10 * 9 => format!(
+                "this process has {n} memory mappings, and the system allows {}: allow more with `sudo sysctl vm.max_map_count={}`",
+                max_mappings(), max_mappings().saturating_mul(4)),
+            _ => "the system has no memory left for it: free some, or build with fewer modules at a time (`-j`)".into(),
+        },
+    }
 }
 
 /// The default capacity of a [`MapVec`].
@@ -54,6 +161,10 @@ impl<T: Copy> Drop for MapAllocation<T> {
 
 impl<T: Copy> MapAllocation<T> {
     fn reserve(cap: usize) -> Arc<Self> {
+        Self::try_reserve(cap).unwrap_or_else(|e| panic!("reserving a mapped array: {}", unless_limit(e)))
+    }
+
+    fn try_reserve(cap: usize) -> io::Result<Arc<Self>> {
         let bytes = cap.checked_mul(size_of::<T>()).expect("mapped array size");
         #[cfg(target_os = "linux")]
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
@@ -70,11 +181,11 @@ impl<T: Copy> MapAllocation<T> {
                 0,
             )
         };
-        assert!(p != libc::MAP_FAILED, "reserving a mapped array");
-        Arc::new(Self { ptr: p.cast(), bytes, file: None })
+        if p == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
+        Ok(Arc::new(Self { ptr: p.cast(), bytes, file: None }))
     }
 
-    fn map_file(&self, file: &File, cap: usize) -> usize
+    fn map_file(&self, file: &File, cap: usize) -> io::Result<usize>
     where
         T: bytemuck::Pod,
     {
@@ -93,9 +204,10 @@ impl<T: Copy> MapAllocation<T> {
                     0,
                 )
             };
+            if p == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
             assert!(p == self.ptr as *mut libc::c_void, "mapping a snapshot array");
         }
-        bytes / size_of::<T>()
+        Ok(bytes / size_of::<T>())
     }
 
     #[inline(always)]
@@ -160,14 +272,25 @@ fn map_read_only(file: &File, options: &memmap2::MmapOptions) -> io::Result<memm
     unsafe { options.map(file) }
 }
 
-/// Map an immutable file read-only: callers only pass files written atomically by rename and never mutated in place.
+/// Map an immutable file read-only: callers only pass files written atomically by rename and never mutated in place. A limit
+/// ends the program ([`unless_limit`]).
 pub fn map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
+    try_map_immutable(file).map_err(unless_limit)
+}
+
+/// [`map_immutable`], for a caller that deals with a limit itself.
+pub fn try_map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
     map_read_only(file, &memmap2::MmapOptions::new())
 }
 
 /// Map a byte range of an immutable file read-only from the host page it starts in, returning `(mmap, prefix)` where
-/// `&mmap[prefix..prefix + len]` is the requested slice.
+/// `&mmap[prefix..prefix + len]` is the requested slice. A limit ends the program ([`unless_limit`]).
 pub fn map_immutable_range(file: &File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
+    try_map_immutable_range(file, offset, len).map_err(unless_limit)
+}
+
+/// [`map_immutable_range`], for a caller that deals with a limit itself.
+pub fn try_map_immutable_range(file: &File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
     let prefix = offset % page_size();
     let aligned = offset - prefix;
     let mmap = map_read_only(file, memmap2::MmapOptions::new().offset(aligned as u64).len(prefix + len))?;
@@ -261,11 +384,11 @@ impl<T: Copy, const CAP: usize> MapVec<T, CAP> {
     where
         T: bytemuck::Pod,
     {
-        let file = File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let file = File::open(path).unwrap_or_else(|e| panic!("{}: {}", path.display(), unless_limit(e)));
         Self::from_file(&file)
     }
 
-    /// Fallibly map `path`, returning `None` if the file cannot be opened or its byte length is invalid.
+    /// Fallibly map `path`, returning `None` if the file cannot be opened or mapped or its byte length is invalid.
     pub fn try_of_file(path: &Path) -> Option<Self>
     where
         T: bytemuck::Pod,
@@ -275,17 +398,24 @@ impl<T: Copy, const CAP: usize> MapVec<T, CAP> {
         if size_of::<T>() == 0 || bytes % size_of::<T>() != 0 || bytes / size_of::<T>() > CAP {
             return None;
         }
-        Some(Self::from_file(&file))
+        Self::try_from_file(&file).ok()
     }
 
     pub fn from_file(file: &File) -> Self
     where
         T: bytemuck::Pod,
     {
-        let mapping = MapAllocation::reserve(CAP);
+        Self::try_from_file(file).unwrap_or_else(|e| panic!("mapping a snapshot array: {}", unless_limit(e)))
+    }
+
+    fn try_from_file(file: &File) -> io::Result<Self>
+    where
+        T: bytemuck::Pod,
+    {
+        let mapping = MapAllocation::try_reserve(CAP)?;
         let ptr = mapping.ptr;
-        let len = mapping.map_file(file, CAP);
-        Self { mapping, ptr, len: Cell::new(len), published: Cell::new(0) }
+        let len = mapping.map_file(file, CAP)?;
+        Ok(Self { mapping, ptr, len: Cell::new(len), published: Cell::new(0) })
     }
 
     #[inline]
@@ -778,5 +908,45 @@ mod tests {
         // Trailing bytes past the last offset are rejected by try_validate_str_table, ignored by validate_str_table.
         assert!(!try_validate_str_table(&bad, &[1]));
         validate_str_table(&bad, &[1]);
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn mappings_kept_are_counted_and_copies_share_a_block() {
+        let before = KEPT.load(Ordering::Relaxed);
+        let places: Vec<Kept> = (0..3).map(|_| Kept::place_of(before + 3).expect("a place")).collect();
+        assert!(Kept::place_of(before + 3).is_none());
+        drop(places);
+        assert!(Kept::place_of(before + 1).is_some());
+
+        let path = std::env::temp_dir().join(format!("leap-copy-kept-{}", std::process::id()));
+        std::fs::write(&path, (0..=255u8).cycle().take(5000).collect::<Vec<_>>()).unwrap();
+        let file = File::open(&path).unwrap();
+        let copies: Vec<&'static mut [u8]> = (0..200).map(|i| copy_kept(&file, i, 1000 + i).unwrap()).collect();
+        for (i, copy) in copies.iter().enumerate() {
+            assert_eq!((copy.len(), copy[0], copy.as_ptr() as usize % 64), (1000 + i, i as u8, 0));
+            assert_eq!(copy[copy.len() - 1], ((i + 999 + i) % 256) as u8);
+        }
+        assert!(copies.iter().all(|copy| copy.as_ptr() as usize % 4096 != 0));
+        for _ in 0..3 { assert_eq!(copy_kept(&file, 0, 4096).unwrap().as_ptr() as usize % 4096 % 64, 0); }
+        let starts: Vec<usize> = (0..70).map(|_| copy_kept(&file, 0, 64).unwrap().as_ptr() as usize % 4096).collect();
+        assert!(!starts.contains(&0) && starts.contains(&64), "{starts:?}");
+        let (first, last) = (copies[0].as_ptr() as usize, copies[199].as_ptr() as usize);
+        assert!(last > first && last - first < 200 * 1300, "one block");
+        assert_eq!(copy_kept(&file, 4000, 2000).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn limits_are_told_from_failures_of_a_file() {
+        for (code, is) in [(libc::ENOMEM, true), (libc::EMFILE, true), (libc::ENFILE, true), (libc::ENOENT, false), (libc::EIO, false)] {
+            assert_eq!(is_limit(&io::Error::from_raw_os_error(code)), is, "{code}");
+        }
+        assert!(limit_advice(&io::Error::from_raw_os_error(libc::EMFILE)).contains("ulimit -n"));
+        assert!(limit_advice(&io::Error::from_raw_os_error(libc::ENOMEM)).contains("no memory left"));
     }
 }

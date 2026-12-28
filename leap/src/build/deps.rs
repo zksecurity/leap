@@ -1671,7 +1671,9 @@ fn link_artifacts(links: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     let Some(failure) = failure.into_inner() else { return Ok(()) };
     let unreadable = super::par::map(links, |(from, _)| {
         let e = std::fs::File::open(from).err()?;
-        Some((crate::artifact::hash_of(from)?, None, format!("{}: {e}", from.display())))
+        let hash = crate::artifact::hash_of(from)?;
+        let e = leap_sys::mmap::unless_limit(e);
+        Some((hash, None, format!("{}: {e}", from.display())))
     });
     let unreadable: Vec<_> = unreadable.into_iter().flatten().collect();
     if unreadable.is_empty() { return Err(failure); }
@@ -2828,7 +2830,7 @@ mod tests {
             let dir = cache.join("set");
             let held = crate::artifact::path(&dir.join("artifacts"), &hash);
             std::fs::create_dir_all(held.parent().unwrap()).unwrap();
-            let failed = partial::Failed { artifact: crate::artifact::hex(&hash), module: None, cause: "damaged".into(), message: "error".into(), refused: true };
+            let failed = partial::Failed { artifact: crate::artifact::hex(&hash), module: None, cause: "damaged".into(), message: "error".into(), refused: true, limit: false };
             partial::evict_failures(&[failed], &mut Default::default(), |_| {}).unwrap();
             assert!(partial::given_up(&cache).contains(&hash) && !kept.exists());
 

@@ -3692,6 +3692,56 @@ fn compile_enospc_shim(shim: &std::path::Path) {
     assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
 }
 
+/// A process of a build has fewer mappings than the system allows, with region packs and without them, in a first build, which
+/// maps the whole toolchain, and after an edit (#1277). At a limit that the system did not tell of, wherever it is met, the build
+/// ends with an error that says what to do.
+#[test]
+fn builds_stay_within_the_mappings_that_the_system_allows() {
+    use std::fs;
+    const ALLOWED: usize = 3000;
+    let fixture = Project::temporary("mapping-limit");
+    let root = &fixture.0;
+    let shim = root.join("mapping_limit.so");
+    let cc = Command::new("cc").args(["-shared", "-fPIC", "tests/fixtures/mapping_limit.c", "-o"]).arg(&shim).output().unwrap();
+    assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+    let told = root.join("max_map_count");
+    fs::write(&told, format!("{ALLOWED}\n")).unwrap();
+    for (name, without_packs) in [("packs", false), ("no-packs", true)] {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        let (leap, home, elan) = leap_install(&dir);
+        let project = dir.join("project");
+        fs::create_dir_all(project.join("P")).unwrap();
+        for (file, source) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")), ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"P\"]\n[[lean_lib]]\nname = \"P\"\n"),
+            ("P.lean", "import P.B\n"), ("P/A.lean", "import Lean\ntheorem a (n : Nat) : n + 0 = n := by simp\n"), ("P/B.lean", "import P.A\ntheorem b : 2 + 0 = 2 := a 2\n"),
+        ] { fs::write(project.join(file), source).unwrap(); }
+        let build = |mappings: usize, is_told: bool| {
+            let mut command = Command::new(&leap);
+            command.args(["build", "--no-olean"]).current_dir(&project).env("HOME", &home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+                .env("LD_PRELOAD", &shim).env("MAPPINGS", mappings.to_string())
+                .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR").env_remove("LEAP_NO_REGION_PACK").env_remove("LEAN_PATH");
+            if is_told { command.env("TOLD_MAPPINGS", &told); }
+            if without_packs { command.env("LEAP_NO_REGION_PACK", "1"); }
+            let output = run_fixture_command(&mut command);
+            (output.status.code(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+        };
+        // Before there are packs, both load the toolchain alike.
+        for mappings in if without_packs { &[150, 600, 2500][..] } else { &[] } {
+            let (code, text) = build(*mappings, false);
+            assert!(code.is_some_and(|code| code != 0) && !text.contains("panicked"), "{name}, {mappings} mappings: {code:?} {text}");
+            assert_eq!(text.lines().filter(|l| l.starts_with("error: leap reached a limit of this system: ")).count(), 1, "{name}, {mappings} mappings: {text}");
+        }
+        for edit in ["", "theorem again (n : Nat) : 0 + n = n := by simp\n"] {
+            let mut source = fs::read_to_string(project.join("P/A.lean")).unwrap();
+            source.push_str(edit);
+            fs::write(project.join("P/A.lean"), source).unwrap();
+            let (code, text) = build(ALLOWED, true);
+            assert_eq!(code, Some(0), "{name}, edit {edit:?}: {text}");
+        }
+    }
+}
+
 #[test]
 fn disk_full_cleans_up_dependency_sets_and_bundle_outputs() {
     let project = Project::temporary("Example");

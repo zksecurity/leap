@@ -36,7 +36,7 @@ fn scramble_idx(hash: u64, len: usize) -> usize {
 }
 
 #[inline]
-fn dhashmap_find<'a>(map: Ref<'a, NameHashMap>, hash: u64, key: Ref<'_, Name>) -> Option<Ref<'a, Any>> {
+pub(super) fn dhashmap_find<'a>(map: Ref<'a, NameHashMap>, hash: u64, key: Ref<'_, Name>) -> Option<Ref<'a, Any>> {
     let buckets = map.buckets();
     let len = buckets.len();
     if len == 0 {
@@ -50,6 +50,89 @@ fn dhashmap_find<'a>(map: Ref<'a, NameHashMap>, hash: u64, key: Ref<'_, Name>) -
         bucket = entry.tail();
     }
     None
+}
+
+/// `SMap.find?` on a `Name`-keyed `SMap` without invoking Lean.
+pub(super) fn smap_find_name<'a>(
+    smap: Ref<'a, lean_rt::views::SMap<Name, Any>>,
+    key: Ref<'_, Name>,
+) -> Option<Ref<'a, Any>> {
+    let hash = lean_rt::name::hash(key);
+    let stage1 = smap.field0();
+    if stage1 {
+        dhashmap_find(smap.field1(), hash, key)
+    } else {
+        if let Ok(Some((_, v))) = phm::phm_find(smap.field2(), hash, |k| Ok::<_, Infallible>(lean_rt::name::eq(key, k))) {
+            return Some(v);
+        }
+        dhashmap_find(smap.field1(), hash, key)
+    }
+}
+
+/// Visit every `(key, value)` entry stored in a `Name`-keyed `SMap` (both stage-1 `HashMapRaw` and
+/// stage-2 `PersistentHashMap`), stopping early and returning `false` if `f` returns `false`.
+pub(super) fn smap_for_each_name<'a>(
+    smap: Ref<'a, lean_rt::views::SMap<Name, Any>>,
+    f: &mut impl FnMut(Ref<'a, Name>, Ref<'a, Any>) -> bool,
+) -> bool {
+    fn visit_phm<'a>(
+        node: Ref<'a, lean_rt::views::PhmNode<Name, Any>>,
+        f: &mut impl FnMut(Ref<'a, Name>, Ref<'a, Any>) -> bool,
+    ) -> bool {
+        match node.view() {
+            PhmNodeView::Entries(n) => {
+                for entry in n.es().iter() {
+                    match entry.view() {
+                        PhmEntryView::Null => {}
+                        PhmEntryView::Entry(e) => {
+                            if !f(e.key(), e.val()) {
+                                return false;
+                            }
+                        }
+                        PhmEntryView::Ref(r) => {
+                            if !visit_phm(r.node(), f) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            PhmNodeView::Collision(n) => {
+                for (k, v) in n.ks().iter().zip(n.vs().iter()) {
+                    if !f(k, v) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+    if !smap.field0() && !visit_phm(smap.field2(), f) {
+        return false;
+    }
+    let buckets = smap.field1().buckets();
+    for mut bucket in buckets.iter() {
+        while let AssocListView::Cons(entry) = bucket.view() {
+            if !f(entry.key(), entry.value()) {
+                return false;
+            }
+            bucket = entry.tail();
+        }
+    }
+    true
+}
+
+/// `PHashSet.contains` on a `Name`-keyed `PHashSet` (`PersistentHashMap Name Unit`).
+pub(super) fn phset_contains_name(
+    set: Ref<'_, lean_rt::views::PersistentHashMap<Name, Any>>,
+    key: Ref<'_, Name>,
+) -> bool {
+    let hash = lean_rt::name::hash(key);
+    matches!(
+        phm::phm_find(set, hash, |k| Ok::<_, Infallible>(lean_rt::name::eq(key, k))),
+        Ok(Some(_))
+    )
 }
 
 /// Single-pass `Std.DHashMap.Internal.Raw₀.insert` prepending `elem` onto the `List` at `key`,

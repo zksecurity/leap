@@ -5925,7 +5925,7 @@ pub(crate) fn toolchain_module(name: &str) -> bool {
 
 /// Whether the toolchain leap runs has the module `name`. A project's module can begin with the name of a toolchain's
 /// library too ([`toolchain_module`]), `Lake.Extra` for example.
-fn in_toolchain(name: &str) -> bool {
+pub(in crate::elab::lean_meta) fn in_toolchain(name: &str) -> bool {
     match toolchain_set() {
         Some(set) if set.contains_key("LeapMeta") => set.contains_key(name),
         _ => toolchain_module(name),
@@ -7134,6 +7134,7 @@ fn artifact_image_with(
                     eprintln!("error: {module}: {}: {e}\nthe active toolchain is incomplete or was removed during the build; retry with an installed toolchain", path.display());
                     std::process::exit(1);
                 }
+                let e = leap_sys::mmap::unless_limit(e);
                 crate::build::partial::refused(&d.hash, Some(module), &format!("{}: {e}", path.display()))
             }))
         }
@@ -7186,7 +7187,7 @@ fn artifact_image_with(
                     let fail = |cause: String| -> ! {
                         crate::build::partial::fatal(&crate::build::partial::CacheError { artifact: hash, module: Some(name.clone()), theorem: None, cause })
                     };
-                    let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+                    let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(format!("{}: {}", path.display(), leap_sys::mmap::unless_limit(e))));
                     let len = file.metadata().unwrap_or_else(|e| fail(format!("{}: {e}", path.display()))).len() as usize;
                     if !directory.within(crate::artifact::Section::ColdEntries, len) {
                         fail(format!("{}: {len} bytes, without its cold entries, and no record admits it as a prefix", path.display()));
