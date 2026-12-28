@@ -183,8 +183,8 @@ impl Host for StandaloneHost {
     fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> {
         trap("unexpected host external object scalar projection in standalone executable")
     }
-    fn call_closure_ptr(rt: &mut Rt<Self>, fun: usize, args: &[u64]) -> Option<R<u64>> {
-        // SAFETY: in standalone executables every closure stores a valid `ccc` entry pointer in `CLOSURE_FUN`.
+    unsafe fn call_closure_ptr(rt: &mut Rt<Self>, fun: usize, args: &[u64]) -> Option<R<u64>> {
+        // SAFETY: caller upholds `Host::call_closure_ptr` (`fun` is a valid `ccc` closure entry for `args`).
         Some(Ok(with_reentrant_io(rt, || unsafe { invoke_closure_c(fun, args) })))
     }
 }
@@ -194,10 +194,6 @@ struct PrimIndex {
     by_lean: FxHashMap<&'static str, u32>,
     by_sym: FxHashMap<&'static str, u32>,
 }
-
-// SAFETY: `Prim<StandaloneHost>` is a plain function pointer (`fn(&mut Rt<StandaloneHost>, &[u64]) -> R<u64>`).
-unsafe impl Send for PrimIndex {}
-unsafe impl Sync for PrimIndex {}
 
 static PRIM_INDEX: LazyLock<PrimIndex> = LazyLock::new(|| {
     let entries: Vec<Extern<StandaloneHost>> = externs::table::<StandaloneHost>();
@@ -463,22 +459,30 @@ def_lean_apply! {
     lean_apply_16(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16);
 }
 
-/// Unsafe C-ABI runtime entry points called by LLVM-emitted executable code and `lean.h`.
-macro_rules! def_rt_exports {
-    ($( $name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty => $body:expr );* $(;)?) => {
-        $(
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name($($arg : $ty),*) -> $ret {
-                // SAFETY: caller upholds the standalone runtime ABI for `$name`.
-                unsafe { $body }
-            }
-        )*
-    };
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lean_apply_n(f: u64, n: u32, args: *const u64) -> u64 {
+    // SAFETY: `args` points to `n` owned Lean words transferred with `f`.
+    unsafe {
+        let slice = if n == 0 { &[][..] } else { std::slice::from_raw_parts(args, n as usize) };
+        apply_standalone(f, slice)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lean_apply_m(f: u64, n: u32, args: *const u64) -> u64 {
+    // SAFETY: `lean_apply_m` has identical ownership semantics to `lean_apply_n`.
+    unsafe { lean_apply_n(f, n, args) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leap_exe_alloc_ctor(tag: u32, objs: u32, scalars: u32) -> u64 {
+    // SAFETY: caller initializes all `objs` object slots before releasing the cell.
+    unsafe { alloc_ctor(tag as u8, objs as usize, scalars as usize) as u64 }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn leap_exe_mark_persistent(o: u64) {
-    mark_persistent(std::ptr::with_exposed_provenance_mut(o as usize));
+    mark_persistent(o as O);
 }
 
 #[unsafe(no_mangle)]
@@ -491,43 +495,68 @@ pub unsafe extern "C" fn lean_mark_mt(o: O) {
     mark_mt(o);
 }
 
-def_rt_exports! {
-    lean_apply_n(f: u64, n: u32, args: *const u64) -> u64 => {
-        let slice = if n == 0 { &[][..] } else { std::slice::from_raw_parts(args, n as usize) };
-        apply_standalone(f, slice)
-    };
-    lean_apply_m(f: u64, n: u32, args: *const u64) -> u64 => lean_apply_n(f, n, args);
-    leap_exe_alloc_ctor(tag: u32, objs: u32, scalars: u32) -> u64 => alloc_ctor(tag as u8, objs as usize, scalars as usize) as u64;
-    leap_exe_free(o: u64) -> () => drop(Obj::from_word(o));
-    leap_exe_pap(fun: *const c_void, arity: u16, fixed: u16, args: *const u64) -> u64 => {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leap_exe_pap(fun: *const c_void, arity: u16, fixed: u16, args: *const u64) -> u64 {
+    // SAFETY: `args` holds `fixed` owned Lean words transferred into the new closure.
+    unsafe {
         let slice = if fixed == 0 { &[][..] } else { std::slice::from_raw_parts(args, fixed as usize) };
         Obj::closure_from_ptr(fun as usize, arity, fixed, |i| Obj::from_word(slice[i])).into_raw() as u64
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leap_exe_nat_lit(ptr: *const u8, len: usize) -> u64 {
+    // SAFETY: `ptr..ptr+len` is a static decimal string literal emitted by `lean-native`.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let cstr = std::ffi::CString::new(bytes).unwrap_or_else(|_| fatal("invalid nat literal"));
+    let o = unsafe { lean_rt::capi::lean_cstr_to_nat(cstr.as_ptr()) };
+    mark_persistent(o);
+    o as u64
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leap_exe_panic(ptr: *const u8, len: usize) -> ! {
+    // SAFETY: `ptr..ptr+len` is a static UTF-8 panic message.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    fatal(&String::from_utf8_lossy(bytes))
+}
+
+/// Safe-body runtime helpers whose Lean object parameters are converted at the FFI boundary.
+macro_rules! rt_arg_ty {
+    (own) => { u64 };
+    (own_arr) => { u64 };
+    (own_str) => { u64 };
+    (b_str) => { u64 };
+    ($ty:ty) => { $ty };
+}
+
+macro_rules! rt_arg_conv {
+    (own, $arg:ident) => { unsafe { Obj::from_word($arg) } };
+    (own_arr, $arg:ident) => { unsafe { Obj::from_word($arg).cast::<Array<lean_rt::obj::Any>>() } };
+    (own_str, $arg:ident) => { unsafe { Obj::from_word($arg).cast::<Str>() } };
+    (b_str, $arg:ident) => { unsafe { Ref::from_word($arg).cast::<Str>() } };
+    ($ty:ty, $arg:ident) => { $arg };
+}
+
+macro_rules! def_rt_typed {
+    ($( $name:ident ( $($arg:ident : $kind:tt),* ) -> $ret:ty => $body:expr );* $(;)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name($($arg : rt_arg_ty!($kind)),*) -> $ret {
+                $( let $arg = rt_arg_conv!($kind, $arg); )*
+                $body
+            }
+        )*
     };
-    leap_exe_nat_lit(ptr: *const u8, len: usize) -> u64 => {
-        let bytes = std::slice::from_raw_parts(ptr, len);
-        let cstr = std::ffi::CString::new(bytes).unwrap_or_else(|_| fatal("invalid nat literal"));
-        let o = lean_rt::capi::lean_cstr_to_nat(cstr.as_ptr());
-        mark_persistent(o);
-        o as u64
-    };
-    leap_exe_panic(ptr: *const u8, len: usize) -> ! => {
-        fatal(&String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)))
-    };
-    leap_exe_array_push(a: u64, v: u64) -> u64 => {
-        Obj::from_word(a).cast::<Array<lean_rt::obj::Any>>().push(Obj::from_word(v)).into_raw() as u64
-    };
-    leap_exe_str_append(s: u64, t: u64) -> u64 => {
-        Obj::from_word(s).cast::<Str>().push_str(Ref::from_word(t).cast()).into_raw() as u64
-    };
-    leap_exe_str_push(s: u64, c: u32) -> u64 => {
-        Obj::from_word(s).cast::<Str>().push_char(char::from_u32(c).unwrap_or('\u{fffd}')).into_raw() as u64
-    };
-    leap_exe_str_eq(a: u64, b: u64) -> u64 => {
-        if a == b { 1 } else { (Ref::from_word(a).cast::<Str>().as_str() == Ref::from_word(b).cast::<Str>().as_str()) as u64 }
-    };
-    leap_exe_str_lt(a: u64, b: u64) -> u64 => {
-        if a == b { 0 } else { (Ref::from_word(a).cast::<Str>().as_str() < Ref::from_word(b).cast::<Str>().as_str()) as u64 }
-    };
+}
+
+def_rt_typed! {
+    leap_exe_free(o: own) -> () => drop(o);
+    leap_exe_array_push(a: own_arr, v: own) -> u64 => a.push(v).into_raw() as u64;
+    leap_exe_str_append(s: own_str, t: b_str) -> u64 => s.push_str(t).into_raw() as u64;
+    leap_exe_str_push(s: own_str, c: u32) -> u64 => s.push_char(char::from_u32(c).unwrap_or('\u{fffd}')).into_raw() as u64;
+    leap_exe_str_eq(a: b_str, b: b_str) -> u64 => (a.as_str() == b.as_str()) as u64;
+    leap_exe_str_lt(a: b_str, b: b_str) -> u64 => (a.as_str() < b.as_str()) as u64;
 }
 
 /// Per-callsite cached dispatch into `lean-rt`'s runtime extern table (`externs::table`).
@@ -567,8 +596,10 @@ pub unsafe extern "C" fn leap_exe_prim(
 
 static ONCE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-/// Thread-safe once-cell matching `lean_obj_once`: publishes persistent result only after full
-/// `mark_persistent`, with Release store and Acquire load.
+/// Thread-safe once-cell for non-reentrant leaf literals (such as big-number literals).
+///
+/// Holds one process-wide mutex across `init_fn`, so `init_fn` MUST NOT re-enter `leap_exe_once`
+/// (general closed terms use per-cell `lean_obj_once` / `lean_obj_once_cold` instead).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn leap_exe_once(slot: *mut AtomicU64, init_fn: extern "C" fn() -> u64) -> u64 {
     // SAFETY: `slot` is a static global initialized to 0.
@@ -583,7 +614,7 @@ pub unsafe extern "C" fn leap_exe_once(slot: *mut AtomicU64, init_fn: extern "C"
         return v;
     }
     let res = init_fn();
-    mark_persistent(std::ptr::with_exposed_provenance_mut(res as usize));
+    mark_persistent(res as O);
     cell.store(res, Ordering::Release);
     res
 }
@@ -685,10 +716,6 @@ mod tests {
     use lean_rt::obj::{bx, unbx};
     use std::sync::atomic::{AtomicI32, AtomicUsize};
 
-    fn ptr_of<T>(r: Ref<'_, T>) -> O {
-        std::ptr::with_exposed_provenance_mut(r.addr())
-    }
-
     // Test-only stand-ins for the two `Init/System/IOError.lean` exports that `libInit.a` provides
     // in linked Lean executables (not compiled into `libleap_exe_rt.a`).
     #[unsafe(no_mangle)]
@@ -708,24 +735,21 @@ mod tests {
         Obj::ctor(7, [unsafe { Obj::from_word(s as u64) }], 0).into_raw()
     }
 
-    extern "C" fn add3_fn(a: u64, b: u64, c: u64) -> u64 {
-        let s = unbx(std::ptr::with_exposed_provenance_mut(a as usize))
-            + unbx(std::ptr::with_exposed_provenance_mut(b as usize))
-            + unbx(std::ptr::with_exposed_provenance_mut(c as usize));
-        bx(s) as u64
+    extern "C" fn add3_fn(a: O, b: O, c: O) -> O {
+        bx(unbx(a) + unbx(b) + unbx(c))
     }
 
-    extern "C" fn sum17_wide(args: *const u64) -> u64 {
+    extern "C" fn sum17_wide(args: *const O) -> O {
         let slice = unsafe { std::slice::from_raw_parts(args, 17) };
         let mut total = 0usize;
         for &w in slice {
-            total += unbx(std::ptr::with_exposed_provenance_mut(w as usize));
+            total += unbx(w);
         }
-        bx(total) as u64
+        bx(total)
     }
 
     extern "C" fn countdown_step(n: u64) -> u64 {
-        let v = unbx(std::ptr::with_exposed_provenance_mut(n as usize));
+        let v = unbx(n as O);
         if v == 0 {
             return bx(77) as u64;
         }
@@ -839,7 +863,7 @@ mod tests {
 
             // BigInt Nat/Int arithmetic and narrowing.
             let big = leap_exe_nat_lit(b"340282366920938463463374607431768211456".as_ptr(), 39);
-            let big_o = std::ptr::with_exposed_provenance_mut(big as usize);
+            let big_o = big as O;
             let succ = lean_nat_big_succ(big_o);
             assert!(lean_nat_big_lt(big_o, succ));
             assert_eq!(lean_uint8_of_big_nat(succ), 1);
@@ -860,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn compacted_region_roundtrips_pure_value() {
+    fn compacted_region_roundtrips_pure_value_and_refuses_unknown_closure_lib() {
         let dir = std::env::temp_dir().join(format!("leap-exe-rt-region-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("test.olean");
@@ -873,16 +897,16 @@ mod tests {
 
             let save_obj = Obj::from_word(lean_compacted_region_save(
                 fname,
-                ptr_of(key.borrow()),
-                ptr_of(payload.borrow()),
-                ptr_of(empty_deps.borrow()),
+                key.borrow().addr() as O,
+                payload.borrow().addr() as O,
+                empty_deps.borrow().addr() as O,
                 bx(0),
                 0,
             ) as u64);
             assert_eq!(save_obj.borrow().tag(), 0, "compacted save failed");
             drop(save_obj);
 
-            let read_obj = Obj::from_word(lean_compacted_region_read(fname, ptr_of(empty_deps.borrow())) as u64);
+            let read_obj = Obj::from_word(lean_compacted_region_read(fname, empty_deps.borrow().addr() as O) as u64);
             assert_eq!(read_obj.borrow().tag(), 0, "compacted read failed");
             let pair = read_obj.borrow().field(0);
             let root = pair.field(0);
@@ -894,6 +918,11 @@ mod tests {
             let free_obj = Obj::from_word(lean_compacted_region_free(region.into_raw()) as u64);
             assert_eq!(free_obj.borrow().tag(), 0);
             drop(free_obj);
+
+            // Unknown library in closure metadata must be refused rather than falling back to `self_base`.
+            let bogus_parent = lean_rt::name::mk_str(lean_rt::name::anonymous().to_owned(), "/no/such/other-build.bin");
+            let bogus_name = lean_rt::name::mk_num(bogus_parent, 0x1000);
+            assert!(c_abi::name_to_closure_ptr(bogus_name.borrow()).is_err());
 
             drop(Obj::from_word(fname as u64));
         }
