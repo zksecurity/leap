@@ -20,8 +20,7 @@
 # reason: the borrowed find?, hasMissing and global attribute searches share one SyntaxVisit per syntax node examined, including the match (lab/ideas/heartbeats.md, rules 2–4).
 # reason: A fiber switch transfers the whole counter and preserves the task's fractional native work in its registers. Only a public set clears the fraction (lab/ideas/heartbeats.md, rules 1, 5 and 6).
 # reason: Measure checker instructions once per endpoint reply in read_done, including across restage and replace_lost, without changing any heartbeat costs in lab/ideas/heartbeats.md
-# reason: standalone executable task workers reset thread-local heartbeats before and after each task, matching stock Lean src/runtime/object.cpp:861,888 and lab/ideas/heartbeats.md (rules 5-6); not used by leap-elab builds.
-# reason: standalone executable Expr.eqv/Expr.equal charges structural comparison steps on drop, matching stock Lean src/kernel/expr_eq_fn.cpp:118 and lab/ideas/heartbeats.md (rules 2-4); not used by leap-elab builds.
+# reason: standalone executable task workers reset thread-local heartbeats before and after each task, matching stock Lean src/runtime/object.cpp:862,887 (4.36.0) / 888,913 (4.37.0) and lab/ideas/heartbeats.md (rules 5-6); not used by leap-elab builds.
 leap/lean-exe-lean/src/expr.rs	drop	add	self.counter as u64	1
 leap/lean-exe-rt/src/tasks.rs	run_ready_job	set	0	1
 leap/lean-exe-rt/src/tasks.rs	worker_loop	set	0	1

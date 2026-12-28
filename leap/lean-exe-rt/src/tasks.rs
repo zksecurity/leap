@@ -704,9 +704,6 @@ fn attach_forward(inner_task: &Obj, target: Arc<TaskNode>) {
         return;
     }
     if let Some(src_node) = task_node_of(inner_task.borrow()) {
-        if target.canceled.load(Ordering::Acquire) {
-            src_node.canceled.store(true, Ordering::Release);
-        }
         // Keep `inner_task` alive while `target` waits for it to finish.
         {
             let mut t_inner = target.mu.lock().unwrap();
