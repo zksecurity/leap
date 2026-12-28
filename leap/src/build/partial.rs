@@ -437,8 +437,8 @@ pub(crate) fn admit(cache: &Path, hash: &Hash, record: &Record, staged: &Path) -
 }
 
 /// Put the whole artifact `hash` that lies aside in `aside`, a directory laid out as the user's cache `cache`, in the place of its
-/// prefix in the store: nothing when it is no whole there, or no prefix here. Who completes what is aside and who takes it from there
-/// each calls this after its own part, so that the later of the two leaves the store with the whole.
+/// prefix in the store: nothing when it is no whole there, or no prefix here. Who completes what is aside and who admits
+/// a prefix of it into the store each calls this after its own part, so that the later of the two leaves the store with the whole.
 pub(crate) fn take_whole(cache: &Path, aside: &Path, hash: &Hash) -> Result<(), String> {
     let _lock = lock(cache, hash)?;
     let Some(record) = record(cache, hash)? else { return Ok(()) };

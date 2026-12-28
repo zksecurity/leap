@@ -307,8 +307,8 @@ pub(crate) struct Staged {
     artifacts_admitted: bool,
     /// The artifacts of modules left out, which [`Staged::admit`] sets aside with their index entries.
     left_out: Vec<StagedArtifact>,
-    /// Where the artifacts lie aside, when this is of what earlier downloads set aside: none when it came from the server now.
-    from_aside: Vec<(PathBuf, Hash)>,
+    /// Whether this is of what earlier downloads set aside.
+    from_aside: bool,
     bytes: u64,
     marker: PathBuf,
     /// Whether the user's cache had the manifest's packages already.
@@ -397,7 +397,7 @@ impl Staged {
     }
 
     /// Whether this came from the server now, not from what an earlier download set aside.
-    pub(crate) fn downloaded(&self) -> bool { self.from_aside.is_empty() }
+    pub(crate) fn downloaded(&self) -> bool { !self.from_aside }
 
     /// The roots of the dependency set that the manifest's derived files, asked for, are of.
     pub(crate) fn derived_roots(&self) -> Option<&[String]> {
@@ -424,8 +424,6 @@ impl Staged {
             return Err(format!("{}: an artifact of module {}, not one of the package's", self.url, a.module));
         }
         move_artifacts(&self.artifacts, &self.url, cache)?;
-        // One completed where it lies aside, before or meanwhile, is whole in the store too.
-        for (dir, hash) in &self.from_aside { super::partial::take_whole(cache, dir, hash)?; }
         self.artifacts_admitted = true;
         Ok(())
     }
@@ -449,6 +447,15 @@ impl Staged {
             of_left_out.push(key);
         }
         self.entries = entries;
+        // One that a completion made whole where it lies aside, before or meanwhile, is whole in the store too before the index
+        // has it: a completion that finds it indexed completes it there, and one that does not, in both places ([`complete`]).
+        let kept: std::collections::HashSet<Hash> = self.artifacts.iter().map(|a| a.hash).collect();
+        for (dir, aside) in asides(&self.marker)? {
+            for m in &aside.modules {
+                let hash = crate::artifact::of_hex(&m.artifact)?;
+                if kept.contains(&hash) { super::partial::take_whole(cache, &dir, &hash)?; }
+            }
+        }
         // What was aside stays there, and the marker is of a whole download: neither changes for what is taken of it.
         if !self.downloaded() { return admit_entries(&self.entries, &self.staging.join("files"), cache).map(|()| Got::Unpacked { bytes: 0, modules: self.artifacts.len() }); }
         // Aside before the index and the marker, which says that the cache has the manifest: whoever stops in between leaves
@@ -692,12 +699,11 @@ pub(crate) fn take_aside(key: &Hash, cache: &Path, wants: impl Fn(&str) -> bool)
             }
         }
         let artifacts = check_aside(|_| root.clone(), &staging.join("files/index"), &modules.iter().map(|&(_, m)| m).collect::<Vec<_>>())?;
-        let from_aside = modules.iter().map(|(dir, m)| Ok((dir.to_path_buf(), crate::artifact::of_hex(&m.artifact)?))).collect::<Result<Vec<_>, String>>()?;
-        Ok((entries, artifacts, from_aside))
+        Ok((entries, artifacts))
     })();
     match staged {
-        Ok((entries, artifacts, from_aside)) => Ok(Some(Staged {
-            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), from_aside,
+        Ok((entries, artifacts)) => Ok(Some(Staged {
+            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), from_aside: true,
             bytes: 0, marker: download_marker(cache, key), had: false, derived: DerivedDownload::NotAsked,
         })),
         Err(e) => {
@@ -1021,7 +1027,7 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
     })();
     match result {
         Ok(Some((entries, artifacts, bytes, derived))) => Ok(Fetched::Staged(Staged {
-            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), from_aside: Vec::new(), bytes, marker, had, derived,
+            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), from_aside: false, bytes, marker, had, derived,
         })),
         Ok(None) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1952,6 +1958,13 @@ pub(super) mod tests {
             }
             assert!(std::fs::read(completed.join(&files[1])).unwrap() == whole, "{how}");
         }
+        // So is one of a download that began before another set it aside and completed it.
+        let overlapping = root.join("overlapping");
+        let Fetched::Staged(before) = download_from(&server, &key, &overlapping, None, false, || {}).unwrap() else { panic!("not staged") };
+        get(&overlapping).unwrap();
+        assert_eq!(complete(&overlapping, &artifacts_aside(&key, &overlapping).unwrap()).unwrap(), 1);
+        admit(&overlapping, before, "Q", &[of_q]).unwrap();
+        assert!(indexed(&overlapping, &of_q) && std::fs::read(overlapping.join(&files[1])).unwrap() == whole);
         let staged = take_aside(&key, &cache, |m| m == "Q").unwrap().unwrap();
         assert!(matches!(admit(&cache, staged, "Q", &[of_q]), Ok(Got::Unpacked { bytes: 0, modules: 1 })));
         assert!(cache.join(&files[1]).exists() && indexed(&cache, &of_q));
