@@ -328,3 +328,111 @@ int main(void) {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "C_ABI_HEADER_OK");
 }
+
+#[test]
+fn task_manager_shutdown_exits_with_unresolved_promise_and_check_canceled_loop() {
+    let inc = find_lean_include();
+    let lib = find_staticlib();
+    let tmp = std::env::temp_dir().join(format!("leap_exe_rt_shutdown_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+    let c_src = r#"
+#include <assert.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <lean/lean.h>
+
+extern lean_object* lean_io_promise_new(void);
+extern lean_object* lean_io_promise_result_opt(b_lean_obj_arg p);
+
+static atomic_int g_loop_started = 0;
+
+static lean_object* c_cancel_loop(lean_object* unit) {
+    (void)unit;
+    atomic_store(&g_loop_started, 1);
+    while (!lean_io_check_canceled_core()) {
+        sched_yield();
+    }
+    return lean_box(0);
+}
+
+static lean_object* c_map_noop(lean_object* x) {
+    return x;
+}
+
+int main(void) {
+    lean_init_task_manager_using(2);
+
+    /* Case 1: unresolved promise with a keep_alive map continuation. */
+    lean_object* p = lean_io_promise_new();
+    lean_object* res_task = lean_io_promise_result_opt(p);
+    lean_object* map_fn = lean_alloc_closure((void*)c_map_noop, 1, 0);
+    lean_object* mapped = lean_task_map_core(map_fn, res_task, 0, false, true);
+    (void)mapped;
+
+    /* Case 2: background keep_alive task looping until `IO.checkCanceled` sees shutdown. */
+    lean_object* loop_fn = lean_alloc_closure((void*)c_cancel_loop, 1, 0);
+    lean_object* bg = lean_task_spawn_core(loop_fn, 0, true);
+    while (atomic_load(&g_loop_started) == 0) {
+        sched_yield();
+    }
+
+    /* Finalize must wake/cancel the loop task and ignore the unresolved promise continuation. */
+    lean_finalize_task_manager();
+    lean_dec(bg);
+    lean_dec(mapped);
+    lean_dec(p);
+    puts("SHUTDOWN_OK");
+    return 0;
+}
+"#;
+    let c_path = tmp.join("shutdown.c");
+    let bin_path = tmp.join("shutdown");
+    std::fs::write(&c_path, c_src).expect("write shutdown.c");
+
+    let mut cc = Command::new("cc");
+    cc.arg("-O2")
+        .arg(format!("-I{}", inc.display()))
+        .arg(&c_path)
+        .arg(&lib)
+        .args(["-lm", "-lpthread", "-ldl"])
+        .arg("-o")
+        .arg(&bin_path);
+    let out = cc.output().expect("run cc");
+    assert!(
+        out.status.success(),
+        "cc failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut child = Command::new(&bin_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn shutdown child");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        if let Some(st) = child.try_wait().expect("try_wait") {
+            break st;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&tmp);
+            panic!("shutdown child hung past 5s timeout");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let out = child.wait_with_output().expect("collect shutdown output");
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(
+        status.success(),
+        "shutdown child failed ({status:?}):\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "SHUTDOWN_OK");
+}
