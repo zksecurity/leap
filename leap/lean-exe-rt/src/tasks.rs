@@ -242,7 +242,7 @@ fn task_node_of(t: Ref<'_>) -> Option<Arc<TaskNode>> {
 
 #[inline]
 fn ptr_of<T>(r: Ref<'_, T>) -> O {
-    std::ptr::with_exposed_provenance_mut(r.addr())
+    r.addr() as O
 }
 
 /// Fast-path result check for a Lean `TASK` (checks `TaskNode::result` first for standalone tasks,
@@ -594,9 +594,16 @@ fn finish_node(node: &Arc<TaskNode>, val: Obj) {
 }
 
 #[inline]
-fn apply_owned(f: u64, args: &[u64]) -> Obj {
-    // SAFETY: callers transfer owned Lean closure and arguments; `apply_standalone` returns an owned Lean value.
-    unsafe { Obj::from_word(apply_standalone(f, args)) }
+fn apply_owned(f: Obj, a0: Obj, a1: Option<Obj>) -> Obj {
+    // SAFETY: `f`, `a0`, and optional `a1` transfer ownership to `apply_standalone`.
+    unsafe {
+        let f_word = f.into_raw() as u64;
+        let res = match a1 {
+            Some(b) => apply_standalone(f_word, &[a0.into_raw() as u64, b.into_raw() as u64]),
+            None => apply_standalone(f_word, &[a0.into_raw() as u64]),
+        };
+        Obj::from_word(res)
+    }
 }
 
 fn run_ready_job(job: ReadyJob) {
@@ -620,25 +627,20 @@ fn run_ready_job(job: ReadyJob) {
     let _guard = CurrentTaskGuard::enter(&node);
     match work {
         TaskWork::Spawn { f } => {
-            let res = apply_owned(f.into_raw() as u64, &[bx(0) as u64]);
+            let f_obj = unsafe { Obj::from_word(f.into_raw() as u64) };
+            let res = apply_owned(f_obj, Obj::scalar(0), None);
             finish_node(&node, res);
         }
         TaskWork::Map { f, is_io, .. } => {
-            let arg_word = job.arg.expect("map source value").into_raw() as u64;
-            let res = if is_io {
-                apply_owned(f.into_raw() as u64, &[arg_word, bx(0) as u64])
-            } else {
-                apply_owned(f.into_raw() as u64, &[arg_word])
-            };
+            let f_obj = unsafe { Obj::from_word(f.into_raw() as u64) };
+            let arg = unsafe { Obj::from_word(job.arg.expect("map source value").into_raw() as u64) };
+            let res = apply_owned(f_obj, arg, is_io.then(|| Obj::scalar(0)));
             finish_node(&node, res);
         }
         TaskWork::Bind { f, is_io, .. } => {
-            let arg_word = job.arg.expect("bind source value").into_raw() as u64;
-            let inner_task = if is_io {
-                apply_owned(f.into_raw() as u64, &[arg_word, bx(0) as u64])
-            } else {
-                apply_owned(f.into_raw() as u64, &[arg_word])
-            };
+            let f_obj = unsafe { Obj::from_word(f.into_raw() as u64) };
+            let arg = unsafe { Obj::from_word(job.arg.expect("bind source value").into_raw() as u64) };
+            let inner_task = apply_owned(f_obj, arg, is_io.then(|| Obj::scalar(0)));
             attach_forward(&inner_task, node);
         }
     }
@@ -725,12 +727,8 @@ pub(crate) fn task_map_or_bind(
     // Fast path for synchronous continuations on an already-finished source task.
     if sync && let Some(val_raw) = task_finished_result(source.borrow()) {
         // SAFETY: `source` is live and owns `val_raw`.
-        let val_word = unsafe { Ref::from_word(val_raw as u64).to_owned() }.into_raw() as u64;
-        let res = if is_io {
-            apply_owned(f.into_raw() as u64, &[val_word, bx(0) as u64])
-        } else {
-            apply_owned(f.into_raw() as u64, &[val_word])
-        };
+        let val = unsafe { Ref::from_word(val_raw as u64).to_owned() };
+        let res = apply_owned(f, val, is_io.then(|| Obj::scalar(0)));
         return if is_bind { res } else { task_pure(res) };
     }
 
@@ -1180,7 +1178,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     fn prim_dbg_sleep[](_rt: StandaloneHost, _t: Erased, ms: u32, f: Obj) -> Obj {
         thread::sleep(std::time::Duration::from_millis(ms as u64));
-        Ok(apply_owned(f.into_raw() as u64, &[bx(0) as u64]))
+        Ok(apply_owned(f, Obj::scalar(0), None))
     }
 }
 
@@ -1399,13 +1397,25 @@ macro_rules! def_safe_task_c_exports {
     };
 }
 
-macro_rules! def_unsafe_task_c_exports {
-    ($( $name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty => $body:expr );* $(;)?) => {
+macro_rules! task_arg_ty {
+    (b) => { O };
+    (own) => { O };
+    ($ty:ty) => { $ty };
+}
+
+macro_rules! task_arg_conv {
+    (b, $arg:ident) => { unsafe { Ref::from_word($arg as u64) } };
+    (own, $arg:ident) => { unsafe { Obj::from_word($arg as u64) } };
+    ($ty:ty, $arg:ident) => { $arg };
+}
+
+macro_rules! def_task_c_abi {
+    ($( $name:ident ( $($arg:ident : $kind:tt),* ) -> $ret:ty => $body:expr );* $(;)?) => {
         $(
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name($($arg : $ty),*) -> $ret {
-                // SAFETY: C caller upholds the `lean.h` task C ABI for `$name`.
-                unsafe { $body }
+            pub unsafe extern "C" fn $name($($arg : task_arg_ty!($kind)),*) -> $ret {
+                $( let $arg = task_arg_conv!($kind, $arg); )*
+                $body
             }
         )*
     };
@@ -1421,21 +1431,21 @@ def_safe_task_c_exports! {
     lean_io_check_canceled_core() -> bool => task_check_canceled();
 }
 
-def_unsafe_task_c_exports! {
-    lean_task_spawn_core(c: O, prio: u32, keep_alive: bool) -> O => {
-        task_spawn(Obj::from_word(c as u64), prio as usize, false, keep_alive).into_raw()
+def_task_c_abi! {
+    lean_task_spawn_core(c: own, prio: u32, keep_alive: bool) -> O => {
+        task_spawn(c, prio as usize, false, keep_alive).into_raw()
     };
-    lean_task_pure(a: O) -> O => task_pure(Obj::from_word(a as u64)).into_raw();
-    lean_task_bind_core(x: O, f: O, prio: u32, sync: bool, keep_alive: bool) -> O => {
-        task_map_or_bind(Obj::from_word(x as u64), Obj::from_word(f as u64), prio as usize, sync, false, true, keep_alive).into_raw()
+    lean_task_pure(a: own) -> O => task_pure(a).into_raw();
+    lean_task_bind_core(x: own, f: own, prio: u32, sync: bool, keep_alive: bool) -> O => {
+        task_map_or_bind(x, f, prio as usize, sync, false, true, keep_alive).into_raw()
     };
-    lean_task_map_core(f: O, t: O, prio: u32, sync: bool, keep_alive: bool) -> O => {
-        task_map_or_bind(Obj::from_word(t as u64), Obj::from_word(f as u64), prio as usize, sync, false, false, keep_alive).into_raw()
+    lean_task_map_core(f: own, t: own, prio: u32, sync: bool, keep_alive: bool) -> O => {
+        task_map_or_bind(t, f, prio as usize, sync, false, false, keep_alive).into_raw()
     };
-    lean_task_get(t: O) -> O => wait_task_borrowed(Ref::from_word(t as u64));
-    lean_io_cancel_core(t: O) -> () => task_cancel(Ref::from_word(t as u64));
-    lean_io_get_task_state_core(t: O) -> u8 => task_state(Ref::from_word(t as u64));
-    lean_io_wait_any_core(task_list: O) -> O => wait_any_task(Ref::from_word(task_list as u64));
+    lean_task_get(t: b) -> O => wait_task_borrowed(t);
+    lean_io_cancel_core(t: b) -> () => task_cancel(t);
+    lean_io_get_task_state_core(t: b) -> u8 => task_state(t);
+    lean_io_wait_any_core(task_list: b) -> O => wait_any_task(task_list);
 }
 
 #[cfg(test)]
