@@ -914,7 +914,7 @@ pub(crate) fn task_check_canceled() -> bool {
             false
         } else {
             // SAFETY: `CurrentTaskGuard` guarantees `ptr` points to the live `Arc<TaskNode>` on stack.
-            unsafe { (*ptr).load(Ordering::Acquire) } || SHUTTING_DOWN.load(Ordering::Acquire)
+            SHUTTING_DOWN.load(Ordering::Acquire) || unsafe { (*ptr).load(Ordering::Acquire) }
         }
     })
 }
