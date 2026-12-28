@@ -1538,11 +1538,6 @@ mod tests {
         val
     }
 
-    unsafe extern "C" fn add_one_fn(x: O) -> O {
-        let n = unsafe { Ref::from_word(x as u64) }.unbox();
-        Obj::scalar(n + 1).into_raw()
-    }
-
     unsafe extern "C" fn bind_pure_add_fn(x: O) -> O {
         let n = unsafe { Ref::from_word(x as u64) }.unbox();
         task_pure(Obj::scalar(n + 1)).into_raw()
