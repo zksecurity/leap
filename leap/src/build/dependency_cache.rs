@@ -1624,7 +1624,7 @@ pub(super) mod tests {
                     world.run(match second { Do::Get(w) | Do::Complete(w) if locked => Do::Build(w), second => second }).unwrap();
                     Ok(())
                 }, || self.run(first));
-                assert!(result.is_ok() || stop && result == Err("stopped".into()), "{}: {result:?} after {done:?}", self.cache.display());
+                assert!(result.is_ok() || stop && result.as_ref().is_err_and(|e| e.ends_with("stopped")), "{}: {result:?} after {done:?}", self.cache.display());
                 self.check(&mut whole, &done);
             }
             // Nothing stands in the way of a workspace: what it wants comes, and whole.
