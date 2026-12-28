@@ -433,13 +433,14 @@ impl Stack {
     #[inline(always)]
     fn frame(&mut self, p: &Prog, extra: u32) -> R<*mut u64> {
         let base = self.push(p.nvars + extra)?;
-        // SAFETY: `push` reserved `extra + p.nvars` words starting at `base`; `fp` skips the `extra` return words.
-        let fp = unsafe { base.add(extra as usize) };
-        if p.erased {
-            // SAFETY: `p.erased` guarantees `p.nvars >= 1` and slot `p.nvars - 1` is the erased variable.
-            unsafe { *fp.add(p.nvars as usize - 1) = bx(0) as u64 };
+        // SAFETY: `push` reserved `extra + p.nvars` words starting at `base`; when `p.erased`, `p.nvars >= 1`.
+        unsafe {
+            let fp = base.add(extra as usize);
+            if p.erased {
+                *fp.add(p.nvars as usize - 1) = bx(0) as u64;
+            }
+            Ok(fp)
         }
-        Ok(fp)
     }
     /// Release the frames from `fp` on.
     #[inline(always)]
@@ -1344,7 +1345,11 @@ pub trait Host: Sized {
     fn switch_task(_: &mut Rt<Self>, _out: &mut crate::tasks::HostState, _into: &mut crate::tasks::HostState, _finished: bool, _stack_top: Option<usize>) {}
     /// Standalone executable closure dispatch: when `Some`, `apply_words` invokes the native C-ABI
     /// function pointer stored in `CLOSURE_FUN` directly instead of an interpreter function id.
-    fn call_closure_ptr(_rt: &mut Rt<Self>, _fun: usize, _args: &[u64]) -> Option<R<u64>> { None }
+    ///
+    /// # Safety
+    /// `fun` must be a valid `ccc` entry point taking `args.len()` `u64` words (or `extern "C" fn(*const u64) -> u64`
+    /// when `args.len() > 16`), and every word in `args` must be an owned Lean object value transferred to the callee.
+    unsafe fn call_closure_ptr(_rt: &mut Rt<Self>, _fun: usize, _args: &[u64]) -> Option<R<u64>> { None }
     /// The IR of function `f`, which the runtime does not have, added with [`Rt::add_decl`]: whether it was.
     fn resolve(_: &mut Rt<Self>, _f: u32) -> R<bool> {
         Ok(false)
@@ -5135,29 +5140,23 @@ impl<H: Host> Rt<H> {
             return Ok(c.extend_closure(args.iter().map(|&a| unsafe { Obj::from_word(a) })));
         }
         let take = arity - fixed;
+        let invoke = |rt: &mut Self, vals: &[u64]| -> R<u64> {
+            // SAFETY: `fun` came from a live Lean closure of arity `vals.len()` and `vals` are owned argument words.
+            match unsafe { H::call_closure_ptr(rt, fun, vals) } {
+                Some(r) => r,
+                None => rt.call_applied(fun as u32, vals),
+            }
+        };
         let result = if fixed == 0 {
             drop(c);
-            match H::call_closure_ptr(self, fun, &args[..take]) {
-                Some(r) => r?,
-                None => self.call_applied(fun as u32, &args[..take])?,
-            }
+            invoke(self, &args[..take])?
         } else {
-            with_closure_args(
-                c,
-                |dst| dst.copy_from_slice(&args[..take]),
-                |values| match H::call_closure_ptr(self, fun, values) {
-                    Some(r) => r,
-                    None => self.call_applied(fun as u32, values),
-                },
-            )?
+            with_closure_args(c, |dst| dst.copy_from_slice(&args[..take]), |values| invoke(self, values))?
         };
-        // SAFETY: `call_applied` returns an owned Lean value.
-        let r = unsafe { Obj::from_word(result) };
-        if take < n {
-            // SAFETY: remaining `args[take..]` are owned Lean values from the caller.
-            unsafe { self.apply_words(r, &args[take..]) }
-        } else {
-            Ok(r)
+        // SAFETY: `invoke` returns an owned Lean value and any remaining `args[take..]` are owned from the caller.
+        unsafe {
+            let r = Obj::from_word(result);
+            if take < n { self.apply_words(r, &args[take..]) } else { Ok(r) }
         }
     }
 }
