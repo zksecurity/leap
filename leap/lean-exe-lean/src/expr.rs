@@ -39,6 +39,7 @@ unsafe extern "C" {
     pub(crate) fn lean_expr_mk_mdata(d: O, e: O) -> O;
     pub(crate) fn lean_expr_mk_proj(s: O, idx: O, e: O) -> O;
 
+    #[cfg(not(test))]
     fn lean_data_value_beq(a: O, b: O) -> u8;
     fn lean_name_mk_string(p: O, s: O) -> O;
     fn lean_name_mk_numeral(p: O, n: O) -> O;
@@ -2142,10 +2143,13 @@ mod tests {
         };
         let t1 = mk_tree();
         let t2 = mk_tree();
-        // `ExprEqFn::apply` visits 1 root app + 2 child apps + 4 leaf bvars = 7 calls -> 7 steps.
+        // Matching stock `src/kernel/expr_eq_fn.cpp:65-118`: `apply` returns early on leaf `BVar`s
+        // before `m_counter++`, and walks the left `App` spine inline without recursing, so
+        // `((#0 #1) (#2 #3))` increments `counter` twice: once for the root `App` and once for the
+        // right argument `(#2 #3)`.
         let before = lean_rt::obj::heartbeats();
         assert!(expr_eqv(t1.borrow(), t2.borrow()));
         let after = lean_rt::obj::heartbeats();
-        assert_eq!(after - before, 7);
+        assert_eq!(after - before, 2);
     }
 }
