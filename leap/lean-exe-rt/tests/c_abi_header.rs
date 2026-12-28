@@ -323,8 +323,10 @@ int main(void) {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Confirm a program that does not use `Lean` or the kernel links none of `leap-kernel` / `lean-exe-kernel`.
+    // Confirm a program that does not use `Lean` or the kernel links no `leap_kernel::`,
+    // `leap_exe_kernel::`, or `leap_exe_lean::` code or kernel C-ABI entry points.
     let nm_out = Command::new("nm")
+        .arg("-C")
         .arg(&bin_path)
         .output()
         .expect("run nm on harness");
@@ -332,7 +334,23 @@ int main(void) {
     let nm_text = String::from_utf8_lossy(&nm_out.stdout);
     let leaked: Vec<&str> = nm_text
         .lines()
-        .filter(|l| l.contains("leap_kernel") || l.contains("leap_exe_kernel") || l.contains("leap_exe_lean"))
+        .filter(|l| {
+            let sym = l.split_whitespace().nth(2).unwrap_or("");
+            sym.starts_with("leap_kernel::")
+                || sym.starts_with("leap_exe_kernel::")
+                || sym.starts_with("leap_exe_lean::")
+                || matches!(
+                    sym,
+                    "lean_add_decl"
+                        | "lean_add_decl_without_checking"
+                        | "lean_elab_add_decl"
+                        | "lean_elab_add_decl_without_checking"
+                        | "lean_kernel_check"
+                        | "lean_kernel_whnf"
+                        | "lean_kernel_is_def_eq"
+                        | "lean_mk_cases_on"
+                )
+        })
         .collect();
     assert!(
         leaked.is_empty(),
