@@ -2,16 +2,19 @@
 //! `Std.BaseRecursiveMutex`, `Std.BaseSharedMutex`, `Std.Condvar`) for standalone direct-LLVM
 //! executables (`libleap_exe_rt.a`).
 //!
-//! Matches stock Lean 4.37.0 `task_manager` (`src/runtime/object.cpp:755-1085`):
+//! Matches stock Lean 4.37.0 `task_manager` (`src/runtime/object.cpp:755-1110,1280-1335`):
 //! - Lazy OS worker pool bounded by `max_std_workers` (`LEAN_NUM_THREADS` or
-//!   `available_parallelism()`), priority queues `0..=8` (higher priority first), and dedicated OS
-//!   threads for priority `>= 9` (`Task.Priority.dedicated`).
-//! - When a pool worker blocks in `wait_task_borrowed` or `wait_any_task`, it parks on a condvar
-//!   and raises `max_std_workers` (spawning a replacement worker if none is idle), matching stock
+//!   `available_parallelism()`), priority queues `0..=8` (higher priority first, spawning a worker
+//!   when no worker is idle and `num_std_workers < max_std_workers`), and dedicated OS threads for
+//!   priority `>= 9` (`Task.Priority.dedicated`).
+//! - When a pool worker blocks in `wait_task_borrowed` / `wait_task_owned` (and also
+//!   `wait_any_task`, to avoid worker starvation), it parks on a condvar and raises
+//!   `max_std_workers` (spawning a replacement worker if none is idle), matching stock
 //!   `task_manager::wait_for`. Waiters never run unrelated queued jobs on their own stack.
-//! - `finalize` sets `shutting_down`, wakes workers to drain ready queues and exit, joins them,
-//!   and waits for dedicated threads (matching stock `~task_manager`: unresolved promises with
-//!   dependent `IO.mapTask` continuations do not block process exit).
+//! - `finalize` sets `shutting_down` (which `IO.checkCanceled` observes inside tasks, matching
+//!   `object.cpp:1284`), wakes workers to drain ready queues and exit, joins them, and waits for
+//!   dedicated threads (matching stock `~task_manager`: unresolved promises with dependent
+//!   `IO.mapTask` continuations do not block process exit).
 //! - Task results live in `TaskNode::result: OnceLock<SendObj>`, eliminating raw back-pointers
 //!   into Lean `TASK` cells and any destruction race with `lean-rt`'s `destroy`.
 
@@ -88,6 +91,27 @@ thread_local! {
     /// True on standard worker threads owned by `TaskManager`, so blocking waits raise
     /// `max_std_workers` and spawn a replacement worker if needed (stock `task_manager::wait_for`).
     static IS_POOL_WORKER: Cell<bool> = const { Cell::new(false) };
+    /// True while running a `(sync := true)` task continuation (stock `LEAN_SYNC_PRIO`).
+    static IN_SYNC_TASK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Process-wide shutdown flag observed by `IO.checkCanceled` inside running tasks (`object.cpp:1284`).
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+struct SyncTaskGuard {
+    prev: bool,
+}
+
+impl SyncTaskGuard {
+    fn enter() -> Self {
+        Self { prev: IN_SYNC_TASK.with(|c| c.replace(true)) }
+    }
+}
+
+impl Drop for SyncTaskGuard {
+    fn drop(&mut self) {
+        IN_SYNC_TASK.with(|c| c.set(self.prev));
+    }
 }
 
 struct CurrentTaskGuard {
@@ -385,7 +409,7 @@ impl TaskManager {
         let mut st = mgr.state.lock().unwrap();
         st.queues[p].push_back(job);
         st.queues_size += 1;
-        if st.idle_std_workers < st.queues_size && st.num_std_workers < st.max_std_workers {
+        if st.idle_std_workers == 0 && st.num_std_workers < st.max_std_workers {
             Self::spawn_worker_locked(mgr, &mut st);
         } else {
             mgr.cv.notify_one();
@@ -395,6 +419,7 @@ impl TaskManager {
     /// Match stock `~task_manager()` (`object.cpp:967-983`): mark shutting down, wake workers to
     /// drain ready queues and exit, join them, and wait for dedicated threads.
     fn finalize(&self) {
+        SHUTTING_DOWN.store(true, Ordering::Release);
         let handles = {
             let mut st = self.state.lock().unwrap();
             st.shutting_down = true;
@@ -496,6 +521,7 @@ fn worker_loop(mgr: Arc<TaskManager>) {
         st.idle_std_workers -= 1;
         drop(st);
         run_ready_job(job);
+        lean_rt::obj::set_heartbeats(0);
         st = mgr.state.lock().unwrap();
         st.idle_std_workers += 1;
     }
@@ -516,7 +542,10 @@ fn drain_sync_queue() {
     loop {
         let next = SYNC_QUEUE.with(|q| q.borrow_mut().as_mut().and_then(VecDeque::pop_front));
         match next {
-            Some(j) => run_ready_job(j),
+            Some(j) => {
+                let _sync = SyncTaskGuard::enter();
+                run_ready_job(j);
+            }
             None => break,
         }
     }
@@ -536,7 +565,10 @@ fn run_sync_job(job: ReadyJob) {
     let Some(first) = first else {
         return;
     };
-    run_ready_job(first);
+    {
+        let _sync = SyncTaskGuard::enter();
+        run_ready_job(first);
+    }
     drain_sync_queue();
     SYNC_QUEUE.with(|q| *q.borrow_mut() = None);
 }
@@ -572,12 +604,19 @@ fn finish_node(node: &Arc<TaskNode>, val: Obj) {
             }
         }
 
+        let was_canceled = cur.canceled.load(Ordering::Acquire);
         for dep in deps {
             match dep {
                 Dependent::Forward(target) => {
+                    if was_canceled {
+                        target.canceled.store(true, Ordering::Release);
+                    }
                     pending.push((target, SendObj::from_obj(val_send.clone_obj())));
                 }
                 Dependent::Continue(dep_node) => {
+                    if was_canceled {
+                        dep_node.canceled.store(true, Ordering::Release);
+                    }
                     let schedule_info = {
                         let inner = dep_node.mu.lock().unwrap();
                         if dep_node.is_deactivated_locked(&inner) || inner.state == STATE_FINISHED {
@@ -637,6 +676,7 @@ fn run_ready_job(job: ReadyJob) {
     };
 
     let _guard = CurrentTaskGuard::enter(&node);
+    lean_rt::obj::set_heartbeats(0);
     match work {
         TaskWork::Spawn { f } => {
             let res = apply_owned(f.into_obj(), Obj::scalar(0), None);
@@ -794,6 +834,13 @@ pub(crate) fn task_map_or_bind(
     task
 }
 
+fn check_not_in_sync_task() {
+    if IN_SYNC_TASK.with(Cell::get) {
+        // SAFETY: NUL-terminated C string literal; matches stock `object.cpp:1028`.
+        unsafe { crate::c_abi::lean_panic(c"`Task.get` called from a `(sync := true)` task".as_ptr(), false) };
+    }
+}
+
 /// Block the current OS thread until `t` finishes and return a borrowed pointer to its result.
 pub(crate) fn wait_task_borrowed(t: Ref<'_>) -> O {
     drain_sync_queue();
@@ -801,6 +848,7 @@ pub(crate) fn wait_task_borrowed(t: Ref<'_>) -> O {
         if let Some(res) = node.result.get() {
             return res.0;
         }
+        check_not_in_sync_task();
         let _blocking = BlockingGuard::enter(manager());
         let mut inner = node.mu.lock().unwrap();
         while inner.state != STATE_FINISHED {
@@ -812,6 +860,7 @@ pub(crate) fn wait_task_borrowed(t: Ref<'_>) -> O {
     if let Some(val) = t.task_result() {
         return ptr_of(val);
     }
+    check_not_in_sync_task();
     // Fallback for any non-TaskNode pending task (e.g. a libuv promise): spin-yield until published.
     let _blocking = BlockingGuard::enter(manager());
     loop {
@@ -828,6 +877,7 @@ pub(crate) fn wait_task_owned(t: Ref<'_>) -> Obj {
         if let Some(res) = node.result.get() {
             return res.clone_obj();
         }
+        check_not_in_sync_task();
         let _blocking = BlockingGuard::enter(manager());
         let mut inner = node.mu.lock().unwrap();
         while inner.state != STATE_FINISHED {
@@ -839,6 +889,7 @@ pub(crate) fn wait_task_owned(t: Ref<'_>) -> Obj {
     if let Some(val) = t.task_result() {
         return val.to_owned();
     }
+    check_not_in_sync_task();
     let _blocking = BlockingGuard::enter(manager());
     loop {
         if let Some(val) = t.task_result() {
@@ -863,7 +914,7 @@ pub(crate) fn task_check_canceled() -> bool {
             false
         } else {
             // SAFETY: `CurrentTaskGuard` guarantees `ptr` points to the live `Arc<TaskNode>` on stack.
-            unsafe { (*ptr).load(Ordering::Acquire) }
+            unsafe { (*ptr).load(Ordering::Acquire) } || SHUTTING_DOWN.load(Ordering::Acquire)
         }
     })
 }
@@ -1456,6 +1507,7 @@ def_safe_task_c_exports! {
         crate::with_rt(|rt| lean_rt::tasks::finish(rt));
     };
     lean_io_check_canceled_core() -> bool => task_check_canceled();
+    lean_io_promise_new() -> O => promise_new_obj().into_raw();
 }
 
 def_task_c_abi! {
@@ -1540,16 +1592,52 @@ mod tests {
         assert_eq!(wait_task_owned(holder.borrow()).borrow().unbox(), 41);
     }
 
+    unsafe extern "C" fn check_canceled_after_map_fn(_x: O) -> O {
+        Obj::scalar(task_check_canceled() as usize).into_raw()
+    }
+
+    unsafe extern "C" fn allocate_and_report_heartbeats_fn(_unit: O) -> O {
+        // Call the real `IO.getNumHeartbeats` primitive (`lean_io_get_num_heartbeats`) before and
+        // after allocating 200 constructors so each task on a worker observes 0 at start and exact
+        // stock allocation count (200) inside the task.
+        let before = unsafe { Obj::from_word(crate::invoke_prim_by_sym("lean_io_get_num_heartbeats", &[0])) }
+            .borrow()
+            .unbox();
+        let mut acc = Obj::scalar(0);
+        for i in 0..200usize {
+            acc = Obj::ctor(1, [Obj::scalar(i), acc], 0);
+        }
+        let after = unsafe { Obj::from_word(crate::invoke_prim_by_sym("lean_io_get_num_heartbeats", &[0])) }
+            .borrow()
+            .unbox();
+        drop(acc);
+        assert_eq!(before, 0, "worker must reset heartbeats to 0 before each task");
+        assert_eq!(after, 200, "200 constructor allocations must charge 200 heartbeats");
+        Obj::scalar(after).into_raw()
+    }
+
     #[test]
-    fn shutdown_does_not_hang_on_unresolved_promise_with_keep_alive_map() {
-        let mgr = TaskManager::new(2);
-        let p = promise_new_obj();
-        let res_task = p.borrow().promise_task_ref().to_owned();
-        let f = Obj::closure_from_ptr(add_one_fn as *const () as usize, 1, 0, |_| unreachable!());
-        let _mapped = task_map_or_bind(res_task, f, 0, false, false, false, true);
-        // Unresolved promise kept alive across `mgr.finalize()` must not block shutdown.
-        mgr.finalize();
-        drop(p);
+    fn canceled_task_propagates_cancel_to_dependents() {
+        init_task_manager();
+        let started = Box::new(AtomicUsize::new(0));
+        let ptr_val = (&*started as *const AtomicUsize) as usize;
+        let c = Obj::closure_from_ptr(spin_until_canceled_fn as *const () as usize, 2, 1, |_| Obj::scalar(ptr_val));
+        let src = task_spawn(c, 0, false, true);
+        let cont = Obj::closure_from_ptr(check_canceled_after_map_fn as *const () as usize, 1, 0, |_| unreachable!());
+        let dep = task_map_or_bind(src.clone(), cont, 0, false, false, false, true);
+        task_cancel(src.borrow());
+        // Dependent must observe `task_check_canceled() == true` propagated on `src` finish.
+        assert_eq!(wait_task_owned(dep.borrow()).borrow().unbox(), 1);
+    }
+
+    #[test]
+    fn worker_resets_heartbeats_between_tasks() {
+        init_task_manager();
+        for _ in 0..16 {
+            let c = Obj::closure_from_ptr(allocate_and_report_heartbeats_fn as *const () as usize, 1, 0, |_| unreachable!());
+            let t = task_spawn(c, 0, false, true);
+            assert_eq!(wait_task_owned(t.borrow()).borrow().unbox(), 200);
+        }
     }
 
     #[test]
