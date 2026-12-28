@@ -7641,8 +7641,9 @@ impl Workspace {
     /// user's cache had one, `Missing` when none was there. An entry of the workspace's module under another key refuses its
     /// archive, with a warning. The modules that the workspace does not import stay out of the cache.
     ///
-    /// The top package's derived files are of the closure of the roots its manifest names. For a workspace that imports less, the
-    /// modules of that closure are admitted as its own are, under one plan of the roots.
+    /// What the build of a manifest derived is of the closure of the roots the manifest names. For a workspace that imports less, the
+    /// modules of that closure are admitted as its own are, under a plan of the roots: also those of a package it imports nothing of
+    /// yet.
     fn admit_archives(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>,
         downloads: impl IntoIterator<Item = (String, crate::artifact::Hash, crate::build::dependency_cache::Fetched)>, cfg: BuildCfg)
         -> crate::build::dependency_cache::Got
@@ -7650,42 +7651,39 @@ impl Workspace {
         use crate::build::dependency_cache::{Fetched, Got, Staged};
         type Keys = std::collections::HashMap<String, crate::build::plan::NativeKey>;
         let cache = crate::elab::lean_meta::cache_dir();
-        // All of them first, but for the derived packs, which download on: the top package's manifest says which modules of the
-        // others its derived files are of.
+        // All of them first, but for the derived packs, which download on: a manifest says which modules of the packages it depends on
+        // its derived files are of.
         let mut downloads: Vec<_> = downloads.into_iter().collect();
-        // The plan of the derived files' roots with its modules' native fingerprints, when the workspace's own lacks a module of
-        // them. Their native libraries, some of which no module of the workspace takes, build now: without them the workspace has
-        // its packages, and not what the build derived.
-        let mut wide: Option<Result<(Plan, Keys), String>> = downloads.iter().find_map(|(package, _, fetched)| {
+        // By package, the plan of its derived files' roots with its modules' native fingerprints, when the workspace's own plan lacks a
+        // module of them. Their native libraries, some of which no module of the workspace takes, build now: without them the workspace
+        // has its packages, and not what the build derived.
+        let wide: std::collections::HashMap<String, Result<(Plan, Keys), String>> = downloads.iter().filter_map(|(package, _, fetched)| {
             let Fetched::Staged(staged) = fetched else { return None };
-            let roots = staged.derived_roots().filter(|roots| plan.closure(roots).is_none())?;
-            Some(self.roots_plan(package, roots, cfg).and_then(|plan| {
+            let roots = Some(staged.derived_roots()).filter(|roots| !roots.is_empty() && plan.closure(roots).is_none())?;
+            Some((package.clone(), self.roots_plan(package, roots, cfg).and_then(|plan| {
                 self.try_natives(&plan, cfg).map_err(|e| format!("the native libraries of its other modules: {}", match e { NativesFailure::Job(e) | NativesFailure::Link(e) => e }))?;
                 let keys = self.available_native_keys(&plan);
                 Ok((plan, keys))
-            }))
-        });
+            })))
+        }).collect();
         let mut got = Got::Missing;
+        let mut came = |package: &str, admitted: Result<Got, String>| match admitted {
+            Ok(Got::Unpacked { bytes, modules }) => {
+                log_line(cfg, &format!("downloaded {package} ({modules} modules, {} MB) from the leap cache", bytes / 1_000_000));
+                got = match got {
+                    Got::Unpacked { bytes: b, modules: m } => Got::Unpacked { bytes: b + bytes, modules: m + modules },
+                    _ => Got::Unpacked { bytes, modules },
+                };
+            }
+            Ok(Got::Had) => if matches!(got, Got::Missing) { got = Got::Had },
+            Ok(Got::Missing) => {}
+            Err(e) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
+        };
         for (package, key, fetched) in &mut downloads {
-            let mut plans: Vec<(&Plan, &Keys)> = vec![(plan, native_keys)];
-            if let Some(Ok((wide, keys))) = &wide { plans.push((wide, keys)); }
+            let plans: Vec<(&Plan, &Keys)> = std::iter::once((plan, native_keys))
+                .chain(wide.values().filter_map(|wide| wide.as_ref().ok()).map(|(plan, keys)| (plan, keys))).collect();
             let own: std::collections::HashSet<&str> = plans.iter().flat_map(|(plan, _)| plan.dependencies())
                 .filter(|m| m.package.as_deref() == Some(package.as_str())).map(|m| m.name.as_str()).collect();
-            // One had without a module of the derived files' closure alone.
-            if plans.len() > 1 && matches!(fetched, Fetched::Had) && !crate::build::dependency_cache::had(key, &cache, |m| own.contains(m)) {
-                match crate::build::dependency_cache::download(key, &cache, |m| own.contains(m), None, false, || {}) {
-                    Ok(again) => *fetched = again,
-                    Err(e) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
-                }
-            }
-            let staged = match fetched {
-                Fetched::Staged(staged) => staged,
-                Fetched::Had => {
-                    if matches!(got, Got::Missing) { got = Got::Had; }
-                    continue;
-                }
-                Fetched::Missing => continue,
-            };
             let admit = |staged: &mut Staged| -> Result<Got, String> {
                 staged.leave_out(|m| own.contains(m));
                 staged.admit_artifacts(&cache, |m| own.contains(m))?;
@@ -7695,6 +7693,23 @@ impl Workspace {
                 };
                 staged.admit(&cache, &keys)
             };
+            // One had without a module that only the derived files' closures hold, which an earlier get left out.
+            let had = match fetched { Fetched::Had => true, Fetched::Staged(staged) => staged.derived_alone(), Fetched::Missing => false };
+            if had && !crate::build::dependency_cache::had(key, &cache, |m| own.contains(m)) {
+                match crate::build::dependency_cache::download(key, &cache, |m| own.contains(m), None, false, || {}) {
+                    Ok(Fetched::Staged(mut again)) => came(package, admit(&mut again)),
+                    Ok(_) => {}
+                    Err(e) => came(package, Err(e)),
+                }
+            }
+            let staged = match fetched {
+                Fetched::Staged(staged) => staged,
+                Fetched::Had => {
+                    came(package, Ok(Got::Had));
+                    continue;
+                }
+                Fetched::Missing => continue,
+            };
             let admitted = admit(staged);
             if admitted.is_ok() {
                 // What the build derived from the dependency set, of the top package, once the package is admitted:
@@ -7702,9 +7717,8 @@ impl Workspace {
                 // The derived image is slim over this binary's toolchain image: a release bundles it, and a
                 // home of another binary makes it when it has none.
                 let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-                let wide = &mut wide;
-                match staged.admit_derived(&cache, |refs| match wide.take().transpose()? {
-                        Some((wide, keys)) => self.reconstruct_set(&wide, &keys, package, refs),
+                match staged.admit_derived(&cache, |refs| match wide.get(package) {
+                        Some(wide) => wide.as_ref().map_err(String::clone).and_then(|(wide, keys)| self.reconstruct_set(wide, keys, package, refs)),
                         None => self.reconstruct_set(plan, native_keys, package, refs),
                     }, || toolchain_startup_snapshots(&self.base, &home)) {
                     Some(Ok(bytes)) => log_line(cfg, &format!("downloaded what a build derived from {package}'s dependency set ({} MB) from the leap cache", bytes / 1_000_000)),
@@ -7714,18 +7728,7 @@ impl Workspace {
             }
             // The derived packs' download, whose progress bar may still be drawing, ends before what came is said.
             *fetched = Fetched::Missing;
-            match admitted {
-                Ok(Got::Unpacked { bytes, modules }) => {
-                    log_line(cfg, &format!("downloaded {package} ({modules} modules, {} MB) from the leap cache", bytes / 1_000_000));
-                    got = match got {
-                        Got::Unpacked { bytes: b, modules: m } => Got::Unpacked { bytes: b + bytes, modules: m + modules },
-                        _ => Got::Unpacked { bytes, modules },
-                    };
-                }
-                Ok(Got::Had) => if matches!(got, Got::Missing) { got = Got::Had },
-                Ok(Got::Missing) => {}
-                Err(e) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
-            }
+            came(package, admitted);
         }
         // What came holds partial artifacts, which the next build that succeeds completes after it. The marker's token
         // tells a completion that started before it from one that saw it ([`Workspace::complete_dependencies`]).

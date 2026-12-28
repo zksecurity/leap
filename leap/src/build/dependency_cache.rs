@@ -310,6 +310,8 @@ pub(crate) struct Staged {
     marker: PathBuf,
     /// Whether the user's cache had the manifest's packages already.
     had: bool,
+    /// [`Staged::derived_roots`].
+    roots: Vec<String>,
     derived: DerivedDownload,
 }
 
@@ -393,13 +395,12 @@ impl Staged {
         self.artifacts.iter().map(|a| a.module.as_str())
     }
 
-    /// The roots of the closure that the derived files are of, when they are staged.
-    pub(crate) fn derived_roots(&self) -> Option<&[String]> {
-        match &self.derived {
-            DerivedDownload::Staged(refs, ..) => Some(&refs.roots),
-            _ => None,
-        }
-    }
+    /// The roots of the closure that what the manifest's build derived is of, whether or not that is asked for: none when the
+    /// manifest names no derived files.
+    pub(crate) fn derived_roots(&self) -> &[String] { &self.roots }
+
+    /// Whether this is of what the build derived alone: the user's cache had the manifest's packages.
+    pub(crate) fn derived_alone(&self) -> bool { self.had }
 
     /// Leave out the artifacts of the modules that `owns` does not hold, with their index entries.
     pub(crate) fn leave_out(&mut self, owns: impl Fn(&str) -> bool) {
@@ -760,11 +761,11 @@ fn download_from(server: &str, key: &Hash, cache: &Path, wants: impl Fn(&str) ->
                 entries.push(rel);
             }
         }
-        Ok(Some((entries, artifacts, bytes, derived)))
+        Ok(Some((entries, artifacts, bytes, derived, manifest.derived.map(|refs| refs.roots).unwrap_or_default())))
     })();
     match result {
-        Ok(Some((entries, artifacts, bytes, derived))) => Ok(Fetched::Staged(Staged {
-            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), bytes, marker, had, derived,
+        Ok(Some((entries, artifacts, bytes, derived, roots))) => Ok(Fetched::Staged(Staged {
+            url, staging, entries, artifacts, artifacts_admitted: false, left_out: Vec::new(), bytes, marker, had, roots, derived,
         })),
         Ok(None) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1587,7 +1588,8 @@ pub(super) mod tests {
         }
 
         /// What the index has is in the store, whole or as the prefix its record names, and what was `whole` is, and in the index.
-        fn check(&self, whole: &mut std::collections::BTreeSet<usize>, done: &[String]) {
+        fn check(&self, whole: &std::sync::Mutex<std::collections::BTreeSet<usize>>, done: &[String]) {
+            let mut whole = whole.lock().unwrap();
             for i in 0..MODULES.len() {
                 let (is_whole, indexed) = (self.is_whole(i), self.entry(i).exists());
                 let prefix = || super::super::partial::record(&self.cache, &self.hashes[i]).unwrap()
@@ -1608,12 +1610,12 @@ pub(super) mod tests {
                 let w = below(WORKSPACES.len());
                 ([Do::Get(w), Do::Get(w), Do::Complete(w), Do::Build(w)][below(4)], below(12), below(2) == 0)
             };
-            let (mut whole, mut done) = (std::collections::BTreeSet::new(), Vec::new());
+            let (whole, mut done) = (std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())), Vec::new());
             for _ in 0..12 {
                 // Stopped at a step, or with another in between there: under an artifact's lock, a build, which takes none.
                 let ((first, mut at, stop), (second, ..)) = (action(), action());
                 done.push(format!("{first:?} {} step {at}", if stop { "stopped at".into() } else { format!("with {second:?} at") }));
-                let (world, mut passed) = (self.clone(), false);
+                let (world, whole_there, done_there, mut passed) = (self.clone(), whole.clone(), done.clone(), false);
                 let result = super::super::partial::tests::at_steps(move |locked| {
                     if passed || at > 0 {
                         at = at.saturating_sub(1);
@@ -1622,10 +1624,11 @@ pub(super) mod tests {
                     passed = true;
                     if stop { return Err("stopped".into()); }
                     world.run(match second { Do::Get(w) | Do::Complete(w) if locked => Do::Build(w), second => second }).unwrap();
+                    world.check(&whole_there, &done_there);
                     Ok(())
                 }, || self.run(first));
                 assert!(result.is_ok() || stop && result.as_ref().is_err_and(|e| e.ends_with("stopped")), "{}: {result:?} after {done:?}", self.cache.display());
-                self.check(&mut whole, &done);
+                self.check(&whole, &done);
             }
             // Nothing stands in the way of a workspace: what it wants comes, and whole.
             for (w, (_, of)) in WORKSPACES.iter().enumerate() {
@@ -1634,7 +1637,7 @@ pub(super) mod tests {
                 self.run(Do::Complete(w)).unwrap();
                 assert!(of.iter().all(|&i| self.is_whole(i)), "{}: workspace {w} has a prefix after {done:?}", self.cache.display());
             }
-            self.check(&mut whole, &done);
+            self.check(&whole, &done);
         }
     }
 

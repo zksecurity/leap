@@ -262,6 +262,25 @@ leap cache get > "$work/changing-none-get.log" 2>&1 || { cat "$work/changing-non
 grep -q "^downloaded what a build derived from dep's dependency set" "$work/changing-none-get.log" && ! grep -q "^downloaded dep \|^downloaded base " "$work/changing-none-get.log" \
   || { cat "$work/changing-none-get.log" >&2; fail "changing: the get without an import did not bring the derived files alone"; }
 ends_in Dep || fail "changing: the get left no set for the derived files it brought"
+# The same after a get that had left out a module of the derived files' closure, as one does whose native library does not build: the package
+# comes again with them.
+python3 - "$HOME/.cache/leap" <<'PY'
+import glob, json, os, shutil, sys
+cache = sys.argv[1]
+[marker] = [m for m in glob.glob(cache + '/downloads/*/*') if os.path.isfile(m + '.derived')]
+lines = open(marker).read().splitlines()
+left = lines.pop()
+[entry] = [e for e in glob.glob(cache + '/index/*') if json.load(open(e)).get('artifact') == left]
+os.remove(entry)
+head = open(cache + '/artifacts/' + left + '.oleap', 'rb').read(200)
+name = head[0x5c:0x5c + int.from_bytes(head[0x58:0x5c], 'little')].decode()
+open(marker, 'w').write('\n'.join(lines + ['without ' + name]) + '\n')
+os.remove(marker + '.derived')
+for d in ('snapshots', 'sets'): shutil.rmtree(cache + '/' + d)
+PY
+leap cache get > "$work/changing-left-get.log" 2>&1 || { cat "$work/changing-left-get.log" >&2; fail "changing: leap cache get after one that left a module out failed"; }
+grep -q "^downloaded dep " "$work/changing-left-get.log" && grep -q "^downloaded what a build derived from dep's dependency set" "$work/changing-left-get.log" \
+  || { cat "$work/changing-left-get.log" >&2; fail "changing: a module that an earlier get left out did not come with the derived files"; }
 [ "$(startups)" -gt "$before" ] || fail "changing: the get made no startup caches for the derived files it brought"
 # With everything downloaded before, a get makes again what the cache has let go of, for the workspace without an import and with its own.
 for has in none all; do
