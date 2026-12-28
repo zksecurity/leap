@@ -11,6 +11,7 @@
 //!
 //! `lean` goes on to stock's build else. One that leap has built the module after is not what `lean` would find, though, when the set has
 //! lost leap's, as it does once an import of the module, or another package's module of its name, is built ([`FoundBuilds::is_superseded`]).
+//! That a module was built counts all the same ([`FoundBuilds::has_lost`]).
 //!
 //! What a build was made in is recorded beside the set that has it ([`Places`]), and [`FoundBuilds`] alone decides by it.
 #![forbid(unsafe_code)]
@@ -67,7 +68,7 @@ struct Part {
     packages: Vec<Package>,
     /// Of each of its modules, in their order.
     rows: Vec<Option<Row>>,
-    /// Modules that the set had once and has no more as the package's, where stock had files of them.
+    /// Modules that the set had once and has no more as the package's, or that a build found up to date and left out.
     lost: Vec<(String, Row)>,
 }
 
@@ -264,6 +265,8 @@ pub(crate) struct Made<'a> {
     pub sources: &'a Sources,
     /// Those of the set that it made, beside the set's base.
     pub names: &'a rustc_hash::FxHashSet<String>,
+    /// Those that it made or found up to date over an earlier build of an import, to which the later one is the same. The set has none of them.
+    pub left_out: &'a rustc_hash::FxHashSet<String>,
     /// When the command began to read the sources.
     pub begun: SystemTime,
 }
@@ -322,7 +325,7 @@ pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(
     let mut lost: Vec<(String, Row)> = modules_of(before).enumerate().filter_map(|(at, (module, _))| {
         let row = was(first + at);
         if after.next().is_some_and(|(m, now)| m == module && of(now) == of(&row)) { return None; }
-        Some((module.to_owned(), row.filter(|row| row.files != Files::default())?))
+        Some((module.to_owned(), row?))
     }).collect();
     if !lost.is_empty() || !places.lost.is_empty() {
         let mut has: rustc_hash::FxHashSet<(&str, u32)> = modules_of(now).zip(&rows).filter_map(|((m, _), row)| Some((m, of(row)?))).collect();
@@ -330,6 +333,34 @@ pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(
         let first = lost.clone();
         has.extend(first.iter().map(|(m, row)| (m.as_str(), row.package)));
         lost.extend(places.lost.iter().filter(|(m, row)| !has.contains(&(m.as_str(), row.package))).cloned());
+    }
+    // One that is left out has a place as well, unless stock has files of it, which may be its last build.
+    let in_set: rustc_hash::FxHashSet<&str> = if made.left_out.is_empty() { Default::default() } else { modules_of(&manifest.text).map(|(m, _)| m).collect() };
+    let left_out: Vec<(&str, &Path)> = made.sources.iter().filter(|(m, _)| made.left_out.contains(*m) && !in_set.contains(m)).collect();
+    if !left_out.is_empty() {
+        let owners = made.workspace.owners(left_out.iter().map(|(m, file)| (*m, Some(*file))));
+        let libs: Vec<PathBuf> = made.workspace.packages.iter().map(|p| made.dir.join(&p.lean_lib_dir)).collect();
+        let owned: Vec<(&str, usize)> = left_out.iter().zip(owners).filter_map(|((m, _), k)| Some((*m, k?))).collect();
+        let files = files_of_all(&owned.iter().map(|(m, k)| (*m, libs[*k].as_path())).collect::<Vec<_>>(), None);
+        let mut index: FxHashMap<usize, Option<u32>> = FxHashMap::default();
+        let had: FxHashMap<(&str, u32), usize> = lost.iter().enumerate().map(|(k, (m, row))| ((m.as_str(), row.package), k)).collect();
+        let mut now: Vec<(Option<usize>, &str, u32)> = Vec::new();
+        for ((module, k), files) in owned.into_iter().zip(files) {
+            if files != Some(Files::default()) { continue; }
+            let package = *index.entry(k).or_insert_with(|| {
+                let p = &made.workspace.packages[k];
+                Some(position(&mut packages, Package { id: make_package_id(&made.dir.join(&p.dir))?, lib: relative(made.dir, &p.lean_lib_dir).to_path_buf() }))
+            });
+            let Some(package) = package else { continue };
+            now.push((had.get(&(module, package)).copied(), module, package));
+        }
+        for (k, module, package) in now {
+            let row = Row { package, files: Files::default() };
+            match k {
+                Some(k) => lost[k].1 = row,
+                None => lost.push((module.to_owned(), row)),
+            }
+        }
     }
     let (base_key, key) = manifest.keys();
     let own = rows.split_off(if is_base_same { 0 } else { manifest.base });
@@ -355,6 +386,9 @@ pub(crate) struct FoundBuilds {
     roots: FxHashMap<String, Vec<String>>,
     /// The modules that leap has built after stock did and whose build the set has lost, each with stock's directory.
     superseded: rustc_hash::FxHashSet<(String, PathBuf)>,
+    /// The modules that leap was the last to build and whose build the set has lost, each with the directory of the search path where that
+    /// would be, if `lean` looks for the module there.
+    lost: rustc_hash::FxHashSet<(String, String)>,
     search_path: Vec<String>,
 }
 
@@ -380,10 +414,20 @@ impl FoundBuilds {
         let looks: FxHashMap<String, Option<String>> = roots.iter()
             .map(|(root, built)| (root.clone(), super::lsp_env::find_root(root, &search_path, built).map(str::to_owned))).collect();
         builds.retain(|module, lib| looks[root_of(module)].as_ref() == Some(lib));
-        let superseded = places.lost.into_iter().filter(|(_, row)| now[row.package as usize].is_some())
-            .map(|(module, row)| (module, row, &libs[row.package as usize])).filter(|(module, row, lib)| files_of(lib, module, None) == Some(row.files))
-            .map(|(module, _, lib)| (module, lib.clone())).collect();
-        FoundBuilds { builds, roots, superseded, search_path }
+        let last: Vec<(String, Row)> = places.lost.into_iter().filter(|(_, row)| now[row.package as usize].is_some()).collect();
+        let files = files_of_all(&last.iter().map(|(m, row)| (m.as_str(), libs[row.package as usize].as_path())).collect::<Vec<_>>(), None);
+        let last: Vec<(String, Row)> = last.into_iter().zip(files).filter(|((_, row), files)| *files == Some(row.files)).map(|(last, _)| last).collect();
+        let superseded = last.iter().filter(|(_, row)| row.files != Files::default()).map(|(module, row)| (module.clone(), libs[row.package as usize].clone())).collect();
+        // In stock's place these would be files too, by which `lean` finds the directory of a root.
+        let lib = |row: &Row| &now[row.package as usize].expect("a package of the workspace").lean_lib_dir;
+        let mut dirs: FxHashMap<&str, Vec<String>> = FxHashMap::default();
+        for (module, row) in &last {
+            let of_root = dirs.entry(root_of(module)).or_insert_with_key(|root| roots.get(*root).cloned().unwrap_or_default());
+            if !of_root.contains(lib(row)) { of_root.push(lib(row).clone()); }
+        }
+        let looks: FxHashMap<&str, Option<&str>> = dirs.iter().map(|(root, dirs)| (*root, super::lsp_env::find_root(root, &search_path, dirs))).collect();
+        let lost = last.iter().filter(|(module, row)| looks[root_of(module)] == Some(lib(row).as_str())).map(|(module, row)| (module.clone(), lib(row).clone())).collect();
+        FoundBuilds { builds, roots, superseded, lost, search_path }
     }
 
     /// Whether `lean` finds none of the set's builds.
@@ -404,6 +448,11 @@ impl FoundBuilds {
     /// Whether leap has built `module` since stock made its build `olean` ([`Self::stock`]), and the set has that one no more.
     pub fn is_superseded(&self, module: &str, olean: &Path) -> bool {
         self.superseded.iter().any(|(m, lib)| m == module && olean.starts_with(lib))
+    }
+
+    /// Whether `lean` would find leap's build of `module` in the package with the directory `lib` (`leanLibDir`), had the set not lost it.
+    pub fn has_lost(&self, module: &str, lib: &str) -> bool {
+        self.lost.iter().any(|(m, l)| m == module && l == lib)
     }
 
     /// The toolchain's modules, of its set `toolchain`, that `lean` does not find: it looks for a root in one directory, and one before the
@@ -478,7 +527,7 @@ mod tests {
             let names = names.into_iter().map(String::from).collect();
             let mut sources = Sources::default();
             sources.add(modules.into_iter());
-            record(&set, &earlier, &Made { dir: &self.dir.join("ws"), workspace, sources: &sources, names: &names, begun }).unwrap();
+            record(&set, &earlier, &Made { dir: &self.dir.join("ws"), workspace, sources: &sources, names: &names, left_out: &Default::default(), begun }).unwrap();
         }
 
         /// The set has artifacts `version` of `modules` in the place of those it had.
@@ -547,6 +596,51 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_the_set_has_lost_was_made() {
+        let f = Fixture::new("lost-made");
+        let ws = f.layout(&[("ws", &["Lib", "Other"])]);
+        let set = f.dir.join("ws/set");
+        let left_out = |modules: &[&str]| {
+            let earlier = Earlier::read(&set);
+            let mut sources = Sources::default();
+            sources.add(modules.iter().map(|m| (*m, Path::new(*m))));
+            let left_out = modules.iter().map(|m| (*m).to_owned()).collect();
+            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &sources, names: &Default::default(), left_out: &left_out, begun: SystemTime::now() }).unwrap();
+        };
+        let lost = |module: &str| {
+            let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap();
+            FoundBuilds::read(&set, &manifest, &f.dir.join("ws"), &ws, vec![f.lib("ws").display().to_string()]).has_lost(module, &ws.packages[0].lean_lib_dir)
+        };
+        f.build(&ws, &["Lib", "Lib.A", "Lib.B"], 1);
+        assert!(!lost("Lib.A") && !lost("Lib.C"));
+        // Another build of an import takes them out of the set, also when nothing has looked at them since.
+        let drop = |module: &str| {
+            let earlier = Earlier::read(&set);
+            let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap();
+            std::fs::write(set.join("modules.txt"), manifest.lines().filter(|l| !l.starts_with(&format!("{module} "))).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &Sources::default(), names: &Default::default(), left_out: &Default::default(), begun: SystemTime::now() }).unwrap();
+        };
+        drop("Lib.A");
+        assert!(lost("Lib.A") && !f.has(&ws, "Lib.A") && !lost("Lib.B"));
+        // One that no set of the workspace ever had.
+        assert!(!lost("Lib.C"));
+        left_out(&["Lib.C"]);
+        assert!(lost("Lib.C") && lost("Lib.A"));
+        let places = std::fs::read(set.join(PLACES)).unwrap();
+        left_out(&["Lib.A", "Lib.C"]);
+        assert_eq!(std::fs::read(set.join(PLACES)).unwrap(), places, "nothing new");
+        // The set has it again.
+        f.build(&ws, &["Lib.C"], 2);
+        assert!(f.has(&ws, "Lib.C") && !lost("Lib.C") && lost("Lib.A"));
+        // Stock's build since is the one that counts, and one of before may be the last of a module that is left out.
+        f.stock("ws", "Lib/A.olean", "one");
+        assert!(!lost("Lib.A"));
+        f.stock("ws", "Lib/D.olean", "one");
+        left_out(&["Lib.D"]);
+        assert!(!lost("Lib.D"));
+    }
+
+    #[test]
     fn a_build_counts_until_stock_builds_the_module() {
         let f = Fixture::new("stock");
         let ws = f.layout(&[("ws", &["Lib"])]);
@@ -610,7 +704,7 @@ mod tests {
             let names = modules.iter().map(|m| m.to_string()).collect();
             let mut sources = Sources::default();
             sources.add(modules.iter().map(|m| (*m, Path::new(*m))));
-            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &sources, names: &names, begun: SystemTime::now() + Duration::from_secs(1) }).unwrap();
+            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &sources, names: &names, left_out: &Default::default(), begun: SystemTime::now() + Duration::from_secs(1) }).unwrap();
         };
         own(&["Lib"], 2);
         own(&["New", "Lib"], 3);
@@ -620,7 +714,7 @@ mod tests {
         let earlier = Earlier::read(&set);
         std::fs::write(set.join("modules.txt"), "Lib 3\n").unwrap();
         std::fs::write(&layers, "toolchain 0\nbase 0\n").unwrap();
-        record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &Sources::default(), names: &Default::default(), begun: SystemTime::now() }).unwrap();
+        record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &Sources::default(), names: &Default::default(), left_out: &Default::default(), begun: SystemTime::now() }).unwrap();
         let found = FoundBuilds::read(&set, "Lib 3\n", &f.dir.join("ws"), &ws, ws.packages.iter().map(|p| p.lean_lib_dir.clone()).collect());
         assert!(found.has("Lib") && !found.has("Dep") && found.is_superseded("Dep", &f.lib("a").join("Dep.olean")));
     }
@@ -668,6 +762,41 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_build_counts_where_lean_looks_for_its_root() {
+        let f = Fixture::new("lost-root");
+        let ws = f.layout(&[("a", &["Other"]), ("b", &["R.Sub"])]);
+        let set = f.dir.join("ws/set");
+        f.build(&ws, &["R.Sub", "Other"], 1);
+        let lose = |layout: &WorkspaceLayout, module: &str| {
+            let earlier = Earlier::read(&set);
+            let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap();
+            std::fs::write(set.join("modules.txt"), manifest.lines().filter(|l| !l.starts_with(&format!("{module} "))).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: layout, sources: &Sources::default(), names: &Default::default(), left_out: &Default::default(), begun: SystemTime::now() }).unwrap();
+        };
+        let read = |layout: &WorkspaceLayout, more: &[PathBuf]| {
+            let path = layout.packages.iter().map(|p| p.lean_lib_dir.clone()).chain(more.iter().map(|p| p.display().to_string())).collect();
+            FoundBuilds::read(&set, &std::fs::read_to_string(set.join("modules.txt")).unwrap(), &f.dir.join("ws"), layout, path)
+        };
+        let lost = |layout: &WorkspaceLayout, module: &str, package: &str| read(layout, &[]).has_lost(module, &f.lib(package).display().to_string());
+        lose(&ws, "R.Sub");
+        assert!(lost(&ws, "R.Sub", "b") && !lost(&ws, "R.Sub", "a"), "of its own package");
+        std::fs::create_dir_all(f.lib("a").join("R")).unwrap();
+        assert!(!lost(&ws, "R.Sub", "b"), "a directory before it has the root");
+        std::fs::remove_dir(f.lib("a").join("R")).unwrap();
+        assert!(lost(&ws, "R.Sub", "b"));
+        // Leap's own builds there hide it too, one that the set has and one that it has lost.
+        let both = f.layout(&[("a", &["R.First"]), ("b", &["R.Sub"])]);
+        f.build(&both, &["R.First"], 1);
+        assert!(!lost(&both, "R.Sub", "b"));
+        lose(&both, "R.First");
+        assert!(lost(&both, "R.First", "a") && !lost(&both, "R.Sub", "b"));
+        // Stock's build in a directory below is not one that leap has built after.
+        f.stock("b", "other/R/Sub.olean", "");
+        let below = f.lib("b").join("other");
+        assert!(!read(&ws, &[below.clone()]).is_superseded("R.Sub", &below.join("R/Sub.olean")));
+    }
+
+    #[test]
     fn stocks_build_is_superseded_while_leaps_later_one_is_lost() {
         let f = Fixture::new("lost");
         let ws = f.layout(&[("ws", &["Lib", "Other"])]);
@@ -684,7 +813,7 @@ mod tests {
             let names = std::iter::once("Other".to_owned()).collect();
             let mut sources = Sources::default();
             sources.add([("Other", Path::new("Other"))].into_iter());
-            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &sources, names: &names, begun: SystemTime::now() + Duration::from_secs(1) }).unwrap();
+            record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &sources, names: &names, left_out: &Default::default(), begun: SystemTime::now() + Duration::from_secs(1) }).unwrap();
         };
         f.build(&ws, &["Lib"], 1);
         lose(1);

@@ -15945,12 +15945,15 @@ pub(super) fn persistent_state_default_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'
 
 /// Whether `env`'s parser state matches the live `Elab::parser_frontend` (no rolled-back record layers, no
 /// non-engine environment, no uncommitted Lean-side changes to `Lean.Parser.parserExtension`, and no pending
-/// native parser effects).
+/// native parser registrations; pending scope-only `ParserEffect`s from `open ... in` / `namespace` are
+/// applied transiently by `CommandParser::pretty_print_category`).
 pub(super) fn parser_state_matches_frontend<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<bool> {
     if !env.engine() || lean_states(env.exts()) || super::layers::selects_for_read(rt, env) {
         return Ok(false);
     }
-    if !rt.host.has_elab() || !rt.elab().effects.parser.is_empty() {
+    if !rt.host.has_elab()
+        || rt.elab().effects.parser.iter().any(|p| matches!(p, crate::elab::command::ParserEffect::Register(..)))
+    {
         return Ok(false);
     }
     let v = exts_version(env.exts())?;

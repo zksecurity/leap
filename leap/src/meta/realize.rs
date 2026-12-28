@@ -20,14 +20,14 @@ pub(super) struct Parent {
 }
 
 /// The kernels of the import roots of the module's running programs (`Core::import_root`), each a kernel of its own
-/// ([`crate::kernel::worker::BuildKernel::open_root`]) opened at the root's first realization, and what they are made
+/// ([`crate::kernel::worker::BuildKernel::open_root`]) opened at the first use of its kernel, and what they are made
 /// from. A realization over another environment than its caller's takes that environment's kernel as `Meta::kernel`
 /// while it runs; the caller's waits here.
 #[derive(Default)]
 pub struct RootKernels {
     pub sources: crate::kernel::worker::KernelSources,
     /// Each root, by its module index.
-    roots: rustc_hash::FxHashMap<u32, Root>,
+    roots: rustc_hash::FxHashMap<u32, std::sync::Arc<Root>>,
     /// The kernels not in use, by root (none for the module's own).
     waiting: rustc_hash::FxHashMap<Option<u32>, crate::kernel::worker::BuildKernel>,
 }
@@ -54,7 +54,7 @@ impl RootKernels {
     /// Import root `root`, new: a kernel an earlier root of its index had (one a rollback forgot) is closed.
     pub fn add_root(&mut self, root: u32, r: Root) {
         self.waiting.remove(&Some(root));
-        self.roots.insert(root, r);
+        self.roots.insert(root, std::sync::Arc::new(r));
     }
     /// The import root an environment of `modules` is, if it is one.
     fn key(&self, modules: Option<&crate::modules::Modules>) -> Option<u32> {
@@ -62,28 +62,13 @@ impl RootKernels {
     }
     /// The kernel of `key`'s environment: the waiting one, or for a root seen first a new one.
     fn take(&mut self, key: Option<u32>) -> crate::kernel::worker::BuildKernel {
-        if let Some(kernel) = self.waiting.remove(&key) {
+        let Some(root) = key else { return self.waiting.remove(&None).expect("the module's kernel waits while a root's runs") };
+        let parent_pid = self.waiting.get(&None).and_then(|k| k.worker_pid());
+        if let Some(mut kernel) = self.waiting.remove(&key) {
+            kernel.set_root_parent(parent_pid);
             return kernel;
         }
-        let root = key.expect("the module's kernel waits while a root's runs");
-        let parent_pid = self.waiting.get(&None).and_then(|k| k.worker_pid());
-        let Root { name, imports, partial_axioms, expose_all, expose_private_of, sections, own_from } = &self.roots[&root];
-        crate::kernel::worker::BuildKernel::open_root_with(
-            || match parent_pid {
-                Some(pid) => crate::kernel::worker::BuildKernel::open_session_on(pid),
-                None => crate::kernel::worker::BuildKernel::start(),
-            },
-            &self.sources,
-            sections,
-            root,
-            name,
-            imports,
-            partial_axioms,
-            *expose_all,
-            expose_private_of,
-            *own_from,
-        )
-        .unwrap_or_else(|e| panic!("the kernel of import root {name}: {e}"))
+        crate::kernel::worker::BuildKernel::import_root(parent_pid, &self.sources, root, self.roots[&root].clone())
     }
     /// Close open root kernel sessions (e.g. before `fork()`), keeping root descriptors so a later realization can
     /// reopen them.
@@ -278,6 +263,8 @@ impl Meta {
             .collect();
         let new = crate::kernel::worker::BuildKernel::from_sources(&self.root_kernels.sources, imported.clone())
             .unwrap_or_else(|e| panic!("restarting the build's kernel: {e}"));
+        // Open sessions belong to the lost worker. An unopened one must not connect to its PID after it is reaped.
+        self.root_kernels.close_workers();
         self.kernel.as_mut().expect("the build's kernel").replace_lost(new);
         self.kernel_replayed = imported.into_iter().map(|(m, at, from_user_cache)| (m.index, at, from_user_cache)).collect();
     }
@@ -639,7 +626,7 @@ impl Meta {
         if let Some((from, to)) = kernels {
             let own = inner.kernel.take().expect("the realization's kernel");
             inner.root_kernels.waiting.insert(to, own);
-            inner.kernel = Some(inner.root_kernels.waiting.remove(&from).expect("the caller's kernel waits"));
+            inner.kernel = Some(inner.root_kernels.take(from));
         }
         inner.env.leave(&walk);
         inner.env.tables.wf = wf;
@@ -721,6 +708,37 @@ mod tests {
         assert!(roots.roots.is_empty() && roots.waiting.len() == 1);
     }
     use crate::{env::{Const, Kind}, expr::BI, info::Red};
+
+    #[test]
+    fn unopened_root_uses_the_replacement_parent() {
+        use crate::kernel::worker::BuildKernel;
+        let mut roots = RootKernels::default();
+        roots.add_root(1, Root {
+            name: "_leap_import_root_1".into(), imports: vec![], partial_axioms: vec![],
+            expose_all: true, expose_private_of: vec![], sections: vec![], own_from: 0,
+        });
+        roots.waiting.insert(None, BuildKernel::start().unwrap());
+        let root = roots.take(Some(1));
+        assert!(root.worker_pid().is_none());
+        roots.waiting.insert(Some(1), root);
+
+        let replacement = BuildKernel::start().unwrap();
+        let pid = replacement.worker_pid().unwrap();
+        let old = roots.waiting.insert(None, replacement).unwrap();
+        assert_ne!(old.worker_pid(), Some(pid));
+        drop(old);
+
+        let mut root = roots.take(Some(1));
+        let mut st = Store::empty();
+        let ax = Const { name: st.names.of("after_restart"), lparams: vec![], ty: st.prop(), kind: Kind::Axiom, unsafe_: false };
+        let mut env = Env::new(Vec::new());
+        env.push(ax.clone());
+        root.check(&st, &env, &[&ax]).unwrap();
+        assert_eq!(root.worker_pid(), Some(pid));
+        assert!(root.declared(&st, ax.name));
+        drop(root);
+        assert!(!roots.take(None).declared(&st, ax.name));
+    }
 
     #[test]
     fn checkpoints_share_tables_while_the_environment_is_unchanged() {
