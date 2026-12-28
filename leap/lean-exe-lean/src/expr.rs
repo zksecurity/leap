@@ -2098,3 +2098,41 @@ def_expr_c_abi! {
         Obj::string(&out).into_raw()
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_raw_bvar(idx: usize) -> Obj {
+        // Expr.bvar = tag 0, 1 obj field (`Nat`), 8 scalar bytes (`data: u64` = hash/flags).
+        let o = Obj::ctor(EXPR_BVAR, [Obj::scalar(idx)], 8);
+        let data = ((idx as u64) + 1) | ((idx as u64 + 1) << 44);
+        o.borrow().set_u64(1, 0, data);
+        o
+    }
+
+    fn mk_raw_app(f: Obj, a: Obj) -> Obj {
+        let f_data = expr_data(f.borrow());
+        let a_data = expr_data(a.borrow());
+        let o = Obj::ctor(EXPR_APP, [f, a], 8);
+        o.borrow().set_u64(2, 0, expr_app_data(f_data, a_data));
+        o
+    }
+
+    #[test]
+    fn expr_eqv_charges_stock_heartbeat_steps_on_drop() {
+        // Build two distinct structural copies of a small application tree (`((#0 #1) (#2 #3))`).
+        let mk_tree = || {
+            let l = mk_raw_app(mk_raw_bvar(0), mk_raw_bvar(1));
+            let r = mk_raw_app(mk_raw_bvar(2), mk_raw_bvar(3));
+            mk_raw_app(l, r)
+        };
+        let t1 = mk_tree();
+        let t2 = mk_tree();
+        // `ExprEqFn::apply` visits 1 root app + 2 child apps + 4 leaf bvars = 7 calls -> 7 steps.
+        let before = lean_rt::obj::heartbeats();
+        assert!(expr_eqv(t1.borrow(), t2.borrow()));
+        let after = lean_rt::obj::heartbeats();
+        assert_eq!(after - before, 7);
+    }
+}

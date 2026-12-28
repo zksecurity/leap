@@ -303,18 +303,41 @@ int main(void) {
 
     let mut cc = Command::new("cc");
     cc.arg("-O2")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg(format!("-I{}", inc.display()))
         .arg(&c_path)
         .arg(&lib)
-        .args(["-lm", "-lpthread", "-ldl"])
-        .arg("-o")
-        .arg(&bin_path);
+        .args(["-lm", "-lpthread", "-ldl"]);
+    if cfg!(target_os = "macos") {
+        cc.arg("-Wl,-dead_strip");
+    } else {
+        cc.arg("-Wl,--gc-sections");
+    }
+    cc.arg("-o").arg(&bin_path);
     let out = cc.output().expect("run cc");
     assert!(
         out.status.success(),
         "cc failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Confirm a program that does not use `Lean` or the kernel links none of `leap-kernel` / `lean-exe-kernel`.
+    let nm_out = Command::new("nm")
+        .arg(&bin_path)
+        .output()
+        .expect("run nm on harness");
+    assert!(nm_out.status.success(), "nm on harness failed");
+    let nm_text = String::from_utf8_lossy(&nm_out.stdout);
+    let leaked: Vec<&str> = nm_text
+        .lines()
+        .filter(|l| l.contains("leap_kernel") || l.contains("leap_exe_kernel") || l.contains("leap_exe_lean"))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "plain C program unexpectedly linked kernel/Lean symbols: {:?}",
+        &leaked[..leaked.len().min(10)]
     );
 
     let run = Command::new(&bin_path).output().expect("run harness");
@@ -394,12 +417,18 @@ int main(void) {
 
     let mut cc = Command::new("cc");
     cc.arg("-O2")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg(format!("-I{}", inc.display()))
         .arg(&c_path)
         .arg(&lib)
-        .args(["-lm", "-lpthread", "-ldl"])
-        .arg("-o")
-        .arg(&bin_path);
+        .args(["-lm", "-lpthread", "-ldl"]);
+    if cfg!(target_os = "macos") {
+        cc.arg("-Wl,-dead_strip");
+    } else {
+        cc.arg("-Wl,--gc-sections");
+    }
+    cc.arg("-o").arg(&bin_path);
     let out = cc.output().expect("run cc");
     assert!(
         out.status.success(),

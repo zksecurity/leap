@@ -17,13 +17,14 @@ repo=$(pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$out"
 mkdir -p "$out"
-units=(leap leap-sys lean-rt lean-exe-rt lean-exe-kernel lean-native kernel)
+units=(leap leap-sys lean-rt lean-exe-rt lean-exe-lean lean-exe-kernel lean-native kernel)
 grep -q '^fault-injection *=' "$repo/kernel/Cargo.toml" && units+=(kernel-faults)
 for unit in "${units[@]}"; do
   case $unit in
     leap) crate=leap args=(--lib --bins) ;;
     lean-rt) crate=leap/lean-rt args=(--lib --bins --tests) ;;
     lean-exe-rt) crate=leap/lean-exe-rt args=(--lib --tests) ;;
+    lean-exe-lean) crate=leap/lean-exe-lean args=(--lib) ;;
     lean-exe-kernel) crate=leap/lean-exe-kernel args=(--lib) ;;
     leap-sys) crate=leap/leap-sys args=(--locked --lib -- --test-threads=1) ;;  # its fork tests need a process without other threads
     lean-native) crate=leap args=(-p lean-native --lib) ;;
