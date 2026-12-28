@@ -267,7 +267,7 @@ ends_in Dep || fail "changing: the get left no set for the derived files it brou
 python3 - "$HOME/.cache/leap" <<'PY'
 import glob, json, os, shutil, sys
 cache = sys.argv[1]
-[marker] = [m for m in glob.glob(cache + '/downloads/*/*') if os.path.isfile(m + '.derived')]
+[marker] = [m for m in glob.glob(cache + '/downloads/*/*') if os.path.isfile(m + '.derived') and open(m + '.derived').read() != 'null']
 lines = open(marker).read().splitlines()
 left = lines.pop()
 [entry] = [e for e in glob.glob(cache + '/index/*') if json.load(open(e)).get('artifact') == left]
