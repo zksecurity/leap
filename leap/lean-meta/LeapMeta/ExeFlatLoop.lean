@@ -1153,9 +1153,11 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
           setEnv envSaved; pure none
         let .fdecl _ _ _ flatLBody _ := workerIr | do
           setEnv envSaved; pure none
-        let flatExit := (exitPathAllocs plan.flatName true flatLBody).getD 0
-        let stockExit := (exitPathAllocs loopDecl.name false stockLBody).getD 0
-        let extraExit := flatExit - stockExit
+        let flatMax := (exitPathAllocs plan.flatName true flatLBody).getD 0
+        let flatMin := (exitPathAllocs plan.flatName false flatLBody).getD 0
+        let stockMax := (exitPathAllocs loopDecl.name true stockLBody).getD 0
+        let stockMin := (exitPathAllocs loopDecl.name false stockLBody).getD 0
+        let extraExit := max (flatMax - stockMax) (flatMin - stockMin)
         -- Collect transitive inner worker deps in dependency order.
         let mut innerDeps : Array Name := #[]
         for inName in usedInner do
