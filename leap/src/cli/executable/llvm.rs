@@ -130,6 +130,10 @@ impl MappedSections {
         for (caller, decls) in overlays {
             by_caller.insert(caller, decls);
         }
+        // Overlay direct-LLVM flattened-loop replacements before their rewritten callers.
+        // Any stock `_closed_*` terms belonging to a rewritten caller remain in the module
+        // alongside the caller's newly extracted closed terms (both are lazily initialized via
+        // `local_closed_terms` only if referenced).
         let mut out = Vec::with_capacity(stock.len() + by_caller.len() * 2);
         let mut emitted_extras: FxHashSet<ExeName> = FxHashSet::default();
         for d in stock {

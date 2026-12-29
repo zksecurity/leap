@@ -138,7 +138,7 @@ private partial def hasLoopBodyAlloc (selfName : Name) : IR.FnBody → Bool
     match e with
     | .fap c _ => if c == selfName then false else hasLoopBodyAlloc selfName k
     | .ctor info _ => (info.isRef && reachesSelf selfName k) || hasLoopBodyAlloc selfName k
-    | .box ty _ => (!(ty == .uint8 || ty == .uint16) && reachesSelf selfName k) || hasLoopBodyAlloc selfName k
+    | .box ty _ => (!(ty == .uint8 || ty == .uint16 || ty == .uint32) && reachesSelf selfName k) || hasLoopBodyAlloc selfName k
     | _ => hasLoopBodyAlloc selfName k
   | .jdecl _ _ v k => hasLoopBodyAlloc selfName v || hasLoopBodyAlloc selfName k
   | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k

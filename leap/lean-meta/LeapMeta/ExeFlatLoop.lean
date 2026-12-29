@@ -71,7 +71,8 @@ private def expandTypeOnce? (ty : Expr) : CoreM (Option (Name × Name × Nat × 
   if (← hasTrivialImpureStructure? indName).isSome then return none
   let some (.ctorInfo ctorVal) := env.find? ctorName | return none
   if ctorVal.numFields == 0 then return none
-  let layout ← try getCtorLayout ctorName catch _ => return none
+  let layout ← try getCtorLayout ctorName
+    catch e => match e with | .internal .. => throw e | .error .. => return none
   if !layout.ctorInfo.isRef then return none
   if layout.fieldInfo.any (fun f => f.spillDepth > 0) then return none
   let fieldTypes ← try
@@ -80,8 +81,8 @@ private def expandTypeOnce? (ty : Expr) : CoreM (Option (Name × Name × Nat × 
     let raw := getParamTypes inst
     if raw.size != ctorVal.numFields then return none
     raw.mapM toMonoType
-  catch _ =>
-    return none
+  catch e =>
+    match e with | .internal .. => throw e | .error .. => return none
   if fieldTypes.all (·.isErased) then return none
   return some (indName, ctorName, ctorVal.numParams, fieldTypes)
 
@@ -384,6 +385,7 @@ private def analyzeLoop? (decl : Decl .pure) : CoreM (Option LoopPlan) := do
     if !changed then break
 
   -- Prune any shape that cannot be unpacked cleanly at every self-call / jp-call.
+  let mut pruneConverged := false
   for _ in [:8] do
     let mut varShapes : Std.HashMap FVarId FlatShape := {}
     for h : i in [:decl.params.size] do
@@ -445,7 +447,10 @@ private def analyzeLoop? (decl : Decl .pure) : CoreM (Option LoopPlan) := do
               next := next.set! i (.leaf jps[i].type)
               jpCh := true; changed := true
           if jpCh then jpShapes := jpShapes.insert jpId next
-    if !changed then break
+    if !changed then
+      pruneConverged := true
+      break
+  if !pruneConverged then return none
 
   if !paramShapes.any (·.isExpanded) then return none
   let totalFlat := paramShapes.foldl (init := 0) fun acc sh =>
@@ -649,8 +654,13 @@ private partial def rewriteCode (loops : NameMap LoopPlan) (selfRename? : Option
         | some (oldN, newN) => if cName == oldN then newN else cName
         | none => cName
       let ctorVFields? ← do
-        if let some (.ctorInfo ctorVal) := (← getEnv).find? cName' then
-          if args.size == ctorVal.numParams + ctorVal.numFields then
+        let env ← getEnv
+        if let some (.ctorInfo ctorVal) := env.find? cName' then
+          -- Only track single-constructor inductives so `rewriteCode` never folds a multi-arm `cases`.
+          let isSingleCtor := match env.find? ctorVal.induct with
+            | some (.inductInfo indVal) => indVal.ctors.length == 1
+            | _ => false
+          if isSingleCtor && args.size == ctorVal.numParams + ctorVal.numFields then
             let s ← get
             let mut vfields : Array VirtualVal := .emptyWithCapacity ctorVal.numFields
             for i in [ctorVal.numParams : args.size] do
@@ -966,192 +976,535 @@ private def abiMatches (a b : IR.Decl) : Bool :=
     (Array.zip xs1 xs2).all fun (p1, p2) => p1.borrow == p2.borrow && irTypeEq p1.ty p2.ty
   | _, _ => false
 
-/-! ### Final-IR allocation bound (Fable Rule 8) -/
+/-! ### Per-path final-IR allocation verification -/
 
+/-- Direct heap allocation cost of an IR expression on 64-bit targets.
+    `uint8`, `uint16`, and `uint32` box into tagged scalars (`lean_box_uint32`) with zero
+    allocation; `uint64`, `usize`, `float`, and `float32` allocate.
+    `countReuse = false` gives a sound lower bound for stock (assuming every `reuse` succeeds
+    in-place); `countReuse = true` gives a sound upper bound for flat (assuming every `reuse`
+    allocates). -/
 private def exprAllocCost (countReuse : Bool) : IR.Expr → Nat
   | .ctor info _ => if info.isRef then 1 else 0
-  | .box ty _ => match ty with | .uint8 | .uint16 => 0 | _ => 1
+  | .box ty _ => match ty with | .uint8 | .uint16 | .uint32 => 0 | _ => 1
   | .pap _ _ => 1
   | .reuse _ info _ _ => if countReuse && info.isRef then 1 else 0
   | _ => 0
 
-private partial def totalIrAllocs (countReuse : Bool) : IR.FnBody → Nat
-  | .vdecl _ _ e b => exprAllocCost countReuse e + totalIrAllocs countReuse b
-  | .jdecl _ _ v b => totalIrAllocs countReuse v + totalIrAllocs countReuse b
-  | .set _ _ _ b | .setTag _ _ b | .uset _ _ _ b | .sset _ _ _ _ _ b
-  | .inc _ _ _ _ b | .dec _ _ _ _ b | .del _ b => totalIrAllocs countReuse b
-  | .case _ _ _ alts => alts.foldl (init := 0) fun acc a => acc + totalIrAllocs countReuse a.body
-  | .ret _ | .jmp _ _ | .unreachable => 0
+/-- Exact RC-tracked tree of freshly allocated exclusive heap constructors (`rc == 1` means
+    `isShared` is provably `false` at runtime). Any escaping use invalidates the node and all
+    its descendants so aliasing can never forge `rc == 1`. -/
+private structure FreshNode where
+  rc : Nat
+  fields : Array (Option Nat)
 
-/-- Maximum direct allocations along any self-recursive back-edge path from entry to a
-    self-call `selfName` in `body`. Returns `none` if no back-edge path exists. -/
-private partial def backEdgeMaxAllocs (selfName : Name) (countReuse : Bool) (body : IR.FnBody) : Option Nat :=
-  go body {}
+private structure FreshStore where
+  nodes : Array (Option FreshNode) := #[]
+  varNode : Std.HashMap Nat Nat := {}
+
+private partial def FreshStore.invalidateNode (fs : FreshStore) (nid : Nat) : FreshStore :=
+  match fs.nodes[nid]? with
+  | some (some node) =>
+    let fs := { fs with nodes := fs.nodes.set! nid none }
+    node.fields.foldl (init := fs) fun acc child? =>
+      match child? with
+      | some cid => acc.invalidateNode cid
+      | none => acc
+  | _ => fs
+
+private def FreshStore.invalidateVar (fs : FreshStore) (v : Nat) : FreshStore :=
+  match fs.varNode[v]? with
+  | some nid => { (fs.invalidateNode nid) with varNode := fs.varNode.erase v }
+  | none => fs
+
+private def FreshStore.invalidateArg (fs : FreshStore) : IR.Arg → FreshStore
+  | .var v => fs.invalidateVar v.idx
+  | .erased => fs
+
+private def FreshStore.invalidateArgs (fs : FreshStore) (ys : Array IR.Arg) : FreshStore :=
+  ys.foldl FreshStore.invalidateArg fs
+
+private def FreshStore.isExclusive (fs : FreshStore) (v : Nat) : Bool :=
+  match fs.varNode[v]? with
+  | some nid =>
+    match fs.nodes[nid]? with
+    | some (some node) => node.rc == 1
+    | _ => false
+  | none => false
+
+private def FreshStore.allocCtor (fs : FreshStore) (x : Nat) (ys : Array IR.Arg) : FreshStore := Id.run do
+  let mut fs := fs
+  let mut fields : Array (Option Nat) := .emptyWithCapacity ys.size
+  let mut usedChildren : Std.HashSet Nat := {}
+  for a in ys do
+    match a with
+    | .var v =>
+      match fs.varNode[v.idx]? with
+      | some cid =>
+        let ok := !usedChildren.contains cid &&
+          match fs.nodes[cid]? with | some (some n) => n.rc == 1 | _ => false
+        if ok then
+          usedChildren := usedChildren.insert cid
+          fields := fields.push (some cid)
+        else
+          fs := fs.invalidateNode cid
+          fields := fields.push none
+      | none => fields := fields.push none
+    | .erased => fields := fields.push none
+  let nid := fs.nodes.size
+  return { fs with
+    nodes := fs.nodes.push (some { rc := 1, fields })
+    varNode := fs.varNode.insert x nid
+  }
+
+private def FreshStore.bindProj (fs : FreshStore) (x y i : Nat) : FreshStore :=
+  let fs := { fs with varNode := fs.varNode.erase x }
+  match fs.varNode[y]? with
+  | some nid =>
+    match fs.nodes[nid]? with
+    | some (some node) =>
+      match node.fields[i]? with
+      | some (some cid) =>
+        match fs.nodes[cid]? with
+        | some (some _) => { fs with varNode := fs.varNode.insert x cid }
+        | _ => fs
+      | _ => fs
+    | _ => fs
+  | none => fs
+
+private def FreshStore.incVar (fs : FreshStore) (v n : Nat) : FreshStore :=
+  match fs.varNode[v]? with
+  | some nid =>
+    match fs.nodes[nid]? with
+    | some (some node) =>
+      { fs with nodes := fs.nodes.set! nid (some { node with rc := node.rc + n }) }
+    | _ => fs
+  | none => fs
+
+private def FreshStore.decVar (fs : FreshStore) (v n : Nat) : FreshStore :=
+  match fs.varNode[v]? with
+  | some nid =>
+    match fs.nodes[nid]? with
+    | some (some node) =>
+      if node.rc > n then
+        { fs with nodes := fs.nodes.set! nid (some { node with rc := node.rc - n }) }
+      else
+        fs.invalidateNode nid
+    | _ => fs
+  | none => fs
+
+private inductive FreshShape where
+  | unknown
+  | ctor (fields : Array FreshShape)
+  deriving Inhabited
+
+private partial def FreshShape.intersect : FreshShape → FreshShape → FreshShape
+  | .ctor f1, .ctor f2 =>
+    if f1.size == f2.size then .ctor ((Array.zip f1 f2).map fun (a, b) => a.intersect b)
+    else .ctor #[]
+  | _, _ => .unknown
+
+private partial def FreshStore.extractShape (fs : FreshStore) (v : Nat) : FreshShape :=
+  match fs.varNode[v]? with
+  | some nid => go nid
+  | none => .unknown
 where
-  combine (a b : Option Nat) : Option Nat :=
-    match a, b with
-    | none, x | x, none => x
-    | some x, some y => some (max x y)
+  go (nid : Nat) : FreshShape :=
+    match fs.nodes[nid]? with
+    | some (some node) =>
+      if node.rc != 1 then .unknown
+      else .ctor (node.fields.map fun | some cid => go cid | none => .unknown)
+    | _ => .unknown
 
-  go (b : IR.FnBody) (jps : Std.HashMap IR.JoinPointId (Option Nat)) : Option Nat :=
-    match b with
-    | .vdecl _ _ e k =>
-      match e with
-      | .fap c _ =>
-        if c == selfName then some 0
-        else go k jps
-      | _ =>
-        (go k jps).map (· + exprAllocCost countReuse e)
-    | .jdecl j _ v k =>
-      let jCost := go v jps
-      go k (jps.insert j jCost)
-    | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
-    | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => go k jps
-    | .case _ _ _ alts =>
-      alts.foldl (init := none) fun acc a => combine acc (go a.body jps)
-    | .jmp j _ => jps.getD j none
-    | .ret _ | .unreachable => none
-
-/-- Maximum (when `takeMax = true`) or minimum (`takeMax = false`) direct allocations along any
-    non-self-recursive path from entry to `.ret` in `body`. Returns `none` if no exit path exists. -/
-private partial def exitPathAllocs (selfName : Name) (takeMax : Bool) (body : IR.FnBody) : Option Nat :=
-  go body {}
+private partial def FreshStore.insertShape (fs : FreshStore) (x : Nat) (sh : FreshShape) : FreshStore :=
+  match sh with
+  | .unknown => { fs with varNode := fs.varNode.erase x }
+  | .ctor _ =>
+    let (fs', nid) := go fs sh
+    { fs' with varNode := fs'.varNode.insert x nid }
 where
-  combine (a b : Option Nat) : Option Nat :=
-    match a, b with
-    | none, x | x, none => x
-    | some x, some y => some (if takeMax then max x y else min x y)
+  go (fs : FreshStore) : FreshShape → FreshStore × Nat
+    | .ctor fshs => Id.run do
+      let mut cur := fs
+      let mut cids : Array (Option Nat) := .emptyWithCapacity fshs.size
+      for fsh in fshs do
+        match fsh with
+        | .unknown => cids := cids.push none
+        | .ctor _ =>
+          let (cur', cid) := go cur fsh
+          cur := cur'
+          cids := cids.push (some cid)
+      let nid := cur.nodes.size
+      return ({ cur with nodes := cur.nodes.push (some { rc := 1, fields := cids }) }, nid)
+    | .unknown => (fs, 0)
 
-  go (b : IR.FnBody) (jps : Std.HashMap IR.JoinPointId (Option Nat)) : Option Nat :=
+private structure SideState where
+  jps : Std.HashMap IR.JoinPointId (Array IR.Param × IR.FnBody) := {}
+  fapCallee : Std.HashMap Nat Name := {}
+  sharedVars : Std.HashSet Nat := {}
+  sharedVals : Std.HashMap Nat Bool := {}
+  fresh : FreshStore := {}
+
+/-- Compute the intersection `FreshShape` guaranteed to be returned on every non-self-recursive
+    `.ret` path in `body` (e.g. a freshly allocated nested `Prod` tree). -/
+private partial def computeReturnFreshShape (selfName : Name)
+    (freshCalleeShapes : NameMap FreshShape) (body : IR.FnBody) : FreshShape :=
+  match go body {} {} with
+  | some sh => sh
+  | none => .unknown
+where
+  combine : Option FreshShape → Option FreshShape → Option FreshShape
+    | none, x | x, none => x
+    | some a, some b => some (a.intersect b)
+
+  go (b : IR.FnBody) (jps : Std.HashMap IR.JoinPointId (Array IR.Param × IR.FnBody))
+      (fs : FreshStore) : Option FreshShape :=
     match b with
-    | .vdecl _ _ e k =>
+    | .vdecl x _ e k =>
       match e with
-      | .fap c _ =>
+      | .fap c ys =>
         if c == selfName then none
-        else go k jps
-      | _ =>
-        (go k jps).map (· + exprAllocCost takeMax e)
-    | .jdecl j _ v k =>
-      let jCost := go v jps
-      go k (jps.insert j jCost)
-    | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
-    | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => go k jps
+        else
+          let fs := fs.invalidateArgs ys
+          let fs := match freshCalleeShapes.find? c with
+            | some sh => fs.insertShape x.idx sh
+            | none => { fs with varNode := fs.varNode.erase x.idx }
+          go k jps fs
+      | .ctor info ys =>
+        let fs := if info.isRef then fs.allocCtor x.idx ys else fs.invalidateArgs ys
+        go k jps fs
+      | .reuse rx info _ ys =>
+        let fs := fs.invalidateVar rx.idx
+        let fs := if info.isRef then fs.allocCtor x.idx ys else fs.invalidateArgs ys
+        go k jps fs
+      | .proj i y => go k jps (fs.bindProj x.idx y.idx i)
+      | .pap _ ys => go k jps { (fs.invalidateArgs ys) with varNode := (fs.invalidateArgs ys).varNode.erase x.idx }
+      | .ap fn ys =>
+        let fs := (fs.invalidateArgs ys).invalidateVar fn.idx
+        go k jps { fs with varNode := fs.varNode.erase x.idx }
+      | .uproj .. | .sproj .. | .unbox .. | .isShared .. | .reset .. | .lit .. | .box .. =>
+        go k jps { fs with varNode := fs.varNode.erase x.idx }
+    | .jdecl j ps v k =>
+      go k (jps.insert j (ps, v)) fs
+    | .inc x n _ _ k => go k jps (fs.incVar x.idx n)
+    | .dec x n _ _ k => go k jps (fs.decVar x.idx n)
+    | .del x k => go k jps (fs.invalidateVar x.idx)
+    | .set x _ y k => go k jps ((fs.invalidateVar x.idx).invalidateArg y)
+    | .setTag x _ k | .uset x _ _ k | .sset x _ _ _ _ k => go k jps (fs.invalidateVar x.idx)
     | .case _ _ _ alts =>
-      alts.foldl (init := none) fun acc a => combine acc (go a.body jps)
-    | .jmp j _ => jps.getD j none
-    | .ret _ => some 0
+      alts.foldl (init := none) fun acc a => combine acc (go a.body jps fs)
+    | .jmp j ys =>
+      match jps[j]? with
+      | none => some .unknown
+      | some (ps, v) =>
+        if ps.size != ys.size then some .unknown
+        else
+          let fs' := Id.run do
+            let mut cur := fs
+            for h : i in [:ps.size] do
+              let px := ps[i].x.idx
+              cur := { cur with varNode := cur.varNode.erase px }
+              if let .var y := ys[i]! then
+                if let some nid := fs.varNode[y.idx]? then
+                  cur := { cur with varNode := cur.varNode.insert px nid }
+            return cur
+          go v (jps.erase j) fs'
+    | .ret (.var r) => some (fs.extractShape r.idx)
+    | .ret .erased => some .unknown
     | .unreachable => none
 
-private def irVarId (x : IR.VarId) : Nat := x.idx
+private inductive AlignStop where
+  | ret (acc : Nat)
+  | selfCall (acc : Nat)
+  | targetCall (callee : Name) (resVar : Nat) (cont : IR.FnBody) (st : SideState) (acc : Nat)
+  | jmpStop (jp : IR.JoinPointId) (ys : Array IR.Arg) (st : SideState) (acc : Nat)
+  | sharedSplit (varIdx : Nat) (alts : Array IR.Alt) (st : SideState) (acc : Nat)
+  | branch (tid : Name) (varIdx : Nat) (alts : Array IR.Alt) (st : SideState) (acc : Nat)
+  | unreach
+  | bail
+  deriving Inhabited
 
-/-- Count value uses of every `IR.VarId` (excluding `inc`/`dec`/`del`) and collect `vdecl` exprs. -/
-private partial def collectIrDefsAndUses (body : IR.FnBody) :
-    Std.HashMap Nat IR.Expr × Std.HashMap Nat Nat :=
-  go body {} {}
-where
-  bumpArg (uses : Std.HashMap Nat Nat) : IR.Arg → Std.HashMap Nat Nat
-    | .var v => uses.insert (irVarId v) (uses.getD (irVarId v) 0 + 1)
-    | .erased => uses
-
-  bumpVar (uses : Std.HashMap Nat Nat) (v : IR.VarId) : Std.HashMap Nat Nat :=
-    uses.insert (irVarId v) (uses.getD (irVarId v) 0 + 1)
-
-  bumpExpr (uses : Std.HashMap Nat Nat) : IR.Expr → Std.HashMap Nat Nat
-    | .ctor _ ys | .fap _ ys | .pap _ ys => ys.foldl bumpArg uses
-    | .reuse x _ _ ys => ys.foldl bumpArg (bumpVar uses x)
-    | .ap x ys => ys.foldl bumpArg (bumpVar uses x)
-    | .reset _ x | .proj _ x | .uproj _ x | .sproj _ _ x | .box _ x | .unbox x | .isShared x =>
-      bumpVar uses x
-    | .lit _ => uses
-
-  go (b : IR.FnBody) (defs : Std.HashMap Nat IR.Expr) (uses : Std.HashMap Nat Nat) :
-      Std.HashMap Nat IR.Expr × Std.HashMap Nat Nat :=
-    match b with
-    | .vdecl x _ e k => go k (defs.insert (irVarId x) e) (bumpExpr uses e)
-    | .jdecl _ _ v k =>
-      let (defs, uses) := go v defs uses
-      go k defs uses
-    | .set x _ y k => go k defs (bumpArg (bumpVar uses x) y)
-    | .uset x _ y k | .sset x _ _ y _ k => go k defs (bumpVar (bumpVar uses x) y)
-    | .setTag x _ k => go k defs (bumpVar uses x)
-    | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => go k defs uses
-    | .case _ x _ alts =>
-      let uses := bumpVar uses x
-      alts.foldl (init := (defs, uses)) fun (d, u) a => go a.body d u
-    | .ret y => (defs, bumpArg uses y)
-    | .jmp _ ys => (defs, ys.foldl bumpArg uses)
-    | .unreachable => (defs, uses)
-
-/-- Collect all calls `(callee, args)` in `body` whose `callee` is in `targets`. -/
-private partial def collectTargetCalls (targets : NameSet) (body : IR.FnBody) :
-    Array (Name × Array IR.Arg) :=
-  go body #[]
-where
-  go (b : IR.FnBody) (acc : Array (Name × Array IR.Arg)) : Array (Name × Array IR.Arg) :=
-    match b with
-    | .vdecl _ _ (.fap c ys) k =>
-      let acc := if targets.contains c then acc.push (c, ys) else acc
-      go k acc
-    | .vdecl _ _ _ k | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
-    | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => go k acc
-    | .jdecl _ _ v k => go k (go v acc)
-    | .case _ _ _ alts => alts.foldl (init := acc) fun a alt => go alt.body a
-    | .ret _ | .jmp _ _ | .unreachable => acc
-
-/-- Count direct `.ctor`/`.box` allocations in the single-use tree feeding `args` (strictly
-    ignoring any allocation with > 1 value use). -/
-private partial def countSingleUseSaved (defs : Std.HashMap Nat IR.Expr)
-    (uses : Std.HashMap Nat Nat) (args : Array IR.Arg) : Nat :=
-  let (n, _) := args.foldl (init := (0, ({} : Std.HashSet Nat))) fun (acc, vis) a => visitArg a acc vis
-  n
-where
-  visitArg (a : IR.Arg) (acc : Nat) (vis : Std.HashSet Nat) : Nat × Std.HashSet Nat :=
-    match a with
-    | .erased => (acc, vis)
-    | .var v =>
-      let id := irVarId v
-      if vis.contains id || uses.getD id 0 != 1 then (acc, vis)
+private partial def advanceSide (isFlat : Bool) (selfName? : Option Name) (targetCalls : NameSet)
+    (fuel : Nat) (st : SideState) (body : IR.FnBody) (acc : Nat) : AlignStop :=
+  match body with
+  | .vdecl x _ e k =>
+    match e with
+    | .fap c ys =>
+      if selfName? == some c then .selfCall acc
+      else if targetCalls.contains c then
+        let f := st.fresh.invalidateArgs ys
+        let st' := { st with fresh := { f with varNode := f.varNode.erase x.idx } }
+        .targetCall c x.idx k st' acc
       else
-        let vis := vis.insert id
-        match defs[id]? with
-        | some (.ctor info ys) =>
-          let acc := acc + (if info.isRef then 1 else 0)
-          ys.foldl (fun (a, s) y => visitArg y a s) (acc, vis)
-        | some (.box ty inner) =>
-          let cost := match ty with | .uint8 | .uint16 => 0 | _ => 1
-          visitArg (.var inner) (acc + cost) vis
-        | _ => (acc, vis)
+        let f := st.fresh.invalidateArgs ys
+        let st' := { st with
+          fapCallee := st.fapCallee.insert x.idx c
+          fresh := { f with varNode := f.varNode.erase x.idx }
+        }
+        advanceSide isFlat selfName? targetCalls fuel st' k acc
+    | .isShared y =>
+      let st' :=
+        if isFlat && st.fresh.isExclusive y.idx then
+          { st with
+            sharedVars := st.sharedVars.insert x.idx
+            sharedVals := st.sharedVals.insert x.idx false
+          }
+        else
+          { st with sharedVars := st.sharedVars.insert x.idx }
+      advanceSide isFlat selfName? targetCalls fuel st' k acc
+    | .ctor info ys =>
+      let f := if info.isRef then st.fresh.allocCtor x.idx ys else st.fresh.invalidateArgs ys
+      advanceSide isFlat selfName? targetCalls fuel { st with fresh := f } k (acc + exprAllocCost isFlat e)
+    | .reuse rx info _ ys =>
+      let f := st.fresh.invalidateVar rx.idx
+      let f := if info.isRef then f.allocCtor x.idx ys else f.invalidateArgs ys
+      advanceSide isFlat selfName? targetCalls fuel { st with fresh := f } k (acc + exprAllocCost isFlat e)
+    | .proj i y =>
+      advanceSide isFlat selfName? targetCalls fuel { st with fresh := st.fresh.bindProj x.idx y.idx i } k acc
+    | .pap _ ys =>
+      let f := st.fresh.invalidateArgs ys
+      advanceSide isFlat selfName? targetCalls fuel { st with fresh := { f with varNode := f.varNode.erase x.idx } } k (acc + exprAllocCost isFlat e)
+    | .ap fn ys =>
+      let f := (st.fresh.invalidateArgs ys).invalidateVar fn.idx
+      advanceSide isFlat selfName? targetCalls fuel { st with fresh := { f with varNode := f.varNode.erase x.idx } } k (acc + exprAllocCost isFlat e)
+    | _ =>
+      let f := { st.fresh with varNode := st.fresh.varNode.erase x.idx }
+      advanceSide isFlat selfName? targetCalls fuel { st with fresh := f } k (acc + exprAllocCost isFlat e)
+  | .jdecl j ps v k =>
+    let st' := { st with jps := st.jps.insert j (ps, v) }
+    advanceSide isFlat selfName? targetCalls fuel st' k acc
+  | .jmp j ys =>
+    if fuel == 0 then .bail
+    else .jmpStop j ys st acc
+  | .inc x n _ _ k =>
+    advanceSide isFlat selfName? targetCalls fuel { st with fresh := st.fresh.incVar x.idx n } k acc
+  | .dec x n _ _ k =>
+    advanceSide isFlat selfName? targetCalls fuel { st with fresh := st.fresh.decVar x.idx n } k acc
+  | .del x k =>
+    advanceSide isFlat selfName? targetCalls fuel { st with fresh := st.fresh.invalidateVar x.idx } k acc
+  | .set x _ y k =>
+    advanceSide isFlat selfName? targetCalls fuel { st with fresh := (st.fresh.invalidateVar x.idx).invalidateArg y } k acc
+  | .setTag x _ k | .uset x _ _ k | .sset x _ _ _ _ k =>
+    advanceSide isFlat selfName? targetCalls fuel { st with fresh := st.fresh.invalidateVar x.idx } k acc
+  | .case tid x _ alts =>
+    if alts.size == 1 then
+      advanceSide isFlat selfName? targetCalls fuel st alts[0]!.body acc
+    else if st.sharedVars.contains x.idx then
+      match st.sharedVals[x.idx]? with
+      | some b =>
+        let wantCidx := if b then 1 else 0
+        let chosen? := alts.find? (fun | .ctor c _ => c.cidx == wantCidx | .default _ => false)
+          |>.orElse fun () => alts.find? (fun | .default _ => true | _ => false)
+        match chosen? with
+        | some alt => advanceSide isFlat selfName? targetCalls fuel st alt.body acc
+        | none => .bail
+      | none => .sharedSplit x.idx alts st acc
+    else
+      .branch tid x.idx alts st acc
+  | .ret _ => .ret acc
+  | .unreachable => .unreach
 
-/-- Verify on final IR that rewriting `stockP` to `exeP` never increases allocations on any
-    0-iteration path (every rewritten call site saves at least `extraExit[callee]`, and the whole
-    function's total allocation drop is at least the sum of `extraExit` across rewritten sites). -/
-private def passesFinalIrAllocBound (stockP exeP : IR.Decl) (calledLoops : NameSet)
-    (extraExitByOrig : NameMap Nat) (flatNameByOrig : NameMap Name) : Bool :=
-  match stockP, exeP with
-  | .fdecl _ _ _ stockBody _, .fdecl _ _ _ exeBody _ =>
-    let (defs, uses) := collectIrDefsAndUses stockBody
-    let stockCalls := collectTargetCalls calledLoops stockBody
-    if stockCalls.isEmpty then false
-    else Id.run do
-      let mut neededTotal := 0
-      for (callee, args) in stockCalls do
-        let extra := extraExitByOrig.find? callee |>.getD 0
-        if extra > 0 then
-          let saved := countSingleUseSaved defs uses args
-          if saved < extra then return false
-        neededTotal := neededTotal + extra
-      -- Verify exeP did not add hidden allocations (e.g. lost reset/reuse or extra boxes).
-      let stockTot := totalIrAllocs false stockBody
-      let exeTot := totalIrAllocs true exeBody
-      if stockTot < exeTot + neededTotal then return false
-      -- Also verify every rewritten flat call actually appeared in exeP.
-      let mut flatTargets : NameSet := {}
-      for orig in calledLoops do
-        if let some fn := flatNameByOrig.find? orig then
-          flatTargets := flatTargets.insert fn
-      let exeCalls := collectTargetCalls flatTargets exeBody
-      return !exeCalls.isEmpty
-  | _, _ => false
+private def altTag : IR.Alt → Option Nat
+  | .ctor c _ => some c.cidx
+  | .default _ => none
+
+private def stepJmp (st : SideState) (j : IR.JoinPointId) (ys : Array IR.Arg) :
+    Option (SideState × IR.FnBody) := do
+  let (ps, v) ← st.jps[j]?
+  if ps.size != ys.size then none
+  let st' := Id.run do
+    let mut s := st
+    let mut f := st.fresh
+    for h : i in [:ps.size] do
+      let px := ps[i].x.idx
+      s := { s with
+        sharedVars := s.sharedVars.erase px
+        sharedVals := s.sharedVals.erase px
+        fapCallee := s.fapCallee.erase px
+      }
+      f := { f with varNode := f.varNode.erase px }
+      if let .var y := ys[i]! then
+        if st.sharedVars.contains y.idx then
+          s := { s with sharedVars := s.sharedVars.insert px }
+        if let some b := st.sharedVals[y.idx]? then
+          s := { s with sharedVals := s.sharedVals.insert px b }
+        if let some c := st.fapCallee[y.idx]? then
+          s := { s with fapCallee := s.fapCallee.insert px c }
+        if let some nid := st.fresh.varNode[y.idx]? then
+          f := { f with varNode := f.varNode.insert px nid }
+    return { s with fresh := f }
+  return (st', v)
+
+private structure JpProof where
+  maxExitExcess : Nat
+  sawBackEdge : Bool
+  sawTargetCall : Bool
+
+private def sortedSharedVals (m : Std.HashMap Nat Bool) : Array (Nat × Bool) :=
+  let arr := m.toArray
+  arr.qsort fun a b => a.1 < b.1
+
+private structure AlignAcc where
+  steps : Nat := 0
+  maxExitExcess : Nat := 0
+  sawBackEdge : Bool := false
+  sawTargetCall : Bool := false
+  /-- Join-point pairs `(sj, fj, sSharedVals, fSharedVals)` already proven safe with zero slack
+      (`sCredit = 0, fDebt = 0`) and empty `fapCallee`/`freshVars` assumptions (prevents
+      exponential blowup on diamond join-point chains even inside `expandResetReuse` arms). -/
+  verifiedJps : Std.HashMap (Nat × Nat × Array (Nat × Bool) × Array (Nat × Bool)) JpProof := {}
+
+/-- Branch-aligned per-path allocation verifier between stock IR `stockBody` and rewritten IR
+    `flatBody`. Because `rewriteCode` only folds single-constructor `cases` and never alters
+    multi-arm control flow, every user multi-arm `case` aligns 1-to-1 once `expandResetReuse`
+    `isShared` splits are explored conservatively (stock split requires flat to stay within both
+    the exclusive and shared stock arms; flat split requires both flat arms to stay within stock).
+    - Worker mode (`selfNames? = some (stockSelf, flatSelf)`): proves `flat <= stock` on every
+      back-edge path and returns `some maxExitExcess` where `maxExitExcess = max_π (flat(π) - stock(π))`
+      over all aligned exit paths.
+    - Caller mode (`selfNames? = none`): proves `flat + Σ extraExit <= stock` on every path and
+      that at least one flattened call is reached; returns `some 0` on success. -/
+private partial def verifyAligned (selfNames? : Option (Name × Name))
+    (stockBody flatBody : IR.FnBody)
+    (targetOrigs : NameSet)
+    (extraExitByOrig : NameMap Nat)
+    (flatNameByOrig : NameMap Name)
+    (freshReturnShapes : NameMap FreshShape) : Option Nat :=
+  let stockSelf? := selfNames?.map (·.1)
+  let flatSelf? := selfNames?.map (·.2)
+  let flatTargets := Id.run do
+    let mut s : NameSet := {}
+    for orig in targetOrigs do
+      if let some fn := flatNameByOrig.find? orig then
+        s := s.insert fn
+    return s
+  let (ok, acc) := (go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig
+    freshReturnShapes {} stockBody 0 {} flatBody 0 64).run {}
+  if !ok then none
+  else match selfNames? with
+    | some _ => if acc.sawBackEdge then some acc.maxExitExcess else none
+    | none => if acc.sawTargetCall then some 0 else none
+where
+  maxAlignSteps : Nat := 4096
+
+  go (stockSelf? flatSelf? : Option Name) (targetOrigs flatTargets : NameSet)
+      (extraExitByOrig : NameMap Nat) (flatNameByOrig : NameMap Name) (freshReturnShapes : NameMap FreshShape)
+      (sSt : SideState) (sBody : IR.FnBody) (sCredit : Nat)
+      (fSt : SideState) (fBody : IR.FnBody) (fDebt : Nat) (fuel : Nat) : StateM AlignAcc Bool := do
+    let st ← get
+    if st.steps >= maxAlignSteps then return false
+    set { st with steps := st.steps + 1 }
+    let sStop := advanceSide false stockSelf? targetOrigs fuel sSt sBody sCredit
+    let fStop := advanceSide true flatSelf? flatTargets fuel fSt fBody fDebt
+    match sStop, fStop with
+    | .jmpStop sj sys sSt' sC, .jmpStop fj fys fSt' fD =>
+      let some (sSt2, sv) := stepJmp sSt' sj sys | return false
+      let some (fSt2, fv) := stepJmp fSt' fj fys | return false
+      if fD <= sC then
+        let key := (sj.idx, fj.idx, sortedSharedVals sSt2.sharedVals, sortedSharedVals fSt2.sharedVals)
+        if let some proof := (← get).verifiedJps[key]? then
+          modify fun a => {
+            a with
+            maxExitExcess := max a.maxExitExcess proof.maxExitExcess
+            sawBackEdge := a.sawBackEdge || proof.sawBackEdge
+            sawTargetCall := a.sawTargetCall || proof.sawTargetCall
+          }
+          return true
+        let sSharedSet := sSt2.sharedVals.fold (init := ({} : Std.HashSet Nat)) fun s k _ => s.insert k
+        let fSharedSet := fSt2.sharedVals.fold (init := ({} : Std.HashSet Nat)) fun s k _ => s.insert k
+        let sClean : SideState := {
+          jps := sSt2.jps
+          sharedVars := sSharedSet
+          sharedVals := sSt2.sharedVals
+        }
+        let fClean : SideState := {
+          jps := fSt2.jps
+          sharedVars := fSharedSet
+          sharedVals := fSt2.sharedVals
+        }
+        let before ← get
+        let subInit : AlignAcc := { steps := before.steps, verifiedJps := before.verifiedJps }
+        let (okSub, afterSub) := (go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+            sClean sv 0 fClean fv 0 (fuel - 1)).run subInit
+        if okSub then
+          let proof : JpProof := {
+            maxExitExcess := afterSub.maxExitExcess
+            sawBackEdge := afterSub.sawBackEdge
+            sawTargetCall := afterSub.sawTargetCall
+          }
+          set ({
+            steps := afterSub.steps
+            maxExitExcess := max before.maxExitExcess proof.maxExitExcess
+            sawBackEdge := before.sawBackEdge || proof.sawBackEdge
+            sawTargetCall := before.sawTargetCall || proof.sawTargetCall
+            verifiedJps := afterSub.verifiedJps.insert key proof
+          } : AlignAcc)
+          return true
+        set { before with steps := afterSub.steps, verifiedJps := afterSub.verifiedJps }
+        go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+          sSt2 sv sC fSt2 fv fD (fuel - 1)
+      else
+        go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+          sSt2 sv sC fSt2 fv fD (fuel - 1)
+    | .jmpStop sj sys sSt' sC, _ =>
+      let some (sSt2, sv) := stepJmp sSt' sj sys | return false
+      go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+        sSt2 sv sC fSt fBody fDebt (fuel - 1)
+    | _, .jmpStop fj fys fSt' fD =>
+      let some (fSt2, fv) := stepJmp fSt' fj fys | return false
+      go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+        sSt sBody sCredit fSt2 fv fD (fuel - 1)
+    | .sharedSplit vx alts sSt' sC, _ =>
+      for alt in alts do
+        let sStArm := match alt with
+          | .ctor c _ => { sSt' with sharedVals := sSt'.sharedVals.insert vx (c.cidx != 0) }
+          | .default _ => sSt'
+        if !(← go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+            sStArm alt.body sC fSt fBody fDebt fuel) then
+          return false
+      return true
+    | _, .sharedSplit vx alts fSt' fD =>
+      for alt in alts do
+        let fStArm := match alt with
+          | .ctor c _ => { fSt' with sharedVals := fSt'.sharedVals.insert vx (c.cidx != 0) }
+          | .default _ => fSt'
+        if !(← go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+            sSt sBody sCredit fStArm alt.body fD fuel) then
+          return false
+      return true
+    | .ret sC, .ret fD =>
+      match stockSelf? with
+      | none => return fD <= sC
+      | some _ =>
+        modify fun a => { a with maxExitExcess := max a.maxExitExcess (fD - sC) }
+        return true
+    | .selfCall sC, .selfCall fD =>
+      if fD <= sC then
+        modify fun a => { a with sawBackEdge := true }
+        return true
+      else
+        return false
+    | .targetCall sc _ sk sSt' sC, .targetCall fc fx fk fSt' fD =>
+      if flatNameByOrig.find? sc != some fc then return false
+      let ex := extraExitByOrig.find? sc |>.getD 0
+      let fSt'' := match freshReturnShapes.find? sc with
+        | some sh => { fSt' with fresh := fSt'.fresh.insertShape fx sh }
+        | none => fSt'
+      modify fun a => { a with sawTargetCall := true }
+      go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+        sSt' sk sC fSt'' fk (fD + ex) fuel
+    | .branch sTid sx sAlts sSt' sC, .branch fTid fx fAlts fSt' fD =>
+      if sTid != fTid || sAlts.size != fAlts.size then return false
+      if sSt'.fapCallee[sx]? != fSt'.fapCallee[fx]? then return false
+      for sAlt in sAlts do
+        let tag := altTag sAlt
+        let some fAlt := fAlts.find? (fun a => altTag a == tag) | return false
+        if !(← go stockSelf? flatSelf? targetOrigs flatTargets extraExitByOrig flatNameByOrig freshReturnShapes
+            sSt' sAlt.body sC fSt' fAlt.body fD fuel) then
+          return false
+      return true
+    | .unreach, .unreach => return true
+    | _, _ => return false
 
 private partial def collectDirectCallees (code : Code .pure) : NameSet :=
   go code {}
@@ -1182,6 +1535,7 @@ private structure CompiledWorker where
   plan : LoopPlan
   irDecls : Array IR.Decl
   extraExit : Nat
+  returnFreshShape : FreshShape
   innerDeps : Array Name
 
 /-- Compute alternate direct-LLVM IR declarations for loops flattened at pre-boxing LCNF `mono`.
@@ -1240,46 +1594,29 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
     let mut activePlans : NameMap LoopPlan := {}
     let mut extraExitByOrig : NameMap Nat := {}
     let mut flatNameByOrig : NameMap Name := {}
+    let mut freshReturnShapes : NameMap FreshShape := {}
+    let mut freshFlatShapes : NameMap FreshShape := {}
 
     -- Step 1: Compile each loop worker bottom-up inside this temporary env.
     for (loopDecl, plan) in orderedLoops do
       let some stockIrL := stockIrMap.find? loopDecl.name | continue
       let .fdecl _ _ _ stockLBody _ := stockIrL | continue
-      let compiled? ← try
+      let tryCompileWorker (innerPlans : NameMap LoopPlan) : CoreM (Option CompiledWorker) := do
         let envSaved ← getEnv
-        -- Only allow rewriting inner loop calls inside this outer worker if every call site
-        -- in `stockLBody` already saves at least `extraExit` of the inner loop.
-        let (stockLDefs, stockLUses) := collectIrDefsAndUses stockLBody
-        let mut usableInner : NameMap LoopPlan := {}
-        for (inName, inPlan) in activePlans do
-          let ex := extraExitByOrig.find? inName |>.getD 0
-          if ex == 0 then
-            usableInner := usableInner.insert inName inPlan
-          else
-            let calls := collectTargetCalls (({} : NameSet).insert inName) stockLBody
-            if !calls.isEmpty && calls.all (fun (_, ys) => countSingleUseSaved stockLDefs stockLUses ys >= ex) then
-              usableInner := usableInner.insert inName inPlan
-        let (workerDecl, usedInner) ← CompilerM.run <| buildFlatWorkerDecl loopDecl plan usableInner
-        let irDecls ← CompilerM.run <| runPostSaveMono workerDecl
-        let boxedName := plan.flatName ++ `_boxed
-        let keepBoxed := irDecls.any fun d => d.name != boxedName && declMentionsFun boxedName d
-        let irDecls := if keepBoxed then irDecls else irDecls.filter (·.name != boxedName)
-        let some workerIr := irDecls.find? (·.name == plan.flatName) | do
-          setEnv envSaved; pure none
-        let .fdecl _ _ _ flatLBody _ := workerIr | do
-          setEnv envSaved; pure none
-        let flatLoopCtor := (backEdgeMaxAllocs plan.flatName false flatLBody).getD 0
-        let stockLoopCtor := (backEdgeMaxAllocs loopDecl.name false stockLBody).getD 0
-        let flatLoopAll := (backEdgeMaxAllocs plan.flatName true flatLBody).getD 0
-        let stockLoopAll := (backEdgeMaxAllocs loopDecl.name true stockLBody).getD 0
-        if flatLoopCtor > stockLoopCtor || flatLoopAll > stockLoopAll then
-          setEnv envSaved; pure none
-        else
-          let flatMax := (exitPathAllocs plan.flatName true flatLBody).getD 0
-          let flatMin := (exitPathAllocs plan.flatName false flatLBody).getD 0
-          let stockMax := (exitPathAllocs loopDecl.name true stockLBody).getD 0
-          let stockMin := (exitPathAllocs loopDecl.name false stockLBody).getD 0
-          let extraExit := max (flatMax - stockMax) (flatMin - stockMin)
+        try
+          let (workerDecl, usedInner) ← CompilerM.run <| buildFlatWorkerDecl loopDecl plan innerPlans
+          let irDecls ← CompilerM.run <| runPostSaveMono workerDecl
+          let boxedName := plan.flatName ++ `_boxed
+          let keepBoxed := irDecls.any fun d => d.name != boxedName && declMentionsFun boxedName d
+          let irDecls := if keepBoxed then irDecls else irDecls.filter (·.name != boxedName)
+          let some workerIr := irDecls.find? (·.name == plan.flatName) | do
+            setEnv envSaved; pure none
+          let .fdecl _ _ _ flatLBody _ := workerIr | do
+            setEnv envSaved; pure none
+          let some extraExit := verifyAligned (some (loopDecl.name, plan.flatName))
+              stockLBody flatLBody usedInner extraExitByOrig flatNameByOrig freshReturnShapes | do
+            setEnv envSaved; pure none
+          let returnFreshShape := computeReturnFreshShape plan.flatName freshFlatShapes flatLBody
           -- Collect transitive inner worker deps in dependency order.
           let mut innerDeps : Array Name := #[]
           for inName in usedInner do
@@ -1287,14 +1624,28 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
               for d in iw.innerDeps do
                 if !innerDeps.contains d then innerDeps := innerDeps.push d
               if !innerDeps.contains inName then innerDeps := innerDeps.push inName
-          pure (some ({ plan, irDecls, extraExit, innerDeps } : CompiledWorker))
-      catch _ =>
-        pure none
+          pure (some ({ plan, irDecls, extraExit, returnFreshShape, innerDeps } : CompiledWorker))
+        catch e =>
+          setEnv envSaved
+          match e with
+          | .internal .. => throw e
+          | .error .. => pure none
+      let compiled? ← do
+        match ← tryCompileWorker activePlans with
+        | some cw => pure (some cw)
+        | none =>
+          if activePlans.isEmpty then pure none
+          else tryCompileWorker {}
       if let some cw := compiled? then
         workers := workers.insert loopDecl.name cw
         activePlans := activePlans.insert loopDecl.name plan
         extraExitByOrig := extraExitByOrig.insert loopDecl.name cw.extraExit
         flatNameByOrig := flatNameByOrig.insert loopDecl.name plan.flatName
+        match cw.returnFreshShape with
+        | .ctor _ =>
+          freshReturnShapes := freshReturnShapes.insert loopDecl.name cw.returnFreshShape
+          freshFlatShapes := freshFlatShapes.insert plan.flatName cw.returnFreshShape
+        | .unknown => pure ()
 
     if workers.isEmpty then return #[]
 
@@ -1306,7 +1657,7 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
       let callees := collectDirectCallees body
       if !callees.any (fun c => workers.contains c) then continue
       let some stockIrP := stockIrMap.find? callerDecl.name | continue
-      if stockIrP.isExtern then continue
+      let .fdecl _ _ _ stockPBody _ := stockIrP | continue
       let freshName := callerDecl.name ++ `_leap_flat_c
       let freshBoxed := freshName ++ `_boxed
       let origBoxed := callerDecl.name ++ `_boxed
@@ -1324,8 +1675,10 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
             let d := renameFunInDecl freshBoxed origBoxed d
             some d
         let some exeIrP := callerIrRenamed.find? (·.name == callerDecl.name) | pure none
+        let .fdecl _ _ _ exePBody _ := exeIrP | pure none
         if !abiMatches stockIrP exeIrP then pure none
-        else if !passesFinalIrAllocBound stockIrP exeIrP calledLoops extraExitByOrig flatNameByOrig then pure none
+        else if (verifyAligned none stockPBody exePBody calledLoops extraExitByOrig flatNameByOrig freshReturnShapes).isNone then
+          pure none
         else
           -- Order: [used workers & their closed terms..., caller's new closed terms..., exeIrP].
           let mut ordered : Array IR.Decl := #[]
@@ -1350,8 +1703,11 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
               ordered := ordered.push d
           ordered := ordered.push exeIrP
           pure (some (callerDecl.name, ordered))
-      catch _ =>
-        pure none
+      catch e =>
+        setEnv envBeforeP
+        match e with
+        | .internal .. => throw e
+        | .error .. => pure none
       -- Always roll back P_fresh's env additions so declined callers leak nothing and callers stay independent.
       setEnv envBeforeP
       if let some entry := accepted? then
@@ -1372,6 +1728,9 @@ def computeExeFlatIr (env : Environment) (opts : Options) : IO (Array (Name × A
   let st : Core.State := { env }
   match ← (computeExeFlatIrCore.run ctx st).toBaseIO with
   | .ok (res, _) => return res
-  | .error _ => return #[]
+  | .error e =>
+    match e with
+    | .internal .. => throw (IO.userError (← e.toMessageData.toString))
+    | .error .. => return #[]
 
 end Leap.ExeFlatLoop
