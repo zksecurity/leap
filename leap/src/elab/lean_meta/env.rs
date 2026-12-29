@@ -2028,6 +2028,11 @@ impl Exts {
         self.clear_envs();
         self.diagnostic_env = None;
         self.async_cache = Default::default();
+        self.collect_taken_back();
+    }
+
+    /// Reclaim what only the index of conversions and the extension versions still keep of commands an edit took back.
+    pub(super) fn collect_taken_back(&mut self) {
         loop {
             let views_before = self.async_views.len();
             self.forget_terms();

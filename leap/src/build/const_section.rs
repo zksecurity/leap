@@ -906,6 +906,26 @@ impl std::ops::Deref for ConstSection<'_> {
     }
 }
 
+/// Uninterned constant record decoded from `Section::Constants` without touching `Store` or proof expression nodes.
+pub(crate) struct RawConstRecord {
+    pub(crate) name: u32,
+    pub(crate) lparams: Vec<u32>,
+    pub(crate) ty: u32,
+    pub(crate) unsafe_: bool,
+    pub(crate) kind: RawConstKind,
+}
+
+pub(crate) enum RawConstKind {
+    Axiom,
+    Def { value: u32, hints: Hints, all: Vec<u32>, partial: bool },
+    Thm { value: u32, all: Vec<u32> },
+    Opaque { value: u32, all: Vec<u32> },
+    Quot(u8),
+    Induct { nparams: u32, nindices: u32, nnested: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool },
+    Ctor { induct: u32, cidx: u32, nparams: u32, nfields: u32 },
+    Rec { all: Vec<u32>, nparams: u32, nindices: u32, nmotives: u32, nminors: u32, rules: Vec<(u32, u32, u32)>, k: bool },
+}
+
 struct Cursor<'a>(&'a [u8], usize);
 
 /// A constant record's head ([`ConstSection::record_head`]).
@@ -971,6 +991,305 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn structural_count(&self) -> usize { self.num_structural }
     pub(crate) fn non_proof_node_count(&self) -> usize { self.num_non_proof_nodes }
     pub(crate) fn total_node_count(&self) -> usize { self.num_total_nodes }
+    pub(crate) fn name_count(&self) -> usize { self.num_names }
+    pub(crate) fn level_count(&self) -> usize { self.num_levels }
+
+    pub(crate) fn raw_name(&self, id: u32) -> Result<(u32, bool, u64), String> {
+        if (id as usize) >= self.num_names {
+            return Err(format!("constants section: name id {id} out of range {}", self.num_names));
+        }
+        let ln = self.name_node(id);
+        Ok((ln.pre, ln.num != 0, ln.val))
+    }
+
+    pub(crate) fn raw_sym(&self, sym_id: u32) -> Result<&'a str, String> {
+        if (sym_id as usize) >= self.num_syms {
+            return Err(format!("constants section: symbol id {sym_id} out of range {}", self.num_syms));
+        }
+        let start = if sym_id == 0 { 0 } else { self.u32_at(self.off_sym_ends, sym_id as usize - 1) as usize };
+        let end = self.u32_at(self.off_sym_ends, sym_id as usize) as usize;
+        let lo = self.off_sym_bytes.checked_add(start).ok_or("symbol offset overflow")?;
+        let hi = self.off_sym_bytes.checked_add(end).ok_or("symbol offset overflow")?;
+        if start > end || hi > self.bytes.len() {
+            return Err(format!("constants section: symbol {sym_id} slice {lo}..{hi} out of bounds"));
+        }
+        std::str::from_utf8(&self.bytes[lo..hi]).map_err(|e| format!("constants section: invalid UTF-8 symbol: {e}"))
+    }
+
+    pub(crate) fn raw_level(&self, id: u32) -> Result<(u32, u32, u32), String> {
+        if (id as usize) >= self.num_levels {
+            return Err(format!("constants section: level id {id} out of range {}", self.num_levels));
+        }
+        let ll = self.level_node(id);
+        Ok((ll.tag, ll.a, ll.b))
+    }
+
+    pub(crate) fn raw_level_list_ids(&self, id: u32, out: &mut smallvec::SmallVec<[u32; 8]>) -> Result<(), String> {
+        out.clear();
+        if id == 0 {
+            return Ok(());
+        }
+        if (id as usize) >= self.num_level_lists {
+            return Err(format!("constants section: level list id {id} out of range {}", self.num_level_lists));
+        }
+        let p = self.off_level_lists + (id as usize) * 8;
+        let start = u32::from_le_bytes(self.bytes[p..p + 4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(self.bytes[p + 4..p + 8].try_into().unwrap()) as usize;
+        let end = start.checked_add(len).ok_or("level list overflow")?;
+        if end > self.num_level_list_data {
+            return Err(format!("constants section: level list {start}..{end} out of range {}", self.num_level_list_data));
+        }
+        for i in start..end {
+            out.push(self.u32_at(self.off_level_list_data, i));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn raw_expr_node(&self, id: u32) -> Result<E, String> {
+        let p = self
+            .off_nodes
+            .checked_add((id as usize).checked_mul(size_of::<Node>()).ok_or("node offset overflow")?)
+            .ok_or("node offset overflow")?;
+        let end = p.checked_add(size_of::<Node>()).ok_or("node offset overflow")?;
+        if end > self.bytes.len() {
+            return Err(format!("constants section: expr node {id} past readable prefix ({end} > {})", self.bytes.len()));
+        }
+        let node: Node = bytemuck::pod_read_unaligned(&self.bytes[p..end]);
+        Ok(node.view())
+    }
+
+    fn checked_u32_at(&self, off: usize, i: usize) -> Result<u32, String> {
+        let p = off.checked_add(i.checked_mul(4).ok_or("u32 offset overflow")?).ok_or("u32 offset overflow")?;
+        let end = p.checked_add(4).ok_or("u32 offset overflow")?;
+        if end > self.bytes.len() {
+            return Err("constants section: u32 out of bounds".into());
+        }
+        Ok(u32::from_le_bytes(self.bytes[p..end].try_into().unwrap()))
+    }
+
+    pub(crate) fn raw_bignat(&self, id: u32) -> Result<BigUint, String> {
+        if (id as usize) >= self.num_bignats {
+            return Err(format!("constants section: bignat id {id} out of range {}", self.num_bignats));
+        }
+        let off = self.checked_u32_at(self.pool_base(0), id as usize)? as usize;
+        let base = self.pool_base(1).checked_add(off).ok_or("bignat offset overflow")?;
+        let len = self.checked_u32_at(base, 0)? as usize;
+        let lo = base + 4;
+        let hi = lo.checked_add(len).ok_or("bignat len overflow")?;
+        if hi > self.bytes.len() {
+            return Err("constants section: bignat out of bounds".into());
+        }
+        Ok(BigUint::from_bytes_le(&self.bytes[lo..hi]))
+    }
+
+    pub(crate) fn raw_str_lit(&self, id: u32) -> Result<&'a str, String> {
+        if (id as usize) >= self.num_strs {
+            return Err(format!("constants section: string literal id {id} out of range {}", self.num_strs));
+        }
+        let off = self.checked_u32_at(self.pool_base(2), id as usize)? as usize;
+        let base = self.pool_base(3).checked_add(off).ok_or("str lit offset overflow")?;
+        let len = self.checked_u32_at(base, 0)? as usize;
+        let lo = base + 4;
+        let hi = lo.checked_add(len).ok_or("str lit len overflow")?;
+        if hi > self.bytes.len() {
+            return Err("constants section: string literal out of bounds".into());
+        }
+        std::str::from_utf8(&self.bytes[lo..hi]).map_err(|e| format!("constants section: invalid UTF-8 literal: {e}"))
+    }
+
+    pub(crate) fn raw_const_record(&self, idx: usize) -> Result<RawConstRecord, String> {
+        if idx >= self.num_consts {
+            return Err(format!("constants section: const index {idx} out of range {}", self.num_consts));
+        }
+        let off = self.u32_at(self.off_const_offsets, idx) as usize;
+        let mut at = self.off_const_records.checked_add(off).ok_or("const record offset overflow")?;
+        let read_u32 = |at: &mut usize| -> Result<u32, String> {
+            let end = at.checked_add(4).ok_or("record cursor overflow")?;
+            if end > self.bytes.len() {
+                return Err("constants section: truncated constant record".into());
+            }
+            let x = u32::from_le_bytes(self.bytes[*at..end].try_into().unwrap());
+            *at = end;
+            Ok(x)
+        };
+        let read_u32s = |at: &mut usize| -> Result<Vec<u32>, String> {
+            let n = read_u32(at)? as usize;
+            let bytes_need = n.checked_mul(4).ok_or("u32 vec overflow")?;
+            if at.checked_add(bytes_need).is_none_or(|e| e > self.bytes.len()) {
+                return Err("constants section: truncated u32 list".into());
+            }
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                v.push(read_u32(at)?);
+            }
+            Ok(v)
+        };
+        let name = read_u32(&mut at)?;
+        let lparams = read_u32s(&mut at)?;
+        let ty = read_u32(&mut at)?;
+        let flags = read_u32(&mut at)?;
+        let kind_tag = flags & 0xff;
+        let unsafe_ = (flags & (1 << 8)) != 0;
+        let kind = match kind_tag {
+            0 => RawConstKind::Axiom,
+            1 => {
+                let partial = (flags & (1 << 9)) != 0;
+                let hkind = (flags >> 10) & 3;
+                let value = read_u32(&mut at)?;
+                let hints = match hkind {
+                    0 => Hints::Opaque,
+                    1 => Hints::Abbrev,
+                    _ => Hints::Regular(read_u32(&mut at)?),
+                };
+                let all = read_u32s(&mut at)?;
+                RawConstKind::Def { value, hints, all, partial }
+            }
+            2 => {
+                if unsafe_ {
+                    return Err(
+                        "constants section: theorem record carries unsupported unsafe flag (rebuild with a current Leap)".into(),
+                    );
+                }
+                let value = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                RawConstKind::Thm { value, all }
+            }
+            3 => {
+                let value = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                RawConstKind::Opaque { value, all }
+            }
+            4 => {
+                if unsafe_ {
+                    return Err(
+                        "constants section: quotient record carries unsupported unsafe flag (rebuild with a current Leap)".into(),
+                    );
+                }
+                RawConstKind::Quot(((flags >> 16) & 0xff) as u8)
+            }
+            5 => {
+                let is_rec = (flags & (1 << 9)) != 0;
+                let reflexive = (flags & (1 << 10)) != 0;
+                let nparams = read_u32(&mut at)?;
+                let nindices = read_u32(&mut at)?;
+                let nnested = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                let ctors = read_u32s(&mut at)?;
+                RawConstKind::Induct { nparams, nindices, nnested, all, ctors, is_rec, reflexive }
+            }
+            6 => {
+                let induct = read_u32(&mut at)?;
+                let cidx = read_u32(&mut at)?;
+                let nparams = read_u32(&mut at)?;
+                let nfields = read_u32(&mut at)?;
+                RawConstKind::Ctor { induct, cidx, nparams, nfields }
+            }
+            7 => {
+                let k = (flags & (1 << 9)) != 0;
+                let nparams = read_u32(&mut at)?;
+                let nindices = read_u32(&mut at)?;
+                let nmotives = read_u32(&mut at)?;
+                let nminors = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                let nrules = read_u32(&mut at)? as usize;
+                let bytes_need = nrules.checked_mul(12).ok_or("recursor rules overflow")?;
+                if at.checked_add(bytes_need).is_none_or(|e| e > self.bytes.len()) {
+                    return Err("constants section: truncated recursor rules".into());
+                }
+                let mut rules = Vec::with_capacity(nrules);
+                for _ in 0..nrules {
+                    let ctor = read_u32(&mut at)?;
+                    let nfields = read_u32(&mut at)?;
+                    let rhs = read_u32(&mut at)?;
+                    rules.push((ctor, nfields, rhs));
+                }
+                RawConstKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k }
+            }
+            t => return Err(format!("constants section: unknown constant kind tag {t}")),
+        };
+        Ok(RawConstRecord { name, lparams, ty, unsafe_, kind })
+    }
+
+    /// Zero-allocation summary of constant `idx` for fast cone indexing: skips unsafe and partial definitions and
+    /// returns `(name_id, is_thm, group_head)` without decoding `lparams`, `ty`, `value`, `ctors`, or `rules`.
+    /// `group_head`: `None` = standalone, `Some(u32::MAX)` = `Quot` family, `Some(id)` = inductive/mutual head name ID.
+    pub(crate) fn raw_const_index_entry(&self, idx: usize) -> Result<Option<(u32, bool, Option<u32>)>, String> {
+        if idx >= self.num_consts {
+            return Err(format!("constants section: const index {idx} out of range {}", self.num_consts));
+        }
+        let off = self.u32_at(self.off_const_offsets, idx) as usize;
+        let mut at = self.off_const_records.checked_add(off).ok_or("const record offset overflow")?;
+        let read_u32 = |at: &mut usize| -> Result<u32, String> {
+            let end = at.checked_add(4).ok_or("record cursor overflow")?;
+            if end > self.bytes.len() {
+                return Err("constants section: truncated constant record".into());
+            }
+            let x = u32::from_le_bytes(self.bytes[*at..end].try_into().unwrap());
+            *at = end;
+            Ok(x)
+        };
+        let skip_u32s = |at: &mut usize, count: usize| -> Result<(), String> {
+            let bytes_need = count.checked_mul(4).ok_or("u32 skip overflow")?;
+            let end = at.checked_add(bytes_need).ok_or("u32 skip overflow")?;
+            if end > self.bytes.len() {
+                return Err("constants section: truncated u32 list".into());
+            }
+            *at = end;
+            Ok(())
+        };
+        let name = read_u32(&mut at)?;
+        let n_lparams = read_u32(&mut at)? as usize;
+        skip_u32s(&mut at, n_lparams + 1)?; // lparams + ty
+        let flags = read_u32(&mut at)?;
+        let kind_tag = flags & 0xff;
+        let unsafe_ = (flags & (1 << 8)) != 0;
+        if unsafe_ && matches!(kind_tag, 2 | 4) {
+            return Err(format!(
+                "constants section: record kind {kind_tag} carries unsupported unsafe flag (rebuild with a current Leap)"
+            ));
+        }
+        if unsafe_ {
+            return Ok(None);
+        }
+        match kind_tag {
+            0 => Ok(Some((name, false, None))),
+            1 => {
+                if (flags & (1 << 9)) != 0 {
+                    return Ok(None); // partial
+                }
+                let hkind = (flags >> 10) & 3;
+                skip_u32s(&mut at, if hkind >= 2 { 2 } else { 1 })?; // value (+ regular height)
+                let n_all = read_u32(&mut at)?;
+                let gk = if n_all > 1 { Some(read_u32(&mut at)?) } else { None };
+                Ok(Some((name, false, gk)))
+            }
+            2 => Ok(Some((name, true, None))),
+            3 => {
+                skip_u32s(&mut at, 1)?; // value
+                let n_all = read_u32(&mut at)?;
+                let gk = if n_all > 1 { Some(read_u32(&mut at)?) } else { None };
+                Ok(Some((name, false, gk)))
+            }
+            4 => Ok(Some((name, false, Some(u32::MAX)))),
+            5 => {
+                skip_u32s(&mut at, 3)?; // nparams, nindices, nnested
+                let n_all = read_u32(&mut at)?;
+                let head = if n_all > 0 { read_u32(&mut at)? } else { name };
+                Ok(Some((name, false, Some(head))))
+            }
+            6 => {
+                let induct = read_u32(&mut at)?;
+                Ok(Some((name, false, Some(induct))))
+            }
+            7 => {
+                skip_u32s(&mut at, 4)?; // nparams, nindices, nmotives, nminors
+                let n_all = read_u32(&mut at)?;
+                let head = if n_all > 0 { read_u32(&mut at)? } else { name };
+                Ok(Some((name, false, Some(head))))
+            }
+            t => Err(format!("constants section: unknown constant kind tag {t}")),
+        }
+    }
 
     /// Prefault only the name-table and declaration-name prefix pages of this section without touching constant bodies
     /// or expression nodes (for parallel cold-disk indexing in `deps_snapshot`).

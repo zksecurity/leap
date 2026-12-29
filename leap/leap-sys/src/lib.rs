@@ -11,5 +11,6 @@ pub mod mmap;
 pub mod perf;
 pub mod process;
 pub mod procfs;
+pub mod sandbox;
 pub mod stdio;
 pub mod uv;

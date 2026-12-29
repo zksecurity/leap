@@ -145,10 +145,14 @@ pub struct Module {
     pub hash: Hash,
     pub path: PathBuf,
     pub directory: crate::artifact::Directory,
+    pub cold_exts: ColdExts,
 }
 
+/// The extensions that an artifact's cold entries are of, as its module data names them (`ModuleData::cold_entries_exts`): none when it does not.
+pub type ColdExts = Option<std::sync::Arc<Vec<String>>>;
+
 impl Module {
-    fn row(&self) -> IndexRow<'_> { (&self.hash, &self.header, &self.directory) }
+    fn row(&self) -> IndexRow<'_> { (&self.hash, &self.header, &self.directory, &self.cold_exts) }
 
     pub fn open(&self) -> Artifact {
         Artifact::remap(&self.path, &self.hash, &self.header, &self.directory)
@@ -163,20 +167,37 @@ impl Module {
 }
 
 const SET_INDEX: &str = "set-index.bin";
-const SET_INDEX_VERSION: u32 = 2;
+const SET_INDEX_VERSION: u32 = 3;
 
 #[derive(Clone)]
 struct SetIndexEntry {
     hash: Hash,
     header: Header,
     directory: crate::artifact::Directory,
+    cold_exts: ColdExts,
 }
 
 /// What the index says of a module.
-type IndexRow<'a> = (&'a Hash, &'a Header, &'a crate::artifact::Directory);
+type IndexRow<'a> = (&'a Hash, &'a Header, &'a crate::artifact::Directory, &'a ColdExts);
 
 impl SetIndexEntry {
-    fn row(&self) -> IndexRow<'_> { (&self.hash, &self.header, &self.directory) }
+    fn row(&self) -> IndexRow<'_> { (&self.hash, &self.header, &self.directory, &self.cold_exts) }
+
+    /// Of `module`, whose artifact is `hash` in the directory `artifacts` of the set at `dir`, read from it.
+    fn read(dir: &Path, artifacts: &Path, module: &str, hash: &Hash) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Cold { #[serde(default)] cold_entries_exts: Option<Vec<String>> }
+        let path = crate::artifact::path(artifacts, hash);
+        let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
+        assert_eq!(header.module, *module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
+        let cold_exts = (directory.has_section(Section::ColdEntries) && directory.has_section(Section::Module)).then(|| {
+            let a = Artifact::remap(&path, hash, &header, &directory).unwrap_or_else(|e| panic!("{module}: {e}"));
+            let data = a.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}"));
+            let cold: Cold = crate::json::from_slice_deep(data).unwrap_or_else(|e| panic!("{module}: its module data: {e}"));
+            cold.cold_entries_exts.map(std::sync::Arc::new)
+        }).flatten();
+        SetIndexEntry { hash: *hash, header, directory, cold_exts }
+    }
 }
 
 fn cache_index_path(manifest_hash: &Hash) -> PathBuf {
@@ -300,9 +321,28 @@ fn index_origin(byte: u8) -> Option<crate::artifact::Origin> {
     }
 }
 
+/// Where an index's payload begins: after its version, toolchain, manifest hash and count of modules, and the payload's checksum.
+const INDEX_PAYLOAD: usize = 76 + 32;
+
+/// Write the checksum of the index `bytes`' payload, over what comes before it too.
+fn seal_index(bytes: &mut [u8]) {
+    let checksum = index_checksum(bytes);
+    bytes[76..INDEX_PAYLOAD].copy_from_slice(&checksum);
+}
+
+/// The checksum that the index `bytes` has when it is whole: a changed bit may leave it well formed, and name other extensions than an
+/// artifact's cold entries are of, which nobody would then read.
+fn index_checksum(bytes: &[u8]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&bytes[..76]).update(&bytes[INDEX_PAYLOAD..]);
+    *hasher.finalize().as_bytes()
+}
+
 /// The index of a set of the modules of `base` and then `modules`.
 fn encode_set_index(toolchain: &Hash, manifest_hash: &Hash, base: &IndexBase, modules: &[IndexRow]) -> Vec<u8> {
-    let names = || modules.iter().flat_map(|(_, header, _)| std::iter::once(&header.module).chain(header.direct.iter().map(|d| &d.module))).map(String::as_str);
+    let names = || modules.iter().flat_map(|(_, header, _, cold)| {
+        std::iter::once(&header.module).chain(header.direct.iter().map(|d| &d.module)).chain(cold.iter().flat_map(|c| c.iter()))
+    }).map(String::as_str);
     let mut intern: rustc_hash::FxHashMap<&str, u32> = rustc_hash::FxHashMap::with_capacity_and_hasher(modules.len(), Default::default());
     if !base.strings.is_empty() {
         let wanted: rustc_hash::FxHashSet<&str> = names().collect();
@@ -320,20 +360,21 @@ fn encode_set_index(toolchain: &Hash, manifest_hash: &Hash, base: &IndexBase, mo
             id
         });
     }
-    let total_direct: usize = modules.iter().map(|(_, header, _)| header.direct.len()).sum();
-    let est = 76 + 8 + str_blob.len() + str_ends.len() + base.entries.len() + modules.len() * 340 + total_direct * 5;
+    let total_direct: usize = modules.iter().map(|(_, header, ..)| header.direct.len()).sum();
+    let est = INDEX_PAYLOAD + 8 + str_blob.len() + str_ends.len() + base.entries.len() + modules.len() * 340 + total_direct * 5;
     let mut out = Vec::with_capacity(est);
     // Prefix matches `set_index_header_matches`: version (u32 LE) + toolchain (32) + manifest_hash (32) + modules.len (u64 LE).
     out.extend_from_slice(&SET_INDEX_VERSION.to_le_bytes());
     out.extend_from_slice(toolchain);
     out.extend_from_slice(manifest_hash);
     out.extend_from_slice(&((base.at.len() + modules.len()) as u64).to_le_bytes());
+    out.extend_from_slice(&[0; 32]);
     out.extend_from_slice(&((str_ends.len() / 4) as u32).to_le_bytes());
     out.extend_from_slice(&(str_blob.len() as u32).to_le_bytes());
     out.extend_from_slice(&str_blob);
     out.extend_from_slice(&str_ends);
     out.extend_from_slice(base.entries);
-    for (hash, header, directory) in modules {
+    for (hash, header, directory, cold_exts) in modules {
         out.extend_from_slice(*hash);
         out.extend_from_slice(&intern[header.module.as_str()].to_le_bytes());
         out.push(header.origin as u8);
@@ -345,7 +386,11 @@ fn encode_set_index(toolchain: &Hash, manifest_hash: &Hash, base: &IndexBase, mo
             out.push(flags);
         }
         directory.encode_flat(&mut out);
+        // The cold extensions' count above one, zero when they are not named, and their names.
+        out.extend_from_slice(&cold_exts.as_ref().map_or(0, |c| c.len() as u32 + 1).to_le_bytes());
+        for ext in cold_exts.iter().flat_map(|c| c.iter()) { out.extend_from_slice(&intern[ext.as_str()].to_le_bytes()); }
     }
+    seal_index(&mut out);
     out
 }
 
@@ -367,6 +412,7 @@ fn decode_set_index<'a>(bytes: &'a [u8], toolchain: &Hash, manifest_hash: &Hash,
     if version != SET_INDEX_VERSION || tc != *toolchain || mh != *manifest_hash || n_mods != expected_len || base_len > n_mods {
         return None;
     }
+    if take(&mut cur, 32)? != index_checksum(bytes) { return None; }
     let n_strings = read_u32(&mut cur)? as usize;
     let blob_len = read_u32(&mut cur)? as usize;
     let blob = std::str::from_utf8(take(&mut cur, blob_len)?).ok()?;
@@ -396,6 +442,10 @@ fn decode_set_index<'a>(bytes: &'a [u8], toolchain: &Hash, manifest_hash: &Hash,
             }
         }
         crate::artifact::Directory::skip_flat(&mut cur)?;
+        let n_cold = read_u32(&mut cur)?.saturating_sub(1) as usize;
+        for id in take(&mut cur, n_cold.checked_mul(4)?)?.chunks_exact(4) {
+            used = used.max(u32::from_le_bytes(id.try_into().unwrap()) as usize + 1);
+        }
     }
     if used > n_strings {
         return None;
@@ -408,6 +458,8 @@ fn decode_set_index<'a>(bytes: &'a [u8], toolchain: &Hash, manifest_hash: &Hash,
         at,
     };
     let mut modules = Vec::with_capacity(n_mods - base_len);
+    // Few lists differ: the modules of one share it.
+    let mut cold_lists: rustc_hash::FxHashMap<&[u8], std::sync::Arc<Vec<String>>> = Default::default();
     for _ in base_len..n_mods {
         let hash: Hash = take(&mut cur, 32)?.try_into().ok()?;
         let mod_id = read_u32(&mut cur)? as usize;
@@ -431,10 +483,24 @@ fn decode_set_index<'a>(bytes: &'a [u8], toolchain: &Hash, manifest_hash: &Hash,
             });
         }
         let directory = crate::artifact::Directory::decode_flat(&mut cur)?;
+        let cold_exts = match read_u32(&mut cur)? {
+            0 => None,
+            n => {
+                let ids = take(&mut cur, (n as usize - 1).checked_mul(4)?)?;
+                Some(match cold_lists.get(ids) {
+                    Some(list) => list.clone(),
+                    None => {
+                        let list = ids.chunks_exact(4).map(|id| Some((*strings.get(u32::from_le_bytes(id.try_into().unwrap()) as usize)?).to_owned())).collect::<Option<Vec<_>>>()?;
+                        cold_lists.entry(ids).or_insert(std::sync::Arc::new(list)).clone()
+                    }
+                })
+            }
+        };
         modules.push(SetIndexEntry {
             hash,
             header: Header { module, origin, base, direct },
             directory,
+            cold_exts,
         });
     }
     if !cur.is_empty() {
@@ -531,7 +597,7 @@ impl SetText {
         (present(index.first()) && present(index.last())).then(|| {
             index.into_iter().map(|m| {
                 let path = crate::artifact::path(&store, &m.hash);
-                Module { directory: m.directory, header: m.header, hash: m.hash, path }
+                Module { directory: m.directory, header: m.header, hash: m.hash, path, cold_exts: m.cold_exts }
             }).collect()
         })
     }
@@ -555,11 +621,8 @@ impl SetText {
 pub(crate) fn modules_of(dir: &Path, listed: &[(impl AsRef<str> + Sync, Hash)]) -> Vec<Module> {
     let store = dir.join("artifacts");
     super::par::map(listed, |(module, hash)| {
-        let module = module.as_ref();
-        let path = crate::artifact::path(&store, hash);
-        let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-        assert_eq!(header.module, module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
-        Module { directory, header, hash: *hash, path }
+        let SetIndexEntry { hash, header, directory, cold_exts } = SetIndexEntry::read(dir, &store, module.as_ref(), hash);
+        Module { directory, header, hash, path: crate::artifact::path(&store, &hash), cold_exts }
     })
 }
 
@@ -1139,14 +1202,9 @@ impl DependencySet {
             Artifacts::Of(set) => {
                 let theirs: rustc_hash::FxHashMap<&Hash, &Module> = set.modules.iter().map(|m| (&m.hash, m)).collect();
                 modules.iter().map(|(_, hash)| theirs[hash])
-                    .map(|m| SetIndexEntry { hash: m.hash, header: m.header.clone(), directory: m.directory.clone() }).collect()
+                    .map(|m| SetIndexEntry { hash: m.hash, header: m.header.clone(), directory: m.directory.clone(), cold_exts: m.cold_exts.clone() }).collect()
             }
-            Artifacts::Stores(_) => super::par::map(modules, |(module, hash)| {
-                let path = crate::artifact::path(&artifacts, hash);
-                let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-                assert_eq!(header.module, *module, "{}: modules.txt names {module} for artifact {}", staging.display(), crate::artifact::hex(hash));
-                SetIndexEntry { hash: *hash, header, directory }
-            }),
+            Artifacts::Stores(_) => super::par::map(modules, |(module, hash)| SetIndexEntry::read(&staging, &artifacts, module, hash)),
         };
         let stand_in_text = format_stand_in_modules(
             &manifest_hash,
@@ -1255,10 +1313,7 @@ impl DependencySet {
                 {
                     return cached.clone();
                 }
-                let path = crate::artifact::path(&artifacts, hash);
-                let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-                assert_eq!(header.module, *module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
-                SetIndexEntry { hash: *hash, header, directory }
+                SetIndexEntry::read(dir, &artifacts, module, hash)
             });
             let text = format_stand_in_modules(
                 &manifest_hash,
@@ -1563,10 +1618,7 @@ impl DependencySet {
             {
                 return cached.clone();
             }
-            let path = crate::artifact::path(&artifacts, hash);
-            let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-            assert_eq!(header.module, *module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
-            SetIndexEntry { hash: *hash, header, directory }
+            SetIndexEntry::read(dir, &artifacts, module, hash)
         });
         let stand_in_text = format_stand_in_modules(
             &manifest_hash,
@@ -3103,7 +3155,8 @@ mod tests {
         .unwrap();
         let (_, dir2) = crate::artifact::Artifact::header(&crate::artifact::path(&store, &hash2), &hash2).unwrap();
 
-        let modules = [SetIndexEntry { hash: hash1, header: h1, directory: dir1 }, SetIndexEntry { hash: hash2, header: h2, directory: dir2 }];
+        let cold = Some(std::sync::Arc::new(vec!["Lean.declRangeExt".to_string(), "Init.Core".to_string()]));
+        let modules = [SetIndexEntry { hash: hash1, header: h1, directory: dir1, cold_exts: None }, SetIndexEntry { hash: hash2, header: h2, directory: dir2, cold_exts: cold }];
         let rows: Vec<IndexRow> = modules.iter().map(SetIndexEntry::row).collect();
         let bytes = encode_set_index(&tc, &mh, &IndexBase::default(), &rows);
         let path = dir.join("set-index.bin");
@@ -3121,6 +3174,7 @@ mod tests {
             for (a, b) in decoded.iter().zip(&modules[base_len..]) {
                 assert_eq!(a.hash, b.hash);
                 assert_eq!(a.header, b.header);
+                assert_eq!(a.cold_exts, b.cold_exts);
                 for sec in [Section::Constants, Section::Entries, Section::ColdEntries] {
                     assert_eq!(a.directory.place(sec).ok(), b.directory.place(sec).ok());
                 }
@@ -3135,7 +3189,7 @@ mod tests {
 
         // Reject wrong version, trailing bytes, truncation, invalid origin, and unknown direct-import flags.
         let mut bad_ver = bytes.clone();
-        bad_ver[0..4].copy_from_slice(&1u32.to_le_bytes());
+        bad_ver[0..4].copy_from_slice(&2u32.to_le_bytes());
         assert!(decode_set_index(&bad_ver, &tc, &mh, 2).is_none());
         let mut trailing = bytes.clone();
         trailing.push(0);
@@ -3143,9 +3197,15 @@ mod tests {
         assert!(decode_set_index(&bytes[..bytes.len() - 1], &tc, &mh, 2).is_none());
         assert!(decode_set_index(&bytes[..40], &tc, &mh, 2).is_none());
 
-        let n_strings = u32::from_le_bytes(bytes[76..80].try_into().unwrap()) as usize;
-        let blob_len = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
-        let entries_start = 84 + blob_len + n_strings * 4;
+        // What follows is damage under a checksum that is right for it.
+        let decode_set_index = |bytes: &[u8], tc: &Hash, mh: &Hash, n: usize| {
+            let mut bytes = bytes.to_vec();
+            seal_index(&mut bytes);
+            decode_set_index(&bytes, tc, mh, n)
+        };
+        let n_strings = u32::from_le_bytes(bytes[INDEX_PAYLOAD..INDEX_PAYLOAD + 4].try_into().unwrap()) as usize;
+        let blob_len = u32::from_le_bytes(bytes[INDEX_PAYLOAD + 4..INDEX_PAYLOAD + 8].try_into().unwrap()) as usize;
+        let entries_start = INDEX_PAYLOAD + 8 + blob_len + n_strings * 4;
         let origin0_off = entries_start + 32 + 4;
         assert_eq!(bytes[origin0_off], crate::artifact::Origin::Bootstrap as u8);
         let mut bad_origin = bytes.clone();
@@ -3156,13 +3216,24 @@ mod tests {
         bad_section[entries_start + 73 + 17] = 0;
         assert!(decode_set_index(&bad_section, &tc, &mh, 2).is_none());
 
-        // Entry 0: hash(32) + mod_id(4) + origin(1) + base(32) + n_direct(4) + dir1(17 + 1*49).
-        let entry1_start = entries_start + 32 + 4 + 1 + 32 + 4 + 17 + 49;
+        // Entry 0: hash(32) + mod_id(4) + origin(1) + base(32) + n_direct(4) + dir1(17 + 1*49) + no cold extensions(4).
+        let entry1_start = entries_start + 32 + 4 + 1 + 32 + 4 + 17 + 49 + 4;
         let flag0_off = entry1_start + 32 + 4 + 1 + 32 + 4 + 4;
         assert_eq!(bytes[flag0_off], 1 | 4); // public | meta
         let mut bad_flags = bytes.clone();
         bad_flags[flag0_off] = 8;
         assert!(decode_set_index(&bad_flags, &tc, &mh, 2).is_none());
+
+        // The last entry's cold extensions end the index: their count, above one, and their names.
+        let names_off = bytes.len() - 8;
+        assert_eq!(bytes[names_off - 4..names_off], 3u32.to_le_bytes());
+        let mut bad_name = bytes.clone();
+        bad_name[names_off..names_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_set_index(&bad_name, &tc, &mh, 2).is_none());
+        // Another name of the index is well formed: only the checksum tells it.
+        bad_name[names_off..names_off + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert!(decode_set_index(&bad_name, &tc, &mh, 2).is_some());
+        for base_len in 0..=2 { assert!(super::decode_set_index(&bad_name, &tc, &mh, 2, base_len).is_none()); }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

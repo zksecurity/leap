@@ -5,7 +5,7 @@ const CACHE_SIZE: usize = 64;
 const CACHE_MASK: usize = CACHE_SIZE - 1;
 
 pub(super) struct ImageRanges {
-    generation: usize,
+    generation: lean_rt::images::Generation,
     startup_pack: (usize, usize),
     exports: Vec<(usize, usize)>,
     ranges: Vec<(usize, usize)>,
@@ -22,7 +22,7 @@ pub(super) struct ImageRanges {
 impl Default for ImageRanges {
     fn default() -> Self {
         Self {
-            generation: 0,
+            generation: Default::default(),
             startup_pack: (0, 0),
             exports: Vec::new(),
             ranges: Vec::new(),
@@ -50,7 +50,17 @@ impl ImageRanges {
     pub(super) fn update(&mut self, images: &lean_rt::images::Images) {
         let generation = images.generation();
         let pack = crate::elab::lean_meta::startup_pack_range().unwrap_or_default();
-        if self.generation == generation && self.startup_pack == pack { return; }
+        if self.startup_pack == pack {
+            if self.generation == generation { return; }
+            // A process may map thousands of regions one by one: only the new ones are added.
+            let mut later = Vec::new();
+            if let Some(generation) = images.mapped_since(self.generation, &mut later) {
+                self.generation = generation;
+                for range in later { self.insert(range); }
+                self.clear_cache();
+                return;
+            }
+        }
         self.ranges.clear();
         self.generation = images.mapped_ranges(&mut self.ranges);
         self.startup_pack = pack;
@@ -80,8 +90,15 @@ impl ImageRanges {
         // Page-aligned mappings (`ZygotePack` and mmap regions) own their trailing partial page exclusively;
         // rounding `end` to the page boundary lets contiguous packed sections coalesce into one interval.
         let end = if begin & 4095 == 0 { (begin + size).next_multiple_of(4096) } else { begin + size };
-        let range = (begin, end);
-        self.exports.push(range);
+        self.exports.push((begin, end));
+        self.insert((begin, end));
+        self.clear_cache();
+    }
+
+    /// Add `range` to the sorted ranges, those it touches made one.
+    fn insert(&mut self, range: (usize, usize)) {
+        let (begin, end) = range;
+        if begin >= end { return; }
         let pos = self.ranges.partition_point(|r| r.0 < begin);
         if pos > 0 && begin <= self.ranges[pos - 1].1 {
             self.ranges[pos - 1].1 = self.ranges[pos - 1].1.max(end);
@@ -99,7 +116,6 @@ impl ImageRanges {
         } else {
             self.ranges.insert(pos, range);
         }
-        self.clear_cache();
     }
 
     fn sort_ranges(&mut self) {
@@ -197,6 +213,21 @@ mod tests {
         reset(&mut images, [(120, 200)].into_iter());
         assert!(images.contains(55));
         assert!(!images.contains(56));
+    }
+
+    #[test]
+    fn ranges_added_one_by_one_are_those_sorted_at_once() {
+        // Pseudorandom ranges, many of which touch, overlap or hold others.
+        let mut x = 7usize;
+        let mut next = |n: usize| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) % n };
+        for _ in 0..200 {
+            let ranges: Vec<(usize, usize)> = (0..40).map(|_| { let lo = next(300); (lo, lo + next(12)) }).collect();
+            let (mut added, mut sorted) = (ImageRanges::default(), ImageRanges::default());
+            reset(&mut added, ranges[..10].iter().copied());
+            for &range in &ranges[10..] { added.insert(range); }
+            reset(&mut sorted, ranges.iter().copied());
+            assert_eq!(added.ranges, sorted.ranges);
+        }
     }
 
     #[test]

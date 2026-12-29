@@ -1040,7 +1040,7 @@ fn build_with(
         set.modules.into_iter().zip(set_is_module).map(|(m, is_module)| {
             let name = m.header.module.clone();
             (name, crate::elab::lean_meta::DependencyImage {
-                path: m.path, hash: m.hash, header: m.header, directory: m.directory,
+                path: m.path, hash: m.hash, header: m.header, directory: m.directory, cold_exts: m.cold_exts,
                 is_module,
             })
         }).collect();
@@ -1052,6 +1052,7 @@ fn build_with(
                 hash: m.hash,
                 header: m.header.clone(),
                 directory: m.directory.clone(),
+                cold_exts: m.cold_exts.clone(),
                 is_module: *is_mod,
             },
         ));

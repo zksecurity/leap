@@ -696,6 +696,23 @@ pub(crate) fn whole(path: &Path, hash: &Hash) -> Result<PathBuf, CacheError> {
     Ok(path.to_path_buf())
 }
 
+/// The file of the artifact `hash` at `path`, of the directory `directory`, open, with its section `section` in it: as it is when it
+/// reaches so far, whatever the cache has beside it, else once the artifact is completed ([`whole`]).
+pub(crate) fn open_with(path: &Path, hash: &Hash, directory: &crate::artifact::Directory, section: Section) -> Result<std::fs::File, CacheError> {
+    let fail = |cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause: format!("{}: {cause}", path.display()) };
+    let open = |path: &Path| -> Result<(std::fs::File, usize), CacheError> {
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
+        let len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
+        Ok((file, len))
+    };
+    let (file, len) = open(path)?;
+    if directory.within(section, len) { return Ok(file); }
+    // The very file that is read: a record that was removed meanwhile leaves the prefix.
+    let (file, len) = open(&whole(path, hash)?)?;
+    if !directory.within(section, len) { return Err(fail(format!("{len} bytes, without its {section:?}, and no record admits it as a prefix"))); }
+    Ok(file)
+}
+
 /// [`whole`], ending the process on a cache failure ([`fatal`]).
 pub(crate) fn whole_or_exit(path: &Path, hash: &Hash) -> PathBuf {
     whole(path, hash).unwrap_or_else(|e| fatal(&e))
@@ -1043,6 +1060,38 @@ pub(crate) mod tests {
             std::fs::remove_file(crate::artifact::partial_record(&cache, &hash)).unwrap();
             assert!(Artifact::map(&path, &hash).is_err() && Artifact::header(&path, &hash).is_err());
             assert!(Artifact::remap(&path, &hash, &header, &directory).is_err());
+        });
+    }
+
+    /// A section of a whole file is read whatever the cache has beside it: a record that doesn't parse, of another cut, or none that can be
+    /// read. Only a prefix without the section is completed, and one that no record admits is an error.
+    #[test]
+    fn a_whole_file_needs_no_record() {
+        in_home("build::partial::tests::a_whole_file_needs_no_record", 0, &[], || {
+            use std::io::Read;
+            let (cache, hash) = user_cache_with_artifact();
+            let served = cache.join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let url = format!("{}/deferred", super::super::dependency_cache::tests::serve(served.clone()));
+            let path = crate::artifact::path(&cache.join("artifacts"), &hash);
+            let (_, directory) = Artifact::header(&path, &hash).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let read = || open_with(&path, &hash, &directory, Section::ColdEntries).map(|mut f| { let mut b = Vec::new(); f.read_to_end(&mut b).unwrap(); b });
+            let record = crate::artifact::partial_record(&cache, &hash);
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, "no record").unwrap();
+            assert_eq!(read().unwrap(), bytes);
+            std::fs::remove_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(record.parent().unwrap(), "no directory").unwrap();
+            assert_eq!(read().unwrap(), bytes);
+            std::fs::remove_file(record.parent().unwrap()).unwrap();
+            let (_, _, frame) = install(&cache, &hash, &url, false);
+            std::fs::write(served.join("deferred"), &frame).unwrap();
+            assert!(std::fs::metadata(&path).unwrap().len() < bytes.len() as u64);
+            assert_eq!(read().unwrap(), bytes);
+            std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+            assert!(read().unwrap_err().cause.contains("without its ColdEntries"));
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), bytes.len() as u64 - 1, "left as it is");
         });
     }
 

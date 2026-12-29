@@ -70,6 +70,7 @@ Usage: leap [OPTIONS] <command> [args...]
 
 Commands:
   build [OPTIONS] [TARGET...]   Build targets (or default targets) and their imports
+  check [OPTIONS]               Build in a sandbox and verify against Leap's kernel
   exe NAME [ARG...]             Build and run an executable target (alias: exec)
   test [-- ARG...]              Run the root package's test driver
   lint [-- ARG...]              Run the root package's lint driver
@@ -1357,6 +1358,45 @@ pub fn lake_main(args: &[String]) -> i32 {
     dispatch(args, true)
 }
 
+/// Phase 1 of `leap check` / `lake check`: resolve and materialize workspace dependencies
+/// inside the online sandbox without building project targets.
+pub(crate) fn run_check_resolve(project_dir: &Path) -> i32 {
+    let opts = CliOptions { dir: Some(project_dir.to_path_buf()), ..CliOptions::default() };
+    let ws = workspace_at(project_dir);
+    let cfg = BuildCfg::new(LogStream::Build, &opts);
+    ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
+    0
+}
+
+/// Phase 2 of `leap check` / `lake check`: build the workspace's default targets offline
+/// inside the sandbox and write their root module names to `targets_file`.
+pub(crate) fn run_check_build(project_dir: &Path, targets_file: &Path) -> i32 {
+    let opts = CliOptions {
+        dir: Some(project_dir.to_path_buf()),
+        offline: true,
+        no_cache: true,
+        ..CliOptions::default()
+    };
+    let ws = workspace_at(project_dir);
+    let cfg = BuildCfg::new(LogStream::Build, &opts);
+    let mut plan = ws.plan_for_build(&[], cfg);
+    let modules = plan_modules(&plan);
+    if modules.is_empty() {
+        eprintln!("project has no default targets to check");
+        return 1;
+    }
+    let failed = ws.build(&mut plan, &modules, cfg, true);
+    if failed {
+        return 1;
+    }
+    let content = modules.join("\n") + "\n";
+    if let Err(e) = std::fs::write(targets_file, content) {
+        eprintln!("error: {}: {e}", targets_file.display());
+        return 1;
+    }
+    0
+}
+
 fn print_version(as_lake: bool, patch: &lean_rt::patches::LeanPatch) {
     if as_lake {
         println!("Lake version {LAKE_VERSION} (Lean version {})", lean_version_tag(patch));
@@ -1433,7 +1473,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         running_release()
     };
 
-    if as_lake && !matches!(cmd, "build" | "update" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "lean" | "serve" | "setup-file" | "clean" | "env" | "help") {
+    if as_lake && !matches!(cmd, "build" | "check" | "update" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "lean" | "serve" | "setup-file" | "clean" | "env" | "help") {
         // Matches vscode-lean4's `lake.ts` SubCommandNotFound check.
         eprintln!("error: unknown command '{cmd}'");
         return 1;
@@ -1448,6 +1488,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         "help" => {
             match args.get(i).map(String::as_str) {
                 Some("build") => print_build_help(),
+                Some("check") => println!("{}", crate::build::check::CHECK_HELP),
                 Some("exe" | "exec") => print_exe_help(),
                 Some(kind @ ("test" | "lint")) => print_driver_help(kind),
                 Some("lean") => print_lean_help(),
@@ -1486,6 +1527,14 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             maybe_hint_update(as_lake, opts.verbosity == Verbosity::Quiet, opts.offline);
             if !failed && !opts.offline && !opts.no_cache && !opts.olean_only { ws.complete_in_background(); }
             if failed { 1 } else { 0 }
+        }
+        "check" => {
+            if opts.wants_help {
+                println!("{}", crate::build::check::CHECK_HELP);
+                return 0;
+            }
+            leap_sys::allocator::configure_build_allocator();
+            crate::build::check::main(&args[i..], opts.dir.clone(), as_lake)
         }
         "export" => {
             if opts.wants_help || args[i..].first().is_some_and(|a| a == "--help" || a == "-h") {

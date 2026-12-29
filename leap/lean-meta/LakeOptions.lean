@@ -58,11 +58,41 @@ private def runConfigLocked (config : LoadConfig) (act : LoggerIO α) : IO α :=
 private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α :=
   withWorkspaceLock config.wsDir (runConfigLocked config act)
 
+/-- The declaration `name` that Lake's module `mod` keeps to itself. -/
+elab "lakeInternal% " mod:ident name:ident : term =>
+  return .const (mkPrivateNameCore mod.getId name.getId) []
+
+/-- Lake's `Package.runPostUpdateHooks`, but for the hook of a dependency on Mathlib: it fetches the builds of stock's
+Lean, with a program that Lake can't build with leap (#1464). It runs when the user has set its switch, `MATHLIB_NO_CACHE_ON_UPDATE`. -/
+def runPostUpdateHooks (pkg : Package) : LakeT LoggerIO PUnit := do
+  if !pkg.isRoot && pkg.baseName == `mathlib && (← IO.getEnv "MATHLIB_NO_CACHE_ON_UPDATE").isNone then return
+  (lakeInternal% Lake.Load.Resolve Lake.Package.runPostUpdateHooks) pkg
+
+/-- Lake's `Workspace.updateAndMaterialize` on the workspace `ws`, of which only the root is loaded, with leap's
+`runPostUpdateHooks`. -/
+def updateRoot (ws : Workspace) (config : LoadConfig) (toUpdate : NameSet) : LoggerIO Workspace := do
+  let (ws, entries) ← (lakeInternal% Lake.Load.Resolve Lake.Workspace.updateAndMaterializeCore)
+    ws toUpdate config.leanOpts config.updateToolchain
+  (lakeInternal% Lake.Load.Resolve Lake.Workspace.writeManifest) ws entries
+  ws.runLakeT do ws.packages.forM runPostUpdateHooks
+  return ws
+
+/-- Lake's `updateManifest`: the workspace with its dependencies updated, all or `toUpdate`. -/
+def updateWorkspace (config : LoadConfig) (toUpdate : NameSet) : LoggerIO Workspace := do
+  updateRoot (← Lake.loadWorkspaceRoot config) config toUpdate
+
+/-- Lake's `loadWorkspace`, which updates a workspace without a manifest. -/
+def loadOrUpdateWorkspace (config : LoadConfig) : LoggerIO Workspace := do
+  if !config.updateDeps && (← (config.wsDir / defaultManifestFile).pathExists) then
+    Lake.loadWorkspace config
+  else
+    updateWorkspace config {}
+
 /-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
 unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
   let (ws?, log) ← withWorkspaceLock config.wsDir do
-    let (ws?, log) ← (Lake.loadWorkspace config).run?
+    let (ws?, log) ← (loadOrUpdateWorkspace config).run?
     if log.maxLv ≥ .info then markConfigDiagnostics config
     return (ws?, log)
   let some ws := ws? | throw <| IO.userError s!"could not load Lake workspace {config.wsDir}: {log}"
@@ -105,7 +135,7 @@ unsafe def loadStandaloneWorkspace (installPath pkgDir relCfg optsJson : String)
 Internal queries such as `options` return only their machine-readable output. -/
 unsafe def loadWorkspaceForCLI (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
-  runConfigCLI config (Lake.loadWorkspace config)
+  runConfigCLI config (loadOrUpdateWorkspace config)
 
 /-- Fetch a missing dependency under the caller's workspace lock. Lake's manifest
 decoder, package URL mapping and Git operations are the ones used by loadWorkspace. -/
@@ -121,7 +151,7 @@ unsafe def fetchSource (installPath name : String) : IO Unit := do
     | IO.Process.exit 1
 
 /-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath` and Lake build
-hooks using `nativesSysroot`: Lake's `updateManifest`, which resolves the root's dependencies (all, or `packages`
+hooks using `nativesSysroot`: `updateWorkspace`, which resolves the root's dependencies (all, or `packages`
 and what they require), materializes them, writes the manifest and runs the packages' post-update hooks, its log
 printed as Lake prints it. Exits 1 when it fails. -/
 unsafe def update (installPath nativesSysroot : String) (packages : List String) : IO Unit := do
@@ -129,7 +159,7 @@ unsafe def update (installPath nativesSysroot : String) (packages : List String)
   let install ← LeanInstall.get (System.FilePath.mk nativesSysroot) (collocated := true)
   let config := { config with lakeEnv := { config.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
   let toUpdate := packages.foldl (·.insert <| stringToLegalOrSimpleName ·) {}
-  runConfigCLI config (updateManifest config toUpdate)
+  discard <| runConfigCLI config (updateWorkspace config toUpdate)
 
 /-- Sorted JSON array of every Lean frontend option name registered in `getOptionDecls`. -/
 def frontendOptionsJson (frontend : OptionDecls) : String :=
@@ -697,7 +727,7 @@ unsafe def loadWorkspaceWithSources (installPath out : String) : IO Workspace :=
           IO.FS.rename tmp out
           if (← (← IO.getStdin).getLine) != "continue\n" then failure
         return ← ws.materializeDeps manifest config.leanOpts config.reconfigure config.packageOverrides
-    ws.updateAndMaterialize {} config.leanOpts config.updateToolchain
+    updateRoot ws config {}
 
 /-- Evaluate a single standalone `lakefile.lean` package with `lakeOpts` and write `pkgConfigJ` to `out`. -/
 unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := do

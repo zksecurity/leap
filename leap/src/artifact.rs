@@ -648,6 +648,12 @@ impl Artifact {
     pub fn map(path: &Path, hash: &Hash) -> Result<Artifact, String> {
         let fail = |e: String| format!("{}: {e}", path.display());
         let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
+        Self::map_file(path, file, hash)
+    }
+
+    /// Map an already-opened artifact file descriptor (avoiding a second open after caller-side checks).
+    pub fn map_file(path: &Path, file: std::fs::File, hash: &Hash) -> Result<Artifact, String> {
+        let fail = |e: String| format!("{}: {e}", path.display());
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
         advise(&map).map_err(|e| fail(e.to_string()))?;
         let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &map, &map, 0, map.len()).map_err(fail)?;

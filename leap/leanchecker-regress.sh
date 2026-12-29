@@ -7,7 +7,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
-LEAP_ELAB="${1:-${CARGO_TARGET_DIR:-$HERE/target}/release/leap-elab}"
+LEAP_ELAB=$(readlink -f "${1:-${CARGO_TARGET_DIR:-$HERE/target}/release/leap-elab}")
 TOOLCHAIN=$(tr -d ' \n\r' < "$HERE/lean-meta/lean-toolchain")
 ELAN_TC_NAME=$(echo "$TOOLCHAIN" | sed 's|/|---|g; s|:|---|g; s|---|--|')
 # Normalize elan toolchain dir name (`leanprover/lean4:v4.37.0` -> `leanprover--lean4---v4.37.0`).
@@ -28,6 +28,7 @@ LEAP_LC="$TMP/bin/leanchecker"
 STOCK_LC="$STOCK_BIN/leanchecker"
 # Stock's checker asks the `lean` on the path where its library is.
 export PATH="$STOCK_BIN:$PATH"
+export ELAN_HOME="${ELAN_HOME:-$HOME/.elan}"
 LEAP_HOME="$TMP/home"
 
 pass=0
@@ -118,12 +119,13 @@ check "fresh-multi-rejects" bash -c '
 # 3. Default mode checks both imports and targets from scratch every run without writing cache records.
 rm -rf "$LEAP_HOME/.cache/leap/leanchecker"
 run1_out=$(cd "$PROJ" && HOME="$LEAP_HOME" LEAN_PATH="$LP" "$LEAP_LC" -v Pkg.Use 2>"$TMP/r1.err")
-check "default-first-run-rechecks-import" grep -q "rechecking import Pkg.Base" <<< "$run1_out"
+check "default-first-run-rechecks-import" grep -q "rechecking import Pkg.Base" "$TMP/r1.err"
+check "default-stdout-no-rechecking-import" bash -lc '! grep -q "rechecking import" <<< "'"$run1_out"'"'
 check "default-first-run-replays-target" grep -q "replaying Pkg.Use" <<< "$run1_out"
 check "default-writes-no-cache-records" test ! -e "$LEAP_HOME/.cache/leap/leanchecker"
 
 run2_out=$(cd "$PROJ" && HOME="$LEAP_HOME" LEAN_PATH="$LP" "$LEAP_LC" -v Pkg.Use 2>"$TMP/r2.err")
-check "default-second-run-still-rechecks-import" grep -q "rechecking import Pkg.Base" <<< "$run2_out"
+check "default-second-run-still-rechecks-import" grep -q "rechecking import Pkg.Base" "$TMP/r2.err"
 check "default-second-run-still-replays-target" grep -q "replaying Pkg.Use" <<< "$run2_out"
 
 # 4. Craft tampered `.olean` files with stock Lean's `saveModuleDataParts` (bypassing the kernel).
@@ -318,16 +320,25 @@ check "ill-typed-unsafe-both-accept" bash -c '
   HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.IllTypedUnsafe >/dev/null 2>&1
 '
 
-# Tampered import `.olean`: leap checks imports in default mode and MUST reject!
+# Tampered import theorem proof (`Pkg.Base.baseOk`): default mode trusts imported theorem proofs (matching stock),
+# while `--fresh` checks every imported theorem proof and rejects on both stock and leap.
 cp "$TAMPER/lib/TamperBase/Pkg/Base.olean"* "$PROJ/.lake/build/lib/lean/Pkg/"
-check "tampered-import-rejected-in-default" bash -c '
-  ! (cd "'"$PROJ"'" && HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$LP"'" "'"$LEAP_LC"'" -v Pkg.Use >"'"$TMP/ti.out"'" 2>"'"$TMP/ti.err"'")
+check "tampered-import-thm-trusted-in-default-matches-stock" bash -c '
+  (cd "'"$PROJ"'" && LEAN_PATH="'"$LP"'" "'"$STOCK_LC"'" Pkg.Use >/dev/null 2>&1) &&
+  (cd "'"$PROJ"'" && HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$LP"'" "'"$LEAP_LC"'" Pkg.Use >/dev/null 2>&1)
+'
+check "tampered-import-thm-rejected-in-fresh" bash -c '
+  ! (cd "'"$PROJ"'" && LEAN_PATH="'"$LP"'" "'"$STOCK_LC"'" --fresh Pkg.Use >/dev/null 2>&1) &&
+  ! (cd "'"$PROJ"'" && HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$LP"'" "'"$LEAP_LC"'" --fresh Pkg.Use >"'"$TMP/ti.out"'" 2>"'"$TMP/ti.err"'")
 '
 
 # Two-module forged import chain (`#1177`): `Tamper.ForgedA` (`boom : False := Prop`) imported by `Tamper.ForgedB`.
-# Leap rejects `Tamper.ForgedB` in both default mode (stricter than stock) and `--fresh` (matching stock).
-check "forged-import-thm-default" bash -c '
-  ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.ForgedB >"'"$TMP/fd.out"'" 2>"'"$TMP/fd.err"'" &&
+# Plain `leanchecker Tamper.ForgedB` trusts imported theorem proofs (matching stock); `--fresh` rejects on both,
+# and checking `Tamper.ForgedA` directly rejects in default mode on both.
+check "forged-import-thm-default-matches-stock" bash -c '
+  LEAN_PATH="'"$TLP"'" "'"$STOCK_LC"'" Tamper.ForgedB >/dev/null 2>&1 &&
+  HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.ForgedB >/dev/null 2>&1 &&
+  ! HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$TLP"'" "'"$LEAP_LC"'" Tamper.ForgedA >"'"$TMP/fd.out"'" 2>"'"$TMP/fd.err"'" &&
   grep -q "value does not have the declared type" "'"$TMP/fd.err"'"
 '
 check "forged-import-thm-fresh" bash -c '
@@ -483,7 +494,10 @@ if [ -n "${LEAP_TOOLCHAIN:-}" ] && [ -f "$LEAP_TOOLCHAIN/modules.txt" ]; then
   check "release-core-fallback-when-no-core-olean" bash -c '
     HOME="'"$LEAP_HOME"'" LEAN_SYSROOT="'"$TMP/empty-sysroot"'" LEAN_PATH="'"$PROJ/.lake/build/lib/lean"'" \
       LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP_LC"'" Pkg.Use >"'"$TMP/rc1.out"'" 2>"'"$TMP/rc1.err"'" &&
-    grep -q "checked .* module(s) from Leap'\''s own core, not stock Lean'\''s core" "'"$TMP/rc1.err"'"
+    grep -q "loaded leap'\''s own core modules" "'"$TMP/rc1.err"'" &&
+    HOME="'"$LEAP_HOME"'" LEAN_SYSROOT="'"$TMP/empty-sysroot"'" LEAN_PATH="'"$PROJ/.lake/build/lib/lean"'" \
+      LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP_LC"'" --fresh Pkg.Use >"'"$TMP/rc1f.out"'" 2>"'"$TMP/rc1f.err"'" &&
+    grep -q "checked leap'\''s own core modules from scratch" "'"$TMP/rc1f.err"'"
   '
 
   # (b) Partial core `.olean` on LEAN_PATH (only Init.Prelude): all-or-nothing refuses fallback and fails.
@@ -494,6 +508,210 @@ if [ -n "${LEAP_TOOLCHAIN:-}" ] && [ -f "$LEAP_TOOLCHAIN/modules.txt" ]; then
       LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP_LC"'" Pkg.Use >"'"$TMP/rc2.out"'" 2>"'"$TMP/rc2.err"'"
   '
 fi
+
+# 7. Multi-target `module` project where several sibling leaves define the same top-level names (e.g. `main`, `main.match_1`).
+MULTI="$TMP/multi_clash"
+mkdir -p "$MULTI/Multi"
+printf '%s\n' "$TOOLCHAIN" > "$MULTI/lean-toolchain"
+cat > "$MULTI/lakefile.toml" << 'EOF'
+name = "multi"
+defaultTargets = ["Multi"]
+[[lean_lib]]
+name = "Multi"
+EOF
+cat > "$MULTI/Multi/Base.lean" << 'EOF'
+module
+@[expose] public def baseVal (n : Nat) : Nat := n + 1
+EOF
+cat > "$MULTI/Multi/ExeA.lean" << 'EOF'
+module
+public import Multi.Base
+public def main (args : List String) : IO Unit :=
+  match args with
+  | [] => pure ()
+  | _ :: _ => pure ()
+EOF
+cat > "$MULTI/Multi/ExeB.lean" << 'EOF'
+module
+public import Multi.Base
+public def main (args : List String) : IO Unit :=
+  match args with
+  | [] => IO.println (baseVal 1)
+  | x :: _ => IO.println x
+EOF
+cat > "$MULTI/Multi/ExeC.lean" << 'EOF'
+module
+public import Multi.Base
+public def main (args : List String) : IO Unit :=
+  match args with
+  | [] => IO.println (baseVal 2)
+  | _ => pure ()
+EOF
+cat > "$MULTI/Multi/Extra.lean" << 'EOF'
+module
+public import Multi.Base
+public theorem extraOk : baseVal 3 = 4 := rfl
+EOF
+(cd "$MULTI" && "$STOCK_BIN/lake" build Multi.Base Multi.ExeA Multi.ExeB Multi.ExeC Multi.Extra >"$TMP/multi_lake.log" 2>&1) || { cat "$TMP/multi_lake.log" >&2; exit 1; }
+MULTI_LP="$MULTI/.lake/build/lib/lean:$STOCK_LIB"
+check "multi-target-module-sibling-clash" bash -c '
+  LEAN_PATH="'"$MULTI_LP"'" "'"$STOCK_LC"'" Multi.Base Multi.ExeA Multi.ExeB Multi.ExeC Multi.Extra >"'"$TMP/mc_s.out"'" 2>"'"$TMP/mc_s.err"'" &&
+  HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$MULTI_LP"'" "'"$LEAP_LC"'" Multi.Base Multi.ExeA Multi.ExeB Multi.ExeC Multi.Extra >"'"$TMP/mc_l.out"'" 2>"'"$TMP/mc_l.err"'"
+'
+
+# 7b. Non-leaf sibling clash with downstream consumers (`isolated_mods`, exact leaders),
+# plus batched diamond restart (A+A' batched under one leader, B' clashes with A', D imports A and B'
+# without A', exercising `RetryUnbatched` + `-v` deduplication) and direct own-clash restart.
+DIAM="$TMP/diam_clash"
+mkdir -p "$DIAM/Diam"
+printf '%s\n' "$TOOLCHAIN" > "$DIAM/lean-toolchain"
+cat > "$DIAM/lakefile.toml" << 'EOF'
+name = "diam"
+defaultTargets = ["Diam"]
+[[lean_lib]]
+name = "Diam"
+EOF
+cat > "$DIAM/Diam/A.lean" << 'EOF'
+module
+@[expose] public def aVal : Nat := 1
+EOF
+cat > "$DIAM/Diam/APrime.lean" << 'EOF'
+module
+@[expose] public def clashDef : Nat := 10
+EOF
+cat > "$DIAM/Diam/BPrime.lean" << 'EOF'
+module
+@[expose] public def clashDef : Nat := 20
+EOF
+cat > "$DIAM/Diam/UseAPrime.lean" << 'EOF'
+module
+public import Diam.APrime
+public theorem useAPrimeOk : clashDef = 10 := rfl
+EOF
+cat > "$DIAM/Diam/UseBPrime.lean" << 'EOF'
+module
+public import Diam.BPrime
+public theorem useBPrimeOk : clashDef = 20 := rfl
+EOF
+cat > "$DIAM/Diam/D.lean" << 'EOF'
+module
+public import Diam.A
+public import Diam.BPrime
+public theorem diamDOk : aVal + clashDef = 21 := rfl
+EOF
+cat > "$DIAM/Diam/OwnClash.lean" << 'EOF'
+module
+public import Diam.A
+@[expose] public def clashDef : Nat := 30
+public theorem ownClashOk : aVal + clashDef = 31 := rfl
+EOF
+cat > "$DIAM/Diam/MidBase.lean" << 'EOF'
+module
+public def midHidden : Nat := 7
+EOF
+cat > "$DIAM/Diam/Mid.lean" << 'EOF'
+module
+public import Diam.MidBase
+import all Diam.MidBase
+@[expose] public def midVal : Nat := 8
+theorem midCheck : midHidden = 7 := rfl
+EOF
+cat > "$DIAM/Diam/TransClash.lean" << 'EOF'
+module
+public import Diam.Mid
+@[expose] public def clashDef : Nat := 40
+public theorem transClashOk : midVal + clashDef = 48 := rfl
+EOF
+(cd "$DIAM" && "$STOCK_BIN/lake" build Diam.A Diam.APrime Diam.BPrime Diam.UseAPrime Diam.UseBPrime Diam.D Diam.OwnClash Diam.MidBase Diam.Mid Diam.TransClash >"$TMP/diam_lake.log" 2>&1) || { cat "$TMP/diam_lake.log" >&2; exit 1; }
+DIAM_LP="$DIAM/.lake/build/lib/lean:$STOCK_LIB"
+
+check "multi-target-nonleaf-sibling-clash" bash -c '
+  LEAN_PATH="'"$DIAM_LP"'" "'"$STOCK_LC"'" Diam.UseAPrime Diam.UseBPrime >"'"$TMP/nl_s.out"'" 2>"'"$TMP/nl_s.err"'" &&
+  HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$DIAM_LP"'" "'"$LEAP_LC"'" Diam.UseAPrime Diam.UseBPrime >"'"$TMP/nl_l.out"'" 2>"'"$TMP/nl_l.err"'"
+'
+
+check "multi-target-diamond-sibling-clash" bash -c '
+  LEAN_PATH="'"$DIAM_LP"'" "'"$STOCK_LC"'" -v Diam.UseAPrime Diam.D >"'"$TMP/dm_s.out"'" 2>"'"$TMP/dm_s.err"'" &&
+  HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$DIAM_LP"'" "'"$LEAP_LC"'" -v Diam.UseAPrime Diam.D >"'"$TMP/dm_l.out"'" 2>"'"$TMP/dm_l.err"'" &&
+  [ "$(grep -c "^replaying Diam\.D$" "'"$TMP/dm_l.out"'")" -eq 1 ] &&
+  [ "$(grep -c "^replaying Diam\.UseAPrime$" "'"$TMP/dm_l.out"'")" -eq 1 ]
+'
+
+check "multi-target-own-clash" bash -c '
+  LEAN_PATH="'"$DIAM_LP"'" "'"$STOCK_LC"'" Diam.UseAPrime Diam.OwnClash >"'"$TMP/oc_s.out"'" 2>"'"$TMP/oc_s.err"'" &&
+  HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$DIAM_LP"'" "'"$LEAP_LC"'" Diam.UseAPrime Diam.OwnClash >"'"$TMP/oc_l.out"'" 2>"'"$TMP/oc_l.err"'"
+'
+
+# 7c. Transitive closure clash: Diam.APrime, Diam.Mid (import all Diam.MidBase), and Diam.TransClash.
+check "multi-target-transitive-closure-clash" bash -c '
+  LEAN_PATH="'"$DIAM_LP"'" "'"$STOCK_LC"'" Diam.UseAPrime Diam.TransClash >"'"$TMP/tc_s.out"'" 2>"'"$TMP/tc_s.err"'" &&
+  HOME="'"$LEAP_HOME"'" LEAN_PATH="'"$DIAM_LP"'" "'"$LEAP_LC"'" Diam.UseAPrime Diam.TransClash >"'"$TMP/tc_l.out"'" 2>"'"$TMP/tc_l.err"'"
+'
+
+# 8. Freshly built `unsafe instance : Prop` (#1375) must be accepted, while a tampered `.oleap`
+#    theorem record carrying bit 8 (`unsafe`) must be rejected by both default and `--fresh` `leanchecker`.
+ln -sf "$LEAP_ELAB" "$TMP/bin/leap"
+UTHM="$TMP/unsafe_thm_oleap"
+mkdir -p "$UTHM"
+printf '%s\n' "$TOOLCHAIN" > "$UTHM/lean-toolchain"
+cat > "$UTHM/lakefile.toml" << 'EOF'
+name = "unsafe_thm_oleap"
+defaultTargets = ["UThm"]
+
+[[lean_lib]]
+name = "UThm"
+EOF
+cat > "$UTHM/UThm.lean" << 'EOF'
+class P : Prop where
+unsafe instance instSafe : P := ⟨⟩
+theorem uThm : True := trivial
+EOF
+(cd "$UTHM" && HOME="$LEAP_HOME" LEAP_NATIVE=off "$TMP/bin/leap" build UThm >"$TMP/uthm_build.log" 2>&1) || { cat "$TMP/uthm_build.log" >&2; exit 1; }
+
+check "unsafe-prop-instance-accepted" bash -c '
+  (cd "'"$UTHM"'" && HOME="'"$LEAP_HOME"'" "'"$LEAP_LC"'" UThm >"'"$TMP/uprop_d.out"'" 2>"'"$TMP/uprop_d.err"'") &&
+  (cd "'"$UTHM"'" && HOME="'"$LEAP_HOME"'" "'"$LEAP_LC"'" --fresh UThm >"'"$TMP/uprop_f.out"'" 2>"'"$TMP/uprop_f.err"'")
+'
+python3 - "$UTHM" << 'PY'
+import json, struct, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+art_path = None
+for d in (root / ".lake/leap").iterdir():
+    st = d / "status.jsonl"
+    if st.is_file():
+        for line in st.read_text().splitlines():
+            row = json.loads(line)
+            if row.get("module") == "UThm":
+                art_path = d / "artifacts" / f"{row['artifact']}.oleap"
+                break
+assert art_path and art_path.is_file(), f"missing UThm .oleap under {root}"
+data = bytearray(art_path.read_bytes())
+pos = data.find(b"leapcst\0")
+assert pos >= 0, "leapcst magic not found in .oleap"
+u32 = lambda off: struct.unpack_from("<I", data, pos + off)[0]
+num_consts = u32(8 + 1 * 4)
+off_const_offsets = u32(8 + 20 * 4)
+off_const_records = u32(8 + 21 * 4)
+flipped = 0
+for i in range(num_consts):
+    rec_off = off_const_records + u32(off_const_offsets + i * 4)
+    n_lparams = u32(rec_off + 4)
+    flags_off = pos + rec_off + 8 + (n_lparams + 1) * 4
+    flags = struct.unpack_from("<I", data, flags_off)[0]
+    if (flags & 0xff) == 2:  # Thm
+        struct.pack_into("<I", data, flags_off, flags | (1 << 8))
+        flipped += 1
+assert flipped >= 1, "no theorem record found in UThm .oleap"
+art_path.write_bytes(data)
+PY
+
+check "oleap-unsafe-theorem-rejected" bash -c '
+  ! (cd "'"$UTHM"'" && HOME="'"$LEAP_HOME"'" "'"$LEAP_LC"'" UThm >"'"$TMP/uthm_d.out"'" 2>"'"$TMP/uthm_d.err"'") &&
+  grep -q "unsafe flag" "'"$TMP/uthm_d.err"'" &&
+  ! (cd "'"$UTHM"'" && HOME="'"$LEAP_HOME"'" "'"$LEAP_LC"'" --fresh UThm >"'"$TMP/uthm_f.out"'" 2>"'"$TMP/uthm_f.err"'") &&
+  grep -q "unsafe flag" "'"$TMP/uthm_f.err"'"
+'
 
 echo "=== leanchecker-regress: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]

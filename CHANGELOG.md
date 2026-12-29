@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A project that uses Mathlib needs about 1 GB less disk space, and each edit opens about 19,000 fewer files: documentation and compiler data that is rarely read is opened when it is first needed. Builds after an edit and files that import Mathlib are about 0.1 s faster (#1389).
 - `leap cache get` in a project that depends on Mathlib is about 1 s faster: 13.4 s instead of 14.5 s for a new project (#1408).
 - `leap cache pack` ends with an error when another process changes a module's entry while its package is packed (#1369).
 - A file or script that runs with `leap env lean` or `leap lean` sees Lake's environment variables, such as `LEAN_PATH`, as with stock's `lake env lean` and `lake lean`: in its commands and in a script's `main`. Before, a script that looked for `.olean` files through them found none (#1108, #1399, #1412).
@@ -9,9 +10,16 @@
 - `leap env lean FILE` and `leap lean FILE` no longer build modules of dependencies that the file doesn't import, when the leap cache doesn't have them. In Clean, which uses two packages that the cache lacks, a first file over parts of Mathlib takes 10.6 s instead of 21.4 s. `leap lean FILE` also runs no more jobs of libraries that the file doesn't import, such as those that a library `needs` (#1403).
 - `leap env lean --run` runs a script again when a module below its imports has got another build that its imports don't see the difference of, as after an edit of a proof in a file with the module system. Before, it said that the object file of an import does not exist, and another `leap build` didn't help. When the imports have to be built again, the error now says that and names `leap build` (#1312).
 - **leap loads a library's `plugins`,** as `lake build` does: linters, attributes and options of a plugin work in the library's modules, in `leap build`, in `leap lean FILE` and in the editor, and a changed plugin rebuilds the library. Until now leap ignored plugins. **A build that passed with leap can fail now, with the lint errors that `lake build` reports too**, for example in ArkLib. A plugin has to be a Lean library or module of the workspace (`Lib:shared`, `+Module:dynlib`); for any other, leap prints a warning and builds the library without it (#1260).
+- After an edit in the middle of a long file, the editor shows the edited theorem's result at once: after 0.04 s instead of 0.45 s in the median of edits in two Strata files of 7,000 and 9,800 lines. Before, leap first cleared away the results of everything below it (#1123).
 - `leap export` needs less than half the memory and is twice as fast: an export of all of ArkLib takes 6.2 GB and 1:25 minutes instead of 14.4 GB and 2:54 (#1429).
 - `leap setup-file` works right after a change that a file's imports don't see, such as one of a private definition. Before, it ended with "missing built artifact for import" in projects that use Lean's module system (#1422).
 - Functions and projections in the patterns of a `match` have info as in stock Lean: hovers and go to definition find them, and Mathlib's linters see them (#1243).
+
+## 4.37-0.18, 4.36-0.18
+
+- The first command in a new Mathlib project without a `lake-manifest.json` works. Since 0.16, `leap cache get`, `leap build` and `lake update` ended there with "failed to execute" or an error of `lean`'s options: Mathlib's update hook built its own cache tool, which leap's users don't need. leap now leaves the hook out unless you set `MATHLIB_NO_CACHE_ON_UPDATE` yourself (#1464).
+- A program that leap runs and that imports modules at run time no longer stops now and then with "refusing to import uncommitted kernel section" (#1446).
+- Building Mathlib itself takes no more memory at the peak than with 0.16. With 0.17 it took about 5% more (#1454).
 
 ## 4.37-0.17, 4.36-0.17
 

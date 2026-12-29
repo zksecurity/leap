@@ -6,37 +6,30 @@
 //! Leap's kernel performed the check.
 //!
 //! Verification rules:
-//! - Every mode (`leanchecker [mods...]`, `--fresh`, and `--from-export`) checks every declaration from scratch in
-//!   this run using Leap's kernel; no prior check, bootstrap image, or cached record is reused.
-//! - Default mode (`leanchecker [mods...]`) checks every target module and its transitive imports from their `.olean`
-//!   files on disk in this run using per-module kernel views.
+//! - `--fresh`, `--from-export`, and `leap check` verify every declaration and proof from scratch in this run
+//!   using Leap's kernel; no prior check, bootstrap image, or cached record is reused.
+//! - Default mode (`leanchecker [mods...]`) checks every target module in full (including its theorem proofs)
+//!   while trusting the proofs of imported theorems (declaring omitted imported theorems as safe axioms, so a
+//!   target's proof may depend on them without verifying their proofs), matching stock Lean's `leanchecker`.
 //! - Every `.olean` module's exported and server parts are checked for consistency against its most private part.
 //! - Every inductive type's metadata and every constructor and recursor are verified bidirectionally against what
 //!   `leap_kernel` generated, after `input.flush()` succeeds. Expression comparison erases binder names, binder info,
 //!   `let` non-dependence flags, and `mdata` nodes (as `leap_kernel` does).
 //! - When no Lean core (`Init`/`Std`/`Lean`/`Lake`) `.olean` exists on `LEAN_PATH`, core modules are decoded from
-//!   Leap's release toolchain `Section::Constants` (never `Section::Kernel`) and checked from scratch, all-or-nothing.
+//!   Leap's release toolchain `Section::Constants` (never `Section::Kernel`), all-or-nothing (checked from scratch
+//!   with `--fresh`, or with imported theorem proofs omitted in default mode).
 
-use super::const_section::{ConstSection, DecodeMemo, MutStoreSink};
-use super::deps::DependencySet;
-use super::module_data::ModuleData as LeapModuleData;
-use super::plan::Import as PlanImport;
-use crate::artifact::{Hash, Section as ArtifactSection};
 use crate::env::{Block, Const, Hints, Kind, RecRule, Store};
 use crate::expr::{BI, E, Expr, KV, ProjIndex};
 use crate::kernel::ToKernel;
 use crate::level::{LNode, Level, Levels};
 use crate::name::{Name, Part};
-use lean_rt::obj::Ref;
-use lean_rt::verified::{Image, Toolchain};
-use lean_rt::view::{List, Nat};
-use lean_rt::views as lean;
+use lean_rt::verified::Toolchain;
 use leap_kernel::declaration::{
     Constructor, Declaration, Inductive, InductiveBlock, QuotientKind, Safety, Signature,
 };
 use leap_kernel::env::{Decl as KDecl, Hints as KHints, Kind as KKind};
 use leap_kernel::parse::Input;
-use leap_kernel::parse::artifact::{Import as KImport, Module as KModule, Provenance};
 use leap_kernel::term::{self as kt, Node as KNode, Univ as KUniv};
 use num_bigint::BigUint;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -45,13 +38,13 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-const STOCK_TOOLCHAIN: Toolchain<'static> = Toolchain { version: env!("LEAN_VERSION"), githash: env!("LEAN_GITHASH") };
+pub(super) const STOCK_TOOLCHAIN: Toolchain<'static> =
+    Toolchain { version: env!("LEAN_VERSION"), githash: env!("LEAN_GITHASH") };
 const CORE_ROOTS: &[&str] = &["Init", "Std", "Lean", "Lake"];
 
 const HELP: &str = "\
-leanchecker (Leap) — verify Lean .olean files and NDJSON exports using Leap's kernel.
+leanchecker (Leap) — verify Lean .oleap/.olean files and NDJSON exports using Leap's kernel.
 
 Usage:
   leanchecker [OPTIONS] [MODULE...]
@@ -65,9 +58,11 @@ Options:
   --silent         Suppress informational stdout messages
   -h, --help       Show this help text
 
-Note: checking is performed by Leap's kernel, not Lean's C++ kernel. Every run checks
-targets and their transitive imports from their .olean files from scratch; no prior check,
-bootstrap image, or cache record is reused.";
+Note: checking is performed by Leap's kernel, not Lean's C++ kernel. By default Leap checks the
+targets and the imported declarations they need, trusting imported theorem proofs (omitted
+imported theorems are declared as axioms); use `--fresh` or `leap check` to check every
+declaration, proof, and axiom from scratch. File decoding runs in a separate process apart from
+the kernel.";
 
 /// Entry point when invoked as `leanchecker`.
 pub fn main(args: &[String]) -> i32 {
@@ -101,29 +96,43 @@ struct CliOpts {
     fresh: bool,
     verbose: bool,
     silent: bool,
+    set_dir: Option<PathBuf>,
     positional: Vec<String>,
 }
 
 fn parse_cli(args: &[String]) -> CliOpts {
-    let mut flags = Vec::new();
+    let mut from_export = false;
+    let mut fresh = false;
+    let mut verbose = false;
+    let mut silent = false;
+    let mut set_dir = None;
     let mut positional = Vec::new();
-    for a in args {
-        if a.starts_with('-') {
-            flags.push(a.as_str());
-        } else {
-            positional.push(a.clone());
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--from-export" => from_export = true,
+            "--fresh" => fresh = true,
+            "-v" | "--verbose" => verbose = true,
+            "--silent" => silent = true,
+            "--set" => {
+                if let Some(next) = args.get(i + 1) {
+                    set_dir = Some(PathBuf::from(next));
+                    i += 1;
+                }
+            }
+            s if s.starts_with("--set=") => {
+                set_dir = Some(PathBuf::from(&s["--set=".len()..]));
+            }
+            s if s.starts_with('-') => {}
+            _ => positional.push(args[i].clone()),
         }
+        i += 1;
     }
-    CliOpts {
-        from_export: flags.contains(&"--from-export"),
-        fresh: flags.contains(&"--fresh"),
-        verbose: flags.contains(&"-v") || flags.contains(&"--verbose"),
-        silent: flags.contains(&"--silent"),
-        positional,
-    }
+    CliOpts { from_export, fresh, verbose, silent, set_dir, positional }
 }
 
-fn println_unless_silent(msg: &str, silent: bool) {
+pub(super) fn println_unless_silent(msg: &str, silent: bool) {
     if !silent {
         println!("{msg}");
     }
@@ -138,7 +147,13 @@ fn run(args: &[String]) -> Result<i32, String> {
     }
 }
 
-fn kernel_threads() -> NonZeroUsize {
+pub(super) fn kernel_threads() -> NonZeroUsize {
+    if let Ok(v) = std::env::var("LEAN_NUM_THREADS")
+        && let Ok(n) = v.trim().parse::<usize>()
+        && let Some(nz) = NonZeroUsize::new(n)
+    {
+        return nz;
+    }
     std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
 
@@ -231,33 +246,52 @@ fn find_olean_on_path(name: &str, sp: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn find_all_oleans(sp: &[PathBuf]) -> Vec<(String, PathBuf)> {
+/// Find `.olean` modules matching `target` (exact match, plus `<target>.*` submodules when `include_prefix` is true)
+/// without scanning unrelated subtrees on `LEAN_PATH`.
+fn find_oleans_for_target(sp: &[PathBuf], target: &str, include_prefix: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = FxHashSet::default();
+    let segs: Vec<&str> = target.split('.').collect();
+    let mut rel_dir = PathBuf::new();
+    for s in &segs {
+        rel_dir.push(s);
+    }
+    let mut rel_file = rel_dir.clone();
+    rel_file.set_extension("olean");
+
     for root in sp {
         if !root.is_dir() {
             continue;
         }
-        let mut stack = vec![(root.clone(), Vec::<String>::new())];
-        while let Some((dir, segs)) = stack.pop() {
-            let Ok(rd) = fs::read_dir(&dir) else { continue };
-            let mut entries: Vec<_> = rd.flatten().collect();
-            entries.sort_by_key(|e| e.file_name());
-            for entry in entries {
-                let path = entry.path();
-                let Ok(ft) = entry.file_type() else { continue };
-                let fname = entry.file_name();
-                let Some(fstr) = fname.to_str() else { continue };
-                if ft.is_dir() {
-                    let mut next = segs.clone();
-                    next.push(fstr.to_string());
-                    stack.push((path, next));
-                } else if ft.is_file() && let Some(stem) = fstr.strip_suffix(".olean") {
-                    let mut next = segs.clone();
-                    next.push(stem.to_string());
-                    let mod_name = next.join(".");
-                    if seen.insert(mod_name.clone()) {
-                        out.push((mod_name, path));
+        let exact = root.join(&rel_file);
+        if exact.is_file() && seen.insert(target.to_string()) {
+            out.push(target.to_string());
+        }
+        if include_prefix {
+            let sub_root = root.join(&rel_dir);
+            if sub_root.is_dir() {
+                let mut stack = vec![(sub_root, segs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())];
+                while let Some((dir, cur_segs)) = stack.pop() {
+                    let Ok(rd) = fs::read_dir(&dir) else { continue };
+                    let mut entries: Vec<_> = rd.flatten().collect();
+                    entries.sort_by_key(|e| e.file_name());
+                    for entry in entries {
+                        let path = entry.path();
+                        let Ok(ft) = entry.file_type() else { continue };
+                        let fname = entry.file_name();
+                        let Some(fstr) = fname.to_str() else { continue };
+                        if ft.is_dir() {
+                            let mut next = cur_segs.clone();
+                            next.push(fstr.to_string());
+                            stack.push((path, next));
+                        } else if ft.is_file() && let Some(stem) = fstr.strip_suffix(".olean") {
+                            let mut next = cur_segs.clone();
+                            next.push(stem.to_string());
+                            let mod_name = next.join(".");
+                            if seen.insert(mod_name.clone()) {
+                                out.push(mod_name);
+                            }
+                        }
                     }
                 }
             }
@@ -266,775 +300,42 @@ fn find_all_oleans(sp: &[PathBuf]) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn adjust_olean_level(olean: &Path, suffix: &str) -> PathBuf {
+pub(super) fn adjust_olean_level(olean: &Path, suffix: &str) -> PathBuf {
     let mut os = olean.as_os_str().to_os_string();
     os.push(suffix);
     PathBuf::from(os)
 }
 
-// ---------------------------------------------------------------------------
-// Standalone verified `.olean` decoder into `crate::env::Store`
-// ---------------------------------------------------------------------------
-
-struct OleanDecoder<'a> {
-    st: &'a mut Store,
-    name_memo: FxHashMap<usize, Name>,
-    level_memo: FxHashMap<usize, Level>,
-    expr_memo: FxHashMap<usize, Expr>,
+fn has_any_core_olean(sp: &[PathBuf]) -> bool {
+    fn dir_has_olean(dir: &Path) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else { return false };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if dir_has_olean(&p) {
+                    return true;
+                }
+            } else if p.extension().is_some_and(|e| e == "olean") {
+                return true;
+            }
+        }
+        false
+    }
+    for root in sp {
+        for core in CORE_ROOTS {
+            if root.join(format!("{core}.olean")).is_file() {
+                return true;
+            }
+            let sub = root.join(core);
+            if sub.is_dir() && dir_has_olean(&sub) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-impl<'a> OleanDecoder<'a> {
-    fn new(st: &'a mut Store) -> Self {
-        Self { st, name_memo: FxHashMap::default(), level_memo: FxHashMap::default(), expr_memo: FxHashMap::default() }
-    }
-
-    fn name(&mut self, n: Ref<'_, lean::Name>) -> Result<Name, String> {
-        let raw = n.erase();
-        if raw.is_scalar() {
-            return Ok(Name::ANON);
-        }
-        let addr = raw.addr();
-        if let Some(&cached) = self.name_memo.get(&addr) {
-            return Ok(cached);
-        }
-        let res = match n.view() {
-            lean::NameView::Anonymous => Name::ANON,
-            lean::NameView::Str(s) => {
-                let pre = self.name(s.pre())?;
-                self.st.names.str(pre, s.str().as_str())
-            }
-            lean::NameView::Num(num) => {
-                let pre = self.name(num.pre())?;
-                let v = num
-                    .i()
-                    .small()
-                    .ok_or_else(|| "numeric name component exceeds u64".to_string())?;
-                self.st.names.num(pre, v as u64)
-            }
-        };
-        self.name_memo.insert(addr, res);
-        Ok(res)
-    }
-
-    fn name_list(&mut self, l: Ref<'_, List<lean::Name>>) -> Result<Vec<Name>, String> {
-        let mut out = Vec::new();
-        for n in l.iter() {
-            out.push(self.name(n)?);
-        }
-        Ok(out)
-    }
-
-    fn level(&mut self, o: Ref<'_>) -> Result<Level, String> {
-        if o.is_scalar() {
-            return Ok(crate::level::LevelStore::ZERO);
-        }
-        let addr = o.addr();
-        if let Some(&cached) = self.level_memo.get(&addr) {
-            return Ok(cached);
-        }
-        let res = match o.tag() {
-            0 => crate::level::LevelStore::ZERO,
-            1 => {
-                let u = self.level(o.field(0))?;
-                self.st.lv.succ(u)
-            }
-            2 => {
-                let u = self.level(o.field(0))?;
-                let v = self.level(o.field(1))?;
-                self.st.lv.max_raw(u, v)
-            }
-            3 => {
-                let u = self.level(o.field(0))?;
-                let v = self.level(o.field(1))?;
-                self.st.lv.imax_raw(u, v)
-            }
-            4 => {
-                let n_ref = o.field(0).downcast::<lean::Name>().map_err(|e| e.to_string())?;
-                let n = self.name(n_ref)?;
-                self.st.lv.param(n)
-            }
-            5 => return Err("unexpected level metavariable in .olean".into()),
-            t => return Err(format!("unexpected level tag {t} in .olean")),
-        };
-        self.level_memo.insert(addr, res);
-        Ok(res)
-    }
-
-    fn expr(&mut self, root: Ref<'_>) -> Result<Expr, String> {
-        // Explicit stack for arbitrarily deep expressions without risking Rust stack overflow.
-        let mut stack: Vec<(Ref<'_>, bool)> = vec![(root, false)];
-        while let Some((o, expanded)) = stack.pop() {
-            let addr = o.addr();
-            if !o.is_scalar() && self.expr_memo.contains_key(&addr) {
-                continue;
-            }
-            if o.is_scalar() {
-                return Err("unexpected scalar object as Expr in .olean".into());
-            }
-            let t = o.tag();
-            if !expanded {
-                match t {
-                    5 => {
-                        // App(f, a)
-                        stack.push((o, true));
-                        stack.push((o.field(1), false));
-                        stack.push((o.field(0), false));
-                        continue;
-                    }
-                    6 | 7 => {
-                        // Lam / ForallE (name, ty, body)
-                        stack.push((o, true));
-                        stack.push((o.field(2), false));
-                        stack.push((o.field(1), false));
-                        continue;
-                    }
-                    8 => {
-                        // LetE (name, ty, val, body)
-                        stack.push((o, true));
-                        stack.push((o.field(3), false));
-                        stack.push((o.field(2), false));
-                        stack.push((o.field(1), false));
-                        continue;
-                    }
-                    10 => {
-                        // MData (kv, expr)
-                        stack.push((o, true));
-                        stack.push((o.field(1), false));
-                        continue;
-                    }
-                    11 => {
-                        // Proj (typeName, idx, struct)
-                        stack.push((o, true));
-                        stack.push((o.field(2), false));
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            let built = match t {
-                0 => {
-                    // BVar
-                    let idx = o.field(0);
-                    let i = if idx.is_scalar() {
-                        u32::try_from(idx.unbox()).map_err(|_| "bvar index exceeds u32".to_string())?
-                    } else {
-                        let nat = idx.downcast::<Nat>().map_err(|e| e.to_string())?;
-                        nat.to_machine::<u32>().ok_or_else(|| "bvar index exceeds u32".to_string())?
-                    };
-                    self.st.bvar(i)
-                }
-                1 => return Err("unexpected free variable in .olean constant".into()),
-                2 => return Err("unexpected metavariable in .olean constant".into()),
-                3 => {
-                    // Sort
-                    let l = self.level(o.field(0))?;
-                    self.st.sort(l)
-                }
-                4 => {
-                    // Const
-                    let n_ref = o.field(0).downcast::<lean::Name>().map_err(|e| e.to_string())?;
-                    let n = self.name(n_ref)?;
-                    let mut l = o.field(1);
-                    if l.is_scalar() {
-                        self.st.cnst_l(n, Levels(0))
-                    } else {
-                        let mut us = Vec::new();
-                        while !l.is_scalar() {
-                            us.push(self.level(l.field(0))?);
-                            l = l.field(1);
-                        }
-                        self.st.cnst(n, &us)
-                    }
-                }
-                5 => {
-                    let f = self.expr_memo[&o.field(0).addr()];
-                    let a = self.expr_memo[&o.field(1).addr()];
-                    self.st.app(f, a)
-                }
-                6 | 7 => {
-                    let n_ref = o.field(0).downcast::<lean::Name>().map_err(|e| e.to_string())?;
-                    let x = self.name(n_ref)?;
-                    let ty = self.expr_memo[&o.field(1).addr()];
-                    let b = self.expr_memo[&o.field(2).addr()];
-                    let bi = match o.scalar_field::<u8>(3, 8) {
-                        0 => BI::Default,
-                        1 => BI::Implicit,
-                        2 => BI::StrictImplicit,
-                        _ => BI::Inst,
-                    };
-                    if t == 6 { self.st.lam(x, bi, ty, b) } else { self.st.pi(x, bi, ty, b) }
-                }
-                8 => {
-                    let n_ref = o.field(0).downcast::<lean::Name>().map_err(|e| e.to_string())?;
-                    let x = self.name(n_ref)?;
-                    let ty = self.expr_memo[&o.field(1).addr()];
-                    let v = self.expr_memo[&o.field(2).addr()];
-                    let b = self.expr_memo[&o.field(3).addr()];
-                    let nd = o.scalar_field::<u8>(4, 8) != 0;
-                    self.st.mk(E::Let(x, ty, v, b, nd))
-                }
-                9 => {
-                    // Lit
-                    let l = o.field(0);
-                    let v = l.field(0);
-                    if l.tag() == 0 {
-                        if v.is_scalar() {
-                            self.st.nat_lit(v.unbox() as u64)
-                        } else {
-                            let big = lean_rt::prims::num::big(v)
-                                .to_biguint()
-                                .ok_or_else(|| "negative nat literal in .olean".to_string())?;
-                            let i = self.st.ex.bignats.intern(big);
-                            self.st.mk(E::BigNat(i))
-                        }
-                    } else {
-                        let s = v.str();
-                        let i = self.st.ex.strs.intern(s.into());
-                        self.st.mk(E::Str(i))
-                    }
-                }
-                10 => {
-                    // MData: kernel erases metadata; keep inner expr wrapped with empty KV.
-                    let inner = self.expr_memo[&o.field(1).addr()];
-                    self.st.mdata(KV(0), inner)
-                }
-                11 => {
-                    let s_ref = o.field(0).downcast::<lean::Name>().map_err(|e| e.to_string())?;
-                    let s = self.name(s_ref)?;
-                    let idx = o.field(1);
-                    let y = self.expr_memo[&o.field(2).addr()];
-                    let index = if idx.is_scalar() {
-                        match u32::try_from(idx.unbox()) {
-                            Ok(i) => ProjIndex::Small(i),
-                            Err(_) => self.st.ex.proj_index(BigUint::from(idx.unbox())),
-                        }
-                    } else {
-                        let nat = idx.downcast::<Nat>().map_err(|e| e.to_string())?;
-                        match nat.to_machine::<u32>() {
-                            Some(i) => ProjIndex::Small(i),
-                            None => self.st.ex.proj_index(
-                                lean_rt::prims::num::big(nat.erase())
-                                    .to_biguint()
-                                    .ok_or_else(|| "negative proj index".to_string())?,
-                            ),
-                        }
-                    };
-                    self.st.mk(E::Proj(s, index, y))
-                }
-                other => return Err(format!("unexpected Expr tag {other} in .olean")),
-            };
-            self.expr_memo.insert(addr, built);
-        }
-        Ok(self.expr_memo[&root.addr()])
-    }
-
-    fn count_u32(n: Ref<'_, Nat>, what: &str) -> Result<u32, String> {
-        n.small()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| format!("{what}: not a count below 2^32"))
-    }
-
-    fn constant(&mut self, info: Ref<'_, lean::ConstantInfo>) -> Result<Const, String> {
-        use lean::ConstantInfoView as V;
-        let cv = match info.view() {
-            V::AxiomInfo(c) => c.val().to_constant_val(),
-            V::DefnInfo(c) => c.val().to_constant_val(),
-            V::ThmInfo(c) => c.val().to_constant_val(),
-            V::OpaqueInfo(c) => c.val().to_constant_val(),
-            V::QuotInfo(c) => c.val().to_constant_val(),
-            V::InductInfo(c) => c.val().to_constant_val(),
-            V::CtorInfo(c) => c.val().to_constant_val(),
-            V::RecInfo(c) => c.val().to_constant_val(),
-        };
-        let name = self.name(cv.name())?;
-        let lparams = self.name_list(cv.level_params())?;
-        let ty = self.expr(cv.type_().erase())?;
-        let (kind, unsafe_) = match info.view() {
-            V::AxiomInfo(c) => (Kind::Axiom, c.val().is_unsafe()),
-            V::DefnInfo(c) => {
-                let v = c.val();
-                let hints = match v.hints().view() {
-                    lean::ReducibilityHintsView::Opaque => Hints::Opaque,
-                    lean::ReducibilityHintsView::Abbrev => Hints::Abbrev,
-                    lean::ReducibilityHintsView::Regular(r) => Hints::Regular(r.field0()),
-                };
-                let safety = v.safety();
-                if safety > 2 {
-                    return Err(format!("{}: invalid definition safety {safety}", self.st.names.display(name)));
-                }
-                let all = Block::of(name, self.name_list(v.all())?);
-                (Kind::Def { value: self.expr(v.value().erase())?, hints, all, partial: safety == 2 }, safety == 0)
-            }
-            V::ThmInfo(c) => {
-                let v = c.val();
-                let all = Block::of(name, self.name_list(v.all())?);
-                (Kind::Thm { value: self.expr(v.value().erase())?.into(), all }, false)
-            }
-            V::OpaqueInfo(c) => {
-                let v = c.val();
-                let all = Block::of(name, self.name_list(v.all())?);
-                (Kind::Opaque { value: self.expr(v.value().erase())?, all }, v.is_unsafe())
-            }
-            V::QuotInfo(c) => {
-                let q = c.val().kind();
-                if q > 3 {
-                    return Err(format!("{}: invalid quotient kind {q}", self.st.names.display(name)));
-                }
-                (Kind::Quot(q), false)
-            }
-            V::InductInfo(c) => {
-                let v = c.val();
-                let nparams = Self::count_u32(v.num_params(), "numParams")?;
-                let nindices = Self::count_u32(v.num_indices(), "numIndices")?;
-                let all = self.name_list(v.all())?;
-                let ctors = self.name_list(v.ctors())?;
-                let nnested = Self::count_u32(v.num_nested(), "numNested")?;
-                (
-                    Kind::Induct { nparams, nindices, all, ctors, is_rec: v.is_rec(), reflexive: v.is_reflexive(), nnested },
-                    v.is_unsafe(),
-                )
-            }
-            V::CtorInfo(c) => {
-                let v = c.val();
-                let induct = self.name(v.induct())?;
-                let cidx = Self::count_u32(v.cidx(), "cidx")?;
-                let nparams = Self::count_u32(v.num_params(), "numParams")?;
-                let nfields = Self::count_u32(v.num_fields(), "numFields")?;
-                (Kind::Ctor { induct, cidx, nparams, nfields }, v.is_unsafe())
-            }
-            V::RecInfo(c) => {
-                let v = c.val();
-                let all = self.name_list(v.all())?;
-                let nparams = Self::count_u32(v.num_params(), "numParams")?;
-                let nindices = Self::count_u32(v.num_indices(), "numIndices")?;
-                let nmotives = Self::count_u32(v.num_motives(), "numMotives")?;
-                let nminors = Self::count_u32(v.num_minors(), "numMinors")?;
-                let mut rules = Vec::new();
-                for r in v.rules().iter() {
-                    rules.push(RecRule {
-                        ctor: self.name(r.ctor())?,
-                        nfields: Self::count_u32(r.nfields(), "nfields")?,
-                        rhs: self.expr(r.rhs().erase())?,
-                    });
-                }
-                (Kind::Rec { all, nparams, nindices, nmotives, nminors, rules, k: v.k() }, v.is_unsafe())
-            }
-        };
-        Ok(Const { name, lparams, ty, kind, unsafe_ })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Module loading, `.olean` part-consistency checks, and all-or-nothing core fallback
-// ---------------------------------------------------------------------------
-
-struct LoadedModule {
-    is_module: bool,
-    /// Imports recorded in the exported part (`parts[0].imports`), used by stock default mode.
-    exported_imports: Vec<PlanImport>,
-    /// Union of imports across all parts (used by `--fresh` to traverse the full private import closure).
-    all_imports: Vec<PlanImport>,
-    /// Constants of the most private part present.
-    consts: Vec<Const>,
-    /// Non-partial definitions owned by this module that are exported as axioms in its exported part.
-    unexposed_defs: Vec<Name>,
-}
-
-fn expr_alpha_eq(st: &Store, a: Expr, b: Expr) -> bool {
-    let mut stack = vec![(a, b)];
-    let mut visited: FxHashSet<(Expr, Expr)> = FxHashSet::default();
-    while let Some((mut x, mut y)) = stack.pop() {
-        while let E::MData(_, inner) = st.get(x) {
-            x = inner;
-        }
-        while let E::MData(_, inner) = st.get(y) {
-            y = inner;
-        }
-        if x == y || !visited.insert((x, y)) {
-            continue;
-        }
-        match (st.get(x), st.get(y)) {
-            (E::BVar(i), E::BVar(j)) => {
-                if i != j {
-                    return false;
-                }
-            }
-            (E::Sort(l1), E::Sort(l2)) => {
-                if !level_struct_eq(st, l1, l2) {
-                    return false;
-                }
-            }
-            (E::Const(n1, us1), E::Const(n2, us2)) => {
-                if n1 != n2 {
-                    return false;
-                }
-                let ls1 = st.lv.list_get(us1);
-                let ls2 = st.lv.list_get(us2);
-                if ls1.len() != ls2.len() || !ls1.iter().zip(ls2).all(|(&a, &b)| level_struct_eq(st, a, b)) {
-                    return false;
-                }
-            }
-            (E::App(f1, a1), E::App(f2, a2)) => {
-                stack.push((f1, f2));
-                stack.push((a1, a2));
-            }
-            (E::Lam(_, _, t1, b1), E::Lam(_, _, t2, b2)) | (E::Pi(_, _, t1, b1), E::Pi(_, _, t2, b2)) => {
-                stack.push((t1, t2));
-                stack.push((b1, b2));
-            }
-            (E::Let(_, t1, v1, b1, _), E::Let(_, t2, v2, b2, _)) => {
-                stack.push((t1, t2));
-                stack.push((v1, v2));
-                stack.push((b1, b2));
-            }
-            (E::Proj(s1, i1, e1), E::Proj(s2, i2, e2)) => {
-                if s1 != s2 || i1 != i2 {
-                    return false;
-                }
-                stack.push((e1, e2));
-            }
-            (E::Nat(n1), E::Nat(n2)) => {
-                if n1 != n2 {
-                    return false;
-                }
-            }
-            (E::BigNat(i1), E::BigNat(i2)) => {
-                if st.ex.bignats[i1 as usize] != st.ex.bignats[i2 as usize] {
-                    return false;
-                }
-            }
-            (E::Str(i1), E::Str(i2)) => {
-                if st.ex.strs[i1 as usize] != st.ex.strs[i2 as usize] {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn level_struct_eq(st: &Store, a: Level, b: Level) -> bool {
-    if a == b {
-        return true;
-    }
-    match (st.lv.get(a), st.lv.get(b)) {
-        (LNode::Zero, LNode::Zero) => true,
-        (LNode::Succ(x), LNode::Succ(y)) => level_struct_eq(st, x, y),
-        (LNode::Max(x1, y1), LNode::Max(x2, y2)) | (LNode::IMax(x1, y1), LNode::IMax(x2, y2)) => {
-            level_struct_eq(st, x1, x2) && level_struct_eq(st, y1, y2)
-        }
-        (LNode::Param(n1), LNode::Param(n2)) => n1 == n2,
-        _ => false,
-    }
-}
-
-fn hints_eq(a: &Hints, b: &Hints) -> bool {
-    match (a, b) {
-        (Hints::Opaque, Hints::Opaque) | (Hints::Abbrev, Hints::Abbrev) => true,
-        (Hints::Regular(x), Hints::Regular(y)) => x == y,
-        _ => false,
-    }
-}
-
-/// Compare two `Const` entries for full structural equality (modulo binder names, binder infos, `mdata`, `let` nondep).
-fn const_struct_eq(st: &Store, a: &Const, b: &Const) -> bool {
-    if a.name != b.name || a.lparams != b.lparams || a.unsafe_ != b.unsafe_ || !expr_alpha_eq(st, a.ty, b.ty) {
-        return false;
-    }
-    match (&a.kind, &b.kind) {
-        (Kind::Axiom, Kind::Axiom) => true,
-        (
-            Kind::Def { value: v1, hints: h1, all: a1, partial: p1 },
-            Kind::Def { value: v2, hints: h2, all: a2, partial: p2 },
-        ) => p1 == p2 && hints_eq(h1, h2) && a1 == a2 && expr_alpha_eq(st, *v1, *v2),
-        (Kind::Thm { value: v1, all: a1 }, Kind::Thm { value: v2, all: a2 }) => {
-            a1 == a2 && expr_alpha_eq(st, v1.expect_ready(), v2.expect_ready())
-        }
-        (Kind::Opaque { value: v1, all: a1 }, Kind::Opaque { value: v2, all: a2 }) => {
-            a1 == a2 && expr_alpha_eq(st, *v1, *v2)
-        }
-        (Kind::Quot(q1), Kind::Quot(q2)) => q1 == q2,
-        (
-            Kind::Induct { nparams: p1, nindices: i1, all: a1, ctors: c1, is_rec: r1, reflexive: x1, nnested: n1 },
-            Kind::Induct { nparams: p2, nindices: i2, all: a2, ctors: c2, is_rec: r2, reflexive: x2, nnested: n2 },
-        ) => p1 == p2 && i1 == i2 && a1 == a2 && c1 == c2 && r1 == r2 && x1 == x2 && n1 == n2,
-        (
-            Kind::Ctor { induct: i1, cidx: c1, nparams: p1, nfields: f1 },
-            Kind::Ctor { induct: i2, cidx: c2, nparams: p2, nfields: f2 },
-        ) => i1 == i2 && c1 == c2 && p1 == p2 && f1 == f2,
-        (
-            Kind::Rec { all: a1, nparams: p1, nindices: i1, nmotives: m1, nminors: mi1, rules: r1, k: k1 },
-            Kind::Rec { all: a2, nparams: p2, nindices: i2, nmotives: m2, nminors: mi2, rules: r2, k: k2 },
-        ) => {
-            a1 == a2
-                && p1 == p2
-                && i1 == i2
-                && m1 == m2
-                && mi1 == mi2
-                && k1 == k2
-                && r1.len() == r2.len()
-                && r1
-                    .iter()
-                    .zip(r2)
-                    .all(|(x, y)| x.ctor == y.ctor && x.nfields == y.nfields && expr_alpha_eq(st, x.rhs, y.rhs))
-        }
-        _ => false,
-    }
-}
-
-/// Verify that a constant in an exported or server `.olean` part is consistent with the private part:
-/// - must exist in the private part with identical `levelParams` and `type`;
-/// - if the shallower part carries a full body/inductive/ctor/rec/quot, it must equal the private part;
-/// - otherwise an axiom stub in the shallower part is allowed only when the private part is a def, thm, or opaque
-///   with matching `unsafe_` flag (unexposed definition/theorem stub under Lean's module system).
-fn verify_part_constant(st: &Store, module: &str, part_name: &str, shallow: &Const, priv_map: &FxHashMap<Name, &Const>) -> Result<(), String> {
-    let dname = st.names.display(shallow.name);
-    let Some(&priv_c) = priv_map.get(&shallow.name) else {
-        return Err(format!("{module}: {part_name} part declares '{dname}', absent from private part"));
-    };
-    if shallow.lparams != priv_c.lparams || !expr_alpha_eq(st, shallow.ty, priv_c.ty) {
-        return Err(format!("{module}: {part_name} part disagrees with private part on signature of '{dname}'"));
-    }
-    if const_struct_eq(st, shallow, priv_c) {
-        return Ok(());
-    }
-    // Under the module system (`Lean/AddDecl.lean:128-142`), an unexposed theorem, definition, or opaque constant is
-    // exported as an axiom stub with `isUnsafe := safety != .safe` (so `partial` definitions export as `unsafe` axioms).
-    if matches!(shallow.kind, Kind::Axiom) {
-        let expected_unsafe = match &priv_c.kind {
-            Kind::Thm { .. } => Some(false),
-            Kind::Def { partial, .. } => Some(priv_c.unsafe_ || *partial),
-            Kind::Opaque { .. } => Some(priv_c.unsafe_),
-            _ => None,
-        };
-        if expected_unsafe == Some(shallow.unsafe_) {
-            return Ok(());
-        }
-    }
-    Err(format!("{module}: {part_name} part disagrees with private part on declaration '{dname}'"))
-}
-
-struct ModuleLoader {
-    search_path: Vec<PathBuf>,
-    release_core: Option<DependencySet>,
-    release_core_index: FxHashMap<String, usize>,
-    release_core_used: BTreeSet<String>,
-}
-
-impl ModuleLoader {
-    fn new(sp: Vec<PathBuf>) -> Self {
-        // All-or-nothing core fallback: if ANY core `.olean` exists on `LEAN_PATH`, never fall back to Leap's release.
-        let any_core_olean = find_all_oleans(&sp).iter().any(|(m, _)| is_core_module(m));
-        let (release_core, release_core_index) = if any_core_olean {
-            (None, FxHashMap::default())
-        } else {
-            match crate::cli::try_toolchain_set() {
-                Ok(dir) if dir.join("modules.txt").is_file() => {
-                    let set = DependencySet::load(&dir);
-                    let idx: FxHashMap<String, usize> =
-                        set.modules.iter().enumerate().map(|(i, m)| (m.header.module.clone(), i)).collect();
-                    (Some(set), idx)
-                }
-                _ => (None, FxHashMap::default()),
-            }
-        };
-        Self { search_path: sp, release_core, release_core_index, release_core_used: BTreeSet::new() }
-    }
-
-    fn load(&mut self, st: &mut Store, module: &str) -> Result<LoadedModule, String> {
-        if let Some(olean) = find_olean_on_path(module, &self.search_path) {
-            return self.load_from_olean(st, module, &olean);
-        }
-        if is_core_module(module)
-            && let Some(&k) = self.release_core_index.get(module)
-        {
-            self.release_core_used.insert(module.to_string());
-            return self.load_from_release_core(st, module, k);
-        }
-        let expected = self
-            .search_path
-            .first()
-            .map(|d| d.join(module_rel_olean(module)))
-            .unwrap_or_else(|| module_rel_olean(module));
-        Err(format!("object file '{}' of module {module} does not exist", expected.display()))
-    }
-
-    fn load_from_olean(&self, st: &mut Store, module: &str, olean: &Path) -> Result<LoadedModule, String> {
-        let mut files: Vec<PathBuf> = vec![olean.to_path_buf()];
-        let s_file = adjust_olean_level(olean, ".server");
-        let has_server = s_file.is_file();
-        let p_file = adjust_olean_level(olean, ".private");
-        let has_private = has_server && p_file.is_file();
-        if has_server {
-            files.push(s_file);
-            if has_private {
-                files.push(p_file);
-            }
-        }
-        let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-        let image = Image::read_unhashed(&refs, &STOCK_TOOLCHAIN).map_err(|r| r.0)?;
-
-        let n = files.len();
-        let mut part_datas = Vec::with_capacity(n);
-        for i in 0..n {
-            part_datas.push(image.module_data(i).map_err(|e| format!("{module} part {i}: {e}"))?);
-        }
-
-        let decode_imports = |d: Ref<'_, lean::ModuleData>| -> Vec<PlanImport> {
-            d.imports()
-                .iter()
-                .map(|imp| PlanImport {
-                    module: crate::name::lean_module_text(imp.module()),
-                    import_all: imp.import_all(),
-                    is_exported: imp.is_exported(),
-                    is_meta: imp.is_meta(),
-                })
-                .collect()
-        };
-
-        let exported_imports = decode_imports(part_datas[0]);
-        let mut all_imports = exported_imports.clone();
-        let mut seen_imp: FxHashSet<(String, bool, bool, bool)> =
-            all_imports.iter().map(|i| (i.module.clone(), i.import_all, i.is_exported, i.is_meta)).collect();
-        for d in &part_datas[1..] {
-            for imp in decode_imports(*d) {
-                if seen_imp.insert((imp.module.clone(), imp.import_all, imp.is_exported, imp.is_meta)) {
-                    all_imports.push(imp);
-                }
-            }
-        }
-
-        let is_module = part_datas[n - 1].is_module();
-        let mut dec = OleanDecoder::new(st);
-        let mut private_consts = Vec::with_capacity(part_datas[n - 1].constants().len());
-        for c in part_datas[n - 1].constants().iter() {
-            private_consts.push(dec.constant(c)?);
-        }
-
-        let mut unexposed_defs = Vec::new();
-        if n > 1 {
-            let mut exported_consts = Vec::with_capacity(part_datas[0].constants().len());
-            for c in part_datas[0].constants().iter() {
-                exported_consts.push(dec.constant(c)?);
-            }
-            let server_consts = if n > 2 {
-                let mut sc = Vec::with_capacity(part_datas[1].constants().len());
-                for c in part_datas[1].constants().iter() {
-                    sc.push(dec.constant(c)?);
-                }
-                Some(sc)
-            } else {
-                None
-            };
-            drop(dec);
-
-            let priv_map: FxHashMap<Name, &Const> = private_consts.iter().map(|c| (c.name, c)).collect();
-            let mut exported_is_axiom: FxHashMap<Name, bool> = FxHashMap::default();
-            for ec in &exported_consts {
-                verify_part_constant(st, module, "exported", ec, &priv_map)?;
-                exported_is_axiom.insert(ec.name, matches!(ec.kind, Kind::Axiom));
-            }
-            if let Some(sc) = &server_consts {
-                for c in sc {
-                    verify_part_constant(st, module, "server", c, &priv_map)?;
-                }
-            }
-            if is_module {
-                for pc in &private_consts {
-                    if let Kind::Def { partial: false, .. } = &pc.kind
-                        && !pc.unsafe_
-                    {
-                        let exported_as_axiom = matches!(exported_is_axiom.get(&pc.name), Some(true) | None);
-                        if exported_as_axiom {
-                            unexposed_defs.push(pc.name);
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(LoadedModule {
-            is_module,
-            exported_imports,
-            all_imports,
-            consts: private_consts,
-            unexposed_defs,
-        })
-    }
-
-    /// Decode a Lean core module from Leap's release toolchain `Section::Module` and `Section::Constants` ONLY.
-    /// Never reads `Section::Kernel`; every declaration is checked from scratch by `leap_kernel`.
-    fn load_from_release_core(&self, st: &mut Store, module: &str, k: usize) -> Result<LoadedModule, String> {
-        let set = self.release_core.as_ref().expect("release core set present");
-        let art_entry = &set.modules[k];
-        let art = art_entry.open_whole();
-        let mod_bytes = art.section(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
-        let md: LeapModuleData =
-            serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
-        let is_module = md.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
-        let imports: Vec<PlanImport> = md
-            .imports
-            .iter()
-            .map(|i| PlanImport {
-                module: i.module.clone(),
-                import_all: i.all,
-                is_exported: i.exported,
-                is_meta: false,
-            })
-            .collect();
-
-        let sec = ConstSection::of_artifact(&art).map_err(|e| format!("{module}: {e}"))?;
-        let mut memo = DecodeMemo::default();
-        let empty_renames = FxHashMap::default();
-        let mut sink = MutStoreSink { st, persist: false, renamed: &empty_renames };
-        let mut consts = Vec::with_capacity(sec.const_count());
-        for i in 0..sec.const_count() {
-            consts.push(sec.decode_const(i, None, &mut sink, &mut memo));
-        }
-
-        let mut unexposed_defs = Vec::new();
-        if is_module {
-            let mut axiom_names = FxHashSet::default();
-            for key in ["axioms", "absent"] {
-                if let Some(arr) = md.visibility.get(key).and_then(|v| v.as_array()) {
-                    for v in arr {
-                        if let Some(n) = parse_name_json(&mut st.names, v) {
-                            axiom_names.insert(n);
-                        }
-                    }
-                }
-            }
-            for c in &consts {
-                if let Kind::Def { partial: false, .. } = &c.kind
-                    && !c.unsafe_
-                    && axiom_names.contains(&c.name)
-                {
-                    unexposed_defs.push(c.name);
-                }
-            }
-        }
-
-        Ok(LoadedModule {
-            is_module,
-            exported_imports: imports.clone(),
-            all_imports: imports,
-            consts,
-            unexposed_defs,
-        })
-    }
-
-    fn report_release_core(&self) {
-        if !self.release_core_used.is_empty() {
-            eprintln!(
-                "leanchecker: checked {} module(s) from Leap's own core, not stock Lean's core (no core .olean on LEAN_PATH)",
-                self.release_core_used.len()
-            );
-        }
-    }
-}
-
-fn parse_name_json(names: &mut crate::name::Names, v: &serde_json::Value) -> Option<Name> {
+pub(super) fn parse_name_json(names: &mut crate::name::Names, v: &serde_json::Value) -> Option<Name> {
     if let Some(s) = v.as_str() {
         let mut cur = Name::ANON;
         for seg in s.split('.') {
@@ -1552,83 +853,11 @@ fn const_used_names(st: &Store, c: &Const) -> Vec<Name> {
 /// `String.ofList` and `Char.ofNat`, `Eq` before `Quot`), call `input.flush()`, and verify all inductive metadata,
 /// constructors, recursors, and (when `verify_quots` is set) quotient constants bidirectionally.
 /// Also checks any extra duplicate theorem proofs in `extra_thm_proofs` inside a rolled-back checkpoint.
-/// Compact bitset over topological module indices `0..n` for O(n/64) transitive import closure unions.
-#[derive(Clone)]
-struct ModBitSet(Vec<u64>);
-
-impl ModBitSet {
-    fn new(n: usize) -> Self {
-        Self(vec![0; n.div_ceil(64)])
-    }
-    fn insert(&mut self, idx: u32) {
-        let i = idx as usize;
-        self.0[i / 64] |= 1u64 << (i % 64);
-    }
-    fn union_with(&mut self, other: &Self) {
-        for (a, &b) in self.0.iter_mut().zip(&other.0) {
-            *a |= b;
-        }
-    }
-    fn contains(&self, idx: u32) -> bool {
-        let i = idx as usize;
-        self.0.get(i / 64).is_some_and(|&w| (w & (1u64 << (i % 64))) != 0)
-    }
-    fn to_vec(&self) -> Vec<u32> {
-        let mut out = Vec::new();
-        for (wi, &word) in self.0.iter().enumerate() {
-            let mut w = word;
-            while w != 0 {
-                let tz = w.trailing_zeros();
-                out.push((wi * 64 + tz as usize) as u32);
-                w &= w - 1;
-            }
-        }
-        out
-    }
-}
-
-/// O(1) query of safe non-partial constants declared in a module's transitive `.olean` import closure.
-struct ImportLookup<'a> {
-    owners: &'a FxHashMap<Name, Vec<(u32, Option<Block>)>>,
-    trans: &'a ModBitSet,
-}
-
-impl<'a> ImportLookup<'a> {
-    fn contains(&self, name: Name) -> bool {
-        self.owners
-            .get(&name)
-            .is_some_and(|list| list.iter().any(|(m, _)| self.trans.contains(*m)))
-    }
-
-    /// Returns `None` if no transitive import declares `name`, `Some(Some(all))` if every visible
-    /// imported copy is a safe theorem with identical `all`, or `Some(None)` otherwise.
-    fn lookup(&self, name: Name) -> Option<Option<&'a Block>> {
-        let list = self.owners.get(&name)?;
-        let mut found: Option<Option<&'a Block>> = None;
-        for (m, blk) in list {
-            if !self.trans.contains(*m) {
-                continue;
-            }
-            match found {
-                None => found = Some(blk.as_ref()),
-                Some(prev) => {
-                    if prev != blk.as_ref() {
-                        found = Some(None);
-                    }
-                }
-            }
-        }
-        found
-    }
-}
-
 fn replay_consts(
     st: &mut Store,
     input: &mut Input,
     to: &mut ToKernel,
     consts: &[Const],
-    extra_thm_proofs: &[Const],
-    visible_imports: Option<&ImportLookup<'_>>,
     verify_quots: bool,
 ) -> Result<(), String> {
     let by_name: FxHashMap<Name, &Const> = consts.iter().map(|c| (c.name, c)).collect();
@@ -1638,7 +867,6 @@ fn replay_consts(
     let mut postponed_ctors: Vec<&Const> = Vec::new();
     let mut postponed_recs: Vec<&Const> = Vec::new();
     let mut postponed_quots: Vec<&Const> = Vec::new();
-    let mut dup_view_thms: Vec<&Const> = Vec::new();
     let mut quot_declared = false;
 
     for c in consts {
@@ -1667,8 +895,6 @@ fn replay_consts(
         postponed_ctors: &mut Vec<&'a Const>,
         postponed_recs: &mut Vec<&'a Const>,
         postponed_quots: &mut Vec<&'a Const>,
-        dup_view_thms: &mut Vec<&'a Const>,
-        visible_imports: Option<&ImportLookup<'_>>,
         quot_declared: &mut bool,
         eq_name: Name,
     ) -> Result<(), String> {
@@ -1679,9 +905,6 @@ fn replay_consts(
         let c = by_name[&name];
         let deps = const_used_names(st, c);
         for d in deps {
-            if !by_name.contains_key(&d) && visible_imports.is_some_and(|vi| !vi.contains(d)) {
-                return Err(format!("unknown constant '{}'", st.names.display(d)));
-            }
             replay_one(
                 d,
                 st,
@@ -1694,8 +917,6 @@ fn replay_consts(
                 postponed_ctors,
                 postponed_recs,
                 postponed_quots,
-                dup_view_thms,
-                visible_imports,
                 quot_declared,
                 eq_name,
             )?;
@@ -1721,31 +942,7 @@ fn replay_consts(
                     })
                     .map_err(|e| e.to_string())
             }
-            Kind::Thm { value, all } => {
-                // Match `Replay.lean:88-96`: skip a duplicate theorem only when the visible imported constant is a safe
-                // theorem with the exact same `levelParams`, `type`, and `all` (never an imported `opaque`). Verify this
-                // copy's proof after `input.flush()` in a rolled-back checkpoint so no checkpoint/rollback runs mid-module.
-                let kn = to.name(st, input, c.name);
-                if input.declared(kn) {
-                    let is_matching_thm = visible_imports
-                        .and_then(|vi| vi.lookup(c.name))
-                        .and_then(|opt| opt)
-                        .is_some_and(|imp_all| imp_all == all);
-                    if is_matching_thm {
-                        let vis = input.visible_constant(kn);
-                        if let Some(existing) = input.get_decl(vis).ok().cloned()
-                            && matches!(existing.kind, KKind::Opaque)
-                            && !existing.unsafe_
-                            && !existing.partial
-                            && kparams_eq(st, input, &c.lparams, &existing.params)
-                            && kexpr_eq(st, input, c.ty, existing.ty)
-                        {
-                            dup_view_thms.push(c);
-                            return Ok(());
-                        }
-                    }
-                    return Err(format!("environment already contains '{dname}'"));
-                }
+            Kind::Thm { value, .. } => {
                 let sig = make_sig(st, input, to, c);
                 let val = to.expr(st, input, value.expect_ready());
                 input.declare(Declaration::Theorem { signature: sig, value: val }).map_err(|e| e.to_string())
@@ -1789,9 +986,6 @@ fn replay_consts(
                 // Replay dependencies of every type and constructor in the mutual block first.
                 for (t, cs) in block_types.iter().zip(&ctor_lists) {
                     for d in const_used_names(st, t) {
-                        if !by_name.contains_key(&d) && visible_imports.is_some_and(|vi| !vi.contains(d)) {
-                            return Err(format!("unknown constant '{}'", st.names.display(d)));
-                        }
                         replay_one(
                             d,
                             st,
@@ -1804,17 +998,12 @@ fn replay_consts(
                             postponed_ctors,
                             postponed_recs,
                             postponed_quots,
-                            dup_view_thms,
-                            visible_imports,
                             quot_declared,
                             eq_name,
                         )?;
                     }
                     for cc in cs {
                         for d in const_used_names(st, cc) {
-                            if !by_name.contains_key(&d) && visible_imports.is_some_and(|vi| !vi.contains(d)) {
-                                return Err(format!("unknown constant '{}'", st.names.display(d)));
-                            }
                             replay_one(
                                 d,
                                 st,
@@ -1827,8 +1016,6 @@ fn replay_consts(
                                 postponed_ctors,
                                 postponed_recs,
                                 postponed_quots,
-                                dup_view_thms,
-                                visible_imports,
                                 quot_declared,
                                 eq_name,
                             )?;
@@ -1877,8 +1064,6 @@ fn replay_consts(
                     postponed_ctors,
                     postponed_recs,
                     postponed_quots,
-                    dup_view_thms,
-                    visible_imports,
                     quot_declared,
                     eq_name,
                 )?;
@@ -1907,8 +1092,6 @@ fn replay_consts(
             &mut postponed_ctors,
             &mut postponed_recs,
             &mut postponed_quots,
-            &mut dup_view_thms,
-            visible_imports,
             &mut quot_declared,
             eq_name,
         )?;
@@ -1928,8 +1111,6 @@ fn replay_consts(
             &mut postponed_ctors,
             &mut postponed_recs,
             &mut postponed_quots,
-            &mut dup_view_thms,
-            visible_imports,
             &mut quot_declared,
             eq_name,
         )?;
@@ -1937,26 +1118,6 @@ fn replay_consts(
 
     // Flush ALL queued checking jobs before any post-comparison or acceptance.
     input.flush().map_err(|e| e.to_string())?;
-
-    // Check any duplicate theorems with distinct proofs inside a temporary checkpoint so every copy's proof is verified.
-    for (idx, extra) in extra_thm_proofs.iter().chain(dup_view_thms.iter().copied()).enumerate() {
-        let Kind::Thm { value, .. } = &extra.kind else { continue };
-        let cp = input.checkpoint().map_err(|e| e.to_string())?;
-        let memo = to.checkpoint();
-        let fresh_name = st.names.str(extra.name, &format!("_leanchecker_dup_{idx}"));
-        let kn = to.name(st, input, fresh_name);
-        let kn = input.declaration_name(kn);
-        let params: Vec<_> = extra.lparams.iter().map(|&p| to.name(st, input, p)).collect();
-        let kty = to.expr(st, input, extra.ty);
-        let kval = to.expr(st, input, value.expect_ready());
-        let check = input
-            .declare(Declaration::Theorem { signature: Signature { name: kn, params, ty: kty }, value: kval })
-            .and_then(|()| input.flush());
-        let rb = input.rollback(cp);
-        to.rollback(memo);
-        rb.map_err(|e| format!("while rolling back duplicate theorem '{}':\n{e}", st.names.display(extra.name)))?;
-        check.map_err(|e| format!("while replaying duplicate theorem '{}':\n{e}", st.names.display(extra.name)))?;
-    }
 
     if verify_quots {
         for q in &postponed_quots {
@@ -2001,59 +1162,6 @@ fn make_sig(st: &Store, input: &mut Input, to: &mut ToKernel, c: &Const) -> Sign
 }
 
 // ---------------------------------------------------------------------------
-// Stock `subsumesInfo` for `--fresh` duplicate merge (`Lean/Environment.lean:2669`)
-// ---------------------------------------------------------------------------
-
-fn is_prop_cheap(st: &Store, env_map: &FxHashMap<Name, Const>, mut ty: Expr) -> bool {
-    let mut args = 0usize;
-    loop {
-        match st.get(ty) {
-            E::Pi(_, _, _, b) => ty = b,
-            E::MData(_, x) => ty = x,
-            _ => break,
-        }
-    }
-    let mut head = ty;
-    loop {
-        match st.get(head) {
-            E::App(f, _) => {
-                args += 1;
-                head = f;
-            }
-            E::MData(_, x) => head = x,
-            _ => break,
-        }
-    }
-    let E::Const(n, _) = st.get(head) else { return false };
-    let Some(c) = env_map.get(&n) else { return false };
-    let mut pty = c.ty;
-    let mut p_args = 0usize;
-    loop {
-        match st.get(pty) {
-            E::Pi(_, _, _, b) => {
-                p_args += 1;
-                pty = b;
-            }
-            E::MData(_, x) => pty = x,
-            _ => break,
-        }
-    }
-    p_args == args && matches!(st.get(pty), E::Sort(l) if matches!(st.lv.get(l), LNode::Zero))
-}
-
-fn subsumes_info(st: &Store, env_map: &FxHashMap<Name, Const>, c1: &Const, c2: &Const) -> bool {
-    if c1.name != c2.name || c1.lparams != c2.lparams || !expr_alpha_eq(st, c1.ty, c2.ty) {
-        return false;
-    }
-    match (&c1.kind, &c2.kind) {
-        (Kind::Thm { all: a1, .. }, Kind::Thm { all: a2, .. }) => a1 == a2,
-        (Kind::Thm { all: a1, .. }, Kind::Axiom) => *a1 == Block::Alone && !c2.unsafe_,
-        (Kind::Axiom, Kind::Axiom) => c1.unsafe_ == c2.unsafe_ && is_prop_cheap(st, env_map, c1.ty),
-        _ => false,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Mode 1 (`--fresh`) and Mode 2 (default: full in-run check of targets and imports)
 // ---------------------------------------------------------------------------
 
@@ -2072,27 +1180,63 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
         out
     };
 
-    let all_oleans = find_all_oleans(&sp);
-    let mut loader = ModuleLoader::new(sp);
+    let release_core_dir = if !has_any_core_olean(&sp) {
+        crate::cli::try_toolchain_set().ok().filter(|d| d.join("modules.txt").is_file())
+    } else {
+        None
+    };
+
+    let auto_set = PathBuf::from(".lake/leap/set");
+    let explicit_set = opts.set_dir.clone();
+    let set_dir = explicit_set.or_else(|| auto_set.join("modules.txt").is_file().then_some(auto_set));
+
+    let list_set_modules = |dir: &Path| -> Vec<String> {
+        let Ok(text) = fs::read_to_string(dir.join("modules.txt")) else { return Vec::new() };
+        text.lines()
+            .filter_map(|l| l.trim().rsplit_once(' ').map(|(m, _)| m.to_string()))
+            .collect()
+    };
+
+    let set_modules = set_dir.as_deref().map(list_set_modules).unwrap_or_default();
+    let release_core_modules = release_core_dir.as_deref().map(list_set_modules).unwrap_or_default();
 
     let mut target_modules: Vec<String> = Vec::new();
     let mut target_seen: FxHashSet<String> = FxHashSet::default();
+    let mut use_oleap_set = opts.set_dir.is_some();
+
     for target in &targets {
         let mut found = false;
-        for (m, _) in &all_oleans {
-            if (!opts.fresh && module_is_prefix_of(target, m)) || target == m {
+        if opts.set_dir.is_some() {
+            for m in &set_modules {
+                if (!opts.fresh && module_is_prefix_of(target, m)) || target == m {
+                    if target_seen.insert(m.clone()) {
+                        target_modules.push(m.clone());
+                    }
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            for m in find_oleans_for_target(&sp, target, !opts.fresh) {
                 if target_seen.insert(m.clone()) {
-                    target_modules.push(m.clone());
+                    target_modules.push(m);
                 }
                 found = true;
             }
         }
-        if !found
-            && is_core_module(target)
-            && let Some(set) = &loader.release_core
-        {
-            for m in &set.modules {
-                let mn = &m.header.module;
+        if !found && !set_modules.is_empty() {
+            for m in &set_modules {
+                if (!opts.fresh && module_is_prefix_of(target, m)) || target == m {
+                    if target_seen.insert(m.clone()) {
+                        target_modules.push(m.clone());
+                    }
+                    found = true;
+                    use_oleap_set = true;
+                }
+            }
+        }
+        if !found && is_core_module(target) {
+            for mn in &release_core_modules {
                 if (!opts.fresh && module_is_prefix_of(target, mn)) || target == mn {
                     if target_seen.insert(mn.clone()) {
                         target_modules.push(mn.clone());
@@ -2117,8 +1261,21 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
         if opts.verbose {
             println_unless_silent(&format!("replaying {m} with --fresh"), opts.silent);
         }
-        replay_from_fresh(&mut loader, m)?;
-        loader.report_release_core();
+        let req = super::leanchecker_stream::DecodeRequest {
+            fresh: true,
+            skip_import_thm_proofs: false,
+            targets: vec![m.clone()],
+            oleap_set_dir: if use_oleap_set { set_dir } else { None },
+            lean_path: sp,
+            release_core_dir,
+            report_target_err: false,
+            decode_threads: None,
+            sandbox_ro_paths: None,
+        };
+        let used_core = super::leanchecker_stream::run_isolated_check(&req, opts.verbose, opts.silent)?;
+        if used_core {
+            eprintln!("leanchecker: checked leap's own core modules from scratch (no Lean core .olean found on LEAN_PATH)");
+        }
         return Ok(0);
     }
 
@@ -2126,269 +1283,22 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
         return Err("no target modules found".into());
     }
 
-    replay_default_targets(&mut loader, &target_modules, opts.verbose, opts.silent)?;
-    loader.report_release_core();
+    let req = super::leanchecker_stream::DecodeRequest {
+        fresh: false,
+        skip_import_thm_proofs: true,
+        targets: target_modules,
+        oleap_set_dir: if use_oleap_set { set_dir } else { None },
+        lean_path: sp,
+        release_core_dir,
+        report_target_err: true,
+        decode_threads: None,
+        sandbox_ro_paths: None,
+    };
+    let used_core = super::leanchecker_stream::run_isolated_check(&req, opts.verbose, opts.silent)?;
+    if used_core {
+        eprintln!("leanchecker: loaded leap's own core modules (no Lean core .olean found on LEAN_PATH; imported theorem proofs trusted in default mode)");
+    }
     Ok(0)
-}
-
-/// Mode 1: `--fresh <module>` — load full private transitive closure, apply stock's `subsumesInfo` duplicate rule,
-/// check both proofs of any duplicate theorem with a distinct proof, and replay into a fresh `Input`.
-fn replay_from_fresh(loader: &mut ModuleLoader, root_mod: &str) -> Result<(), String> {
-    let mut st = Store::empty();
-    let mut loaded: FxHashMap<String, LoadedModule> = FxHashMap::default();
-    let mut order: Vec<String> = Vec::new();
-    let mut visiting: FxHashSet<String> = FxHashSet::default();
-
-    fn dfs(
-        name: &str,
-        loader: &mut ModuleLoader,
-        st: &mut Store,
-        loaded: &mut FxHashMap<String, LoadedModule>,
-        order: &mut Vec<String>,
-        visiting: &mut FxHashSet<String>,
-    ) -> Result<(), String> {
-        if loaded.contains_key(name) {
-            return Ok(());
-        }
-        if !visiting.insert(name.to_string()) {
-            return Err(format!("cyclic module import involving {name}"));
-        }
-        let m = loader.load(st, name)?;
-        let imps: Vec<String> = m.all_imports.iter().map(|i| i.module.clone()).collect();
-        loaded.insert(name.to_string(), m);
-        for imp in imps {
-            dfs(&imp, loader, st, loaded, order, visiting)?;
-        }
-        visiting.remove(name);
-        order.push(name.to_string());
-        Ok(())
-    }
-
-    dfs(root_mod, loader, &mut st, &mut loaded, &mut order, &mut visiting)?;
-
-    // Merge constants in topological import order enforcing stock's `subsumesInfo` rule.
-    let mut merged: FxHashMap<Name, Const> = FxHashMap::default();
-    let mut extra_thm_proofs: Vec<Const> = Vec::new();
-    for mname in &order {
-        let m = loaded.remove(mname).expect("loaded module");
-        for c in m.consts {
-            if let Some(prev) = merged.get(&c.name) {
-                if subsumes_info(&st, &merged, prev, &c) {
-                    if let (Kind::Thm { value: v1, .. }, Kind::Thm { value: v2, .. }) = (&prev.kind, &c.kind)
-                        && !expr_alpha_eq(&st, v1.expect_ready(), v2.expect_ready())
-                    {
-                        extra_thm_proofs.push(c);
-                    }
-                    continue;
-                }
-                if subsumes_info(&st, &merged, &c, prev) {
-                    if let (Kind::Thm { value: v1, .. }, Kind::Thm { value: v2, .. }) = (&c.kind, &prev.kind)
-                        && !expr_alpha_eq(&st, v1.expect_ready(), v2.expect_ready())
-                    {
-                        extra_thm_proofs.push(prev.clone());
-                    }
-                    merged.insert(c.name, c);
-                    continue;
-                }
-                return Err(format!(
-                    "import {mname} failed, environment already contains '{}'",
-                    st.names.display(c.name)
-                ));
-            }
-            merged.insert(c.name, c);
-        }
-    }
-
-    let consts: Vec<Const> = merged.into_values().collect();
-    let mut input = Input::new(kernel_threads());
-    let mut to = ToKernel::new();
-    replay_consts(&mut st, &mut input, &mut to, &consts, &extra_thm_proofs, None, true)
-}
-
-/// Mode 2: default `[mods...]` — check targets and their transitive import DAG from scratch in a fresh `Input` using
-/// per-module kernel views.
-fn replay_default_targets(
-    loader: &mut ModuleLoader,
-    targets: &[String],
-    verbose: bool,
-    silent: bool,
-) -> Result<(), String> {
-    let mut st = Store::empty();
-    let mut loaded: FxHashMap<String, LoadedModule> = FxHashMap::default();
-    let mut topo: Vec<String> = Vec::new();
-    let mut visiting: FxHashSet<String> = FxHashSet::default();
-    let target_set: FxHashSet<&str> = targets.iter().map(String::as_str).collect();
-
-    fn dfs(
-        name: &str,
-        loader: &mut ModuleLoader,
-        st: &mut Store,
-        loaded: &mut FxHashMap<String, LoadedModule>,
-        topo: &mut Vec<String>,
-        visiting: &mut FxHashSet<String>,
-    ) -> Result<(), String> {
-        if loaded.contains_key(name) {
-            return Ok(());
-        }
-        if !visiting.insert(name.to_string()) {
-            return Err(format!("cyclic module import involving {name}"));
-        }
-        let m = loader.load(st, name)?;
-        let imps: Vec<String> = m.exported_imports.iter().map(|i| i.module.clone()).collect();
-        loaded.insert(name.to_string(), m);
-        for imp in imps {
-            dfs(&imp, loader, st, loaded, topo, visiting)?;
-        }
-        visiting.remove(name);
-        topo.push(name.to_string());
-        Ok(())
-    }
-
-    for t in targets {
-        if let Err(e) = dfs(t, loader, &mut st, &mut loaded, &mut topo, &mut visiting) {
-            eprintln!("leanchecker found a problem in {t}");
-            return Err(e);
-        }
-    }
-
-    let mut input = Input::new(kernel_threads());
-    let mut to = ToKernel::new();
-    let mod_index: FxHashMap<String, u32> =
-        topo.iter().enumerate().map(|(i, name)| (name.clone(), i as u32)).collect();
-    for (i, name) in topo.iter().enumerate() {
-        input.name_native_module(i as u32, name).map_err(|e| e.to_string())?;
-    }
-
-    // Track committed kernel section hashes, import-all closures, and constant-owner metadata
-    // (for O(1) `Replay.lean:88-96` duplicate-theorem matching and closed-world `.olean` reference checks).
-    let n_mods = topo.len();
-    let mut section_hashes: Vec<Option<Hash>> = vec![None; n_mods];
-    let mut mod_import_all_closure: Vec<ModBitSet> = vec![ModBitSet::new(n_mods); n_mods];
-    let mut mod_trans_imports: Vec<ModBitSet> = vec![ModBitSet::new(n_mods); n_mods];
-    // For each safe non-partial constant name: list of `(module_idx, Some(all) for Thm / None otherwise)`.
-    let mut const_owners: FxHashMap<Name, Vec<(u32, Option<Block>)>> = FxHashMap::default();
-    for (i, name) in topo.iter().enumerate() {
-        let m = &loaded[name];
-        for c in &m.consts {
-            if c.unsafe_ || matches!(c.kind, Kind::Def { partial: true, .. }) {
-                continue;
-            }
-            let entry = match &c.kind {
-                Kind::Thm { all, .. } => (i as u32, Some(all.clone())),
-                _ => (i as u32, None),
-            };
-            const_owners.entry(c.name).or_default().push(entry);
-        }
-    }
-
-    // Determine which modules are imported by any downstream module in the DAG.
-    let mut needed_downstream = vec![false; n_mods];
-    for name in &topo {
-        let m = &loaded[name];
-        for imp in &m.exported_imports {
-            if let Some(&j) = mod_index.get(&imp.module) {
-                needed_downstream[j as usize] = true;
-            }
-        }
-    }
-
-    let toolchain = crate::artifact::toolchain();
-    let total_imports = topo.iter().filter(|m| !target_set.contains(m.as_str())).count();
-    let mut checked_imports = 0usize;
-    let mut last_progress = Instant::now();
-
-    for (idx, name) in topo.iter().enumerate() {
-        let is_target = target_set.contains(name.as_str());
-        let m = loaded.remove(name).expect("loaded module");
-
-        let mut direct_k_imports: Vec<KImport> = Vec::with_capacity(m.exported_imports.len());
-        let mut expose_private = ModBitSet::new(n_mods);
-        let mut trans_imps = ModBitSet::new(n_mods);
-        for imp in &m.exported_imports {
-            let j = mod_index[&imp.module];
-            let sh = section_hashes[j as usize]
-                .ok_or_else(|| format!("{name}: import {} was not committed", imp.module))?;
-            direct_k_imports.push(KImport { module: j, hash: sh });
-            trans_imps.insert(j);
-            trans_imps.union_with(&mod_trans_imports[j as usize]);
-            if imp.import_all {
-                expose_private.insert(j);
-                expose_private.union_with(&mod_import_all_closure[j as usize]);
-            }
-        }
-        let expose_all = !m.is_module;
-        let expose_private_vec: Vec<u32> = if expose_all { Vec::new() } else { expose_private.to_vec() };
-        mod_import_all_closure[idx] = expose_private;
-        mod_trans_imports[idx] = trans_imps;
-        let visible_imports = ImportLookup { owners: &const_owners, trans: &mod_trans_imports[idx] };
-
-        let k_mod = KModule {
-            index: idx as u32,
-            name,
-            toolchain,
-            imports: &direct_k_imports,
-            partial_axioms: &[],
-            expose_all,
-            expose_private_of: &expose_private_vec,
-        };
-
-        if is_target {
-            if verbose {
-                println_unless_silent(&format!("replaying {name}"), silent);
-            }
-        } else if verbose {
-            println_unless_silent(&format!("rechecking import {name}"), silent);
-        }
-
-        // Check every module from its decoded `.olean` bytes in this run; no cached record is reused.
-        let cp = input.begin_module_artifact(&k_mod).map_err(|e| {
-            if is_target {
-                eprintln!("leanchecker found a problem in {name}");
-            }
-            format!("{name}: {e}")
-        })?;
-        let memo_cp = to.checkpoint();
-
-        let check_res = replay_consts(&mut st, &mut input, &mut to, &m.consts, &[], Some(&visible_imports), true);
-        if let Err(e) = check_res {
-            let rb = input.rollback_module_artifact(cp);
-            to.rollback(memo_cp);
-            if is_target {
-                eprintln!("leanchecker found a problem in {name}");
-            }
-            if let Err(rbe) = rb {
-                return Err(format!("{e}\nrollback failed for {name}: {rbe}"));
-            }
-            return Err(e);
-        }
-
-        if needed_downstream[idx] || !is_target {
-            let section = input.commit_module_artifact(cp, &k_mod, Provenance::StandIn).map_err(|e| {
-                if is_target {
-                    eprintln!("leanchecker found a problem in {name}");
-                }
-                format!("{name}: {e}")
-            })?;
-            if !m.unexposed_defs.is_empty() {
-                let unexp_k: Vec<kt::Name> = m.unexposed_defs.iter().map(|&n| to.name(&st, &mut input, n)).collect();
-                input.register_unexposed_defs(idx as u32, &unexp_k).map_err(|e| format!("{name}: {e}"))?;
-            }
-            section_hashes[idx] = Some(section.hash);
-        } else {
-            // Leaf target not needed downstream: roll back its view cleanly.
-            input.rollback_module_artifact(cp).map_err(|e| format!("{name}: {e}"))?;
-            to.rollback(memo_cp);
-        }
-
-        if !is_target {
-            checked_imports += 1;
-            if total_imports > 10 && last_progress.elapsed() >= Duration::from_secs(5) {
-                eprintln!("leanchecker: checking imports ({checked_imports}/{total_imports})...");
-                last_progress = Instant::now();
-            }
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2844,7 +1754,7 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
 
     let mut input = Input::new(kernel_threads());
     let mut to = ToKernel::new();
-    if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, &[], None, false) {
+    if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         println_unless_silent(&format!("Lean default kernel rejects the solution: {e}"), silent);
         return Ok(1);
     }
@@ -2887,6 +1797,185 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
         }
     }
     Ok(0)
+}
+
+/// Exact Lean 4 `Name.cmp` on `crate::name::Names`.
+fn cmp_st_name(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if a == b {
+        return Ordering::Equal;
+    }
+    if a.is_anon() {
+        return Ordering::Less;
+    }
+    if b.is_anon() {
+        return Ordering::Greater;
+    }
+    match (names.part(a), names.part(b)) {
+        (Part::Num(_), Part::Str(_)) => Ordering::Less,
+        (Part::Str(_), Part::Num(_)) => Ordering::Greater,
+        (Part::Num(i1), Part::Num(i2)) => match cmp_st_name(names, names.prefix(a), names.prefix(b)) {
+            Ordering::Equal => i1.cmp(&i2),
+            ord => ord,
+        },
+        (Part::Str(s1), Part::Str(s2)) => match cmp_st_name(names, names.prefix(a), names.prefix(b)) {
+            Ordering::Equal => names.sym_str(s1).cmp(names.sym_str(s2)),
+            ord => ord,
+        },
+    }
+}
+
+/// Collect all axioms referenced by any other constant in an exported environment, sorted by Lean `Name.cmp`,
+/// each paired with the least referring constant by Lean `Name.cmp` (`Lake/Check/Axioms.lean:62-75`).
+fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(String, String)> {
+    let mut best_ref: FxHashMap<Name, Name> = FxHashMap::default();
+    let mut stack: Vec<Expr> = Vec::new();
+    let mut seen: FxHashSet<Expr> = FxHashSet::default();
+    for (&cname, c) in consts {
+        stack.clear();
+        seen.clear();
+        stack.push(c.ty);
+        match &c.kind {
+            Kind::Def { value, .. } | Kind::Opaque { value, .. } => stack.push(*value),
+            Kind::Thm { value, .. } => {
+                stack.push(value.expect_ready());
+            }
+            Kind::Rec { rules, .. } => {
+                for r in rules {
+                    stack.push(r.rhs);
+                }
+            }
+            _ => {}
+        }
+        while let Some(e) = stack.pop() {
+            if !seen.insert(e) {
+                continue;
+            }
+            match st.get(e) {
+                E::Const(ref_n, _) => {
+                    if ref_n != cname && matches!(consts.get(&ref_n).map(|x| &x.kind), Some(Kind::Axiom)) {
+                        best_ref
+                            .entry(ref_n)
+                            .and_modify(|cur| {
+                                if cmp_st_name(&st.names, cname, *cur) == std::cmp::Ordering::Less {
+                                    *cur = cname;
+                                }
+                            })
+                            .or_insert(cname);
+                    }
+                }
+                E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                    stack.push(f);
+                    stack.push(a);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(t);
+                    stack.push(v);
+                    stack.push(b);
+                }
+                E::MData(_, inner) | E::Proj(_, _, inner) => stack.push(inner),
+                _ => {}
+            }
+        }
+    }
+    let mut pairs: Vec<(Name, Name)> = best_ref.into_iter().collect();
+    pairs.sort_by(|(a, _), (b, _)| cmp_st_name(&st.names, *a, *b));
+    pairs
+        .into_iter()
+        .map(|(ax, rf)| (st.names.display(ax), st.names.display(rf)))
+        .collect()
+}
+
+/// Outcome of `check_export_for_lake_check` (`leap check --from-export`).
+pub(super) struct ExportAxiomCheckResult {
+    pub(super) used_axioms: Vec<(String, String)>,
+    pub(super) illegal_axioms: Vec<(String, String)>,
+    pub(super) kernel_error: Option<String>,
+}
+
+/// Parse an NDJSON export file, compute `usedAxioms` first, and if all axioms are permitted replay it
+/// through Leap's kernel (`leap_kernel::parse::Input`) with full quotient post-check.
+pub(super) fn check_export_for_lake_check(
+    path: &Path,
+    allowed_axioms: &[&str],
+) -> Result<ExportAxiomCheckResult, String> {
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut st = Store::empty();
+    let orig_consts = parse_export_reader(&mut st, BufReader::new(file))?;
+
+    let used_axioms = export_used_axioms(&st, &orig_consts);
+    let illegal_axioms: Vec<(String, String)> = used_axioms
+        .iter()
+        .filter(|(ax, _)| !allowed_axioms.contains(&ax.as_str()))
+        .cloned()
+        .collect();
+    if !illegal_axioms.is_empty() {
+        return Ok(ExportAxiomCheckResult { used_axioms, illegal_axioms, kernel_error: None });
+    }
+
+    let quot_n = st.names.str(Name::ANON, "Quot");
+    let quot_mk_n = st.names.str(quot_n, "mk");
+    let quot_lift_n = st.names.str(quot_n, "lift");
+    let quot_ind_n = st.names.str(quot_n, "ind");
+    let stripped = [quot_mk_n, quot_lift_n, quot_ind_n];
+
+    let replay_list: Vec<Const> = orig_consts
+        .iter()
+        .filter(|&(n, _)| !stripped.contains(n))
+        .map(|(_, c)| c.clone())
+        .collect();
+
+    let mut input = Input::new(kernel_threads());
+    let mut to = ToKernel::new();
+    if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
+        return Ok(ExportAxiomCheckResult {
+            used_axioms,
+            illegal_axioms,
+            kernel_error: Some(format!("Lean default kernel rejects the solution: {e}")),
+        });
+    }
+
+    let verify_targets = [
+        (quot_n, "type"),
+        (quot_mk_n, "ctor"),
+        (quot_lift_n, "lift"),
+        (quot_ind_n, "ind"),
+    ];
+    for (qn, expected_kind_str) in verify_targets {
+        if let Some(orig) = orig_consts.get(&qn) {
+            let dname = st.names.display(qn);
+            let Some(kdecl) = lookup_visible_decl(&st, &mut input, &mut to, qn).cloned() else {
+                return Ok(ExportAxiomCheckResult {
+                    used_axioms,
+                    illegal_axioms,
+                    kernel_error: Some(format!(
+                        "Quotient post-check rejects the solution: Could not find quotient constant in final kernel env: {dname}"
+                    )),
+                });
+            };
+            let kind_ok = matches!(
+                (&orig.kind, &kdecl.kind),
+                (Kind::Quot(q), KKind::Quot(ks))
+                    if ks == expected_kind_str
+                        && matches!((q, expected_kind_str), (0, "type") | (1, "ctor") | (2, "lift") | (3, "ind"))
+            );
+            let ok = kind_ok
+                && !orig.unsafe_
+                && !kdecl.unsafe_
+                && kparams_eq(&st, &input, &orig.lparams, &kdecl.params)
+                && kexpr_eq(&st, &mut input, orig.ty, kdecl.ty);
+            if !ok {
+                return Ok(ExportAxiomCheckResult {
+                    used_axioms,
+                    illegal_axioms,
+                    kernel_error: Some(format!(
+                        "Quotient post-check rejects the solution: Quotient constant mismatch on: {dname}"
+                    )),
+                });
+            }
+        }
+    }
+    Ok(ExportAxiomCheckResult { used_axioms, illegal_axioms, kernel_error: None })
 }
 
 #[cfg(test)]
@@ -2947,7 +2036,7 @@ mod tests {
         let list: Vec<Const> = cs.into_values().collect();
         let mut input = Input::new(NonZeroUsize::MIN);
         let mut to = ToKernel::new();
-        replay_consts(&mut st, &mut input, &mut to, &list, &[], None, true).expect("good proof");
+        replay_consts(&mut st, &mut input, &mut to, &list, true).expect("good proof");
 
         // Bad proof: theorem `t : A := A` (wrong type).
         let bad = "\
@@ -2963,36 +2052,7 @@ mod tests {
         let list2: Vec<Const> = cs2.into_values().collect();
         let mut input2 = Input::new(NonZeroUsize::MIN);
         let mut to2 = ToKernel::new();
-        assert!(replay_consts(&mut st2, &mut input2, &mut to2, &list2, &[], None, true).is_err());
-    }
-
-    #[test]
-    fn part_consistency_rejects_mismatched_body() {
-        let mut st = Store::empty();
-        let f = st.names.str(Name::ANON, "f");
-        let prop = st.sort(crate::level::LevelStore::ZERO);
-        let v1 = st.nat_lit(1);
-        let v2 = st.nat_lit(2);
-        let priv_c = Const {
-            name: f,
-            lparams: vec![],
-            ty: prop,
-            kind: Kind::Def { value: v2, hints: Hints::Opaque, all: Block::Alone, partial: false },
-            unsafe_: false,
-        };
-        let exp_mismatch = Const {
-            name: f,
-            lparams: vec![],
-            ty: prop,
-            kind: Kind::Def { value: v1, hints: Hints::Opaque, all: Block::Alone, partial: false },
-            unsafe_: false,
-        };
-        let exp_stub = Const { name: f, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
-        let mut priv_map = FxHashMap::default();
-        priv_map.insert(f, &priv_c);
-
-        assert!(verify_part_constant(&st, "M", "exported", &exp_stub, &priv_map).is_ok());
-        assert!(verify_part_constant(&st, "M", "exported", &exp_mismatch, &priv_map).is_err());
+        assert!(replay_consts(&mut st2, &mut input2, &mut to2, &list2, true).is_err());
     }
 
     #[test]
@@ -3048,7 +2108,7 @@ mod tests {
         ];
         let mut inp = Input::new(NonZeroUsize::MIN);
         let mut to = ToKernel::new();
-        let err = replay_consts(&mut st3, &mut inp, &mut to, &consts, &[], None, true).unwrap_err();
+        let err = replay_consts(&mut st3, &mut inp, &mut to, &consts, true).unwrap_err();
         assert!(err.contains("not listed in its own `all`"), "unexpected error: {err}");
     }
 }

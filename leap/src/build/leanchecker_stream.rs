@@ -1,0 +1,6530 @@
+#![forbid(unsafe_code)]
+//! Isolated decoder child and fast streaming checker for `bin/leanchecker` / `leap check`.
+//!
+//! Architecture:
+//! - The clean parent process runs the modeled typed `leap_kernel::parse::Input` API, closed-world checks,
+//!   duplicate-theorem checks, post-flush inductive/constructor/recursor/quotient comparisons, and exit status.
+//!   It never opens or decodes `.olean` or `.oleap` files.
+//! - A fresh child executable (`--leanchecker-decode-child`) discovers the transitive import graph in parallel,
+//!   decodes `.oleap` (`Section::Module` + `Section::Constants` only, never `Section::Kernel`) and `.olean`
+//!   files in parallel across worker threads, deduplicates names and universe levels globally across the stream,
+//!   and writes validated binary module frames over a stdout pipe to the parent.
+//! - Any truncated stream, protocol error, invalid index, disallowed omitted proof, or non-zero child exit is a
+//!   hard failure in the parent.
+
+use super::const_section::{ConstSection, RawConstKind};
+use super::module_data::ModuleData as LeapModuleData;
+use super::olean_safe::{ObjRef, OleanBufPool, SafeOlean, Val};
+use super::plan::Import as PlanImport;
+use crate::artifact::{Artifact, Hash, Section as ArtifactSection};
+use crate::env::Hints;
+use crate::expr::{E, ProjIndex};
+use leap_kernel::declaration::{
+    Constructor, Declaration, Inductive, InductiveBlock, QuotientKind, Safety, Signature,
+};
+use leap_kernel::env::{Hints as KHints, Kind as KKind};
+use leap_kernel::parse::Input;
+use leap_kernel::parse::artifact::{Import as KImport, Module as KModule, Provenance};
+use leap_kernel::term::{self as kt, Node as KNode, Univ as KUniv};
+use num_bigint::BigUint;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent};
+
+// ---------------------------------------------------------------------------
+// IPC request & binary wire format constants
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct DecodeRequest {
+    pub(super) fresh: bool,
+    pub(super) skip_import_thm_proofs: bool,
+    pub(super) targets: Vec<String>,
+    pub(super) oleap_set_dir: Option<PathBuf>,
+    pub(super) lean_path: Vec<PathBuf>,
+    pub(super) release_core_dir: Option<PathBuf>,
+    pub(super) report_target_err: bool,
+    #[serde(default)]
+    pub(super) decode_threads: Option<usize>,
+    /// Optional read-only Landlock allowlist for confining the decoder child itself with
+    /// strict seccomp (no network, no `AF_UNIX` sockets), narrowed `/proc`, and zero writable
+    /// paths before opening any file.
+    #[serde(default)]
+    pub(super) sandbox_ro_paths: Option<Vec<PathBuf>>,
+}
+
+const TAG_HEADER: u8 = 0x01;
+const TAG_DEF_NAME_STR: u8 = 0x02;
+const TAG_DEF_NAME_NUM: u8 = 0x03;
+const TAG_DEF_LEVEL: u8 = 0x04;
+const TAG_MODULE: u8 = 0x10;
+const TAG_ERROR: u8 = 0xFE;
+const TAG_EOF: u8 = 0xFF;
+
+const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_WIRE_COUNT: usize = 32 * 1024 * 1024;
+
+fn current_vm_hwm_kib() -> u64 {
+    let Ok(status) = fs::read_to_string("/proc/self/status") else { return 0 };
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            return rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Per-module compact decoded representation (used inside child workers)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ModName {
+    Anon,
+    Str(u32, Box<str>),
+    Num(u32, u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ModLevel {
+    Zero,
+    Succ(u32),
+    Max(u32, u32),
+    IMax(u32, u32),
+    Param(u32),
+}
+
+#[derive(Clone)]
+enum ModExpr {
+    BVar(u32),
+    Sort(u32),
+    Const(u32, u32, u32), // (name_id, u32_pool start, len)
+    App(u32, u32),
+    Lam(u32, u32),
+    Pi(u32, u32),
+    Let(u32, u32, u32),
+    Nat(u64),
+    BigNat(Box<BigUint>),
+    Str(Box<str>),
+    Proj(u32, u32, u32), // (struct name_id, field idx, inner expr_id)
+}
+
+struct ModArena {
+    names: Vec<ModName>,
+    name_intern: FxHashMap<ModName, u32>,
+    levels: Vec<ModLevel>,
+    exprs: Vec<ModExpr>,
+    u32_pool: Vec<u32>,
+}
+
+impl ModArena {
+    fn new() -> Self {
+        let mut name_intern = FxHashMap::default();
+        name_intern.insert(ModName::Anon, 0);
+        Self {
+            names: vec![ModName::Anon],
+            name_intern,
+            levels: vec![ModLevel::Zero],
+            exprs: Vec::new(),
+            u32_pool: Vec::new(),
+        }
+    }
+
+    fn with_raw_tables(names: Vec<ModName>, levels: Vec<ModLevel>, expr_cap: usize) -> Self {
+        Self {
+            names,
+            name_intern: FxHashMap::default(),
+            levels,
+            exprs: Vec::with_capacity(expr_cap),
+            u32_pool: Vec::new(),
+        }
+    }
+
+    fn intern_name(&mut self, n: ModName) -> u32 {
+        if let Some(&id) = self.name_intern.get(&n) {
+            return id;
+        }
+        let id = self.names.len() as u32;
+        self.names.push(n.clone());
+        self.name_intern.insert(n, id);
+        id
+    }
+
+    fn push_level(&mut self, l: ModLevel) -> u32 {
+        if matches!(l, ModLevel::Zero) {
+            return 0;
+        }
+        let id = self.levels.len() as u32;
+        self.levels.push(l);
+        id
+    }
+
+    fn push_expr(&mut self, e: ModExpr) -> u32 {
+        let id = self.exprs.len() as u32;
+        self.exprs.push(e);
+        id
+    }
+
+    fn push_u32_slice(&mut self, xs: &[u32]) -> (u32, u32) {
+        let start = self.u32_pool.len() as u32;
+        self.u32_pool.extend_from_slice(xs);
+        (start, xs.len() as u32)
+    }
+
+    fn display_name(&self, mut id: u32) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let mut guard = 0usize;
+        while id != 0 && guard < 1024 {
+            guard += 1;
+            match self.names.get(id as usize) {
+                Some(ModName::Str(pre, s)) => {
+                    parts.push(s.to_string());
+                    id = *pre;
+                }
+                Some(ModName::Num(pre, n)) => {
+                    parts.push(n.to_string());
+                    id = *pre;
+                }
+                _ => break,
+            }
+        }
+        parts.reverse();
+        if parts.is_empty() { "[anonymous]".into() } else { parts.join(".") }
+    }
+}
+
+struct ModRecRule {
+    ctor: u32,
+    nfields: u32,
+    rhs: u32,
+}
+
+enum ModKind {
+    Axiom,
+    Def { value: u32, hints: Hints, all: Vec<u32>, partial: bool },
+    Thm { value: u32, all: Vec<u32> },
+    ThmOmitted { all: Vec<u32> },
+    Opaque { value: u32, all: Vec<u32> },
+    Quot(u8),
+    Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool, nnested: u32 },
+    Ctor { induct: u32, cidx: u32, nparams: u32, nfields: u32 },
+    Rec { all: Vec<u32>, nparams: u32, nindices: u32, nmotives: u32, nminors: u32, rules: Vec<ModRecRule>, k: bool },
+}
+
+struct ModConst {
+    name: u32,
+    lparams: Vec<u32>,
+    ty: u32,
+    kind: ModKind,
+    unsafe_: bool,
+    used_consts: Vec<u32>,
+}
+
+struct DecodedMod {
+    consts: Vec<ModConst>,
+    arena: ModArena,
+    unexposed_defs: Vec<u32>,
+}
+
+/// Decoded module received by the parent over the pipe: all name/level IDs are stream-global (`kt::Name`/`kt::Level`).
+struct PipeMod {
+    exprs: Vec<ModExpr>,
+    u32_pool: Vec<u32>,
+    consts: Vec<ModConst>,
+    unexposed_defs: Vec<u32>,
+}
+
+struct PipeHeaderMod {
+    name: String,
+    is_module: bool,
+    is_target: bool,
+    imports: Vec<(u32, u8)>, // (imp_mod_idx, flags: bit0=import_all, bit1=is_exported, bit2=is_meta)
+}
+
+struct PipeHeader {
+    used_release_core: bool,
+    mods: Vec<PipeHeaderMod>,
+}
+
+// ---------------------------------------------------------------------------
+// Child-side source resolution (`.oleap` workspace set, `.olean`, release core)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum ChildModSource {
+    Oleap { path: PathBuf, hash: Hash },
+    Olean(PathBuf),
+}
+
+struct ChildResolver {
+    oleap_set: FxHashMap<String, (PathBuf, Hash)>,
+    lean_path: Vec<PathBuf>,
+    release_core: FxHashMap<String, (PathBuf, Hash)>,
+    used_release_core: bool,
+}
+
+/// Open `path` non-blocking and verify it is a regular file so an attacker-planted FIFO or device
+/// node inside `.lake` fails immediately instead of blocking the decoder child.
+fn ensure_regular_file(path: &Path) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    Ok(f)
+}
+
+fn open_regular_artifact(module: &str, path: &Path, hash: &Hash) -> Result<Artifact, String> {
+    let file = ensure_regular_file(path).map_err(|e| format!("{module}: {e}"))?;
+    Artifact::map_file(path, file, hash).map_err(|e| format!("{module}: {e}"))
+}
+
+fn load_set_index(set_dir: &Path) -> Result<FxHashMap<String, (PathBuf, Hash)>, String> {
+    let mod_file = set_dir.join("modules.txt");
+    let mut f = ensure_regular_file(&mod_file)?;
+    let mut text = String::new();
+    f.read_to_string(&mut text).map_err(|e| format!("{}: {e}", mod_file.display()))?;
+    let arts_dir = set_dir.join("artifacts");
+    let mut map = FxHashMap::default();
+    for (lineno, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((module, hex)) = line.rsplit_once(' ') else {
+            return Err(format!("{}:{}: malformed modules.txt line", mod_file.display(), lineno + 1));
+        };
+        let hash = crate::artifact::of_hex(hex)
+            .map_err(|e| format!("{}:{}: invalid artifact hash: {e}", mod_file.display(), lineno + 1))?;
+        let path = arts_dir.join(format!("{hex}.oleap"));
+        map.insert(module.to_string(), (path, hash));
+    }
+    Ok(map)
+}
+
+fn is_core_module_name(name: &str) -> bool {
+    matches!(name.split('.').next(), Some("Init" | "Std" | "Lean" | "Lake"))
+}
+
+fn find_olean_on_path(name: &str, sp: &[PathBuf]) -> Option<PathBuf> {
+    let mut rel = PathBuf::new();
+    for seg in name.split('.') {
+        rel.push(seg);
+    }
+    rel.set_extension("olean");
+    for dir in sp {
+        let cand = dir.join(&rel);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+impl ChildResolver {
+    fn new(req: &DecodeRequest) -> Result<Self, String> {
+        let oleap_set = match &req.oleap_set_dir {
+            Some(dir) => load_set_index(dir)?,
+            None => FxHashMap::default(),
+        };
+        let has_stock_core = find_olean_on_path("Init.Prelude", &req.lean_path).is_some()
+            || find_olean_on_path("Init", &req.lean_path).is_some();
+        let release_core = if oleap_set.is_empty() && !has_stock_core {
+            match &req.release_core_dir {
+                Some(dir) if dir.join("modules.txt").is_file() => load_set_index(dir)?,
+                _ => FxHashMap::default(),
+            }
+        } else {
+            FxHashMap::default()
+        };
+        Ok(Self { oleap_set, lean_path: req.lean_path.clone(), release_core, used_release_core: false })
+    }
+
+    fn resolve(&mut self, name: &str) -> Result<ChildModSource, String> {
+        if let Some((path, hash)) = self.oleap_set.get(name) {
+            return Ok(ChildModSource::Oleap { path: path.clone(), hash: *hash });
+        }
+        if let Some(p) = find_olean_on_path(name, &self.lean_path) {
+            return Ok(ChildModSource::Olean(p));
+        }
+        if is_core_module_name(name)
+            && let Some((path, hash)) = self.release_core.get(name)
+        {
+            self.used_release_core = true;
+            return Ok(ChildModSource::Oleap { path: path.clone(), hash: *hash });
+        }
+        Err(format!("unknown module '{name}'"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Child-side `.olean` & `.oleap` metadata + declaration decoding
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+struct FastModImport {
+    module: String,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    exported: bool,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FastModVis {
+    #[serde(default)]
+    module: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct FastModHeader {
+    #[serde(default)]
+    imports: Vec<FastModImport>,
+    #[serde(default)]
+    visibility: FastModVis,
+}
+
+fn read_module_meta(
+    module: &str,
+    source: &ChildModSource,
+    all_parts: bool,
+    scan_index: bool,
+    pool: &mut OleanBufPool,
+) -> Result<(bool, Vec<PlanImport>, Option<Vec<ImportedConstEntry>>), String> {
+    match source {
+        ChildModSource::Olean(olean) => {
+            let olean_img = SafeOlean::open_lazy_parts(olean, all_parts || scan_index, &STOCK_TOOLCHAIN, pool)?;
+            let n = olean_img.num_parts();
+            let (mut is_module, imp0) =
+                olean_img.module_header(0).map_err(|e| format!("{module} part 0: {e}"))?;
+            let mut imports = olean_img.decode_imports(imp0).map_err(|e| format!("{module} part 0: {e}"))?;
+            if n > 1 && all_parts {
+                let mut seen: FxHashSet<(String, bool, bool, bool)> =
+                    imports.iter().map(|i| (i.module.clone(), i.import_all, i.is_exported, i.is_meta)).collect();
+                for i in 1..n {
+                    let (im, imps) =
+                        olean_img.module_header(i).map_err(|e| format!("{module} part {i}: {e}"))?;
+                    if i == n - 1 {
+                        is_module = im;
+                    }
+                    for imp in olean_img.decode_imports(imps).map_err(|e| format!("{module} part {i}: {e}"))? {
+                        if seen.insert((imp.module.clone(), imp.import_all, imp.is_exported, imp.is_meta)) {
+                            imports.push(imp);
+                        }
+                    }
+                }
+            }
+            let index = if scan_index {
+                Some(scan_olean_index_from_safe(module, &olean_img, n - 1)?)
+            } else {
+                None
+            };
+            Ok((is_module, imports, index))
+        }
+        ChildModSource::Oleap { path, hash } => {
+            let art = open_regular_artifact(module, path, hash)?;
+            let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
+            let md: FastModHeader =
+                serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
+            let is_module = md.visibility.module;
+            let imports = md
+                .imports
+                .into_iter()
+                .map(|i| PlanImport {
+                    module: i.module,
+                    import_all: i.all,
+                    is_exported: i.exported,
+                    is_meta: false,
+                })
+                .collect();
+            let index = if scan_index {
+                Some(scan_oleap_index_from_art(module, &art)?)
+            } else {
+                None
+            };
+            Ok((is_module, imports, index))
+        }
+    }
+}
+
+/// Direct zero-`Store` decoding of an `.oleap` artifact's `Section::Module` + `Section::Constants` into `DecodedMod`.
+/// Never reads `Section::Kernel`. When `skip_thm_proofs` is true, stops at `non_proof_node_count()` and never touches
+/// theorem proof pages (works even on partial `.oleap` artifacts).
+fn decode_oleap_mod_direct(
+    module: &str,
+    path: &Path,
+    hash: &Hash,
+    skip_thm_proofs: bool,
+) -> Result<DecodedMod, String> {
+    let mut art = open_regular_artifact(module, path, hash)?;
+    if !skip_thm_proofs && art.is_partial() {
+        art = super::partial::whole_artifact(art).map_err(|e| format!("{module}: complete partial artifact: {e}"))?;
+    }
+    let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
+    let md: LeapModuleData =
+        serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
+    let is_module = md.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let sec = ConstSection::of_artifact(&art).map_err(|e| format!("{module}: {e}"))?;
+    let num_names = sec.name_count();
+    let num_levels = sec.level_count();
+    if num_names == 0 || num_levels == 0 {
+        return Err(format!("{module}: empty constants name/level table"));
+    }
+
+    let mut names = Vec::with_capacity(num_names);
+    names.push(ModName::Anon);
+    for id in 1..num_names {
+        let (pre, is_num, val) = sec.raw_name(id as u32)?;
+        if (pre as usize) >= id {
+            return Err(format!("{module}: non-topological name parent {pre} >= {id}"));
+        }
+        if is_num {
+            names.push(ModName::Num(pre, val));
+        } else {
+            let s = sec.raw_sym(val as u32)?;
+            names.push(ModName::Str(pre, s.into()));
+        }
+    }
+
+    let mut levels = Vec::with_capacity(num_levels);
+    levels.push(ModLevel::Zero);
+    for id in 1..num_levels {
+        let (tag, a, b) = sec.raw_level(id as u32)?;
+        let lv = match tag {
+            1 => {
+                if (a as usize) >= id {
+                    return Err(format!("{module}: non-topological level Succ({a}) >= {id}"));
+                }
+                ModLevel::Succ(a)
+            }
+            2 => {
+                if (a as usize) >= id || (b as usize) >= id {
+                    return Err(format!("{module}: non-topological level Max({a},{b}) >= {id}"));
+                }
+                ModLevel::Max(a, b)
+            }
+            3 => {
+                if (a as usize) >= id || (b as usize) >= id {
+                    return Err(format!("{module}: non-topological level IMax({a},{b}) >= {id}"));
+                }
+                ModLevel::IMax(a, b)
+            }
+            4 => {
+                if (a as usize) >= num_names {
+                    return Err(format!("{module}: level param name {a} out of range {num_names}"));
+                }
+                ModLevel::Param(a)
+            }
+            t => return Err(format!("{module}: unknown local level tag {t}")),
+        };
+        levels.push(lv);
+    }
+
+    let node_limit = if skip_thm_proofs { sec.non_proof_node_count() } else { sec.total_node_count() };
+    let mut arena = ModArena::with_raw_tables(names, levels, node_limit);
+    let mut expr_map: Vec<u32> = vec![u32::MAX; node_limit];
+    let mut lv_buf: SmallVec<[u32; 8]> = SmallVec::new();
+
+    for i in 0..node_limit {
+        let e = sec.raw_expr_node(i as u32)?;
+        let mapped = match e {
+            E::BVar(k) => arena.push_expr(ModExpr::BVar(k)),
+            E::Sort(l) => {
+                if (l.0 as usize) >= num_levels {
+                    return Err(format!("{module}: Sort level {} out of range", l.0));
+                }
+                arena.push_expr(ModExpr::Sort(l.0))
+            }
+            E::Const(n, us) => {
+                if (n.0 as usize) >= num_names {
+                    return Err(format!("{module}: Const name {} out of range", n.0));
+                }
+                sec.raw_level_list_ids(us.0, &mut lv_buf)?;
+                for &lid in &lv_buf {
+                    if (lid as usize) >= num_levels {
+                        return Err(format!("{module}: Const level {lid} out of range"));
+                    }
+                }
+                let (s, len) = if lv_buf.is_empty() { (0, 0) } else { arena.push_u32_slice(&lv_buf) };
+                arena.push_expr(ModExpr::Const(n.0, s, len))
+            }
+            E::App(f, a) => {
+                let fi = *expr_map.get(f.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: App child {} out of range at node {i}", f.0)
+                })?;
+                let ai = *expr_map.get(a.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: App child {} out of range at node {i}", a.0)
+                })?;
+                arena.push_expr(ModExpr::App(fi, ai))
+            }
+            E::Lam(_, _, t, b) => {
+                let ti = *expr_map.get(t.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Lam domain {} out of range at node {i}", t.0)
+                })?;
+                let bi = *expr_map.get(b.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Lam body {} out of range at node {i}", b.0)
+                })?;
+                arena.push_expr(ModExpr::Lam(ti, bi))
+            }
+            E::Pi(_, _, t, b) => {
+                let ti = *expr_map.get(t.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Pi domain {} out of range at node {i}", t.0)
+                })?;
+                let bi = *expr_map.get(b.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Pi body {} out of range at node {i}", b.0)
+                })?;
+                arena.push_expr(ModExpr::Pi(ti, bi))
+            }
+            E::Let(_, t, v, b, _) => {
+                let ti = *expr_map.get(t.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Let type {} out of range at node {i}", t.0)
+                })?;
+                let vi = *expr_map.get(v.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Let value {} out of range at node {i}", v.0)
+                })?;
+                let bi = *expr_map.get(b.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Let body {} out of range at node {i}", b.0)
+                })?;
+                arena.push_expr(ModExpr::Let(ti, vi, bi))
+            }
+            E::Nat(k) => arena.push_expr(ModExpr::Nat(k)),
+            E::BigNat(bi) => arena.push_expr(ModExpr::BigNat(Box::new(sec.raw_bignat(bi)?))),
+            E::Str(si) => arena.push_expr(ModExpr::Str(sec.raw_str_lit(si)?.into())),
+            E::MData(_, inner) => {
+                *expr_map.get(inner.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: MData child {} out of range at node {i}", inner.0)
+                })?
+            }
+            E::Proj(s, idx, inner) => {
+                if (s.0 as usize) >= num_names {
+                    return Err(format!("{module}: Proj struct name {} out of range", s.0));
+                }
+                let ii = *expr_map.get(inner.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
+                    format!("{module}: Proj inner {} out of range at node {i}", inner.0)
+                })?;
+                let field_idx = match idx {
+                    ProjIndex::Small(k) => k,
+                    ProjIndex::Big(bi) => {
+                        let big = sec.raw_bignat(bi)?;
+                        u32::try_from(&big).map_err(|_| format!("{module}: proj index exceeds u32"))?
+                    }
+                };
+                arena.push_expr(ModExpr::Proj(s.0, field_idx, ii))
+            }
+            E::FVar(_) | E::MVar(_) => {
+                return Err(format!("{module}: unexpected free/meta variable in constants section"));
+            }
+        };
+        expr_map[i] = mapped;
+    }
+
+    let map_expr = |raw_id: u32, what: &str| -> Result<u32, String> {
+        expr_map
+            .get(raw_id as usize)
+            .copied()
+            .filter(|&v| v != u32::MAX)
+            .ok_or_else(|| format!("{module}: {what} expr {raw_id} out of range {node_limit}"))
+    };
+    let check_name = |raw_id: u32, what: &str| -> Result<u32, String> {
+        if (raw_id as usize) >= num_names {
+            return Err(format!("{module}: {what} name {raw_id} out of range {num_names}"));
+        }
+        Ok(raw_id)
+    };
+    let check_names = |ids: Vec<u32>, what: &str| -> Result<Vec<u32>, String> {
+        for &id in &ids {
+            if (id as usize) >= num_names {
+                return Err(format!("{module}: {what} name {id} out of range {num_names}"));
+            }
+        }
+        Ok(ids)
+    };
+
+    let mut consts = Vec::with_capacity(sec.const_count());
+    for ci in 0..sec.const_count() {
+        let rec = sec.raw_const_record(ci)?;
+        let name = check_name(rec.name, "const")?;
+        let lparams = check_names(rec.lparams, "lparam")?;
+        let ty = map_expr(rec.ty, "const type")?;
+        let kind = match rec.kind {
+            RawConstKind::Axiom => ModKind::Axiom,
+            RawConstKind::Def { value, hints, mut all, partial } => {
+                if all.is_empty() {
+                    all.push(name);
+                }
+                ModKind::Def { value: map_expr(value, "def value")?, hints, all: check_names(all, "def all")?, partial }
+            }
+            RawConstKind::Thm { value, mut all } => {
+                if all.is_empty() {
+                    all.push(name);
+                }
+                let all = check_names(all, "thm all")?;
+                if skip_thm_proofs {
+                    ModKind::ThmOmitted { all }
+                } else {
+                    ModKind::Thm { value: map_expr(value, "thm value")?, all }
+                }
+            }
+            RawConstKind::Opaque { value, mut all } => {
+                if all.is_empty() {
+                    all.push(name);
+                }
+                ModKind::Opaque { value: map_expr(value, "opaque value")?, all: check_names(all, "opaque all")? }
+            }
+            RawConstKind::Quot(q) => {
+                if q > 3 {
+                    return Err(format!("{module}: invalid quotient kind {q}"));
+                }
+                ModKind::Quot(q)
+            }
+            RawConstKind::Induct { nparams, nindices, nnested, all, ctors, is_rec, reflexive } => ModKind::Induct {
+                nparams,
+                nindices,
+                all: check_names(all, "induct all")?,
+                ctors: check_names(ctors, "induct ctors")?,
+                is_rec,
+                reflexive,
+                nnested,
+            },
+            RawConstKind::Ctor { induct, cidx, nparams, nfields } => ModKind::Ctor {
+                induct: check_name(induct, "ctor induct")?,
+                cidx,
+                nparams,
+                nfields,
+            },
+            RawConstKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } => {
+                let mut mrules = Vec::with_capacity(rules.len());
+                for (ctor, nfields, rhs) in rules {
+                    mrules.push(ModRecRule {
+                        ctor: check_name(ctor, "rec rule ctor")?,
+                        nfields,
+                        rhs: map_expr(rhs, "rec rule rhs")?,
+                    });
+                }
+                ModKind::Rec {
+                    all: check_names(all, "rec all")?,
+                    nparams,
+                    nindices,
+                    nmotives,
+                    nminors,
+                    rules: mrules,
+                    k,
+                }
+            }
+        };
+        if rec.unsafe_ && matches!(kind, ModKind::Thm { .. } | ModKind::ThmOmitted { .. } | ModKind::Quot(_)) {
+            return Err(format!("{module}: unsafe flag set on theorem or quotient record"));
+        }
+        consts.push(ModConst { name, lparams, ty, kind, unsafe_: rec.unsafe_, used_consts: Vec::new() });
+    }
+
+    let mut unexposed_defs = Vec::new();
+    if is_module {
+        let mut by_key: FxHashMap<Vec<(bool, u64, String)>, u32> = FxHashMap::default();
+        for c in &consts {
+            if matches!(c.kind, ModKind::Def { partial: false, .. }) && !c.unsafe_ {
+                let mut key = Vec::new();
+                let mut cur = c.name;
+                while cur != 0 {
+                    match &arena.names[cur as usize] {
+                        ModName::Str(pre, s) => {
+                            key.push((false, 0, s.to_string()));
+                            cur = *pre;
+                        }
+                        ModName::Num(pre, k) => {
+                            key.push((true, *k, String::new()));
+                            cur = *pre;
+                        }
+                        ModName::Anon => break,
+                    }
+                }
+                key.reverse();
+                by_key.insert(key, c.name);
+            }
+        }
+        if !by_key.is_empty() {
+            let mut seen_unexp = FxHashSet::default();
+            for vis_key in ["axioms", "absent"] {
+                if let Some(arr) = md.visibility.get(vis_key).and_then(|v| v.as_array()) {
+                    for v in arr {
+                        let parsed = parse_json_name_key(v);
+                        if let Some(k) = parsed
+                            && let Some(&nid) = by_key.get(&k)
+                            && seen_unexp.insert(nid)
+                        {
+                            unexposed_defs.push(nid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(DecodedMod { consts, arena, unexposed_defs })
+}
+
+fn parse_json_name_key(v: &serde_json::Value) -> Option<Vec<(bool, u64, String)>> {
+    if let Some(s) = v.as_str() {
+        return Some(s.split('.').map(|seg| (false, 0, seg.to_string())).collect());
+    }
+    if let Some(arr) = v.as_array() {
+        let mut out = Vec::with_capacity(arr.len());
+        for seg in arr {
+            if let Some(s) = seg.as_str() {
+                out.push((false, 0, s.to_string()));
+            } else if let Some(n) = seg.as_u64() {
+                out.push((true, n, String::new()));
+            } else {
+                return None;
+            }
+        }
+        return Some(out);
+    }
+    None
+}
+
+struct ModOleanDecoder<'a, 'b> {
+    img: &'b SafeOlean<'b>,
+    arena: &'a mut ModArena,
+    name_memo: FxHashMap<u64, u32>,
+    level_memo: FxHashMap<u64, u32>,
+    expr_memo: FxHashMap<u64, u32>,
+    skip_thm_proofs: bool,
+}
+
+impl<'a, 'b> ModOleanDecoder<'a, 'b> {
+    fn new(img: &'b SafeOlean<'b>, arena: &'a mut ModArena, skip_thm_proofs: bool) -> Self {
+        Self {
+            img,
+            arena,
+            name_memo: FxHashMap::default(),
+            level_memo: FxHashMap::default(),
+            expr_memo: FxHashMap::default(),
+            skip_thm_proofs,
+        }
+    }
+
+    fn name(&mut self, val: Val) -> Result<u32, String> {
+        let o = match val {
+            Val::Scalar(0) => return Ok(0),
+            Val::Scalar(s) => return Err(format!("invalid Lean.Name scalar {s}")),
+            Val::Heap(o) => o,
+        };
+        if let Some(&cached) = self.name_memo.get(&o.addr) {
+            return Ok(cached);
+        }
+        let res = match o.tag {
+            1 => {
+                self.img.check_ctor(o, 1, 2, 32, "Lean.Name.str")?;
+                let pre = self.name(self.img.field(o, 0)?)?;
+                let s = self.img.string_str(self.img.field(o, 1)?)?;
+                self.arena.intern_name(ModName::Str(pre, s.into()))
+            }
+            2 => {
+                self.img.check_ctor(o, 2, 2, 32, "Lean.Name.num")?;
+                let pre = self.name(self.img.field(o, 0)?)?;
+                let v = self.img.nat_u64(self.img.field(o, 1)?)?;
+                self.arena.intern_name(ModName::Num(pre, v))
+            }
+            t => return Err(format!("unexpected Lean.Name tag {t} in .olean")),
+        };
+        self.name_memo.insert(o.addr, res);
+        Ok(res)
+    }
+
+    fn name_list(&mut self, val: Val) -> Result<Vec<u32>, String> {
+        let mut out = Vec::new();
+        self.img.for_each_list(val, |elem| {
+            out.push(self.name(elem)?);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    fn level(&mut self, val: Val) -> Result<u32, String> {
+        let o = match val {
+            Val::Scalar(0) => return Ok(0),
+            Val::Scalar(s) => return Err(format!("invalid Lean.Level scalar {s}")),
+            Val::Heap(o) => o,
+        };
+        if let Some(&cached) = self.level_memo.get(&o.addr) {
+            return Ok(cached);
+        }
+        let res = match o.tag {
+            0 => 0,
+            1 => {
+                self.img.check_ctor(o, 1, 1, 24, "Lean.Level.succ")?;
+                let u = self.level(self.img.field(o, 0)?)?;
+                self.arena.push_level(ModLevel::Succ(u))
+            }
+            2 => {
+                self.img.check_ctor(o, 2, 2, 32, "Lean.Level.max")?;
+                let u = self.level(self.img.field(o, 0)?)?;
+                let v = self.level(self.img.field(o, 1)?)?;
+                self.arena.push_level(ModLevel::Max(u, v))
+            }
+            3 => {
+                self.img.check_ctor(o, 3, 2, 32, "Lean.Level.imax")?;
+                let u = self.level(self.img.field(o, 0)?)?;
+                let v = self.level(self.img.field(o, 1)?)?;
+                self.arena.push_level(ModLevel::IMax(u, v))
+            }
+            4 => {
+                self.img.check_ctor(o, 4, 1, 24, "Lean.Level.param")?;
+                let n = self.name(self.img.field(o, 0)?)?;
+                self.arena.push_level(ModLevel::Param(n))
+            }
+            5 => return Err("unexpected level metavariable in .olean".into()),
+            t => return Err(format!("unexpected level tag {t} in .olean")),
+        };
+        self.level_memo.insert(o.addr, res);
+        Ok(res)
+    }
+
+    fn expr(&mut self, root_val: Val) -> Result<u32, String> {
+        let Val::Heap(root) = root_val else {
+            return Err("unexpected scalar object as Expr in .olean".into());
+        };
+        if let Some(&id) = self.expr_memo.get(&root.addr) {
+            return Ok(id);
+        }
+        let mut stack: Vec<(ObjRef, bool)> = vec![(root, false)];
+        let mut lv_buf: SmallVec<[u32; 8]> = SmallVec::new();
+        while let Some((o, expanded)) = stack.pop() {
+            if self.expr_memo.contains_key(&o.addr) {
+                continue;
+            }
+            let t = o.tag;
+            if !expanded {
+                match t {
+                    5 => {
+                        self.img.check_ctor(o, 5, 2, 32, "Lean.Expr.app")?;
+                        let f = self.img.field_heap(o, 0, "Expr.app.fn")?;
+                        let a = self.img.field_heap(o, 1, "Expr.app.arg")?;
+                        stack.push((o, true));
+                        stack.push((a, false));
+                        stack.push((f, false));
+                        continue;
+                    }
+                    6 | 7 => {
+                        self.img.check_ctor(o, t, 3, 41, "Lean.Expr.binder")?;
+                        let ty = self.img.field_heap(o, 1, "Expr.binder.ty")?;
+                        let b = self.img.field_heap(o, 2, "Expr.binder.body")?;
+                        stack.push((o, true));
+                        stack.push((b, false));
+                        stack.push((ty, false));
+                        continue;
+                    }
+                    8 => {
+                        self.img.check_ctor(o, 8, 4, 49, "Lean.Expr.letE")?;
+                        let ty = self.img.field_heap(o, 1, "Expr.letE.ty")?;
+                        let v = self.img.field_heap(o, 2, "Expr.letE.val")?;
+                        let b = self.img.field_heap(o, 3, "Expr.letE.body")?;
+                        stack.push((o, true));
+                        stack.push((b, false));
+                        stack.push((v, false));
+                        stack.push((ty, false));
+                        continue;
+                    }
+                    10 => {
+                        self.img.check_ctor(o, 10, 2, 32, "Lean.Expr.mdata")?;
+                        let inner = self.img.field_heap(o, 1, "Expr.mdata.expr")?;
+                        stack.push((o, true));
+                        stack.push((inner, false));
+                        continue;
+                    }
+                    11 => {
+                        self.img.check_ctor(o, 11, 3, 40, "Lean.Expr.proj")?;
+                        let inner = self.img.field_heap(o, 2, "Expr.proj.struct")?;
+                        stack.push((o, true));
+                        stack.push((inner, false));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            let built = match t {
+                0 => {
+                    self.img.check_ctor(o, 0, 1, 24, "Lean.Expr.bvar")?;
+                    let i = self.img.nat_u32(self.img.field(o, 0)?, "bvar index")?;
+                    self.arena.push_expr(ModExpr::BVar(i))
+                }
+                1 => return Err("unexpected free variable in .olean constant".into()),
+                2 => return Err("unexpected metavariable in .olean constant".into()),
+                3 => {
+                    self.img.check_ctor(o, 3, 1, 24, "Lean.Expr.sort")?;
+                    let l = self.level(self.img.field(o, 0)?)?;
+                    self.arena.push_expr(ModExpr::Sort(l))
+                }
+                4 => {
+                    self.img.check_ctor(o, 4, 2, 32, "Lean.Expr.const")?;
+                    let n = self.name(self.img.field(o, 0)?)?;
+                    let l = self.img.field(o, 1)?;
+                    if matches!(l, Val::Scalar(0)) {
+                        self.arena.push_expr(ModExpr::Const(n, 0, 0))
+                    } else {
+                        lv_buf.clear();
+                        self.img.for_each_list(l, |elem| {
+                            lv_buf.push(self.level(elem)?);
+                            Ok(())
+                        })?;
+                        let (start, len) = self.arena.push_u32_slice(&lv_buf);
+                        self.arena.push_expr(ModExpr::Const(n, start, len))
+                    }
+                }
+                5 => {
+                    let f_obj = self.img.field_heap(o, 0, "Expr.app.fn")?;
+                    let a_obj = self.img.field_heap(o, 1, "Expr.app.arg")?;
+                    let f = self.expr_memo[&f_obj.addr];
+                    let a = self.expr_memo[&a_obj.addr];
+                    self.arena.push_expr(ModExpr::App(f, a))
+                }
+                6 => {
+                    let ty_obj = self.img.field_heap(o, 1, "Expr.lam.ty")?;
+                    let b_obj = self.img.field_heap(o, 2, "Expr.lam.body")?;
+                    let ty = self.expr_memo[&ty_obj.addr];
+                    let b = self.expr_memo[&b_obj.addr];
+                    self.arena.push_expr(ModExpr::Lam(ty, b))
+                }
+                7 => {
+                    let ty_obj = self.img.field_heap(o, 1, "Expr.forallE.ty")?;
+                    let b_obj = self.img.field_heap(o, 2, "Expr.forallE.body")?;
+                    let ty = self.expr_memo[&ty_obj.addr];
+                    let b = self.expr_memo[&b_obj.addr];
+                    self.arena.push_expr(ModExpr::Pi(ty, b))
+                }
+                8 => {
+                    let ty_obj = self.img.field_heap(o, 1, "Expr.letE.ty")?;
+                    let v_obj = self.img.field_heap(o, 2, "Expr.letE.val")?;
+                    let b_obj = self.img.field_heap(o, 3, "Expr.letE.body")?;
+                    let ty = self.expr_memo[&ty_obj.addr];
+                    let v = self.expr_memo[&v_obj.addr];
+                    let b = self.expr_memo[&b_obj.addr];
+                    self.arena.push_expr(ModExpr::Let(ty, v, b))
+                }
+                9 => {
+                    self.img.check_ctor(o, 9, 1, 24, "Lean.Expr.lit")?;
+                    let lit = self.img.field_heap(o, 0, "Expr.lit.val")?;
+                    if lit.tag == 0 {
+                        self.img.check_ctor(lit, 0, 1, 16, "Lean.Literal.natVal")?;
+                        match self.img.field(lit, 0)? {
+                            Val::Scalar(s) => self.arena.push_expr(ModExpr::Nat(s)),
+                            Val::Heap(mpz) => {
+                                let big = self.img.mpz_biguint(mpz)?;
+                                self.arena.push_expr(ModExpr::BigNat(Box::new(big)))
+                            }
+                        }
+                    } else if lit.tag == 1 {
+                        self.img.check_ctor(lit, 1, 1, 16, "Lean.Literal.strVal")?;
+                        let s = self.img.string_str(self.img.field(lit, 0)?)?;
+                        self.arena.push_expr(ModExpr::Str(s.into()))
+                    } else {
+                        return Err(format!("unexpected Literal tag {} in .olean", lit.tag));
+                    }
+                }
+                10 => {
+                    let inner = self.img.field_heap(o, 1, "Expr.mdata.expr")?;
+                    self.expr_memo[&inner.addr]
+                }
+                11 => {
+                    let s = self.name(self.img.field(o, 0)?)?;
+                    let i = self.img.nat_u32(self.img.field(o, 1)?, "proj index")?;
+                    let y_obj = self.img.field_heap(o, 2, "Expr.proj.struct")?;
+                    let y = self.expr_memo[&y_obj.addr];
+                    self.arena.push_expr(ModExpr::Proj(s, i, y))
+                }
+                other => return Err(format!("unexpected Expr tag {other} in .olean")),
+            };
+            self.expr_memo.insert(o.addr, built);
+        }
+        Ok(self.expr_memo[&root.addr])
+    }
+
+    fn constant_name_only(&mut self, info_val: Val) -> Result<u32, String> {
+        let Val::Heap(info) = info_val else {
+            return Err("expected ConstantInfo, got scalar".into());
+        };
+        if info.tag > 7 || info.objs != 1 || info.cs_sz < 16 {
+            return Err(format!("invalid ConstantInfo tag={} objs={} size={}", info.tag, info.objs, info.cs_sz));
+        }
+        let inner = self.img.field_heap(info, 0, "ConstantInfo.val")?;
+        let cv = self.img.expect_ctor(self.img.field(inner, 0)?, 0, 3, 32, "Lean.ConstantVal")?;
+        self.name(self.img.field(cv, 0)?)
+    }
+
+    fn constant(&mut self, info_val: Val) -> Result<ModConst, String> {
+        let Val::Heap(info) = info_val else {
+            return Err("expected ConstantInfo, got scalar".into());
+        };
+        if info.tag > 7 || info.objs != 1 || info.cs_sz < 16 {
+            return Err(format!("invalid ConstantInfo tag={} objs={} size={}", info.tag, info.objs, info.cs_sz));
+        }
+        let v = self.img.field_heap(info, 0, "ConstantInfo.val")?;
+        let cv = self.img.expect_ctor(self.img.field(v, 0)?, 0, 3, 32, "Lean.ConstantVal")?;
+        let name = self.name(self.img.field(cv, 0)?)?;
+        let lparams = self.name_list(self.img.field(cv, 1)?)?;
+        let ty = self.expr(self.img.field(cv, 2)?)?;
+        let (kind, unsafe_) = match info.tag {
+            0 => {
+                self.img.check_ctor(v, 0, 1, 17, "Lean.AxiomVal")?;
+                (ModKind::Axiom, self.img.scalar_u8(v, 0) != 0)
+            }
+            1 => {
+                self.img.check_ctor(v, 0, 4, 41, "Lean.DefinitionVal")?;
+                let hints = match self.img.field(v, 2)? {
+                    Val::Scalar(0) => Hints::Opaque,
+                    Val::Scalar(1) => Hints::Abbrev,
+                    Val::Heap(h) => {
+                        self.img.check_ctor(h, 2, 0, 12, "Lean.ReducibilityHints.regular")?;
+                        Hints::Regular(self.img.scalar_u32(h, 0))
+                    }
+                    Val::Scalar(s) => return Err(format!("invalid ReducibilityHints scalar {s}")),
+                };
+                let safety = self.img.scalar_u8(v, 0);
+                if safety > 2 {
+                    return Err(format!("{}: invalid definition safety {safety}", self.arena.display_name(name)));
+                }
+                let mut all = self.name_list(self.img.field(v, 3)?)?;
+                if all.is_empty() {
+                    all.push(name);
+                }
+                let val_expr = self.expr(self.img.field(v, 1)?)?;
+                (ModKind::Def { value: val_expr, hints, all, partial: safety == 2 }, safety == 0)
+            }
+            2 => {
+                self.img.check_ctor(v, 0, 3, 32, "Lean.TheoremVal")?;
+                let mut all = self.name_list(self.img.field(v, 2)?)?;
+                if all.is_empty() {
+                    all.push(name);
+                }
+                if self.skip_thm_proofs {
+                    (ModKind::ThmOmitted { all }, false)
+                } else {
+                    (ModKind::Thm { value: self.expr(self.img.field(v, 1)?)?, all }, false)
+                }
+            }
+            3 => {
+                self.img.check_ctor(v, 0, 3, 33, "Lean.OpaqueVal")?;
+                let mut all = self.name_list(self.img.field(v, 2)?)?;
+                if all.is_empty() {
+                    all.push(name);
+                }
+                let is_unsafe = self.img.scalar_u8(v, 0) != 0;
+                (ModKind::Opaque { value: self.expr(self.img.field(v, 1)?)?, all }, is_unsafe)
+            }
+            4 => {
+                self.img.check_ctor(v, 0, 1, 17, "Lean.QuotVal")?;
+                let q = self.img.scalar_u8(v, 0);
+                if q > 3 {
+                    return Err(format!("{}: invalid quotient kind {q}", self.arena.display_name(name)));
+                }
+                (ModKind::Quot(q), false)
+            }
+            5 => {
+                self.img.check_ctor(v, 0, 6, 59, "Lean.InductiveVal")?;
+                let nparams = self.img.nat_u32(self.img.field(v, 1)?, "numParams")?;
+                let nindices = self.img.nat_u32(self.img.field(v, 2)?, "numIndices")?;
+                let all = self.name_list(self.img.field(v, 3)?)?;
+                let ctors = self.name_list(self.img.field(v, 4)?)?;
+                let nnested = self.img.nat_u32(self.img.field(v, 5)?, "numNested")?;
+                let is_rec = self.img.scalar_u8(v, 0) != 0;
+                let is_unsafe = self.img.scalar_u8(v, 1) != 0;
+                let reflexive = self.img.scalar_u8(v, 2) != 0;
+                (ModKind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested }, is_unsafe)
+            }
+            6 => {
+                self.img.check_ctor(v, 0, 5, 49, "Lean.ConstructorVal")?;
+                let induct = self.name(self.img.field(v, 1)?)?;
+                let cidx = self.img.nat_u32(self.img.field(v, 2)?, "cidx")?;
+                let nparams = self.img.nat_u32(self.img.field(v, 3)?, "numParams")?;
+                let nfields = self.img.nat_u32(self.img.field(v, 4)?, "numFields")?;
+                let is_unsafe = self.img.scalar_u8(v, 0) != 0;
+                (ModKind::Ctor { induct, cidx, nparams, nfields }, is_unsafe)
+            }
+            7 => {
+                self.img.check_ctor(v, 0, 7, 66, "Lean.RecursorVal")?;
+                let all = self.name_list(self.img.field(v, 1)?)?;
+                let nparams = self.img.nat_u32(self.img.field(v, 2)?, "numParams")?;
+                let nindices = self.img.nat_u32(self.img.field(v, 3)?, "numIndices")?;
+                let nmotives = self.img.nat_u32(self.img.field(v, 4)?, "numMotives")?;
+                let nminors = self.img.nat_u32(self.img.field(v, 5)?, "numMinors")?;
+                let mut rules = Vec::new();
+                let rules_val = self.img.field(v, 6)?;
+                self.img.for_each_list(rules_val, |r_val| {
+                    let r = self.img.expect_ctor(r_val, 0, 3, 32, "Lean.RecursorRule")?;
+                    rules.push(ModRecRule {
+                        ctor: self.name(self.img.field(r, 0)?)?,
+                        nfields: self.img.nat_u32(self.img.field(r, 1)?, "nfields")?,
+                        rhs: self.expr(self.img.field(r, 2)?)?,
+                    });
+                    Ok(())
+                })?;
+                let k = self.img.scalar_u8(v, 0) != 0;
+                let is_unsafe = self.img.scalar_u8(v, 1) != 0;
+                (ModKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k }, is_unsafe)
+            }
+            _ => unreachable!(),
+        };
+        Ok(ModConst { name, lparams, ty, kind, unsafe_, used_consts: Vec::new() })
+    }
+}
+
+fn mod_level_eq(arena: &ModArena, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    match (arena.levels[a as usize], arena.levels[b as usize]) {
+        (ModLevel::Zero, ModLevel::Zero) => true,
+        (ModLevel::Succ(x), ModLevel::Succ(y)) => mod_level_eq(arena, x, y),
+        (ModLevel::Max(x1, y1), ModLevel::Max(x2, y2)) | (ModLevel::IMax(x1, y1), ModLevel::IMax(x2, y2)) => {
+            mod_level_eq(arena, x1, x2) && mod_level_eq(arena, y1, y2)
+        }
+        (ModLevel::Param(n1), ModLevel::Param(n2)) => n1 == n2,
+        _ => false,
+    }
+}
+
+fn mod_expr_eq(arena: &ModArena, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    let mut stack = vec![(a, b)];
+    let mut seen: FxHashSet<(u32, u32)> = FxHashSet::default();
+    while let Some((x, y)) = stack.pop() {
+        if x == y || !seen.insert((x, y)) {
+            continue;
+        }
+        match (&arena.exprs[x as usize], &arena.exprs[y as usize]) {
+            (ModExpr::BVar(i), ModExpr::BVar(j)) if i == j => {}
+            (ModExpr::Sort(l1), ModExpr::Sort(l2)) if mod_level_eq(arena, *l1, *l2) => {}
+            (ModExpr::Const(n1, s1, l1), ModExpr::Const(n2, s2, l2)) if n1 == n2 && l1 == l2 => {
+                let u1 = &arena.u32_pool[*s1 as usize..(*s1 + *l1) as usize];
+                let u2 = &arena.u32_pool[*s2 as usize..(*s2 + *l2) as usize];
+                if !u1.iter().zip(u2).all(|(&x, &y)| mod_level_eq(arena, x, y)) {
+                    return false;
+                }
+            }
+            (ModExpr::App(f1, a1), ModExpr::App(f2, a2))
+            | (ModExpr::Lam(f1, a1), ModExpr::Lam(f2, a2))
+            | (ModExpr::Pi(f1, a1), ModExpr::Pi(f2, a2)) => {
+                stack.push((*f1, *f2));
+                stack.push((*a1, *a2));
+            }
+            (ModExpr::Let(t1, v1, b1), ModExpr::Let(t2, v2, b2)) => {
+                stack.push((*t1, *t2));
+                stack.push((*v1, *v2));
+                stack.push((*b1, *b2));
+            }
+            (ModExpr::Nat(n1), ModExpr::Nat(n2)) if n1 == n2 => {}
+            (ModExpr::BigNat(n1), ModExpr::BigNat(n2)) if n1 == n2 => {}
+            (ModExpr::Nat(n1), ModExpr::BigNat(n2)) if &BigUint::from(*n1) == n2.as_ref() => {}
+            (ModExpr::BigNat(n1), ModExpr::Nat(n2)) if n1.as_ref() == &BigUint::from(*n2) => {}
+            (ModExpr::Str(s1), ModExpr::Str(s2)) if s1 == s2 => {}
+            (ModExpr::Proj(s1, i1, e1), ModExpr::Proj(s2, i2, e2)) if s1 == s2 && i1 == i2 => {
+                stack.push((*e1, *e2));
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn hints_eq(a: &Hints, b: &Hints) -> bool {
+    match (a, b) {
+        (Hints::Opaque, Hints::Opaque) | (Hints::Abbrev, Hints::Abbrev) => true,
+        (Hints::Regular(x), Hints::Regular(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn mod_const_struct_eq(arena: &ModArena, a: &ModConst, b: &ModConst) -> bool {
+    if a.name != b.name || a.lparams != b.lparams || a.unsafe_ != b.unsafe_ || !mod_expr_eq(arena, a.ty, b.ty) {
+        return false;
+    }
+    match (&a.kind, &b.kind) {
+        (ModKind::Axiom, ModKind::Axiom) => true,
+        (
+            ModKind::Def { value: v1, hints: h1, all: a1, partial: p1 },
+            ModKind::Def { value: v2, hints: h2, all: a2, partial: p2 },
+        ) => p1 == p2 && hints_eq(h1, h2) && a1 == a2 && mod_expr_eq(arena, *v1, *v2),
+        (ModKind::Thm { value: v1, all: a1 }, ModKind::Thm { value: v2, all: a2 }) => {
+            a1 == a2 && mod_expr_eq(arena, *v1, *v2)
+        }
+        (ModKind::ThmOmitted { all: a1 }, ModKind::ThmOmitted { all: a2 }) => a1 == a2,
+        (ModKind::Opaque { value: v1, all: a1 }, ModKind::Opaque { value: v2, all: a2 }) => {
+            a1 == a2 && mod_expr_eq(arena, *v1, *v2)
+        }
+        (ModKind::Quot(q1), ModKind::Quot(q2)) => q1 == q2,
+        (
+            ModKind::Induct { nparams: p1, nindices: i1, all: a1, ctors: c1, is_rec: r1, reflexive: x1, nnested: n1 },
+            ModKind::Induct { nparams: p2, nindices: i2, all: a2, ctors: c2, is_rec: r2, reflexive: x2, nnested: n2 },
+        ) => p1 == p2 && i1 == i2 && a1 == a2 && c1 == c2 && r1 == r2 && x1 == x2 && n1 == n2,
+        (
+            ModKind::Ctor { induct: i1, cidx: c1, nparams: p1, nfields: f1 },
+            ModKind::Ctor { induct: i2, cidx: c2, nparams: p2, nfields: f2 },
+        ) => i1 == i2 && c1 == c2 && p1 == p2 && f1 == f2,
+        (
+            ModKind::Rec { all: a1, nparams: p1, nindices: i1, nmotives: m1, nminors: mi1, rules: r1, k: k1 },
+            ModKind::Rec { all: a2, nparams: p2, nindices: i2, nmotives: m2, nminors: mi2, rules: r2, k: k2 },
+        ) => {
+            a1 == a2
+                && p1 == p2
+                && i1 == i2
+                && m1 == m2
+                && mi1 == mi2
+                && k1 == k2
+                && r1.len() == r2.len()
+                && r1
+                    .iter()
+                    .zip(r2)
+                    .all(|(x, y)| x.ctor == y.ctor && x.nfields == y.nfields && mod_expr_eq(arena, x.rhs, y.rhs))
+        }
+        _ => false,
+    }
+}
+
+fn verify_mod_part_constant(
+    arena: &ModArena,
+    module: &str,
+    part_name: &str,
+    shallow: &ModConst,
+    priv_map: &FxHashMap<u32, &ModConst>,
+) -> Result<(), String> {
+    let dname = arena.display_name(shallow.name);
+    let Some(&priv_c) = priv_map.get(&shallow.name) else {
+        return Err(format!("{module}: {part_name} part declares '{dname}', absent from private part"));
+    };
+    if shallow.lparams != priv_c.lparams || !mod_expr_eq(arena, shallow.ty, priv_c.ty) {
+        return Err(format!("{module}: {part_name} part disagrees with private part on signature of '{dname}'"));
+    }
+    if mod_const_struct_eq(arena, shallow, priv_c) {
+        return Ok(());
+    }
+    if matches!(shallow.kind, ModKind::Axiom) {
+        let expected_unsafe = match &priv_c.kind {
+            ModKind::Thm { .. } | ModKind::ThmOmitted { .. } => Some(false),
+            ModKind::Def { partial, .. } => Some(priv_c.unsafe_ || *partial),
+            ModKind::Opaque { .. } => Some(priv_c.unsafe_),
+            _ => None,
+        };
+        if expected_unsafe == Some(shallow.unsafe_) {
+            return Ok(());
+        }
+    }
+    Err(format!("{module}: {part_name} part disagrees with private part on declaration '{dname}'"))
+}
+
+fn decode_module_child(
+    module: &str,
+    source: &ChildModSource,
+    skip_thm_proofs: bool,
+    pool: &mut OleanBufPool,
+) -> Result<DecodedMod, String> {
+    match source {
+        ChildModSource::Oleap { path, hash } => decode_oleap_mod_direct(module, path, hash, skip_thm_proofs),
+        ChildModSource::Olean(olean) => {
+            let img = SafeOlean::open_lazy_parts(olean, true, &STOCK_TOOLCHAIN, pool)?;
+            let n = img.num_parts();
+            let mut part_consts = Vec::with_capacity(n);
+            let mut is_module = false;
+            for i in 0..n {
+                let (im, cs) = img.module_constants(i).map_err(|e| format!("{module} part {i}: {e}"))?;
+                if i == n - 1 {
+                    is_module = im;
+                }
+                part_consts.push(cs);
+            }
+
+            let mut arena = ModArena::new();
+            let mut dec = ModOleanDecoder::new(&img, &mut arena, skip_thm_proofs);
+            let last_cs = part_consts[n - 1];
+            let last_len = img.array_len(last_cs)?;
+            let mut private_consts = Vec::with_capacity(last_len);
+            for i in 0..last_len {
+                private_consts.push(dec.constant(img.array_get(last_cs, i)?)?);
+            }
+
+            let mut unexposed_defs = Vec::new();
+            if n > 1 {
+                let len0 = img.array_len(part_consts[0])?;
+                let mut exported_consts = Vec::with_capacity(len0);
+                for i in 0..len0 {
+                    exported_consts.push(dec.constant(img.array_get(part_consts[0], i)?)?);
+                }
+                let server_consts = if n > 2 {
+                    let len1 = img.array_len(part_consts[1])?;
+                    let mut sc = Vec::with_capacity(len1);
+                    for i in 0..len1 {
+                        sc.push(dec.constant(img.array_get(part_consts[1], i)?)?);
+                    }
+                    Some(sc)
+                } else {
+                    None
+                };
+                drop(dec);
+
+                let priv_map: FxHashMap<u32, &ModConst> = private_consts.iter().map(|c| (c.name, c)).collect();
+                let mut exported_is_axiom: FxHashMap<u32, bool> = FxHashMap::default();
+                for ec in &exported_consts {
+                    verify_mod_part_constant(&arena, module, "exported", ec, &priv_map)?;
+                    exported_is_axiom.insert(ec.name, matches!(ec.kind, ModKind::Axiom));
+                }
+                if let Some(sc) = &server_consts {
+                    for c in sc {
+                        verify_mod_part_constant(&arena, module, "server", c, &priv_map)?;
+                    }
+                }
+                if is_module {
+                    for pc in &private_consts {
+                        if let ModKind::Def { partial: false, .. } = &pc.kind
+                            && !pc.unsafe_
+                        {
+                            let exported_as_axiom = matches!(exported_is_axiom.get(&pc.name), Some(true) | None);
+                            if exported_as_axiom {
+                                unexposed_defs.push(pc.name);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(DecodedMod { consts: private_consts, arena, unexposed_defs })
+        }
+    }
+}
+
+struct ChildTopoNode {
+    name: String,
+    source: ChildModSource,
+    is_module: bool,
+    is_target: bool,
+    imports: Vec<PlanImport>,
+    pre_scanned_index: Option<Vec<ImportedConstEntry>>,
+}
+
+fn child_discover_topo(
+    resolver: &mut ChildResolver,
+    targets: &[String],
+    all_parts: bool,
+    pre_scan_imports: bool,
+    report_target_err: bool,
+    n_threads: usize,
+) -> Result<Vec<ChildTopoNode>, String> {
+    let target_set: FxHashSet<&str> = targets.iter().map(String::as_str).collect();
+    struct DiscState {
+        queue: VecDeque<(String, ChildModSource, bool)>,
+        seen: FxHashSet<String>,
+        resolved: FxHashMap<String, ChildModSource>,
+        metas: FxHashMap<String, (bool, Vec<PlanImport>, Option<Vec<ImportedConstEntry>>)>,
+        in_flight: usize,
+        err: Option<String>,
+    }
+
+    let mut init_state = DiscState {
+        queue: VecDeque::new(),
+        seen: FxHashSet::default(),
+        resolved: FxHashMap::default(),
+        metas: FxHashMap::default(),
+        in_flight: 0,
+        err: None,
+    };
+    for r in targets {
+        if init_state.seen.insert(r.clone()) {
+            let src = resolver.resolve(r).map_err(|e| {
+                if report_target_err {
+                    eprintln!("leanchecker found a problem in {r}");
+                }
+                e
+            })?;
+            init_state.resolved.insert(r.clone(), src.clone());
+            init_state.queue.push_back((r.clone(), src, false));
+        }
+    }
+
+    let n_threads = n_threads.max(1);
+    let state = Mutex::new(init_state);
+    let cv = Condvar::new();
+    let resolver_mx = Mutex::new(resolver);
+
+    std::thread::scope(|s| {
+        for _ in 0..n_threads {
+            let state = &state;
+            let cv = &cv;
+            let resolver_mx = &resolver_mx;
+            let target_set = &target_set;
+            s.spawn(move || {
+                let mut pool = OleanBufPool::default();
+                loop {
+                let task = {
+                    let mut g = state.lock().unwrap();
+                    loop {
+                        if g.err.is_some() {
+                            return;
+                        }
+                        if let Some(item) = g.queue.pop_front() {
+                            g.in_flight += 1;
+                            break item;
+                        }
+                        if g.in_flight == 0 {
+                            cv.notify_all();
+                            return;
+                        }
+                        g = cv.wait(g).unwrap();
+                    }
+                };
+                let (name, src, scan) = task;
+                let res = read_module_meta(&name, &src, all_parts, scan, &mut pool);
+                match res {
+                    Ok((is_module, imports, pre_idx)) => {
+                        // Identify newly discovered imports under `state`, resolve their paths under `resolver_mx`.
+                        let new_names: Vec<(String, bool)> = {
+                            let mut g = state.lock().unwrap();
+                            let mut v = Vec::new();
+                            for imp in &imports {
+                                if g.seen.insert(imp.module.clone()) {
+                                    let is_t = target_set.contains(imp.module.as_str());
+                                    v.push((imp.module.clone(), pre_scan_imports && !is_t));
+                                }
+                            }
+                            g.metas.insert(name, (is_module, imports, pre_idx));
+                            v
+                        };
+                        let mut resolved_batch = Vec::with_capacity(new_names.len());
+                        let mut res_err = None;
+                        if !new_names.is_empty() {
+                            let mut r = resolver_mx.lock().unwrap();
+                            for (n, sc) in new_names {
+                                match r.resolve(&n) {
+                                    Ok(s) => resolved_batch.push((n, s, sc)),
+                                    Err(e) => {
+                                        res_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let mut g = state.lock().unwrap();
+                        if let Some(e) = res_err {
+                            if g.err.is_none() {
+                                g.err = Some(e);
+                            }
+                        } else {
+                            for (n, s, sc) in resolved_batch {
+                                g.resolved.insert(n.clone(), s.clone());
+                                g.queue.push_back((n, s, sc));
+                            }
+                        }
+                        g.in_flight -= 1;
+                        cv.notify_all();
+                    }
+                    Err(e) => {
+                        let mut g = state.lock().unwrap();
+                        if g.err.is_none() {
+                            g.err = Some(e);
+                        }
+                        g.in_flight -= 1;
+                        cv.notify_all();
+                        return;
+                    }
+                }
+            }
+            });
+        }
+    });
+
+    let DiscState { mut resolved, mut metas, err, .. } = state.into_inner().unwrap();
+    if let Some(e) = err {
+        if report_target_err && let Some(t) = targets.first() {
+            eprintln!("leanchecker found a problem in {t}");
+        }
+        return Err(e);
+    }
+
+    // Kahn's wave-level topological sort: detects cycles and orders modules deterministically by DAG wave
+    // (tie-broken by `(is_module, import_all_key, name)`).
+    let mut all_names: Vec<String> = metas.keys().cloned().collect();
+    all_names.sort_unstable();
+    let n_all = all_names.len();
+    let name_to_id: FxHashMap<&str, usize> =
+        all_names.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+    let mut indeg: Vec<usize> = vec![0; n_all];
+    let mut rev_adj: Vec<Vec<usize>> = vec![Vec::new(); n_all];
+    let mut mod_ia_key: Vec<Vec<usize>> = vec![Vec::new(); n_all];
+    for (u, name) in all_names.iter().enumerate() {
+        let (_, imps, _) = &metas[name];
+        let mut seen_imp: FxHashSet<usize> = FxHashSet::default();
+        let mut ia = Vec::new();
+        for imp in imps {
+            if let Some(&v) = name_to_id.get(imp.module.as_str()) {
+                if seen_imp.insert(v) {
+                    rev_adj[v].push(u);
+                    indeg[u] += 1;
+                }
+                if imp.import_all {
+                    ia.push(v);
+                }
+            }
+        }
+        ia.sort_unstable();
+        ia.dedup();
+        mod_ia_key[u] = ia;
+    }
+
+    let mut cur_wave: Vec<usize> = (0..n_all).filter(|&u| indeg[u] == 0).collect();
+    let mut ever_ia: Vec<bool> = vec![false; n_all];
+    for ia in &mod_ia_key {
+        for &v in ia {
+            ever_ia[v] = true;
+        }
+    }
+    let mut trans_ia_key: Vec<Vec<usize>> = vec![Vec::new(); n_all];
+    let mut order_ids: Vec<usize> = Vec::with_capacity(n_all);
+    while !cur_wave.is_empty() {
+        for &u in &cur_wave {
+            if !mod_ia_key[u].is_empty() {
+                let mut t = mod_ia_key[u].clone();
+                for &v in &mod_ia_key[u] {
+                    t.extend_from_slice(&trans_ia_key[v]);
+                }
+                t.sort_unstable();
+                t.dedup();
+                trans_ia_key[u] = t;
+            }
+        }
+        cur_wave.sort_unstable_by(|&a, &b| {
+            let ma = metas[&all_names[a]].0;
+            let mb = metas[&all_names[b]].0;
+            ma.cmp(&mb)
+                .then_with(|| trans_ia_key[a].cmp(&trans_ia_key[b]))
+                .then_with(|| ever_ia[a].cmp(&ever_ia[b]))
+                .then_with(|| a.cmp(&b))
+        });
+        let mut next_wave: Vec<usize> = Vec::new();
+        for u in cur_wave {
+            order_ids.push(u);
+            for &dep in &rev_adj[u] {
+                indeg[dep] -= 1;
+                if indeg[dep] == 0 {
+                    next_wave.push(dep);
+                }
+            }
+        }
+        cur_wave = next_wave;
+    }
+    if order_ids.len() != n_all {
+        let cyc = (0..n_all).find(|&u| indeg[u] > 0).map(|u| all_names[u].as_str()).unwrap_or("unknown");
+        if report_target_err && let Some(t) = targets.first() {
+            eprintln!("leanchecker found a problem in {t}");
+        }
+        return Err(format!("cyclic module import involving {cyc}"));
+    }
+
+    Ok(order_ids
+        .into_iter()
+        .map(|u| {
+            let name = all_names[u].clone();
+            let source = resolved.remove(&name).expect("resolved source");
+            let (is_module, imports, pre_scanned_index) = metas.remove(&name).expect("module meta");
+            let is_target = target_set.contains(name.as_str());
+            ChildTopoNode { name, source, is_module, is_target, imports, pre_scanned_index }
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Wire encoding (child -> parent) with stream-global name & level deduplication
+// ---------------------------------------------------------------------------
+
+struct WireWriter<W: Write> {
+    w: W,
+    str_names: FxHashMap<(u32, Box<str>), u32>,
+    num_names: FxHashMap<(u32, u64), u32>,
+    next_name_gid: u32,
+    levels: FxHashMap<ModLevel, u32>,
+    next_level_gid: u32,
+}
+
+impl<W: Write> WireWriter<W> {
+    fn new(w: W) -> Self {
+        Self {
+            w,
+            str_names: FxHashMap::default(),
+            num_names: FxHashMap::default(),
+            next_name_gid: 1,
+            levels: FxHashMap::default(),
+            next_level_gid: 1,
+        }
+    }
+
+    #[inline]
+    fn u8(&mut self, v: u8) -> io::Result<()> {
+        self.w.write_all(&[v])
+    }
+    #[inline]
+    fn u32(&mut self, v: u32) -> io::Result<()> {
+        self.w.write_all(&v.to_le_bytes())
+    }
+    #[inline]
+    fn u64(&mut self, v: u64) -> io::Result<()> {
+        self.w.write_all(&v.to_le_bytes())
+    }
+    #[inline]
+    fn bytes(&mut self, b: &[u8]) -> io::Result<()> {
+        self.u32(u32::try_from(b.len()).map_err(|_| io::Error::other("wire bytes > u32"))?)?;
+        self.w.write_all(b)
+    }
+    #[inline]
+    fn str(&mut self, s: &str) -> io::Result<()> {
+        self.bytes(s.as_bytes())
+    }
+
+    fn write_header(&mut self, used_release_core: bool, topo: &[ChildTopoNode]) -> io::Result<()> {
+        let idx_map: FxHashMap<&str, u32> = topo.iter().enumerate().map(|(i, n)| (n.name.as_str(), i as u32)).collect();
+        self.u8(TAG_HEADER)?;
+        self.u8(u8::from(used_release_core))?;
+        self.u32(topo.len() as u32)?;
+        for node in topo {
+            self.str(&node.name)?;
+            self.u8(u8::from(node.is_module))?;
+            self.u8(u8::from(node.is_target))?;
+            self.u32(node.imports.len() as u32)?;
+            for imp in &node.imports {
+                let j = idx_map[imp.module.as_str()];
+                let flags = u8::from(imp.import_all) | (u8::from(imp.is_exported) << 1) | (u8::from(imp.is_meta) << 2);
+                self.u32(j)?;
+                self.u8(flags)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn intern_global_name(&mut self, local_names: &[ModName], map: &mut [u32], id: u32) -> io::Result<u32> {
+        if id == 0 {
+            return Ok(0);
+        }
+        let cached = map[id as usize];
+        if cached != u32::MAX {
+            return Ok(cached);
+        }
+        // Build ancestor chain without recursion.
+        let mut chain: SmallVec<[u32; 8]> = SmallVec::new();
+        let mut cur = id;
+        while cur != 0 && map[cur as usize] == u32::MAX {
+            chain.push(cur);
+            cur = match &local_names[cur as usize] {
+                ModName::Anon => 0,
+                ModName::Str(pre, _) | ModName::Num(pre, _) => *pre,
+            };
+        }
+        for cid in chain.into_iter().rev() {
+            let gid = match &local_names[cid as usize] {
+                ModName::Anon => 0,
+                ModName::Str(pre, s) => {
+                    let pre_gid = if *pre == 0 { 0 } else { map[*pre as usize] };
+                    if let Some(&g) = self.str_names.get(&(pre_gid, s.clone())) {
+                        g
+                    } else {
+                        let g = self.next_name_gid;
+                        self.next_name_gid += 1;
+                        self.str_names.insert((pre_gid, s.clone()), g);
+                        self.u8(TAG_DEF_NAME_STR)?;
+                        self.u32(pre_gid)?;
+                        self.str(s)?;
+                        g
+                    }
+                }
+                ModName::Num(pre, k) => {
+                    let pre_gid = if *pre == 0 { 0 } else { map[*pre as usize] };
+                    if let Some(&g) = self.num_names.get(&(pre_gid, *k)) {
+                        g
+                    } else {
+                        let g = self.next_name_gid;
+                        self.next_name_gid += 1;
+                        self.num_names.insert((pre_gid, *k), g);
+                        self.u8(TAG_DEF_NAME_NUM)?;
+                        self.u32(pre_gid)?;
+                        self.u64(*k)?;
+                        g
+                    }
+                }
+            };
+            map[cid as usize] = gid;
+        }
+        Ok(map[id as usize])
+    }
+
+    fn intern_global_level(
+        &mut self,
+        local_levels: &[ModLevel],
+        name_map: &[u32],
+        lv_map: &mut [u32],
+        id: u32,
+    ) -> io::Result<u32> {
+        if id == 0 {
+            return Ok(0);
+        }
+        let cached = lv_map[id as usize];
+        if cached != u32::MAX {
+            return Ok(cached);
+        }
+        let mut stack: SmallVec<[(u32, bool); 16]> = SmallVec::new();
+        stack.push((id, false));
+        while let Some((cur, ready)) = stack.pop() {
+            if cur == 0 || lv_map[cur as usize] != u32::MAX {
+                continue;
+            }
+            let lv = local_levels[cur as usize];
+            if !ready {
+                match lv {
+                    ModLevel::Succ(u) => {
+                        stack.push((cur, true));
+                        if u != 0 && lv_map[u as usize] == u32::MAX {
+                            stack.push((u, false));
+                        }
+                        continue;
+                    }
+                    ModLevel::Max(u, v) | ModLevel::IMax(u, v) => {
+                        stack.push((cur, true));
+                        if v != 0 && lv_map[v as usize] == u32::MAX {
+                            stack.push((v, false));
+                        }
+                        if u != 0 && lv_map[u as usize] == u32::MAX {
+                            stack.push((u, false));
+                        }
+                        continue;
+                    }
+                    ModLevel::Zero | ModLevel::Param(_) => {}
+                }
+            }
+            let glv = match lv {
+                ModLevel::Zero => {
+                    lv_map[cur as usize] = 0;
+                    continue;
+                }
+                ModLevel::Succ(u) => ModLevel::Succ(if u == 0 { 0 } else { lv_map[u as usize] }),
+                ModLevel::Max(u, v) => {
+                    ModLevel::Max(if u == 0 { 0 } else { lv_map[u as usize] }, if v == 0 { 0 } else { lv_map[v as usize] })
+                }
+                ModLevel::IMax(u, v) => {
+                    ModLevel::IMax(if u == 0 { 0 } else { lv_map[u as usize] }, if v == 0 { 0 } else { lv_map[v as usize] })
+                }
+                ModLevel::Param(n) => ModLevel::Param(if n == 0 { 0 } else { name_map[n as usize] }),
+            };
+            let gid = if let Some(&g) = self.levels.get(&glv) {
+                g
+            } else {
+                let g = self.next_level_gid;
+                self.next_level_gid += 1;
+                self.levels.insert(glv, g);
+                self.u8(TAG_DEF_LEVEL)?;
+                match glv {
+                    ModLevel::Zero => unreachable!(),
+                    ModLevel::Succ(u) => {
+                        self.u8(1)?;
+                        self.u32(u)?;
+                    }
+                    ModLevel::Max(u, v) => {
+                        self.u8(2)?;
+                        self.u32(u)?;
+                        self.u32(v)?;
+                    }
+                    ModLevel::IMax(u, v) => {
+                        self.u8(3)?;
+                        self.u32(u)?;
+                        self.u32(v)?;
+                    }
+                    ModLevel::Param(n) => {
+                        self.u8(4)?;
+                        self.u32(n)?;
+                    }
+                }
+                g
+            };
+            lv_map[cur as usize] = gid;
+        }
+        Ok(lv_map[id as usize])
+    }
+
+    fn write_module(&mut self, mod_idx: u32, dm: &DecodedMod) -> io::Result<()> {
+        let mut name_map = vec![u32::MAX; dm.arena.names.len()];
+        name_map[0] = 0;
+        for id in 1..dm.arena.names.len() {
+            self.intern_global_name(&dm.arena.names, &mut name_map, id as u32)?;
+        }
+        let mut lv_map = vec![u32::MAX; dm.arena.levels.len()];
+        lv_map[0] = 0;
+        for id in 1..dm.arena.levels.len() {
+            self.intern_global_level(&dm.arena.levels, &name_map, &mut lv_map, id as u32)?;
+        }
+
+        self.u8(TAG_MODULE)?;
+        self.u32(mod_idx)?;
+
+        // Remapped level pool
+        self.u32(dm.arena.u32_pool.len() as u32)?;
+        for &lid in &dm.arena.u32_pool {
+            self.u32(lv_map[lid as usize])?;
+        }
+
+        // Expressions with global name/level IDs
+        self.u32(dm.arena.exprs.len() as u32)?;
+        for e in &dm.arena.exprs {
+            match e {
+                ModExpr::BVar(k) => {
+                    self.u8(0)?;
+                    self.u32(*k)?;
+                }
+                ModExpr::Sort(l) => {
+                    self.u8(1)?;
+                    self.u32(lv_map[*l as usize])?;
+                }
+                ModExpr::Const(n, s, len) => {
+                    self.u8(2)?;
+                    self.u32(name_map[*n as usize])?;
+                    self.u32(*s)?;
+                    self.u32(*len)?;
+                }
+                ModExpr::App(f, a) => {
+                    self.u8(3)?;
+                    self.u32(*f)?;
+                    self.u32(*a)?;
+                }
+                ModExpr::Lam(t, b) => {
+                    self.u8(4)?;
+                    self.u32(*t)?;
+                    self.u32(*b)?;
+                }
+                ModExpr::Pi(t, b) => {
+                    self.u8(5)?;
+                    self.u32(*t)?;
+                    self.u32(*b)?;
+                }
+                ModExpr::Let(t, v, b) => {
+                    self.u8(6)?;
+                    self.u32(*t)?;
+                    self.u32(*v)?;
+                    self.u32(*b)?;
+                }
+                ModExpr::Nat(k) => {
+                    self.u8(7)?;
+                    self.u64(*k)?;
+                }
+                ModExpr::BigNat(b) => {
+                    self.u8(8)?;
+                    self.bytes(&b.to_bytes_le())?;
+                }
+                ModExpr::Str(s) => {
+                    self.u8(9)?;
+                    self.str(s)?;
+                }
+                ModExpr::Proj(s, idx, inner) => {
+                    self.u8(10)?;
+                    self.u32(name_map[*s as usize])?;
+                    self.u32(*idx)?;
+                    self.u32(*inner)?;
+                }
+            }
+        }
+
+        // Constants with global name IDs
+        self.u32(dm.consts.len() as u32)?;
+        for c in &dm.consts {
+            self.u32(name_map[c.name as usize])?;
+            self.u32(c.lparams.len() as u32)?;
+            for &p in &c.lparams {
+                self.u32(name_map[p as usize])?;
+            }
+            self.u32(c.ty)?;
+            self.u8(u8::from(c.unsafe_))?;
+            match &c.kind {
+                ModKind::Axiom => self.u8(0)?,
+                ModKind::Def { value, hints, all, partial } => {
+                    self.u8(1)?;
+                    self.u32(*value)?;
+                    match hints {
+                        Hints::Opaque => {
+                            self.u8(0)?;
+                            self.u32(0)?;
+                        }
+                        Hints::Abbrev => {
+                            self.u8(1)?;
+                            self.u32(0)?;
+                        }
+                        Hints::Regular(h) => {
+                            self.u8(2)?;
+                            self.u32(*h)?;
+                        }
+                    }
+                    self.u8(u8::from(*partial))?;
+                    self.u32(all.len() as u32)?;
+                    for &a in all {
+                        self.u32(name_map[a as usize])?;
+                    }
+                }
+                ModKind::Thm { value, all } => {
+                    self.u8(2)?;
+                    self.u32(*value)?;
+                    self.u32(all.len() as u32)?;
+                    for &a in all {
+                        self.u32(name_map[a as usize])?;
+                    }
+                }
+                ModKind::ThmOmitted { all } => {
+                    self.u8(3)?;
+                    self.u32(all.len() as u32)?;
+                    for &a in all {
+                        self.u32(name_map[a as usize])?;
+                    }
+                }
+                ModKind::Opaque { value, all } => {
+                    self.u8(4)?;
+                    self.u32(*value)?;
+                    self.u32(all.len() as u32)?;
+                    for &a in all {
+                        self.u32(name_map[a as usize])?;
+                    }
+                }
+                ModKind::Quot(q) => {
+                    self.u8(5)?;
+                    self.u8(*q)?;
+                }
+                ModKind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
+                    self.u8(6)?;
+                    self.u32(*nparams)?;
+                    self.u32(*nindices)?;
+                    self.u32(*nnested)?;
+                    self.u8(u8::from(*is_rec))?;
+                    self.u8(u8::from(*reflexive))?;
+                    self.u32(all.len() as u32)?;
+                    for &a in all {
+                        self.u32(name_map[a as usize])?;
+                    }
+                    self.u32(ctors.len() as u32)?;
+                    for &ct in ctors {
+                        self.u32(name_map[ct as usize])?;
+                    }
+                }
+                ModKind::Ctor { induct, cidx, nparams, nfields } => {
+                    self.u8(7)?;
+                    self.u32(name_map[*induct as usize])?;
+                    self.u32(*cidx)?;
+                    self.u32(*nparams)?;
+                    self.u32(*nfields)?;
+                }
+                ModKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } => {
+                    self.u8(8)?;
+                    self.u32(*nparams)?;
+                    self.u32(*nindices)?;
+                    self.u32(*nmotives)?;
+                    self.u32(*nminors)?;
+                    self.u8(u8::from(*k))?;
+                    self.u32(all.len() as u32)?;
+                    for &a in all {
+                        self.u32(name_map[a as usize])?;
+                    }
+                    self.u32(rules.len() as u32)?;
+                    for r in rules {
+                        self.u32(name_map[r.ctor as usize])?;
+                        self.u32(r.nfields)?;
+                        self.u32(r.rhs)?;
+                    }
+                }
+            }
+        }
+
+        // Unexposed defs
+        self.u32(dm.unexposed_defs.len() as u32)?;
+        for &u in &dm.unexposed_defs {
+            self.u32(name_map[u as usize])?;
+        }
+        Ok(())
+    }
+
+    fn write_error(&mut self, msg: &str) -> io::Result<()> {
+        self.u8(TAG_ERROR)?;
+        self.str(msg)?;
+        self.w.flush()
+    }
+
+    fn write_eof(&mut self, n_mods: u32, discover_ms: u64, decode_ms: u64, rss_kib: u64) -> io::Result<()> {
+        self.u8(TAG_EOF)?;
+        self.u32(n_mods)?;
+        self.u64(discover_ms)?;
+        self.u64(decode_ms)?;
+        self.u64(rss_kib)?;
+        self.w.flush()
+    }
+}
+
+/// Entry point of the isolated decoder child process (`--leanchecker-decode-child`).
+pub(crate) fn decode_child_main() -> i32 {
+    let mut req_bytes = Vec::new();
+    let req: DecodeRequest = match io::stdin()
+        .read_to_end(&mut req_bytes)
+        .map_err(|e| format!("child stdin read: {e}"))
+        .and_then(|_| {
+            serde_json::from_slice(&req_bytes).map_err(|e| format!("child decode request: {e}"))
+        }) {
+        Ok(r) => r,
+        Err(msg) => {
+            let stdout = io::stdout();
+            let mut writer = WireWriter::new(BufWriter::with_capacity(64 * 1024, stdout.lock()));
+            let _ = writer.write_error(&msg);
+            return 1;
+        }
+    };
+    if let Some(ref ro_paths) = req.sandbox_ro_paths {
+        let policy = leap_sys::sandbox::SandboxPolicy {
+            ro_paths: ro_paths.clone(),
+            rw_paths: Vec::new(),
+            allow_network: false,
+            allow_whole_proc: false,
+        };
+        if let Err(msg) = leap_sys::sandbox::confine_current_process(&policy) {
+            let stdout = io::stdout();
+            let mut writer = WireWriter::new(BufWriter::with_capacity(64 * 1024, stdout.lock()));
+            let _ = writer.write_error(&msg);
+            return 1;
+        }
+    }
+    crate::stack::run(move || {
+        let stdout = io::stdout();
+        let mut writer = WireWriter::new(BufWriter::with_capacity(256 * 1024, stdout.lock()));
+        match run_decode_child(req, &mut writer) {
+            Ok(()) => 0,
+            Err(msg) => {
+                let _ = writer.write_error(&msg);
+                1
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Default-mode transitive-cone indexing & selective subset decoding (child-only)
+// ---------------------------------------------------------------------------
+
+/// 64-bit canonical name hash for zero-allocation cone indexing in the child.
+/// A hash collision can only over-select an extra constant for the clean parent kernel to verify;
+/// exact name checks always happen in the parent.
+type NameKey = u64;
+
+const NAME_HASH_SEED: u64 = 0xcbf29ce484222325;
+const NAME_HASH_PRIME: u64 = 0x100000001b3;
+
+#[inline(always)]
+fn mix_name_str(pre: u64, s: &str) -> u64 {
+    let mut h = (pre ^ 0x53) .wrapping_mul(NAME_HASH_PRIME);
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(NAME_HASH_PRIME);
+    }
+    h ^= 0xff;
+    h.wrapping_mul(NAME_HASH_PRIME)
+}
+
+#[inline(always)]
+fn mix_name_num(pre: u64, k: u64) -> u64 {
+    let mut h = (pre ^ 0x4e).wrapping_mul(NAME_HASH_PRIME);
+    for b in k.to_le_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(NAME_HASH_PRIME);
+    }
+    h ^= 0xfe;
+    h.wrapping_mul(NAME_HASH_PRIME)
+}
+
+fn name_key_from_str(dotted: &str) -> NameKey {
+    let mut h = NAME_HASH_SEED;
+    for seg in dotted.split('.') {
+        h = mix_name_str(h, seg);
+    }
+    h
+}
+
+fn name_key_from_arena(arena: &ModArena, id: u32) -> NameKey {
+    let mut chain: SmallVec<[u32; 8]> = SmallVec::new();
+    let mut cur = id;
+    while cur != 0 {
+        chain.push(cur);
+        match &arena.names[cur as usize] {
+            ModName::Str(pre, _) | ModName::Num(pre, _) => cur = *pre,
+            ModName::Anon => break,
+        }
+    }
+    let mut h = NAME_HASH_SEED;
+    for &nid in chain.iter().rev() {
+        match &arena.names[nid as usize] {
+            ModName::Str(_, s) => h = mix_name_str(h, s),
+            ModName::Num(_, k) => h = mix_name_num(h, *k),
+            ModName::Anon => {}
+        }
+    }
+    h
+}
+
+fn name_key_from_oleap(
+    sec: &ConstSection<'_>,
+    id: u32,
+    cache: &mut FxHashMap<u32, NameKey>,
+) -> Result<NameKey, String> {
+    if id == 0 {
+        return Ok(NAME_HASH_SEED);
+    }
+    if let Some(&k) = cache.get(&id) {
+        return Ok(k);
+    }
+    let mut chain: SmallVec<[u32; 8]> = SmallVec::new();
+    let mut cur = id;
+    let mut h = NAME_HASH_SEED;
+    while cur != 0 {
+        if let Some(&cached) = cache.get(&cur) {
+            h = cached;
+            break;
+        }
+        chain.push(cur);
+        let (pre, _, _) = sec.raw_name(cur)?;
+        if pre >= cur {
+            return Err(format!("non-topological name parent {pre} >= {cur}"));
+        }
+        cur = pre;
+    }
+    for &nid in chain.iter().rev() {
+        let (_, is_num, val) = sec.raw_name(nid)?;
+        h = if is_num {
+            mix_name_num(h, val)
+        } else {
+            mix_name_str(h, sec.raw_sym(val as u32)?)
+        };
+        cache.insert(nid, h);
+    }
+    Ok(h)
+}
+
+fn name_key_from_safe_olean(
+    img: &SafeOlean<'_>,
+    val: Val,
+    cache: &mut FxHashMap<u64, NameKey>,
+) -> Result<NameKey, String> {
+    let o = match val {
+        Val::Scalar(0) => return Ok(NAME_HASH_SEED),
+        Val::Scalar(s) => return Err(format!("invalid Lean.Name scalar {s}")),
+        Val::Heap(o) => o,
+    };
+    if let Some(&k) = cache.get(&o.addr) {
+        return Ok(k);
+    }
+    let res = match o.tag {
+        1 => {
+            img.check_ctor(o, 1, 2, 32, "Lean.Name.str")?;
+            let pre = name_key_from_safe_olean(img, img.field(o, 0)?, cache)?;
+            let s = img.string_str(img.field(o, 1)?)?;
+            mix_name_str(pre, s)
+        }
+        2 => {
+            img.check_ctor(o, 2, 2, 32, "Lean.Name.num")?;
+            let pre = name_key_from_safe_olean(img, img.field(o, 0)?, cache)?;
+            let v = img.nat_u64(img.field(o, 1)?)?;
+            mix_name_num(pre, v)
+        }
+        t => return Err(format!("unexpected Lean.Name tag {t} in .olean")),
+    };
+    cache.insert(o.addr, res);
+    Ok(res)
+}
+
+struct ImportedConstEntry {
+    name: NameKey,
+    ci: u32,
+    is_thm: bool,
+    group_key: Option<NameKey>,
+}
+
+fn scan_oleap_index_from_art(module: &str, art: &Artifact) -> Result<Vec<ImportedConstEntry>, String> {
+    let sec = ConstSection::of_artifact(art).map_err(|e| format!("{module}: {e}"))?;
+    let mut ncache: FxHashMap<u32, NameKey> = FxHashMap::default();
+    let n_consts = sec.const_count();
+    let mut out = Vec::with_capacity(n_consts);
+    let quot_key = name_key_from_str("Quot");
+    for ci in 0..n_consts {
+        let Some((name_id, is_thm, gk_raw)) = sec.raw_const_index_entry(ci)? else {
+            continue;
+        };
+        let name = name_key_from_oleap(&sec, name_id, &mut ncache)?;
+        let group_key = match gk_raw {
+            None => None,
+            Some(u32::MAX) => Some(quot_key.clone()),
+            Some(head) => Some(name_key_from_oleap(&sec, head, &mut ncache)?),
+        };
+        out.push(ImportedConstEntry { name, ci: ci as u32, is_thm, group_key });
+    }
+    Ok(out)
+}
+
+fn scan_olean_index_from_safe(
+    module: &str,
+    img: &SafeOlean<'_>,
+    last: usize,
+) -> Result<Vec<ImportedConstEntry>, String> {
+    let (_, cs) = img.module_constants(last).map_err(|e| format!("{module} part {last}: {e}"))?;
+    let n_consts = img.array_len(cs)?;
+    let mut ncache: FxHashMap<u64, NameKey> = FxHashMap::default();
+    let mut out = Vec::with_capacity(n_consts);
+    let quot_key = name_key_from_str("Quot");
+    for ci in 0..n_consts {
+        let Val::Heap(info) = img.array_get(cs, ci)? else {
+            return Err(format!("{module}: scalar ConstantInfo at {ci}"));
+        };
+        if info.tag > 7 || info.objs != 1 || info.cs_sz < 16 {
+            return Err(format!("{module}: invalid ConstantInfo at {ci}"));
+        }
+        let v = img.field_heap(info, 0, "ConstantInfo.val")?;
+        let cv = img.expect_ctor(img.field(v, 0)?, 0, 3, 32, "Lean.ConstantVal")?;
+        let (is_unsafe, is_partial, is_thm, group_key) = match info.tag {
+            0 => {
+                img.check_ctor(v, 0, 1, 17, "Lean.AxiomVal")?;
+                (img.scalar_u8(v, 0) != 0, false, false, None)
+            }
+            1 => {
+                img.check_ctor(v, 0, 4, 41, "Lean.DefinitionVal")?;
+                let s = img.scalar_u8(v, 0);
+                let (first, multi) = img.list_head_and_multi(img.field(v, 3)?)?;
+                let gk = if multi {
+                    Some(name_key_from_safe_olean(img, first.unwrap(), &mut ncache)?)
+                } else {
+                    None
+                };
+                (s == 0, s == 2, false, gk)
+            }
+            2 => {
+                img.check_ctor(v, 0, 3, 32, "Lean.TheoremVal")?;
+                (false, false, true, None)
+            }
+            3 => {
+                img.check_ctor(v, 0, 3, 33, "Lean.OpaqueVal")?;
+                let (first, multi) = img.list_head_and_multi(img.field(v, 2)?)?;
+                let gk = if multi {
+                    Some(name_key_from_safe_olean(img, first.unwrap(), &mut ncache)?)
+                } else {
+                    None
+                };
+                (img.scalar_u8(v, 0) != 0, false, false, gk)
+            }
+            4 => {
+                img.check_ctor(v, 0, 1, 17, "Lean.QuotVal")?;
+                (false, false, false, Some(quot_key))
+            }
+            5 => {
+                img.check_ctor(v, 0, 6, 59, "Lean.InductiveVal")?;
+                let (first, _) = img.list_head_and_multi(img.field(v, 3)?)?;
+                let head = match first {
+                    Some(h) => h,
+                    None => img.field(cv, 0)?,
+                };
+                (img.scalar_u8(v, 1) != 0, false, false, Some(name_key_from_safe_olean(img, head, &mut ncache)?))
+            }
+            6 => {
+                img.check_ctor(v, 0, 5, 49, "Lean.ConstructorVal")?;
+                (
+                    img.scalar_u8(v, 0) != 0,
+                    false,
+                    false,
+                    Some(name_key_from_safe_olean(img, img.field(v, 1)?, &mut ncache)?),
+                )
+            }
+            7 => {
+                img.check_ctor(v, 0, 7, 66, "Lean.RecursorVal")?;
+                let (first, _) = img.list_head_and_multi(img.field(v, 1)?)?;
+                let head = match first {
+                    Some(h) => h,
+                    None => img.field(cv, 0)?,
+                };
+                (img.scalar_u8(v, 1) != 0, false, false, Some(name_key_from_safe_olean(img, head, &mut ncache)?))
+            }
+            _ => unreachable!(),
+        };
+        if is_unsafe || is_partial {
+            continue;
+        }
+        let name = name_key_from_safe_olean(img, img.field(cv, 0)?, &mut ncache)?;
+        out.push(ImportedConstEntry { name, ci: ci as u32, is_thm, group_key });
+    }
+    Ok(out)
+}
+
+/// Fast lightweight scan of an imported module's safe non-partial constant names and inductive/quot/mutual groups.
+/// Touches ZERO expression nodes.
+fn scan_import_index_child(
+    module: &str,
+    src: &ChildModSource,
+    pool: &mut OleanBufPool,
+) -> Result<Vec<ImportedConstEntry>, String> {
+    match src {
+        ChildModSource::Oleap { path, hash } => {
+            let art = open_regular_artifact(module, path, hash)?;
+            scan_oleap_index_from_art(module, &art)
+        }
+        ChildModSource::Olean(olean) => {
+            let img = SafeOlean::open_lazy_parts(olean, true, &STOCK_TOOLCHAIN, pool)?;
+            scan_olean_index_from_safe(module, &img, img.num_parts() - 1)
+        }
+    }
+}
+
+/// On-demand decoder for a subset of constants from an `.oleap` `ConstSection`, decoding ONLY reachable names,
+/// levels, and expression nodes (in strict topological order `child < parent`).
+struct OleapSubsetDecoder<'a> {
+    module: &'a str,
+    sec: &'a ConstSection<'a>,
+    arena: ModArena,
+    name_map: FxHashMap<u32, u32>,
+    level_map: FxHashMap<u32, u32>,
+    expr_map: FxHashMap<u32, u32>,
+    node_limit: usize,
+}
+
+impl<'a> OleapSubsetDecoder<'a> {
+    fn new(module: &'a str, sec: &'a ConstSection<'a>, skip_thm_proofs: bool) -> Self {
+        let node_limit = if skip_thm_proofs { sec.non_proof_node_count() } else { sec.total_node_count() };
+        Self {
+            module,
+            sec,
+            arena: ModArena::new(),
+            name_map: FxHashMap::default(),
+            level_map: FxHashMap::default(),
+            expr_map: FxHashMap::default(),
+            node_limit,
+        }
+    }
+
+    fn name(&mut self, raw_id: u32) -> Result<u32, String> {
+        if raw_id == 0 {
+            return Ok(0);
+        }
+        if let Some(&mapped) = self.name_map.get(&raw_id) {
+            return Ok(mapped);
+        }
+        let num_names = self.sec.name_count();
+        if (raw_id as usize) >= num_names {
+            return Err(format!("{}: name {raw_id} out of range {num_names}", self.module));
+        }
+        let mut stack: SmallVec<[u32; 8]> = SmallVec::new();
+        let mut cur = raw_id;
+        while cur != 0 && !self.name_map.contains_key(&cur) {
+            stack.push(cur);
+            let (pre, _, _) = self.sec.raw_name(cur)?;
+            if pre >= cur {
+                return Err(format!("{}: non-topological name parent {pre} >= {cur}", self.module));
+            }
+            cur = pre;
+        }
+        while let Some(id) = stack.pop() {
+            let (pre, is_num, val) = self.sec.raw_name(id)?;
+            let mpre = if pre == 0 { 0 } else { self.name_map[&pre] };
+            let mapped = if is_num {
+                self.arena.intern_name(ModName::Num(mpre, val))
+            } else {
+                let s = self.sec.raw_sym(val as u32)?;
+                self.arena.intern_name(ModName::Str(mpre, s.into()))
+            };
+            self.name_map.insert(id, mapped);
+        }
+        Ok(self.name_map[&raw_id])
+    }
+
+    fn names(&mut self, raw_ids: &[u32]) -> Result<Vec<u32>, String> {
+        let mut out = Vec::with_capacity(raw_ids.len());
+        for &id in raw_ids {
+            out.push(self.name(id)?);
+        }
+        Ok(out)
+    }
+
+    fn level(&mut self, raw_id: u32) -> Result<u32, String> {
+        if raw_id == 0 {
+            return Ok(0);
+        }
+        if let Some(&mapped) = self.level_map.get(&raw_id) {
+            return Ok(mapped);
+        }
+        let num_levels = self.sec.level_count();
+        if (raw_id as usize) >= num_levels {
+            return Err(format!("{}: level {raw_id} out of range {num_levels}", self.module));
+        }
+        let mut stack: SmallVec<[(u32, bool); 16]> = SmallVec::new();
+        stack.push((raw_id, false));
+        while let Some((id, ready)) = stack.pop() {
+            if id == 0 || self.level_map.contains_key(&id) {
+                continue;
+            }
+            let (tag, a, b) = self.sec.raw_level(id)?;
+            if !ready {
+                match tag {
+                    1 => {
+                        if a >= id {
+                            return Err(format!("{}: non-topological level Succ({a}) >= {id}", self.module));
+                        }
+                        stack.push((id, true));
+                        if a != 0 && !self.level_map.contains_key(&a) {
+                            stack.push((a, false));
+                        }
+                        continue;
+                    }
+                    2 | 3 => {
+                        if a >= id || b >= id {
+                            return Err(format!("{}: non-topological level ({a},{b}) >= {id}", self.module));
+                        }
+                        stack.push((id, true));
+                        if b != 0 && !self.level_map.contains_key(&b) {
+                            stack.push((b, false));
+                        }
+                        if a != 0 && !self.level_map.contains_key(&a) {
+                            stack.push((a, false));
+                        }
+                        continue;
+                    }
+                    4 => {}
+                    t => return Err(format!("{}: unknown local level tag {t}", self.module)),
+                }
+            }
+            let mlv = match tag {
+                1 => ModLevel::Succ(if a == 0 { 0 } else { self.level_map[&a] }),
+                2 => ModLevel::Max(
+                    if a == 0 { 0 } else { self.level_map[&a] },
+                    if b == 0 { 0 } else { self.level_map[&b] },
+                ),
+                3 => ModLevel::IMax(
+                    if a == 0 { 0 } else { self.level_map[&a] },
+                    if b == 0 { 0 } else { self.level_map[&b] },
+                ),
+                4 => ModLevel::Param(self.name(a)?),
+                t => return Err(format!("{}: unknown local level tag {t}", self.module)),
+            };
+            let mapped = self.arena.push_level(mlv);
+            self.level_map.insert(id, mapped);
+        }
+        Ok(self.level_map[&raw_id])
+    }
+
+    fn expr(&mut self, root: u32) -> Result<u32, String> {
+        if let Some(&mapped) = self.expr_map.get(&root) {
+            return Ok(mapped);
+        }
+        if (root as usize) >= self.node_limit {
+            return Err(format!("{}: expr {root} out of range {}", self.module, self.node_limit));
+        }
+        let mut stack: Vec<(u32, bool)> = vec![(root, false)];
+        let mut raw_lvs: SmallVec<[u32; 8]> = SmallVec::new();
+        let mut mapped_lvs: SmallVec<[u32; 8]> = SmallVec::new();
+        while let Some((id, ready)) = stack.pop() {
+            if self.expr_map.contains_key(&id) {
+                continue;
+            }
+            let e = self.sec.raw_expr_node(id)?;
+            if !ready {
+                match e {
+                    E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                        if f.0 >= id || a.0 >= id {
+                            return Err(format!("{}: non-topological expr children at {id}", self.module));
+                        }
+                        stack.push((id, true));
+                        if !self.expr_map.contains_key(&a.0) {
+                            stack.push((a.0, false));
+                        }
+                        if !self.expr_map.contains_key(&f.0) {
+                            stack.push((f.0, false));
+                        }
+                        continue;
+                    }
+                    E::Let(_, t, v, b, _) => {
+                        if t.0 >= id || v.0 >= id || b.0 >= id {
+                            return Err(format!("{}: non-topological Let children at {id}", self.module));
+                        }
+                        stack.push((id, true));
+                        if !self.expr_map.contains_key(&b.0) {
+                            stack.push((b.0, false));
+                        }
+                        if !self.expr_map.contains_key(&v.0) {
+                            stack.push((v.0, false));
+                        }
+                        if !self.expr_map.contains_key(&t.0) {
+                            stack.push((t.0, false));
+                        }
+                        continue;
+                    }
+                    E::MData(_, inner) | E::Proj(_, _, inner) => {
+                        if inner.0 >= id {
+                            return Err(format!("{}: non-topological inner child at {id}", self.module));
+                        }
+                        if !self.expr_map.contains_key(&inner.0) {
+                            stack.push((id, true));
+                            stack.push((inner.0, false));
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mapped = match e {
+                E::BVar(k) => self.arena.push_expr(ModExpr::BVar(k)),
+                E::Sort(l) => {
+                    let ml = self.level(l.0)?;
+                    self.arena.push_expr(ModExpr::Sort(ml))
+                }
+                E::Const(n, us) => {
+                    let mn = self.name(n.0)?;
+                    self.sec.raw_level_list_ids(us.0, &mut raw_lvs)?;
+                    let (s, len) = if raw_lvs.is_empty() {
+                        (0, 0)
+                    } else {
+                        mapped_lvs.clear();
+                        for &lid in &raw_lvs {
+                            mapped_lvs.push(self.level(lid)?);
+                        }
+                        self.arena.push_u32_slice(&mapped_lvs)
+                    };
+                    self.arena.push_expr(ModExpr::Const(mn, s, len))
+                }
+                E::App(f, a) => self.arena.push_expr(ModExpr::App(self.expr_map[&f.0], self.expr_map[&a.0])),
+                E::Lam(_, _, t, b) => self.arena.push_expr(ModExpr::Lam(self.expr_map[&t.0], self.expr_map[&b.0])),
+                E::Pi(_, _, t, b) => self.arena.push_expr(ModExpr::Pi(self.expr_map[&t.0], self.expr_map[&b.0])),
+                E::Let(_, t, v, b, _) => self.arena.push_expr(ModExpr::Let(
+                    self.expr_map[&t.0],
+                    self.expr_map[&v.0],
+                    self.expr_map[&b.0],
+                )),
+                E::Nat(k) => self.arena.push_expr(ModExpr::Nat(k)),
+                E::BigNat(bi) => self.arena.push_expr(ModExpr::BigNat(Box::new(self.sec.raw_bignat(bi)?))),
+                E::Str(si) => self.arena.push_expr(ModExpr::Str(self.sec.raw_str_lit(si)?.into())),
+                E::MData(_, inner) => self.expr_map[&inner.0],
+                E::Proj(s, idx, inner) => {
+                    let ms = self.name(s.0)?;
+                    let field_idx = match idx {
+                        ProjIndex::Small(k) => k,
+                        ProjIndex::Big(bi) => {
+                            let big = self.sec.raw_bignat(bi)?;
+                            u32::try_from(&big).map_err(|_| format!("{}: proj index exceeds u32", self.module))?
+                        }
+                    };
+                    self.arena.push_expr(ModExpr::Proj(ms, field_idx, self.expr_map[&inner.0]))
+                }
+                E::FVar(_) | E::MVar(_) => {
+                    return Err(format!("{}: unexpected free/meta variable in constants section", self.module));
+                }
+            };
+            self.expr_map.insert(id, mapped);
+        }
+        Ok(self.expr_map[&root])
+    }
+}
+
+fn decode_subset_child(
+    module: &str,
+    src: &ChildModSource,
+    wanted_cis: &[u32],
+    skip_thm_proofs: bool,
+    full_proof_cis: Option<&FxHashSet<u32>>,
+    pool: &mut OleanBufPool,
+) -> Result<DecodedMod, String> {
+    if wanted_cis.is_empty() {
+        return Ok(DecodedMod { consts: Vec::new(), arena: ModArena::new(), unexposed_defs: Vec::new() });
+    }
+    let need_any_full_proof =
+        !skip_thm_proofs || full_proof_cis.is_some_and(|set| wanted_cis.iter().any(|ci| set.contains(ci)));
+    match src {
+        ChildModSource::Oleap { path, hash } => {
+            let mut art = open_regular_artifact(module, path, hash)?;
+            if need_any_full_proof && art.is_partial() {
+                art = super::partial::whole_artifact(art)
+                    .map_err(|e| format!("{module}: complete partial artifact: {e}"))?;
+            }
+            let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
+            let md: LeapModuleData =
+                serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
+            let is_module = md.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
+            let sec = ConstSection::of_artifact(&art).map_err(|e| format!("{module}: {e}"))?;
+            let mut dec = OleapSubsetDecoder::new(module, &sec, !need_any_full_proof);
+            let mut consts = Vec::with_capacity(wanted_cis.len());
+            for &ci in wanted_cis {
+                let rec = sec.raw_const_record(ci as usize)?;
+                let name = dec.name(rec.name)?;
+                let lparams = dec.names(&rec.lparams)?;
+                let ty = dec.expr(rec.ty)?;
+                let skip_this_thm = skip_thm_proofs && !full_proof_cis.is_some_and(|s| s.contains(&ci));
+                let kind = match rec.kind {
+                    RawConstKind::Axiom => ModKind::Axiom,
+                    RawConstKind::Def { value, hints, mut all, partial } => {
+                        if all.is_empty() {
+                            all.push(rec.name);
+                        }
+                        ModKind::Def {
+                            value: dec.expr(value)?,
+                            hints,
+                            all: dec.names(&all)?,
+                            partial,
+                        }
+                    }
+                    RawConstKind::Thm { value, mut all } => {
+                        if all.is_empty() {
+                            all.push(rec.name);
+                        }
+                        let all = dec.names(&all)?;
+                        if skip_this_thm {
+                            ModKind::ThmOmitted { all }
+                        } else {
+                            ModKind::Thm { value: dec.expr(value)?, all }
+                        }
+                    }
+                    RawConstKind::Opaque { value, mut all } => {
+                        if all.is_empty() {
+                            all.push(rec.name);
+                        }
+                        ModKind::Opaque { value: dec.expr(value)?, all: dec.names(&all)? }
+                    }
+                    RawConstKind::Quot(q) => {
+                        if q > 3 {
+                            return Err(format!("{module}: invalid quotient kind {q}"));
+                        }
+                        ModKind::Quot(q)
+                    }
+                    RawConstKind::Induct { nparams, nindices, nnested, all, ctors, is_rec, reflexive } => {
+                        ModKind::Induct {
+                            nparams,
+                            nindices,
+                            all: dec.names(&all)?,
+                            ctors: dec.names(&ctors)?,
+                            is_rec,
+                            reflexive,
+                            nnested,
+                        }
+                    }
+                    RawConstKind::Ctor { induct, cidx, nparams, nfields } => ModKind::Ctor {
+                        induct: dec.name(induct)?,
+                        cidx,
+                        nparams,
+                        nfields,
+                    },
+                    RawConstKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } => {
+                        let mut mrules = Vec::with_capacity(rules.len());
+                        for (ctor, nfields, rhs) in rules {
+                            mrules.push(ModRecRule {
+                                ctor: dec.name(ctor)?,
+                                nfields,
+                                rhs: dec.expr(rhs)?,
+                            });
+                        }
+                        ModKind::Rec {
+                            all: dec.names(&all)?,
+                            nparams,
+                            nindices,
+                            nmotives,
+                            nminors,
+                            rules: mrules,
+                            k,
+                        }
+                    }
+                };
+                if rec.unsafe_ && matches!(kind, ModKind::Thm { .. } | ModKind::ThmOmitted { .. } | ModKind::Quot(_)) {
+                    return Err(format!("{module}: unsafe flag set on theorem or quotient record"));
+                }
+                consts.push(ModConst { name, lparams, ty, kind, unsafe_: rec.unsafe_, used_consts: Vec::new() });
+            }
+            let arena = dec.arena;
+            let mut unexposed_defs = Vec::new();
+            if is_module {
+                let mut by_key: FxHashMap<Vec<(bool, u64, String)>, u32> = FxHashMap::default();
+                for c in &consts {
+                    if matches!(c.kind, ModKind::Def { partial: false, .. }) && !c.unsafe_ {
+                        let mut key = Vec::new();
+                        let mut cur = c.name;
+                        while cur != 0 {
+                            match &arena.names[cur as usize] {
+                                ModName::Str(pre, s) => {
+                                    key.push((false, 0, s.to_string()));
+                                    cur = *pre;
+                                }
+                                ModName::Num(pre, k) => {
+                                    key.push((true, *k, String::new()));
+                                    cur = *pre;
+                                }
+                                ModName::Anon => break,
+                            }
+                        }
+                        key.reverse();
+                        by_key.insert(key, c.name);
+                    }
+                }
+                if !by_key.is_empty() {
+                    let mut seen_unexp = FxHashSet::default();
+                    for vis_key in ["axioms", "absent"] {
+                        if let Some(arr) = md.visibility.get(vis_key).and_then(|v| v.as_array()) {
+                            for v in arr {
+                                if let Some(k) = parse_json_name_key(v)
+                                    && let Some(&nid) = by_key.get(&k)
+                                    && seen_unexp.insert(nid)
+                                {
+                                    unexposed_defs.push(nid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(DecodedMod { consts, arena, unexposed_defs })
+        }
+        ChildModSource::Olean(olean) => {
+            let img = SafeOlean::open_lazy_parts(olean, true, &STOCK_TOOLCHAIN, pool)?;
+            let n = img.num_parts();
+            let mut part_consts = Vec::with_capacity(n);
+            let mut is_module = false;
+            for i in 0..n {
+                let (im, cs) = img.module_constants(i).map_err(|e| format!("{module} part {i}: {e}"))?;
+                if i == n - 1 {
+                    is_module = im;
+                }
+                part_consts.push(cs);
+            }
+            let mut arena = ModArena::new();
+            let mut dec = ModOleanDecoder::new(&img, &mut arena, skip_thm_proofs);
+            let last_cs = part_consts[n - 1];
+            let last_len = img.array_len(last_cs)?;
+            let mut private_consts = Vec::with_capacity(wanted_cis.len());
+            for &ci in wanted_cis {
+                if (ci as usize) >= last_len {
+                    return Err(format!("{module}: const index {ci} out of range"));
+                }
+                let c = img.array_get(last_cs, ci as usize)?;
+                dec.skip_thm_proofs = skip_thm_proofs && !full_proof_cis.is_some_and(|s| s.contains(&ci));
+                private_consts.push(dec.constant(c)?);
+            }
+            dec.skip_thm_proofs = skip_thm_proofs;
+            let mut unexposed_defs = Vec::new();
+            if n > 1 {
+                let priv_names: FxHashSet<u32> = private_consts.iter().map(|c| c.name).collect();
+                // Match each constant's proof-inclusion mode in `private_consts` so duplicate
+                // theorems promoted via `full_proof_cis` decode with full proofs in shallow parts too.
+                let full_proof_names: FxHashSet<u32> = private_consts
+                    .iter()
+                    .filter(|c| matches!(c.kind, ModKind::Thm { .. }))
+                    .map(|c| c.name)
+                    .collect();
+                let len0 = img.array_len(part_consts[0])?;
+                let mut exported_consts = Vec::new();
+                for i in 0..len0 {
+                    let c = img.array_get(part_consts[0], i)?;
+                    let cn = dec.constant_name_only(c)?;
+                    if priv_names.contains(&cn) {
+                        dec.skip_thm_proofs = skip_thm_proofs && !full_proof_names.contains(&cn);
+                        exported_consts.push(dec.constant(c)?);
+                    }
+                }
+                let mut server_consts = Vec::new();
+                if n > 2 {
+                    let len1 = img.array_len(part_consts[1])?;
+                    for i in 0..len1 {
+                        let c = img.array_get(part_consts[1], i)?;
+                        let cn = dec.constant_name_only(c)?;
+                        if priv_names.contains(&cn) {
+                            dec.skip_thm_proofs = skip_thm_proofs && !full_proof_names.contains(&cn);
+                            server_consts.push(dec.constant(c)?);
+                        }
+                    }
+                }
+                dec.skip_thm_proofs = skip_thm_proofs;
+                drop(dec);
+                let priv_map: FxHashMap<u32, &ModConst> = private_consts.iter().map(|c| (c.name, c)).collect();
+                let mut exported_is_axiom: FxHashMap<u32, bool> = FxHashMap::default();
+                for ec in &exported_consts {
+                    verify_mod_part_constant(&arena, module, "exported", ec, &priv_map)?;
+                    exported_is_axiom.insert(ec.name, matches!(ec.kind, ModKind::Axiom));
+                }
+                for sc in &server_consts {
+                    verify_mod_part_constant(&arena, module, "server", sc, &priv_map)?;
+                }
+                if is_module {
+                    for pc in &private_consts {
+                        if let ModKind::Def { partial: false, .. } = &pc.kind
+                            && !pc.unsafe_
+                        {
+                            let exported_as_axiom = matches!(exported_is_axiom.get(&pc.name), Some(true) | None);
+                            if exported_as_axiom {
+                                unexposed_defs.push(pc.name);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(DecodedMod { consts: private_consts, arena, unexposed_defs })
+        }
+    }
+}
+
+fn collect_mod_refs(dm: &DecodedMod, include_own_names: bool, out: &mut Vec<NameKey>) {
+    let mut name_ids: FxHashSet<u32> = FxHashSet::default();
+    let mut expr_seen = vec![false; dm.arena.exprs.len()];
+    let mut stack: Vec<u32> = Vec::with_capacity(256);
+
+    for c in &dm.consts {
+        if c.unsafe_ || matches!(c.kind, ModKind::Def { partial: true, .. }) {
+            continue;
+        }
+        if include_own_names {
+            name_ids.insert(c.name);
+        }
+        stack.push(c.ty);
+        match &c.kind {
+            ModKind::Def { value, .. } | ModKind::Thm { value, .. } | ModKind::Opaque { value, .. } => {
+                stack.push(*value);
+            }
+            ModKind::Ctor { induct, .. } => {
+                name_ids.insert(*induct);
+            }
+            ModKind::Rec { all, rules, .. } => {
+                for &a in all {
+                    name_ids.insert(a);
+                }
+                for r in rules {
+                    name_ids.insert(r.ctor);
+                    stack.push(r.rhs);
+                }
+            }
+            ModKind::Axiom | ModKind::ThmOmitted { .. } | ModKind::Quot(_) | ModKind::Induct { .. } => {}
+        }
+    }
+    while let Some(e) = stack.pop() {
+        if expr_seen[e as usize] {
+            continue;
+        }
+        expr_seen[e as usize] = true;
+        match &dm.arena.exprs[e as usize] {
+            ModExpr::Const(n, _, _) => {
+                name_ids.insert(*n);
+            }
+            ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
+                stack.push(*f);
+                stack.push(*a);
+            }
+            ModExpr::Let(t, v, b) => {
+                stack.push(*t);
+                stack.push(*v);
+                stack.push(*b);
+            }
+            ModExpr::Proj(s, _, inner) => {
+                name_ids.insert(*s);
+                stack.push(*inner);
+            }
+            _ => {}
+        }
+    }
+    for nid in name_ids {
+        if nid != 0 {
+            out.push(name_key_from_arena(&dm.arena, nid));
+        }
+    }
+}
+
+/// Default-mode transitive-cone streaming: scans all imported modules' constant-name indices in parallel
+/// (checking file integrity & duplicate non-theorem clashes), decodes targets in full, expands only the
+/// transitive cone of imported constants needed by the targets, and streams the cone in topological order.
+fn run_decode_child_cone<W: Write>(
+    writer: &mut WireWriter<W>,
+    topo: &mut [ChildTopoNode],
+    skip_import_proofs: bool,
+    n_threads: usize,
+) -> Result<(), String> {
+    let n = topo.len();
+    let workers = n_threads.max(1).min(n.max(1));
+
+    // Step 1: take any pre-scanned import indices from discovery, and decode targets + remaining imports in parallel.
+    let mut pre_entries: Vec<(usize, Vec<ImportedConstEntry>)> = Vec::new();
+    let mut import_indices: Vec<usize> = Vec::new();
+    let mut target_indices: Vec<usize> = Vec::new();
+    for (i, node) in topo.iter_mut().enumerate() {
+        if node.is_target {
+            target_indices.push(i);
+        } else if let Some(entries) = node.pre_scanned_index.take() {
+            pre_entries.push((i, entries));
+        } else {
+            import_indices.push(i);
+        }
+    }
+    let topo: &[ChildTopoNode] = &*topo;
+
+    let decoded_targets: Mutex<FxHashMap<usize, DecodedMod>> = Mutex::new(FxHashMap::default());
+    let import_entries: Mutex<Vec<(usize, Vec<ImportedConstEntry>)>> = Mutex::new(pre_entries);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let next_task = AtomicUsize::new(0);
+    let total_tasks = target_indices.len() + import_indices.len();
+
+    if total_tasks > 0 {
+        std::thread::scope(|s| {
+            for _ in 0..workers.min(total_tasks) {
+                let next_task = &next_task;
+                let target_indices = &target_indices;
+                let import_indices = &import_indices;
+                let decoded_targets = &decoded_targets;
+                let import_entries = &import_entries;
+                let first_err = &first_err;
+                s.spawn(move || {
+                    let mut pool = OleanBufPool::default();
+                    loop {
+                    if first_err.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let t = next_task.fetch_add(1, Ordering::Relaxed);
+                    if t >= total_tasks {
+                        break;
+                    }
+                    if t < target_indices.len() {
+                        let i = target_indices[t];
+                        let node = &topo[i];
+                        match decode_module_child(&node.name, &node.source, false, &mut pool) {
+                            Ok(dm) => {
+                                decoded_targets.lock().unwrap().insert(i, dm);
+                            }
+                            Err(e) => {
+                                let mut g = first_err.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(e);
+                                }
+                                break;
+                            }
+                        }
+                    } else {
+                        let i = import_indices[t - target_indices.len()];
+                        let node = &topo[i];
+                        match scan_import_index_child(&node.name, &node.source, &mut pool) {
+                            Ok(entries) => {
+                                import_entries.lock().unwrap().push((i, entries));
+                            }
+                            Err(e) => {
+                                let mut g = first_err.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(e);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                });
+            }
+        });
+    }
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
+
+    let mut decoded_targets = decoded_targets.into_inner().unwrap();
+    let import_entries = import_entries.into_inner().unwrap();
+
+    // Step 2: build global `name -> [(mod_idx, ci, is_thm)]` and per-module inductive/quot/mutual groups.
+    let mut name_to_imports: FxHashMap<NameKey, SmallVec<[(u32, u32, bool); 1]>> = FxHashMap::default();
+    let mut mod_groups: FxHashMap<(u32, NameKey), SmallVec<[u32; 4]>> = FxHashMap::default();
+    let mut ci_group: FxHashMap<(u32, u32), NameKey> = FxHashMap::default();
+
+    for (mod_idx, entries) in import_entries {
+        let m = mod_idx as u32;
+        for entry in entries {
+            if let Some(gk) = entry.group_key {
+                mod_groups.entry((m, gk.clone())).or_default().push(entry.ci);
+                ci_group.insert((m, entry.ci), gk);
+            }
+            name_to_imports.entry(entry.name).or_default().push((m, entry.ci, entry.is_thm));
+        }
+    }
+
+    // Step 3: seed BFS worklist with target refs, target own names (clash detection), implicit kernel builtins,
+    // and any duplicate non-theorem names across imports.
+    let mut worklist: VecDeque<NameKey> = VecDeque::new();
+    let mut seen_keys: FxHashSet<NameKey> = FxHashSet::default();
+    fn push_key(k: NameKey, seen_keys: &mut FxHashSet<NameKey>, worklist: &mut VecDeque<NameKey>) {
+        if seen_keys.insert(k.clone()) {
+            worklist.push_back(k);
+        }
+    }
+
+    let mut tmp_refs = Vec::new();
+    for dm in decoded_targets.values() {
+        tmp_refs.clear();
+        collect_mod_refs(dm, true, &mut tmp_refs);
+        for k in tmp_refs.drain(..) {
+            push_key(k, &mut seen_keys, &mut worklist);
+        }
+    }
+    for builtin in [
+        "Nat", "Nat.zero", "Nat.succ", "Nat.add", "Nat.sub", "Nat.mul", "Nat.div", "Nat.mod", "Nat.pow",
+        "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight",
+        "Bool", "Bool.true", "Bool.false", "Char", "Char.ofNat", "String", "String.ofList",
+        "List", "List.nil", "List.cons", "Eq", "Eq.refl", "Quot", "Quot.mk", "Quot.lift", "Quot.ind",
+        "PUnit", "Unit", "True", "False", "Empty",
+    ] {
+        push_key(name_key_from_str(builtin), &mut seen_keys, &mut worklist);
+    }
+    let mut dup_thm_cis_by_mod: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
+    for (k, list) in &name_to_imports {
+        if list.len() > 1 {
+            if list.iter().any(|&(_, _, is_thm)| !is_thm) {
+                push_key(k.clone(), &mut seen_keys, &mut worklist);
+            } else {
+                // Duplicate theorems across modules must keep full proofs so module views can merge them by fingerprint.
+                for &(m, ci, _) in list {
+                    dup_thm_cis_by_mod.entry(m).or_default().insert(ci);
+                }
+            }
+        }
+    }
+
+    // Step 4: iterative BFS cone expansion (batched per round, parallel across touched modules).
+    let mut all_wanted: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
+    while !worklist.is_empty() {
+        let mut round_new: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        while let Some(k) = worklist.pop_front() {
+            let Some(list) = name_to_imports.get(&k) else { continue };
+            for &(m, ci, _) in list {
+                let set = all_wanted.entry(m).or_default();
+                if set.insert(ci) {
+                    round_new.entry(m).or_default().push(ci);
+                    if let Some(gk) = ci_group.get(&(m, ci))
+                        && let Some(members) = mod_groups.get(&(m, gk.clone()))
+                    {
+                        for &mci in members {
+                            if set.insert(mci) {
+                                round_new.entry(m).or_default().push(mci);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if round_new.is_empty() {
+            break;
+        }
+        let batch: Vec<(u32, Vec<u32>)> = round_new.into_iter().collect();
+        let new_refs: Mutex<Vec<NameKey>> = Mutex::new(Vec::new());
+        let batch_err: Mutex<Option<String>> = Mutex::new(None);
+        if batch.len() < 4 || workers <= 1 {
+            let mut pool = OleanBufPool::default();
+            for (m, cis) in batch {
+                let node = &topo[m as usize];
+                let dm = decode_subset_child(
+                    &node.name,
+                    &node.source,
+                    &cis,
+                    skip_import_proofs,
+                    dup_thm_cis_by_mod.get(&m),
+                    &mut pool,
+                )?;
+                tmp_refs.clear();
+                collect_mod_refs(&dm, false, &mut tmp_refs);
+                for k in tmp_refs.drain(..) {
+                    push_key(k, &mut seen_keys, &mut worklist);
+                }
+            }
+        } else {
+            let bnext = AtomicUsize::new(0);
+            let b_workers = workers.min(batch.len());
+            let dup_ref = &dup_thm_cis_by_mod;
+            std::thread::scope(|s| {
+                for _ in 0..b_workers {
+                    let bnext = &bnext;
+                    let batch = &batch;
+                    let new_refs = &new_refs;
+                    let batch_err = &batch_err;
+                    s.spawn(move || {
+                        let mut local_refs = Vec::new();
+                        let mut pool = OleanBufPool::default();
+                        loop {
+                            if batch_err.lock().unwrap().is_some() {
+                                break;
+                            }
+                            let idx = bnext.fetch_add(1, Ordering::Relaxed);
+                            if idx >= batch.len() {
+                                break;
+                            }
+                            let (m, ref cis) = batch[idx];
+                            let node = &topo[m as usize];
+                            match decode_subset_child(
+                                &node.name,
+                                &node.source,
+                                cis,
+                                skip_import_proofs,
+                                dup_ref.get(&m),
+                                &mut pool,
+                            ) {
+                                Ok(dm) => collect_mod_refs(&dm, false, &mut local_refs),
+                                Err(e) => {
+                                    let mut g = batch_err.lock().unwrap();
+                                    if g.is_none() {
+                                        *g = Some(e);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if !local_refs.is_empty() {
+                            new_refs.lock().unwrap().extend(local_refs);
+                        }
+                    });
+                }
+            });
+            if let Some(e) = batch_err.into_inner().unwrap() {
+                return Err(e);
+            }
+            for k in new_refs.into_inner().unwrap() {
+                push_key(k, &mut seen_keys, &mut worklist);
+            }
+        }
+    }
+
+    // Step 5: decode final subsets for touched import modules in parallel, then stream 0..n in topological order.
+    let mut touched_imports: Vec<(u32, Vec<u32>)> = all_wanted
+        .into_iter()
+        .map(|(m, set)| {
+            let mut v: Vec<u32> = set.into_iter().collect();
+            v.sort_unstable();
+            (m, v)
+        })
+        .collect();
+    touched_imports.sort_unstable_by_key(|&(m, _)| m);
+
+    let decoded_imports: Mutex<FxHashMap<u32, DecodedMod>> = Mutex::new(FxHashMap::default());
+    let dec_err: Mutex<Option<String>> = Mutex::new(None);
+    if touched_imports.len() < 4 || workers <= 1 {
+        let mut map = decoded_imports.lock().unwrap();
+        let mut pool = OleanBufPool::default();
+        for (m, cis) in &touched_imports {
+            let node = &topo[*m as usize];
+            let dm = decode_subset_child(
+                &node.name,
+                &node.source,
+                cis,
+                skip_import_proofs,
+                dup_thm_cis_by_mod.get(m),
+                &mut pool,
+            )?;
+            map.insert(*m, dm);
+        }
+    } else {
+        let inext = AtomicUsize::new(0);
+        let i_workers = workers.min(touched_imports.len());
+        let dup_ref = &dup_thm_cis_by_mod;
+        std::thread::scope(|s| {
+            for _ in 0..i_workers {
+                let inext = &inext;
+                let touched = &touched_imports;
+                let decoded_imports = &decoded_imports;
+                let dec_err = &dec_err;
+                s.spawn(move || {
+                    let mut pool = OleanBufPool::default();
+                    loop {
+                    if dec_err.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let idx = inext.fetch_add(1, Ordering::Relaxed);
+                    if idx >= touched.len() {
+                        break;
+                    }
+                    let (m, ref cis) = touched[idx];
+                    let node = &topo[m as usize];
+                    match decode_subset_child(
+                        &node.name,
+                        &node.source,
+                        cis,
+                        skip_import_proofs,
+                        dup_ref.get(&m),
+                        &mut pool,
+                    ) {
+                        Ok(dm) => {
+                            decoded_imports.lock().unwrap().insert(m, dm);
+                        }
+                        Err(e) => {
+                            let mut g = dec_err.lock().unwrap();
+                            if g.is_none() {
+                                *g = Some(e);
+                            }
+                            break;
+                        }
+                    }
+                }
+                });
+            }
+        });
+        if let Some(e) = dec_err.into_inner().unwrap() {
+            return Err(e);
+        }
+    }
+    let mut decoded_imports = decoded_imports.into_inner().unwrap();
+
+    let empty_dm = DecodedMod { consts: Vec::new(), arena: ModArena::new(), unexposed_defs: Vec::new() };
+    for i in 0..n {
+        if topo[i].is_target {
+            let dm = decoded_targets.remove(&i).ok_or_else(|| format!("missing decoded target {i}"))?;
+            writer.write_module(i as u32, &dm).map_err(|e| format!("child pipe write: {e}"))?;
+        } else if let Some(dm) = decoded_imports.remove(&(i as u32)) {
+            writer.write_module(i as u32, &dm).map_err(|e| format!("child pipe write: {e}"))?;
+        } else {
+            writer.write_module(i as u32, &empty_dm).map_err(|e| format!("child pipe write: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) -> Result<(), String> {
+    let t_disc = Instant::now();
+    let mut resolver = ChildResolver::new(&req)?;
+    let skip_import_proofs = req.skip_import_thm_proofs && !req.fresh;
+    let n_threads = req.decode_threads.unwrap_or_else(|| kernel_threads().get()).max(1);
+    let mut topo = child_discover_topo(
+        &mut resolver,
+        &req.targets,
+        req.fresh,
+        skip_import_proofs,
+        req.report_target_err,
+        n_threads,
+    )?;
+    let discover_ms = t_disc.elapsed().as_millis() as u64;
+
+    writer.write_header(resolver.used_release_core, &topo).map_err(|e| format!("child pipe write: {e}"))?;
+
+    let t_dec = Instant::now();
+    let n = topo.len();
+    let n_imports = topo.iter().filter(|m| !m.is_target).count();
+
+    if skip_import_proofs && n_imports > 0 {
+        run_decode_child_cone(writer, &mut topo, true, n_threads)?;
+    } else if n <= 2 {
+        let mut pool = OleanBufPool::default();
+        for (i, node) in topo.iter().enumerate() {
+            let skip_proofs = skip_import_proofs && !node.is_target;
+            let dm = decode_module_child(&node.name, &node.source, skip_proofs, &mut pool)?;
+            writer.write_module(i as u32, &dm).map_err(|e| format!("child pipe write: {e}"))?;
+        }
+    } else {
+        let workers = n_threads.min(n);
+        let window = workers.max(4);
+        let (tx, rx) = mpsc::sync_channel::<(usize, Result<DecodedMod, String>)>(window);
+        let next_idx = AtomicUsize::new(0);
+        let want_idx = AtomicUsize::new(0);
+        let cancelled = AtomicBool::new(false);
+
+        let stream_res: Result<(), String> = std::thread::scope(|s| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let next_idx = &next_idx;
+                let want_idx = &want_idx;
+                let cancelled = &cancelled;
+                let topo_ref = &topo;
+                s.spawn(move || {
+                    let mut pool = OleanBufPool::default();
+                    loop {
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let cur = next_idx.load(Ordering::Relaxed);
+                    if cur >= n {
+                        break;
+                    }
+                    if cur >= want_idx.load(Ordering::Acquire) + window {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let node = &topo_ref[i];
+                    let skip_proofs = skip_import_proofs && !node.is_target;
+                    let res = decode_module_child(&node.name, &node.source, skip_proofs, &mut pool);
+                    if tx.send((i, res)).is_err() {
+                        break;
+                    }
+                }
+                });
+            }
+            drop(tx);
+
+            let mut pending: BTreeMap<usize, Result<DecodedMod, String>> = BTreeMap::new();
+            let mut want = 0usize;
+            let mut out_res: Result<(), String> = Ok(());
+            for (idx, res) in rx.iter() {
+                pending.insert(idx, res);
+                while let Some(item) = pending.remove(&want) {
+                    match item {
+                        Ok(dm) => {
+                            if let Err(e) = writer.write_module(want as u32, &dm) {
+                                cancelled.store(true, Ordering::Relaxed);
+                                out_res = Err(format!("child pipe write: {e}"));
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            cancelled.store(true, Ordering::Relaxed);
+                            out_res = Err(e);
+                            break;
+                        }
+                    }
+                    want += 1;
+                    want_idx.store(want, Ordering::Release);
+                }
+                if out_res.is_err() {
+                    break;
+                }
+            }
+            drop(rx);
+            out_res
+        });
+        stream_res?;
+    }
+
+    let decode_ms = t_dec.elapsed().as_millis() as u64;
+    writer
+        .write_eof(n as u32, discover_ms, decode_ms, current_vm_hwm_kib())
+        .map_err(|e| format!("child pipe eof: {e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Clean parent pipe reader & strict validation (parent NEVER opens .olean/.oleap)
+// ---------------------------------------------------------------------------
+
+struct WireReader<R: Read> {
+    r: R,
+}
+
+impl<R: Read> WireReader<R> {
+    fn new(r: R) -> Self {
+        Self { r }
+    }
+    #[inline]
+    fn u8(&mut self) -> Result<u8, String> {
+        let mut b = [0u8; 1];
+        self.r.read_exact(&mut b).map_err(|e| format!("decoder stream truncated: {e}"))?;
+        Ok(b[0])
+    }
+    #[inline]
+    fn u32(&mut self) -> Result<u32, String> {
+        let mut b = [0u8; 4];
+        self.r.read_exact(&mut b).map_err(|e| format!("decoder stream truncated: {e}"))?;
+        Ok(u32::from_le_bytes(b))
+    }
+    #[inline]
+    fn u64(&mut self) -> Result<u64, String> {
+        let mut b = [0u8; 8];
+        self.r.read_exact(&mut b).map_err(|e| format!("decoder stream truncated: {e}"))?;
+        Ok(u64::from_le_bytes(b))
+    }
+    fn bytes(&mut self) -> Result<Vec<u8>, String> {
+        let len = self.u32()? as usize;
+        if len > MAX_WIRE_BYTES {
+            return Err(format!("decoder stream byte slice too large: {len}"));
+        }
+        let mut buf = vec![0u8; len];
+        self.r.read_exact(&mut buf).map_err(|e| format!("decoder stream truncated: {e}"))?;
+        Ok(buf)
+    }
+    fn str(&mut self) -> Result<String, String> {
+        let b = self.bytes()?;
+        String::from_utf8(b).map_err(|e| format!("decoder stream invalid UTF-8: {e}"))
+    }
+    fn checked_name_vec(&mut self, max_names: usize) -> Result<Vec<u32>, String> {
+        let n = self.u32()? as usize;
+        if n > MAX_WIRE_COUNT {
+            return Err(format!("decoder stream name list too large: {n}"));
+        }
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let gid = self.u32()?;
+            if (gid as usize) >= max_names {
+                return Err(format!("decoder stream name gid {gid} out of range {max_names}"));
+            }
+            out.push(gid);
+        }
+        Ok(out)
+    }
+
+    fn read_header(&mut self, expected_targets: &[String]) -> Result<PipeHeader, String> {
+        let tag = self.u8()?;
+        if tag == TAG_ERROR {
+            return Err(self.str()?);
+        }
+        if tag != TAG_HEADER {
+            return Err(format!("decoder stream expected header tag, got {tag:#x}"));
+        }
+        let used_release_core = self.u8()? != 0;
+        let n_mods = self.u32()? as usize;
+        if n_mods > MAX_WIRE_COUNT {
+            return Err(format!("decoder stream module count too large: {n_mods}"));
+        }
+        let expected: FxHashSet<&str> = expected_targets.iter().map(String::as_str).collect();
+        let mut seen_names: FxHashSet<String> = FxHashSet::with_capacity_and_hasher(n_mods, Default::default());
+        let mut seen_targets: usize = 0;
+        let mut mods = Vec::with_capacity(n_mods);
+        for i in 0..n_mods {
+            let name = self.str()?;
+            let is_module = self.u8()? != 0;
+            let child_is_target = self.u8()? != 0;
+            let is_target = expected.contains(name.as_str());
+            if child_is_target != is_target {
+                return Err(format!(
+                    "decoder stream target mismatch for `{name}`: child reported is_target={child_is_target}, expected {is_target}"
+                ));
+            }
+            if !seen_names.insert(name.clone()) {
+                return Err(format!("decoder stream duplicate module `{name}` in header"));
+            }
+            if is_target {
+                seen_targets += 1;
+            }
+            let n_imps = self.u32()? as usize;
+            if n_imps > MAX_WIRE_COUNT {
+                return Err(format!("decoder stream import count too large: {n_imps}"));
+            }
+            let mut imports = Vec::with_capacity(n_imps);
+            for _ in 0..n_imps {
+                let imp_idx = self.u32()?;
+                let flags = self.u8()?;
+                if (imp_idx as usize) >= i {
+                    return Err(format!("decoder stream non-topological import {imp_idx} >= {i} in {name}"));
+                }
+                imports.push((imp_idx, flags));
+            }
+            mods.push(PipeHeaderMod { name, is_module, is_target, imports });
+        }
+        if seen_targets != expected.len() {
+            let missing = expected
+                .iter()
+                .find(|&&t| !seen_names.contains(t))
+                .copied()
+                .unwrap_or("unknown");
+            return Err(format!("decoder stream omitted requested target `{missing}` from header"));
+        }
+        Ok(PipeHeader { used_release_core, mods })
+    }
+
+    /// Consume stream-global name/level definitions until the next `TAG_MODULE` or `TAG_EOF`.
+    fn next_module(
+        &mut self,
+        input: &mut Input,
+        k_names: &mut Vec<kt::Name>,
+        k_levels: &mut Vec<kt::Level>,
+        expected_mod_idx: u32,
+        allow_thm_omitted: bool,
+    ) -> Result<StreamEvent, String> {
+        loop {
+            let tag = self.u8()?;
+            match tag {
+                TAG_DEF_NAME_STR => {
+                    let pre = self.u32()?;
+                    let s = self.str()?;
+                    let &kpre = k_names
+                        .get(pre as usize)
+                        .ok_or_else(|| format!("decoder stream name parent {pre} out of range"))?;
+                    let kn = input.str_name(kpre, &s);
+                    k_names.push(kn);
+                }
+                TAG_DEF_NAME_NUM => {
+                    let pre = self.u32()?;
+                    let k = self.u64()?;
+                    let &kpre = k_names
+                        .get(pre as usize)
+                        .ok_or_else(|| format!("decoder stream name parent {pre} out of range"))?;
+                    let kn = input.num_name(kpre, BigUint::from(k));
+                    k_names.push(kn);
+                }
+                TAG_DEF_LEVEL => {
+                    let ltag = self.u8()?;
+                    let kl = match ltag {
+                        1 => {
+                            let u = self.u32()?;
+                            let &ku = k_levels
+                                .get(u as usize)
+                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
+                            input.level(KUniv::Succ(ku))
+                        }
+                        2 => {
+                            let u = self.u32()?;
+                            let v = self.u32()?;
+                            let &ku = k_levels
+                                .get(u as usize)
+                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
+                            let &kv = k_levels
+                                .get(v as usize)
+                                .ok_or_else(|| format!("decoder stream level {v} out of range"))?;
+                            input.level(KUniv::Max(ku, kv))
+                        }
+                        3 => {
+                            let u = self.u32()?;
+                            let v = self.u32()?;
+                            let &ku = k_levels
+                                .get(u as usize)
+                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
+                            let &kv = k_levels
+                                .get(v as usize)
+                                .ok_or_else(|| format!("decoder stream level {v} out of range"))?;
+                            input.level(KUniv::IMax(ku, kv))
+                        }
+                        4 => {
+                            let n = self.u32()?;
+                            let &kn = k_names
+                                .get(n as usize)
+                                .ok_or_else(|| format!("decoder stream level param name {n} out of range"))?;
+                            input.level(KUniv::Param(kn))
+                        }
+                        t => return Err(format!("decoder stream invalid level tag {t}")),
+                    };
+                    k_levels.push(kl);
+                }
+                TAG_MODULE => {
+                    let mod_idx = self.u32()?;
+                    if mod_idx != expected_mod_idx {
+                        return Err(format!("decoder stream expected module {expected_mod_idx}, got {mod_idx}"));
+                    }
+                    let max_n = k_names.len();
+                    let max_l = k_levels.len();
+
+                    let pool_len = self.u32()? as usize;
+                    if pool_len > MAX_WIRE_COUNT {
+                        return Err(format!("decoder stream pool too large: {pool_len}"));
+                    }
+                    let mut u32_pool = Vec::with_capacity(pool_len);
+                    for _ in 0..pool_len {
+                        let lid = self.u32()?;
+                        if (lid as usize) >= max_l {
+                            return Err(format!("decoder stream pool level {lid} out of range {max_l}"));
+                        }
+                        u32_pool.push(lid);
+                    }
+
+                    let exprs_len = self.u32()? as usize;
+                    if exprs_len > MAX_WIRE_COUNT {
+                        return Err(format!("decoder stream expr count too large: {exprs_len}"));
+                    }
+                    let mut exprs = Vec::with_capacity(exprs_len);
+                    for cur_idx in 0..exprs_len {
+                        let etag = self.u8()?;
+                        let ex = match etag {
+                            0 => ModExpr::BVar(self.u32()?),
+                            1 => {
+                                let l = self.u32()?;
+                                if (l as usize) >= max_l {
+                                    return Err(format!("decoder stream Sort level {l} out of range"));
+                                }
+                                ModExpr::Sort(l)
+                            }
+                            2 => {
+                                let n = self.u32()?;
+                                let s = self.u32()?;
+                                let len = self.u32()?;
+                                if (n as usize) >= max_n {
+                                    return Err(format!("decoder stream Const name {n} out of range"));
+                                }
+                                if (s as usize).checked_add(len as usize).is_none_or(|e| e > pool_len) {
+                                    return Err("decoder stream Const level slice out of bounds".into());
+                                }
+                                ModExpr::Const(n, s, len)
+                            }
+                            3 => {
+                                let f = self.u32()?;
+                                let a = self.u32()?;
+                                if (f as usize) >= cur_idx || (a as usize) >= cur_idx {
+                                    return Err("decoder stream App child out of topological range".into());
+                                }
+                                ModExpr::App(f, a)
+                            }
+                            4 => {
+                                let t = self.u32()?;
+                                let b = self.u32()?;
+                                if (t as usize) >= cur_idx || (b as usize) >= cur_idx {
+                                    return Err("decoder stream Lam child out of topological range".into());
+                                }
+                                ModExpr::Lam(t, b)
+                            }
+                            5 => {
+                                let t = self.u32()?;
+                                let b = self.u32()?;
+                                if (t as usize) >= cur_idx || (b as usize) >= cur_idx {
+                                    return Err("decoder stream Pi child out of topological range".into());
+                                }
+                                ModExpr::Pi(t, b)
+                            }
+                            6 => {
+                                let t = self.u32()?;
+                                let v = self.u32()?;
+                                let b = self.u32()?;
+                                if (t as usize) >= cur_idx || (v as usize) >= cur_idx || (b as usize) >= cur_idx {
+                                    return Err("decoder stream Let child out of topological range".into());
+                                }
+                                ModExpr::Let(t, v, b)
+                            }
+                            7 => ModExpr::Nat(self.u64()?),
+                            8 => ModExpr::BigNat(Box::new(BigUint::from_bytes_le(&self.bytes()?))),
+                            9 => ModExpr::Str(self.str()?.into()),
+                            10 => {
+                                let s = self.u32()?;
+                                let idx = self.u32()?;
+                                let inner = self.u32()?;
+                                if (s as usize) >= max_n || (inner as usize) >= cur_idx {
+                                    return Err("decoder stream Proj out of topological range".into());
+                                }
+                                ModExpr::Proj(s, idx, inner)
+                            }
+                            t => return Err(format!("decoder stream unknown expr tag {t}")),
+                        };
+                        exprs.push(ex);
+                    }
+
+                    let check_expr = |eid: u32| -> Result<u32, String> {
+                        if (eid as usize) >= exprs_len {
+                            return Err(format!("decoder stream expr {eid} out of range {exprs_len}"));
+                        }
+                        Ok(eid)
+                    };
+
+                    let consts_len = self.u32()? as usize;
+                    if consts_len > MAX_WIRE_COUNT {
+                        return Err(format!("decoder stream const count too large: {consts_len}"));
+                    }
+                    let mut consts = Vec::with_capacity(consts_len);
+                    for _ in 0..consts_len {
+                        let name = self.u32()?;
+                        if (name as usize) >= max_n {
+                            return Err(format!("decoder stream const name {name} out of range"));
+                        }
+                        let lparams = self.checked_name_vec(max_n)?;
+                        let ty = check_expr(self.u32()?)?;
+                        let unsafe_ = self.u8()? != 0;
+                        let ktag = self.u8()?;
+                        if unsafe_ && matches!(ktag, 2 | 3 | 5) {
+                            return Err("decoder stream: unsafe flag set on theorem or quotient".into());
+                        }
+                        let kind = match ktag {
+                            0 => ModKind::Axiom,
+                            1 => {
+                                let value = check_expr(self.u32()?)?;
+                                let htag = self.u8()?;
+                                let hn = self.u32()?;
+                                let hints = match htag {
+                                    0 => Hints::Opaque,
+                                    1 => Hints::Abbrev,
+                                    2 => Hints::Regular(hn),
+                                    t => return Err(format!("decoder stream invalid hints tag {t}")),
+                                };
+                                let partial = self.u8()? != 0;
+                                let all = self.checked_name_vec(max_n)?;
+                                ModKind::Def { value, hints, all, partial }
+                            }
+                            2 => {
+                                let value = check_expr(self.u32()?)?;
+                                let all = self.checked_name_vec(max_n)?;
+                                ModKind::Thm { value, all }
+                            }
+                            3 => {
+                                if !allow_thm_omitted {
+                                    return Err("decoder stream attempted to omit a required theorem proof".into());
+                                }
+                                let all = self.checked_name_vec(max_n)?;
+                                ModKind::ThmOmitted { all }
+                            }
+                            4 => {
+                                let value = check_expr(self.u32()?)?;
+                                let all = self.checked_name_vec(max_n)?;
+                                ModKind::Opaque { value, all }
+                            }
+                            5 => {
+                                let q = self.u8()?;
+                                if q > 3 {
+                                    return Err(format!("decoder stream invalid quotient kind {q}"));
+                                }
+                                ModKind::Quot(q)
+                            }
+                            6 => {
+                                let nparams = self.u32()?;
+                                let nindices = self.u32()?;
+                                let nnested = self.u32()?;
+                                let is_rec = self.u8()? != 0;
+                                let reflexive = self.u8()? != 0;
+                                let all = self.checked_name_vec(max_n)?;
+                                let ctors = self.checked_name_vec(max_n)?;
+                                ModKind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested }
+                            }
+                            7 => {
+                                let induct = self.u32()?;
+                                if (induct as usize) >= max_n {
+                                    return Err("decoder stream ctor induct out of range".into());
+                                }
+                                let cidx = self.u32()?;
+                                let nparams = self.u32()?;
+                                let nfields = self.u32()?;
+                                ModKind::Ctor { induct, cidx, nparams, nfields }
+                            }
+                            8 => {
+                                let nparams = self.u32()?;
+                                let nindices = self.u32()?;
+                                let nmotives = self.u32()?;
+                                let nminors = self.u32()?;
+                                let k = self.u8()? != 0;
+                                let all = self.checked_name_vec(max_n)?;
+                                let nrules = self.u32()? as usize;
+                                if nrules > MAX_WIRE_COUNT {
+                                    return Err("decoder stream too many rec rules".into());
+                                }
+                                let mut rules = Vec::with_capacity(nrules);
+                                for _ in 0..nrules {
+                                    let ctor = self.u32()?;
+                                    if (ctor as usize) >= max_n {
+                                        return Err("decoder stream rec rule ctor out of range".into());
+                                    }
+                                    let nfields = self.u32()?;
+                                    let rhs = check_expr(self.u32()?)?;
+                                    rules.push(ModRecRule { ctor, nfields, rhs });
+                                }
+                                ModKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k }
+                            }
+                            t => return Err(format!("decoder stream unknown const kind {t}")),
+                        };
+                        consts.push(ModConst { name, lparams, ty, kind, unsafe_, used_consts: Vec::new() });
+                    }
+                    let unexposed_defs = self.checked_name_vec(max_n)?;
+                    return Ok(StreamEvent::Module(PipeMod { exprs, u32_pool, consts, unexposed_defs }));
+                }
+                TAG_ERROR => return Err(self.str()?),
+                TAG_EOF => {
+                    let n_mods = self.u32()?;
+                    let discover_ms = self.u64()?;
+                    let decode_ms = self.u64()?;
+                    let child_rss_kib = self.u64()?;
+                    return Ok(StreamEvent::Eof { n_mods, discover_ms, decode_ms, child_rss_kib });
+                }
+                other => return Err(format!("decoder stream unexpected tag {other:#x}")),
+            }
+        }
+    }
+}
+
+enum StreamEvent {
+    Module(PipeMod),
+    Eof { n_mods: u32, discover_ms: u64, decode_ms: u64, child_rss_kib: u64 },
+}
+
+/// Compute `used_consts` in the clean parent from the received expressions (zero trust in child).
+/// Records only intra-module dependencies plus any external constant that fails the closed-world
+/// import visibility check, pruning subtrees with neither in O(1) using topological expr order.
+fn compute_pipe_used_consts(
+    pm: &mut PipeMod,
+    k_names: &[kt::Name],
+    owners: &FlatOwners,
+    trans_imports: Option<&ModBitSet>,
+) {
+    let mut local_safe: FxHashSet<u32> =
+        FxHashSet::with_capacity_and_hasher(pm.consts.len(), Default::default());
+    for c in &pm.consts {
+        if !c.unsafe_ && !matches!(c.kind, ModKind::Def { partial: true, .. }) {
+            local_safe.insert(c.name);
+        }
+    }
+
+    let mut ext_ok: FxHashSet<u32> = FxHashSet::default();
+    let mut is_interesting_name = |gid: u32| -> bool {
+        if local_safe.contains(&gid) {
+            return true;
+        }
+        let Some(trans) = trans_imports else {
+            return false;
+        };
+        if ext_ok.contains(&gid) {
+            return false;
+        }
+        if owners.visible_in(k_names[gid as usize], trans) {
+            ext_ok.insert(gid);
+            false
+        } else {
+            true
+        }
+    };
+
+    // Single forward pass (wire order guarantees child < parent).
+    let mut interesting = vec![false; pm.exprs.len()];
+    for (i, ex) in pm.exprs.iter().enumerate() {
+        interesting[i] = match ex {
+            ModExpr::Const(n, _, _) => is_interesting_name(*n),
+            ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
+                interesting[*f as usize] || interesting[*a as usize]
+            }
+            ModExpr::Let(t, v, b) => {
+                interesting[*t as usize] || interesting[*v as usize] || interesting[*b as usize]
+            }
+            ModExpr::Proj(s, _, inner) => interesting[*inner as usize] || is_interesting_name(*s),
+            _ => false,
+        };
+    }
+
+    let mut expr_epoch = vec![0u32; pm.exprs.len()];
+    let mut seen_names: FxHashSet<u32> = FxHashSet::default();
+    let mut stack: Vec<u32> = Vec::with_capacity(128);
+    let mut epoch = 0u32;
+
+    for c in pm.consts.iter_mut() {
+        if c.unsafe_ || matches!(c.kind, ModKind::Def { partial: true, .. }) {
+            continue;
+        }
+        epoch += 1;
+        stack.clear();
+        seen_names.clear();
+        let mut out = Vec::new();
+        let mut push_n = |n: u32| {
+            if is_interesting_name(n) && seen_names.insert(n) {
+                out.push(n);
+            }
+        };
+        if interesting[c.ty as usize] {
+            stack.push(c.ty);
+        }
+        match &c.kind {
+            ModKind::Def { value, .. } | ModKind::Thm { value, .. } | ModKind::Opaque { value, .. } => {
+                if interesting[*value as usize] {
+                    stack.push(*value);
+                }
+            }
+            ModKind::Ctor { induct, .. } => push_n(*induct),
+            ModKind::Rec { all, rules, .. } => {
+                for &a in all {
+                    push_n(a);
+                }
+                for r in rules {
+                    push_n(r.ctor);
+                    if interesting[r.rhs as usize] {
+                        stack.push(r.rhs);
+                    }
+                }
+            }
+            ModKind::Axiom | ModKind::ThmOmitted { .. } | ModKind::Quot(_) | ModKind::Induct { .. } => {}
+        }
+        while let Some(e) = stack.pop() {
+            if !interesting[e as usize] || expr_epoch[e as usize] == epoch {
+                continue;
+            }
+            expr_epoch[e as usize] = epoch;
+            match &pm.exprs[e as usize] {
+                ModExpr::Const(n, _, _) => push_n(*n),
+                ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
+                    if interesting[*f as usize] {
+                        stack.push(*f);
+                    }
+                    if interesting[*a as usize] {
+                        stack.push(*a);
+                    }
+                }
+                ModExpr::Let(t, v, b) => {
+                    if interesting[*t as usize] {
+                        stack.push(*t);
+                    }
+                    if interesting[*v as usize] {
+                        stack.push(*v);
+                    }
+                    if interesting[*b as usize] {
+                        stack.push(*b);
+                    }
+                }
+                ModExpr::Proj(s, _, inner) => {
+                    push_n(*s);
+                    if interesting[*inner as usize] {
+                        stack.push(*inner);
+                    }
+                }
+                _ => {}
+            }
+        }
+        c.used_consts = out;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parent-side translation (`PipeMod` -> `leap_kernel::parse::Input`) & post-checks
+// ---------------------------------------------------------------------------
+
+fn make_small_nats() -> Vec<Arc<BigUint>> {
+    (0u64..256).map(|n| Arc::new(BigUint::from(n))).collect()
+}
+
+/// Cache of translated nonempty `UniverseArgs` scoped to a live `Input`.
+/// Stored inside `KNode::Const(0, uargs)` because `UniverseArgs` is crate-private in `leap_kernel`.
+#[derive(Default)]
+struct UArgsCache {
+    single: FxHashMap<kt::Level, KNode>,
+    multi: FxHashMap<SmallVec<[kt::Level; 4]>, KNode>,
+}
+
+impl UArgsCache {
+    #[inline]
+    fn get_one(&mut self, kn: kt::Name, kl: kt::Level) -> KNode {
+        let entry = self.single.entry(kl).or_insert_with(|| KNode::Const(0, kt::universe_args(&[kl])));
+        match entry {
+            KNode::Const(_, u) => KNode::Const(kn, u.clone()),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn get_slice(&mut self, kn: kt::Name, ls: &[kt::Level]) -> KNode {
+        if let Some(KNode::Const(_, u)) = self.multi.get(ls) {
+            return KNode::Const(kn, u.clone());
+        }
+        let u = kt::universe_args(ls);
+        let res = KNode::Const(kn, u.clone());
+        self.multi.insert(SmallVec::from_slice(ls), KNode::Const(0, u));
+        res
+    }
+}
+
+struct PipeTranslator<'a> {
+    pm: &'a PipeMod,
+    k_names: &'a [kt::Name],
+    k_levels: &'a [kt::Level],
+    small_nats: &'a [Arc<BigUint>],
+    uargs: &'a mut UArgsCache,
+    in_view: bool,
+    k_exprs: Vec<kt::Expr>,
+    stack: Vec<(u32, bool)>,
+    lv_buf: SmallVec<[kt::Level; 8]>,
+}
+
+impl<'a> PipeTranslator<'a> {
+    fn new(
+        pm: &'a PipeMod,
+        k_names: &'a [kt::Name],
+        k_levels: &'a [kt::Level],
+        small_nats: &'a [Arc<BigUint>],
+        uargs: &'a mut UArgsCache,
+        in_view: bool,
+    ) -> Self {
+        Self {
+            pm,
+            k_names,
+            k_levels,
+            small_nats,
+            uargs,
+            in_view,
+            k_exprs: vec![u32::MAX; pm.exprs.len()],
+            stack: Vec::with_capacity(256),
+            lv_buf: SmallVec::new(),
+        }
+    }
+
+    #[inline(always)]
+    fn name(&self, gid: u32) -> kt::Name {
+        self.k_names[gid as usize]
+    }
+
+    fn expr(&mut self, input: &mut Input, root: u32) -> kt::Expr {
+        let cached = self.k_exprs[root as usize];
+        if cached != u32::MAX {
+            return cached;
+        }
+        self.stack.clear();
+        self.stack.push((root, false));
+        while let Some((id, exp)) = self.stack.pop() {
+            if self.k_exprs[id as usize] != u32::MAX {
+                continue;
+            }
+            if !exp {
+                match &self.pm.exprs[id as usize] {
+                    ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
+                        self.stack.push((id, true));
+                        if self.k_exprs[*a as usize] == u32::MAX {
+                            self.stack.push((*a, false));
+                        }
+                        if self.k_exprs[*f as usize] == u32::MAX {
+                            self.stack.push((*f, false));
+                        }
+                        continue;
+                    }
+                    ModExpr::Let(t, v, b) => {
+                        self.stack.push((id, true));
+                        if self.k_exprs[*b as usize] == u32::MAX {
+                            self.stack.push((*b, false));
+                        }
+                        if self.k_exprs[*v as usize] == u32::MAX {
+                            self.stack.push((*v, false));
+                        }
+                        if self.k_exprs[*t as usize] == u32::MAX {
+                            self.stack.push((*t, false));
+                        }
+                        continue;
+                    }
+                    ModExpr::Proj(_, _, inner) => {
+                        if self.k_exprs[*inner as usize] == u32::MAX {
+                            self.stack.push((id, true));
+                            self.stack.push((*inner, false));
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let node = match &self.pm.exprs[id as usize] {
+                ModExpr::BVar(i) => KNode::Bound(*i),
+                ModExpr::Sort(l) => KNode::Sort(self.k_levels[*l as usize]),
+                ModExpr::Const(n, start, len) => {
+                    let raw_kn = self.k_names[*n as usize];
+                    let kn = if self.in_view { input.visible_constant(raw_kn) } else { raw_kn };
+                    if *len == 0 {
+                        KNode::Const(kn, kt::universe_args(&[]))
+                    } else if *len == 1 {
+                        let kl = self.k_levels[self.pm.u32_pool[*start as usize] as usize];
+                        self.uargs.get_one(kn, kl)
+                    } else {
+                        self.lv_buf.clear();
+                        for idx in *start..(*start + *len) {
+                            self.lv_buf.push(self.k_levels[self.pm.u32_pool[idx as usize] as usize]);
+                        }
+                        self.uargs.get_slice(kn, &self.lv_buf)
+                    }
+                }
+                ModExpr::App(f, a) => KNode::App(self.k_exprs[*f as usize], self.k_exprs[*a as usize]),
+                ModExpr::Lam(t, b) => KNode::Lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize]),
+                ModExpr::Pi(t, b) => KNode::Pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize]),
+                ModExpr::Let(t, v, b) => {
+                    KNode::Let(self.k_exprs[*t as usize], self.k_exprs[*v as usize], self.k_exprs[*b as usize])
+                }
+                ModExpr::Nat(n) => {
+                    if let Some(cached_nat) = self.small_nats.get(*n as usize) {
+                        KNode::Nat(Arc::clone(cached_nat))
+                    } else {
+                        KNode::Nat(Arc::new(BigUint::from(*n)))
+                    }
+                }
+                ModExpr::BigNat(b) => KNode::Nat(Arc::new((**b).clone())),
+                ModExpr::Str(s) => KNode::Str(Arc::new(s.to_string())),
+                ModExpr::Proj(s, i, inner) => {
+                    let raw_kn = self.k_names[*s as usize];
+                    let kn = if self.in_view { input.visible_constant(raw_kn) } else { raw_kn };
+                    KNode::Proj(kn, *i, self.k_exprs[*inner as usize])
+                }
+            };
+            self.k_exprs[id as usize] = input.node(node);
+        }
+        self.k_exprs[root as usize]
+    }
+
+    fn make_sig(&mut self, input: &mut Input, c: &ModConst) -> Signature {
+        let disp = self.name(c.name);
+        let name = if self.in_view { input.declaration_name(disp) } else { disp };
+        let params: Vec<kt::Name> = c.lparams.iter().map(|&p| self.name(p)).collect();
+        let ty = self.expr(input, c.ty);
+        Signature { name, params, ty }
+    }
+}
+
+fn kernel_hints(h: &Hints) -> KHints {
+    match h {
+        Hints::Opaque => KHints::Opaque,
+        Hints::Abbrev => KHints::Abbrev,
+        Hints::Regular(n) => KHints::Regular(*n),
+    }
+}
+
+fn klevel_eq_in(input: &Input, a: kt::Level, b: kt::Level) -> bool {
+    if a == b {
+        return true;
+    }
+    match (input.get_level(a), input.get_level(b)) {
+        (KUniv::Zero, KUniv::Zero) => true,
+        (KUniv::Succ(x), KUniv::Succ(y)) => klevel_eq_in(input, x, y),
+        (KUniv::Max(x1, y1), KUniv::Max(x2, y2)) | (KUniv::IMax(x1, y1), KUniv::IMax(x2, y2)) => {
+            klevel_eq_in(input, x1, x2) && klevel_eq_in(input, y1, y2)
+        }
+        (KUniv::Param(n1), KUniv::Param(n2)) => n1 == n2,
+        _ => false,
+    }
+}
+
+fn kexpr_eq_in(input: &mut Input, a: kt::Expr, b: kt::Expr) -> bool {
+    if a == b {
+        return true;
+    }
+    let mut stack = vec![(a, b)];
+    let mut seen: FxHashSet<(kt::Expr, kt::Expr)> = FxHashSet::default();
+    while let Some((x, y)) = stack.pop() {
+        if x == y || !seen.insert((x, y)) {
+            continue;
+        }
+        match (input.get_node(x).clone(), input.get_node(y).clone()) {
+            (KNode::Bound(i), KNode::Bound(j)) if i == j => {}
+            (KNode::Sort(l1), KNode::Sort(l2)) if klevel_eq_in(input, l1, l2) => {}
+            (KNode::Const(n1, u1), KNode::Const(n2, u2))
+                if kname_eq_in(input, n1, n2)
+                    && u1.len() == u2.len()
+                    && u1.iter().zip(u2.iter()).all(|(&l1, &l2)| klevel_eq_in(input, l1, l2)) => {}
+            (KNode::App(f1, a1), KNode::App(f2, a2))
+            | (KNode::Lam(f1, a1), KNode::Lam(f2, a2))
+            | (KNode::Pi(f1, a1), KNode::Pi(f2, a2)) => {
+                stack.push((f1, f2));
+                stack.push((a1, a2));
+            }
+            (KNode::Let(t1, v1, b1), KNode::Let(t2, v2, b2)) => {
+                stack.push((t1, t2));
+                stack.push((v1, v2));
+                stack.push((b1, b2));
+            }
+            (KNode::Nat(n1), KNode::Nat(n2)) if n1 == n2 => {}
+            (KNode::Str(s1), KNode::Str(s2)) if s1 == s2 => {}
+            (KNode::Proj(s1, i1, e1), KNode::Proj(s2, i2, e2))
+                if kname_eq_in(input, s1, s2) && i1 == i2 =>
+            {
+                stack.push((e1, e2));
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn kname_eq_in(input: &mut Input, a: kt::Name, b: kt::Name) -> bool {
+    if a == b {
+        return true;
+    }
+    input.display_name(a) == input.display_name(b)
+}
+
+fn kparams_eq_in(_input: &mut Input, a: &[kt::Name], b: &[kt::Name]) -> bool {
+    a == b
+}
+
+fn declare_canonical_quotient_k(input: &mut Input) -> Result<(), String> {
+    let u = input.str_name(0, "u");
+    let v = input.str_name(0, "v");
+    let lu = input.level(KUniv::Param(u));
+    let lv = input.level(KUniv::Param(v));
+    let zero = input.level(KUniv::Zero);
+    let prop = input.node(KNode::Sort(zero));
+    let sort_u = input.node(KNode::Sort(lu));
+    let sort_v = input.node(KNode::Sort(lv));
+
+    let b0 = input.node(KNode::Bound(0));
+    let b1 = input.node(KNode::Bound(1));
+    let b2 = input.node(KNode::Bound(2));
+    let b3 = input.node(KNode::Bound(3));
+    let b4 = input.node(KNode::Bound(4));
+
+    let eq_raw = input.str_name(0, "Eq");
+    let eq_n = input.visible_constant(eq_raw);
+    let quot_raw = input.str_name(0, "Quot");
+    let quot_mk_raw = input.str_name(quot_raw, "mk");
+    let quot_lift_raw = input.str_name(quot_raw, "lift");
+    let quot_ind_raw = input.str_name(quot_raw, "ind");
+
+    let quot_n = input.declaration_name(quot_raw);
+    let quot_mk_n = input.declaration_name(quot_mk_raw);
+    let quot_lift_n = input.declaration_name(quot_lift_raw);
+    let quot_ind_n = input.declaration_name(quot_ind_raw);
+
+    let quot_u = input.node(KNode::Const(quot_n, kt::universe_args(&[lu])));
+    let quot_mk_u = input.node(KNode::Const(quot_mk_n, kt::universe_args(&[lu])));
+    let eq_v = input.node(KNode::Const(eq_n, kt::universe_args(&[lv])));
+
+    let rel_ty_a0 = {
+        let inner = input.node(KNode::Pi(b1, prop));
+        input.node(KNode::Pi(b0, inner))
+    };
+    let quot_ty = {
+        let p1 = input.node(KNode::Pi(rel_ty_a0, sort_u));
+        input.node(KNode::Pi(sort_u, p1))
+    };
+    let quot_mk_ty = {
+        let q_a_r = {
+            let qa = input.node(KNode::App(quot_u, b2));
+            input.node(KNode::App(qa, b1))
+        };
+        let p2 = input.node(KNode::Pi(b1, q_a_r));
+        let p1 = input.node(KNode::Pi(rel_ty_a0, p2));
+        input.node(KNode::Pi(sort_u, p1))
+    };
+    let quot_lift_ty = {
+        let f_ty = input.node(KNode::Pi(b2, b1));
+        let f_a = input.node(KNode::App(b3, b2));
+        let f_b = input.node(KNode::App(b3, b1));
+        let eq_fa_fb = {
+            let e1 = input.node(KNode::App(eq_v, b4));
+            let e2 = input.node(KNode::App(e1, f_a));
+            input.node(KNode::App(e2, f_b))
+        };
+        let r_a_b = {
+            let ra = input.node(KNode::App(b4, b1));
+            input.node(KNode::App(ra, b0))
+        };
+        let h_body = input.node(KNode::Pi(r_a_b, eq_fa_fb));
+        let h_b = input.node(KNode::Pi(b4, h_body));
+        let h_ty = input.node(KNode::Pi(b3, h_b));
+        let q_a_r = {
+            let qa = input.node(KNode::App(quot_u, b4));
+            input.node(KNode::App(qa, b3))
+        };
+        let res = input.node(KNode::Pi(q_a_r, b3));
+        let p4 = input.node(KNode::Pi(h_ty, res));
+        let p3 = input.node(KNode::Pi(f_ty, p4));
+        let p2 = input.node(KNode::Pi(sort_v, p3));
+        let p1 = input.node(KNode::Pi(rel_ty_a0, p2));
+        input.node(KNode::Pi(sort_u, p1))
+    };
+    let quot_ind_ty = {
+        let q_a_r_2 = {
+            let qa = input.node(KNode::App(quot_u, b1));
+            input.node(KNode::App(qa, b0))
+        };
+        let beta_ty = input.node(KNode::Pi(q_a_r_2, prop));
+        let mk_a = {
+            let m1 = input.node(KNode::App(quot_mk_u, b3));
+            let m2 = input.node(KNode::App(m1, b2));
+            input.node(KNode::App(m2, b0))
+        };
+        let b_mk_a = input.node(KNode::App(b1, mk_a));
+        let h_ty = input.node(KNode::Pi(b2, b_mk_a));
+        let q_a_r_4 = {
+            let qa = input.node(KNode::App(quot_u, b3));
+            input.node(KNode::App(qa, b2))
+        };
+        let b_q = input.node(KNode::App(b2, b0));
+        let res = input.node(KNode::Pi(q_a_r_4, b_q));
+        let p3 = input.node(KNode::Pi(h_ty, res));
+        let p2 = input.node(KNode::Pi(beta_ty, p3));
+        let p1 = input.node(KNode::Pi(rel_ty_a0, p2));
+        input.node(KNode::Pi(sort_u, p1))
+    };
+
+    for (name, params, ty, kind) in [
+        (quot_n, vec![u], quot_ty, QuotientKind::Type),
+        (quot_mk_n, vec![u], quot_mk_ty, QuotientKind::Constructor),
+        (quot_lift_n, vec![u, v], quot_lift_ty, QuotientKind::Lift),
+        (quot_ind_n, vec![u], quot_ind_ty, QuotientKind::Induction),
+    ] {
+        input
+            .declare(Declaration::Quotient { signature: Signature { name, params, ty }, kind })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Post-flush verification records
+// ---------------------------------------------------------------------------
+
+struct PostInduct {
+    name: kt::Name,
+    lparams: Vec<kt::Name>,
+    ty: kt::Expr,
+    unsafe_: bool,
+    nparams: u32,
+    nindices: u32,
+    all: Vec<kt::Name>,
+    ctors: Vec<kt::Name>,
+    is_rec: bool,
+    reflexive: bool,
+    nnested: u32,
+}
+
+struct PostCtor {
+    name: kt::Name,
+    lparams: Vec<kt::Name>,
+    ty: kt::Expr,
+    unsafe_: bool,
+    induct: kt::Name,
+    cidx: u32,
+    nparams: u32,
+    nfields: u32,
+}
+
+struct PostRecRule {
+    ctor: kt::Name,
+    nfields: u32,
+    rhs: kt::Expr,
+}
+
+struct PostRec {
+    name: kt::Name,
+    lparams: Vec<kt::Name>,
+    ty: kt::Expr,
+    unsafe_: bool,
+    all: Vec<kt::Name>,
+    nparams: u32,
+    nindices: u32,
+    nmotives: u32,
+    nminors: u32,
+    rules: Vec<PostRecRule>,
+    k: bool,
+}
+
+struct PostQuot {
+    name: kt::Name,
+    lparams: Vec<kt::Name>,
+    ty: kt::Expr,
+    unsafe_: bool,
+    kind: u8,
+}
+
+struct DupThmProof {
+    name: kt::Name,
+    lparams: Vec<kt::Name>,
+    ty: kt::Expr,
+    val: kt::Expr,
+}
+
+#[derive(Default)]
+struct PostChecks {
+    inducts: Vec<PostInduct>,
+    ctors: Vec<PostCtor>,
+    recs: Vec<PostRec>,
+    quots: Vec<PostQuot>,
+    dup_thm_proofs: Vec<DupThmProof>,
+    all_const_names: FxHashSet<kt::Name>,
+}
+
+fn verify_post_checks(input: &mut Input, post: &PostChecks) -> Result<(), String> {
+    let ctor_names: FxHashSet<kt::Name> = post.ctors.iter().map(|c| c.name).collect();
+    let rec_names: FxHashSet<kt::Name> = post.recs.iter().map(|r| r.name).collect();
+    let mut expected_rec_all: FxHashMap<kt::Name, Vec<kt::Name>> = FxHashMap::default();
+
+    for ind in &post.inducts {
+        let dname = input.name_text(ind.name).to_string();
+        let vis = input.visible_constant(ind.name);
+        let Ok(kdecl) = input.get_decl(vis).cloned() else {
+            return Err(format!("No such inductive {dname}"));
+        };
+        let KKind::Inductive { params, indices, ctors: kctors, recursive, reflexive: kref, nested, all: kall, .. } =
+            &kdecl.kind
+        else {
+            return Err(format!("Invalid inductive {dname}"));
+        };
+        let all_match = kall.len() == ind.all.len()
+            && kall.iter().zip(&ind.all).all(|(&kn, &sn)| kname_eq_in(input, sn, kn));
+        let ctors_match = kctors.len() == ind.ctors.len()
+            && kctors.iter().zip(&ind.ctors).all(|(&kn, &sn)| kname_eq_in(input, sn, kn));
+        let ok = kparams_eq_in(input, &ind.lparams, &kdecl.params)
+            && kexpr_eq_in(input, ind.ty, kdecl.ty)
+            && kdecl.unsafe_ == ind.unsafe_
+            && *params == ind.nparams as usize
+            && *indices == ind.nindices as usize
+            && *recursive == ind.is_rec
+            && *kref == ind.reflexive
+            && *nested == ind.nnested as usize
+            && all_match
+            && ctors_match;
+        if !ok {
+            return Err(format!("Invalid inductive {dname}"));
+        }
+        for &cn in &ind.ctors {
+            if !ctor_names.contains(&cn) {
+                return Err(format!("No such constructor {}", input.name_text(cn)));
+            }
+        }
+        let rec_name = input.str_name(ind.name, "rec");
+        let rec_vis = input.visible_constant(rec_name);
+        if input.get_decl(rec_vis).is_ok() {
+            expected_rec_all.insert(rec_name, ind.all.clone());
+            if !rec_names.contains(&rec_name) && !post.all_const_names.contains(&rec_name) {
+                return Err(format!("No such recursor {}", input.name_text(rec_name)));
+            }
+        }
+        if *nested > 0 && ind.all.first() == Some(&ind.name) {
+            for i in 1..=*nested {
+                let nrec = input.str_name(ind.name, &format!("rec_{i}"));
+                let nrec_vis = input.visible_constant(nrec);
+                if input.get_decl(nrec_vis).is_ok() {
+                    expected_rec_all.insert(nrec, ind.all.clone());
+                    if !rec_names.contains(&nrec) && !post.all_const_names.contains(&nrec) {
+                        return Err(format!("No such recursor {}", input.name_text(nrec)));
+                    }
+                }
+            }
+        }
+    }
+
+    for c in &post.ctors {
+        let dname = input.name_text(c.name).to_string();
+        let vis = input.visible_constant(c.name);
+        let Ok(kdecl) = input.get_decl(vis).cloned() else {
+            return Err(format!("No such constructor {dname}"));
+        };
+        let KKind::Constructor { induct: kinduct, params, fields } = &kdecl.kind else {
+            return Err(format!("No such constructor {dname}"));
+        };
+        let kth_ctor = input.get_decl(*kinduct).ok().and_then(|id| match &id.kind {
+            KKind::Inductive { ctors: kctors, .. } => kctors.get(c.cidx as usize).copied(),
+            _ => None,
+        });
+        let cidx_ok = kth_ctor.is_some_and(|kn| kname_eq_in(input, c.name, kn));
+        let ok = kparams_eq_in(input, &c.lparams, &kdecl.params)
+            && kexpr_eq_in(input, c.ty, kdecl.ty)
+            && kdecl.unsafe_ == c.unsafe_
+            && kname_eq_in(input, c.induct, *kinduct)
+            && *params == c.nparams as usize
+            && *fields == c.nfields as usize
+            && cidx_ok;
+        if !ok {
+            return Err(format!("Invalid constructor {dname}"));
+        }
+    }
+
+    for r in &post.recs {
+        let dname = input.name_text(r.name).to_string();
+        let vis = input.visible_constant(r.name);
+        let Ok(kdecl) = input.get_decl(vis).cloned() else {
+            return Err(format!("No such recursor {dname}"));
+        };
+        let KKind::Recursor { params, indices, motives, minors, rules: krules, k: kk, induct: kinduct } = &kdecl.kind
+        else {
+            return Err(format!("No such recursor {dname}"));
+        };
+        let all_ok = if let Some(exp_all) = expected_rec_all.get(&r.name) {
+            r.all == *exp_all
+        } else {
+            let kall = input.get_decl(*kinduct).ok().and_then(|id| match &id.kind {
+                KKind::Inductive { all: kall, .. } => Some(kall.clone()),
+                _ => None,
+            });
+            kall.is_some_and(|kall| {
+                kall.len() == r.all.len() && kall.iter().zip(&r.all).all(|(&kn, &sn)| kname_eq_in(input, sn, kn))
+            })
+        };
+        let rules_ok = krules.len() == r.rules.len()
+            && krules.iter().zip(&r.rules).all(|(kr, sr)| {
+                kname_eq_in(input, sr.ctor, kr.ctor)
+                    && kr.nfields == sr.nfields as usize
+                    && kexpr_eq_in(input, sr.rhs, kr.rhs)
+            });
+        let ok = kparams_eq_in(input, &r.lparams, &kdecl.params)
+            && kexpr_eq_in(input, r.ty, kdecl.ty)
+            && kdecl.unsafe_ == r.unsafe_
+            && *params == r.nparams as usize
+            && *indices == r.nindices as usize
+            && *motives == r.nmotives as usize
+            && *minors == r.nminors as usize
+            && *kk == r.k
+            && all_ok
+            && rules_ok;
+        if !ok {
+            return Err(format!("Invalid recursor {dname}"));
+        }
+    }
+
+    for q in &post.quots {
+        let dname = input.name_text(q.name).to_string();
+        let expected_kind = match q.kind {
+            0 => "type",
+            1 => "ctor",
+            2 => "lift",
+            3 => "ind",
+            _ => return Err(format!("Invalid quotient {dname}")),
+        };
+        let vis = input.visible_constant(q.name);
+        let Ok(kdecl) = input.get_decl(vis).cloned() else {
+            return Err(format!("No such quotient {dname}"));
+        };
+        let KKind::Quot(qk) = &kdecl.kind else {
+            return Err(format!("Invalid quotient {dname}"));
+        };
+        let ok = qk.as_str() == expected_kind
+            && kparams_eq_in(input, &q.lparams, &kdecl.params)
+            && kexpr_eq_in(input, q.ty, kdecl.ty)
+            && kdecl.unsafe_ == q.unsafe_;
+        if !ok {
+            return Err(format!("Quotient constant mismatch on: {dname}"));
+        }
+    }
+
+    if !post.dup_thm_proofs.is_empty() {
+        let cp = input.checkpoint().map_err(|e| e.to_string())?;
+        let mut check: Result<(), String> = Ok(());
+        for (idx, dup) in post.dup_thm_proofs.iter().enumerate() {
+            let fresh_name = input.str_name(dup.name, &format!("_leanchecker_dup_{idx}"));
+            let kn = input.declaration_name(fresh_name);
+            if let Err(e) = input.declare(Declaration::Theorem {
+                signature: Signature { name: kn, params: dup.lparams.clone(), ty: dup.ty },
+                value: dup.val,
+            }) {
+                let dname = input.name_text(dup.name).to_string();
+                check = Err(format!("while replaying duplicate theorem '{dname}':\n{e}"));
+                break;
+            }
+        }
+        if check.is_ok()
+            && let Err(e) = input.flush()
+        {
+            check = Err(format!("while replaying duplicate theorems:\n{e}"));
+        }
+        let rb = input.rollback(cp);
+        rb.map_err(|e| format!("while rolling back duplicate theorems:\n{e}"))?;
+        check?;
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Ownership & flat-Input replay + isolated per-module view fallback
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct ModBitSet(Vec<u64>);
+
+impl ModBitSet {
+    fn new(n: usize) -> Self {
+        Self(vec![0; n.div_ceil(64)])
+    }
+    fn insert(&mut self, idx: u32) {
+        let i = idx as usize;
+        self.0[i / 64] |= 1u64 << (i % 64);
+    }
+    fn union_with(&mut self, other: &Self) {
+        for (a, &b) in self.0.iter_mut().zip(&other.0) {
+            *a |= b;
+        }
+    }
+    fn contains(&self, idx: u32) -> bool {
+        let i = idx as usize;
+        self.0.get(i / 64).is_some_and(|&w| (w & (1u64 << (i % 64))) != 0)
+    }
+    fn to_vec(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for (wi, &w) in self.0.iter().enumerate() {
+            let mut bits = w;
+            while bits != 0 {
+                let b = bits.trailing_zeros();
+                out.push((wi as u32) * 64 + b);
+                bits &= bits - 1;
+            }
+        }
+        out
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum ThmAll {
+    NonThm,
+    Single,
+    Multi(Box<[kt::Name]>),
+}
+
+impl ThmAll {
+    fn matches(&self, kn: kt::Name, k_all: &[kt::Name]) -> bool {
+        match self {
+            ThmAll::NonThm => false,
+            ThmAll::Single => k_all.len() == 1 && k_all[0] == kn,
+            ThmAll::Multi(b) => b.as_ref() == k_all,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FlatOwners {
+    owners: FxHashMap<kt::Name, SmallVec<[(u32, ThmAll); 1]>>,
+}
+
+impl FlatOwners {
+    fn record(&mut self, kn: kt::Name, mod_idx: u32, thm_all: ThmAll) {
+        self.owners.entry(kn).or_default().push((mod_idx, thm_all));
+    }
+    fn visible_in(&self, kn: kt::Name, trans: &ModBitSet) -> bool {
+        self.owners.get(&kn).is_some_and(|list| list.iter().any(|(m, _)| trans.contains(*m)))
+    }
+    fn all_visible_match_thm(&self, kn: kt::Name, trans: &ModBitSet, k_all: &[kt::Name]) -> bool {
+        let Some(list) = self.owners.get(&kn) else {
+            return false;
+        };
+        let mut any = false;
+        for (m, blk) in list {
+            if !trans.contains(*m) {
+                continue;
+            }
+            if !blk.matches(kn, k_all) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+    fn all_entries_match_thm(&self, kn: kt::Name, k_all: &[kt::Name]) -> bool {
+        let Some(list) = self.owners.get(&kn) else {
+            return false;
+        };
+        !list.is_empty() && list.iter().all(|(_, blk)| blk.matches(kn, k_all))
+    }
+}
+
+#[derive(Default)]
+struct ParentTimings {
+    read_and_deps: Duration,
+    translate: Duration,
+    declare: Duration,
+    flush: Duration,
+    post: Duration,
+    n_decls: usize,
+    n_thms_full: usize,
+    n_thms_omitted: usize,
+}
+
+const FALLBACK_SENTINEL: &str = "__LEANCHECKER_FALLBACK_VIEWS__";
+
+#[allow(clippy::too_many_arguments)]
+fn feed_module_flat(
+    mod_idx: u32,
+    pm: &PipeMod,
+    k_names: &[kt::Name],
+    k_levels: &[kt::Level],
+    small_nats: &[Arc<BigUint>],
+    uargs: &mut UArgsCache,
+    input: &mut Input,
+    post: &mut PostChecks,
+    owners: &mut FlatOwners,
+    trans_imports: Option<&ModBitSet>,
+    quot_declared: &mut bool,
+    str_of_list: kt::Name,
+    char_of_nat: kt::Name,
+    eq_name: kt::Name,
+    is_fresh: bool,
+    in_view: bool,
+    emit_timing: bool,
+    timings: &mut ParentTimings,
+) -> Result<(), String> {
+    let mut tr = PipeTranslator::new(pm, k_names, k_levels, small_nats, uargs, in_view);
+
+    let mut by_kname: FxHashMap<kt::Name, u32> =
+        FxHashMap::with_capacity_and_hasher(pm.consts.len(), Default::default());
+    // 0 = unvisited safe const, 1 = visiting, 2 = done (or skipped unsafe/partial)
+    let mut state: Vec<u8> = vec![2; pm.consts.len()];
+    let mut safe_order: Vec<(kt::Name, u32)> = Vec::with_capacity(pm.consts.len());
+
+    for (ci, c) in pm.consts.iter().enumerate() {
+        let is_partial = matches!(c.kind, ModKind::Def { partial: true, .. });
+        if !c.unsafe_ && !is_partial {
+            let kn = tr.name(c.name);
+            by_kname.insert(kn, ci as u32);
+            state[ci] = 0;
+            safe_order.push((kn, ci as u32));
+            post.all_const_names.insert(kn);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn replay_one(
+        kn: kt::Name,
+        ci: usize,
+        consts: &[ModConst],
+        tr: &mut PipeTranslator<'_>,
+        input: &mut Input,
+        by_kname: &FxHashMap<kt::Name, u32>,
+        state: &mut [u8],
+        post: &mut PostChecks,
+        owners: &FlatOwners,
+        trans_imports: Option<&ModBitSet>,
+        quot_declared: &mut bool,
+        eq_name: kt::Name,
+        is_fresh: bool,
+        emit_timing: bool,
+        timings: &mut ParentTimings,
+    ) -> Result<(), String> {
+        if state[ci] != 0 {
+            return Ok(());
+        }
+        state[ci] = 1;
+        let c = &consts[ci];
+
+        for &u in &c.used_consts {
+            let dep_kn = tr.name(u);
+            if let Some(&dep_ci) = by_kname.get(&dep_kn) {
+                if state[dep_ci as usize] == 0 {
+                    replay_one(
+                        dep_kn,
+                        dep_ci as usize,
+                        consts,
+                        tr,
+                        input,
+                        by_kname,
+                        state,
+                        post,
+                        owners,
+                        trans_imports,
+                        quot_declared,
+                        eq_name,
+                        is_fresh,
+                        emit_timing,
+                        timings,
+                    )?;
+                }
+            } else if let Some(trans) = trans_imports
+                && !owners.visible_in(dep_kn, trans)
+            {
+                let dname = input.name_text(kn).to_string();
+                let dep_name = input.name_text(dep_kn).to_string();
+                return Err(format!("while replaying declaration '{dname}':\nunknown constant '{dep_name}'"));
+            }
+        }
+        if state[ci] != 1 {
+            return Ok(());
+        }
+
+        let already_declared = input.declared(kn);
+        timings.n_decls += 1;
+
+        let res: Result<(), String> = (|| match &c.kind {
+            ModKind::Axiom => {
+                if already_declared {
+                    if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t)) {
+                        return Err(FALLBACK_SENTINEL.into());
+                    }
+                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                }
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                let t1 = emit_timing.then(Instant::now);
+                let r = input.declare(Declaration::Axiom { signature: sig, unsafe_: c.unsafe_ }).map_err(|e| e.to_string());
+                if let Some(t) = t1 {
+                    timings.declare += t.elapsed();
+                }
+                r
+            }
+            ModKind::Def { value, hints, .. } => {
+                if already_declared {
+                    if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t)) {
+                        return Err(FALLBACK_SENTINEL.into());
+                    }
+                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                }
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                let val = tr.expr(input, *value);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                let t1 = emit_timing.then(Instant::now);
+                let r = input
+                    .declare(Declaration::Definition {
+                        signature: sig,
+                        value: val,
+                        hints: kernel_hints(hints),
+                        safety: Safety::Safe,
+                    })
+                    .map_err(|e| e.to_string());
+                if let Some(t) = t1 {
+                    timings.declare += t.elapsed();
+                }
+                r
+            }
+            ModKind::ThmOmitted { all } => {
+                timings.n_thms_omitted += 1;
+                if already_declared {
+                    let k_all: SmallVec<[kt::Name; 4]> = all.iter().map(|&n| tr.name(n)).collect();
+                    let t0 = emit_timing.then(Instant::now);
+                    let sig = tr.make_sig(input, c);
+                    if let Some(t) = t0 {
+                        timings.translate += t.elapsed();
+                    }
+                    let visible_clash = trans_imports.is_some_and(|t| owners.visible_in(kn, t));
+                    let matching_thm = if let Some(trans) = trans_imports {
+                        if visible_clash {
+                            owners.all_visible_match_thm(kn, trans, &k_all)
+                        } else {
+                            owners.all_entries_match_thm(kn, &k_all)
+                        }
+                    } else {
+                        false
+                    };
+                    let vis = input.visible_constant(kn);
+                    if matching_thm
+                        && let Ok(existing) = input.get_decl(vis).cloned()
+                        && matches!(existing.kind, KKind::Opaque | KKind::Axiom)
+                        && !existing.unsafe_
+                        && !existing.partial
+                        && kparams_eq_in(input, &sig.params, &existing.params)
+                        && kexpr_eq_in(input, sig.ty, existing.ty)
+                    {
+                        return Ok(());
+                    }
+                    if !visible_clash {
+                        return Err(FALLBACK_SENTINEL.into());
+                    }
+                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                }
+                // Imported theorem in default mode: declare its statement as an Axiom so its type is checked
+                // without decoding or checking its proof term.
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                let t1 = emit_timing.then(Instant::now);
+                let r = input.declare(Declaration::Axiom { signature: sig, unsafe_: false }).map_err(|e| e.to_string());
+                if let Some(t) = t1 {
+                    timings.declare += t.elapsed();
+                }
+                r
+            }
+            ModKind::Thm { value, all } => {
+                timings.n_thms_full += 1;
+                if already_declared {
+                    let k_all: SmallVec<[kt::Name; 4]> = all.iter().map(|&n| tr.name(n)).collect();
+                    let t0 = emit_timing.then(Instant::now);
+                    let sig = tr.make_sig(input, c);
+                    let val = tr.expr(input, *value);
+                    if let Some(t) = t0 {
+                        timings.translate += t.elapsed();
+                    }
+                    let visible_clash = trans_imports.is_some_and(|t| owners.visible_in(kn, t));
+                    let matching_thm = if let Some(trans) = trans_imports {
+                        if visible_clash {
+                            owners.all_visible_match_thm(kn, trans, &k_all)
+                        } else {
+                            owners.all_entries_match_thm(kn, &k_all)
+                        }
+                    } else {
+                        owners.all_entries_match_thm(kn, &k_all)
+                    };
+                    let vis = input.visible_constant(kn);
+                    if matching_thm
+                        && let Ok(existing) = input.get_decl(vis).cloned()
+                        && matches!(existing.kind, KKind::Opaque | KKind::Axiom)
+                        && !existing.unsafe_
+                        && !existing.partial
+                        && kparams_eq_in(input, &sig.params, &existing.params)
+                        && kexpr_eq_in(input, sig.ty, existing.ty)
+                    {
+                        post.dup_thm_proofs.push(DupThmProof {
+                            name: kn,
+                            lparams: sig.params,
+                            ty: sig.ty,
+                            val,
+                        });
+                        return Ok(());
+                    }
+                    if is_fresh || !visible_clash {
+                        return Err(FALLBACK_SENTINEL.into());
+                    }
+                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                }
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                let val = tr.expr(input, *value);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                let t1 = emit_timing.then(Instant::now);
+                let r = input.declare(Declaration::Theorem { signature: sig, value: val }).map_err(|e| e.to_string());
+                if let Some(t) = t1 {
+                    timings.declare += t.elapsed();
+                }
+                r
+            }
+            ModKind::Opaque { value, .. } => {
+                if already_declared {
+                    if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t)) {
+                        return Err(FALLBACK_SENTINEL.into());
+                    }
+                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                }
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                let val = tr.expr(input, *value);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                let t1 = emit_timing.then(Instant::now);
+                let r = input
+                    .declare(Declaration::Opaque { signature: sig, value: val, unsafe_: c.unsafe_ })
+                    .map_err(|e| e.to_string());
+                if let Some(t) = t1 {
+                    timings.declare += t.elapsed();
+                }
+                r
+            }
+            ModKind::Induct { nparams, all, .. } => {
+                if !all.contains(&c.name) {
+                    return Err(format!("inductive type '{}' is not listed in its own `all`", input.name_text(kn)));
+                }
+                let mut block_indices: Vec<usize> = Vec::with_capacity(all.len());
+                for &an in all {
+                    let akn = tr.name(an);
+                    if input.declared(akn) {
+                        if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(akn, t)) {
+                            return Err(FALLBACK_SENTINEL.into());
+                        }
+                        return Err(format!("environment already contains '{}'", input.name_text(akn)));
+                    }
+                    let &ti = by_kname
+                        .get(&akn)
+                        .ok_or_else(|| format!("missing mutual inductive type '{}'", input.name_text(akn)))?;
+                    state[ti as usize] = 2;
+                    block_indices.push(ti as usize);
+                }
+                let mut ctor_lists: Vec<Vec<usize>> = Vec::with_capacity(block_indices.len());
+                for &ti in &block_indices {
+                    let t = &consts[ti];
+                    let ModKind::Induct { ctors, .. } = &t.kind else {
+                        return Err(format!("expected inductive type for '{}'", input.name_text(tr.name(t.name))));
+                    };
+                    let mut cs = Vec::with_capacity(ctors.len());
+                    for &cn in ctors {
+                        let ckn = tr.name(cn);
+                        let &cci = by_kname
+                            .get(&ckn)
+                            .ok_or_else(|| format!("missing constructor '{}'", input.name_text(ckn)))?;
+                        cs.push(cci as usize);
+                    }
+                    ctor_lists.push(cs);
+                }
+                for (&ti, cs) in block_indices.iter().zip(&ctor_lists) {
+                    for &u in &consts[ti].used_consts {
+                        let dep_kn = tr.name(u);
+                        if let Some(&dep_ci) = by_kname.get(&dep_kn) {
+                            if state[dep_ci as usize] == 0 {
+                                replay_one(
+                                    dep_kn,
+                                    dep_ci as usize,
+                                    consts,
+                                    tr,
+                                    input,
+                                    by_kname,
+                                    state,
+                                    post,
+                                    owners,
+                                    trans_imports,
+                                    quot_declared,
+                                    eq_name,
+                                    is_fresh,
+                                    emit_timing,
+                                    timings,
+                                )?;
+                            }
+                        } else if let Some(trans) = trans_imports
+                            && !owners.visible_in(dep_kn, trans)
+                        {
+                            return Err(format!("unknown constant '{}'", input.name_text(dep_kn)));
+                        }
+                    }
+                    for &cci in cs {
+                        for &u in &consts[cci].used_consts {
+                            let dep_kn = tr.name(u);
+                            if let Some(&dep_ci) = by_kname.get(&dep_kn) {
+                                if state[dep_ci as usize] == 0 {
+                                    replay_one(
+                                        dep_kn,
+                                        dep_ci as usize,
+                                        consts,
+                                        tr,
+                                        input,
+                                        by_kname,
+                                        state,
+                                        post,
+                                        owners,
+                                        trans_imports,
+                                        quot_declared,
+                                        eq_name,
+                                        is_fresh,
+                                        emit_timing,
+                                        timings,
+                                    )?;
+                                }
+                            } else if let Some(trans) = trans_imports
+                                && !owners.visible_in(dep_kn, trans)
+                            {
+                                return Err(format!("unknown constant '{}'", input.name_text(dep_kn)));
+                            }
+                        }
+                    }
+                }
+                let t0 = emit_timing.then(Instant::now);
+                let mut types = Vec::with_capacity(block_indices.len());
+                for (&ti, cs) in block_indices.iter().zip(ctor_lists) {
+                    let t = &consts[ti];
+                    let ModKind::Induct { nparams: np, nindices, all: tall, ctors: tctors, is_rec, reflexive, nnested } =
+                        &t.kind
+                    else {
+                        unreachable!()
+                    };
+                    let signature = tr.make_sig(input, t);
+                    let mut constructors = Vec::with_capacity(cs.len());
+                    for cci in cs {
+                        let cc = &consts[cci];
+                        let ModKind::Ctor { nfields, .. } = &cc.kind else {
+                            return Err(format!("expected constructor for '{}'", input.name_text(tr.name(cc.name))));
+                        };
+                        constructors.push(Constructor {
+                            signature: tr.make_sig(input, cc),
+                            fields: *nfields,
+                            unsafe_: cc.unsafe_,
+                        });
+                    }
+                    post.inducts.push(PostInduct {
+                        name: tr.name(t.name),
+                        lparams: signature.params.clone(),
+                        ty: signature.ty,
+                        unsafe_: t.unsafe_,
+                        nparams: *np,
+                        nindices: *nindices,
+                        all: tall.iter().map(|&n| tr.name(n)).collect(),
+                        ctors: tctors.iter().map(|&n| tr.name(n)).collect(),
+                        is_rec: *is_rec,
+                        reflexive: *reflexive,
+                        nnested: *nnested,
+                    });
+                    types.push(Inductive { signature, indices: *nindices, constructors, unsafe_: t.unsafe_ });
+                }
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                let t1 = emit_timing.then(Instant::now);
+                let r = input
+                    .declare(Declaration::Inductive(InductiveBlock { params: *nparams, types }))
+                    .map_err(|e| e.to_string());
+                if let Some(t) = t1 {
+                    timings.declare += t.elapsed();
+                }
+                r
+            }
+            ModKind::Ctor { induct, cidx, nparams, nfields } => {
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                post.ctors.push(PostCtor {
+                    name: tr.name(c.name),
+                    lparams: sig.params,
+                    ty: sig.ty,
+                    unsafe_: c.unsafe_,
+                    induct: tr.name(*induct),
+                    cidx: *cidx,
+                    nparams: *nparams,
+                    nfields: *nfields,
+                });
+                Ok(())
+            }
+            ModKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } => {
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                let mut prules = Vec::with_capacity(rules.len());
+                for r in rules {
+                    prules.push(PostRecRule {
+                        ctor: tr.name(r.ctor),
+                        nfields: r.nfields,
+                        rhs: tr.expr(input, r.rhs),
+                    });
+                }
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                post.recs.push(PostRec {
+                    name: tr.name(c.name),
+                    lparams: sig.params,
+                    ty: sig.ty,
+                    unsafe_: c.unsafe_,
+                    all: all.iter().map(|&n| tr.name(n)).collect(),
+                    nparams: *nparams,
+                    nindices: *nindices,
+                    nmotives: *nmotives,
+                    nminors: *nminors,
+                    rules: prules,
+                    k: *k,
+                });
+                Ok(())
+            }
+            ModKind::Quot(q) => {
+                let t0 = emit_timing.then(Instant::now);
+                let sig = tr.make_sig(input, c);
+                if let Some(t) = t0 {
+                    timings.translate += t.elapsed();
+                }
+                post.quots.push(PostQuot {
+                    name: tr.name(c.name),
+                    lparams: sig.params,
+                    ty: sig.ty,
+                    unsafe_: c.unsafe_,
+                    kind: *q,
+                });
+                if let Some(&eq_ci) = by_kname.get(&eq_name)
+                    && state[eq_ci as usize] == 0
+                {
+                    replay_one(
+                        eq_name,
+                        eq_ci as usize,
+                        consts,
+                        tr,
+                        input,
+                        by_kname,
+                        state,
+                        post,
+                        owners,
+                        trans_imports,
+                        quot_declared,
+                        eq_name,
+                        is_fresh,
+                        emit_timing,
+                        timings,
+                    )?;
+                }
+                if !*quot_declared {
+                    *quot_declared = true;
+                    declare_canonical_quotient_k(input)?;
+                }
+                Ok(())
+            }
+        })();
+
+        state[ci] = 2;
+        match res {
+            Ok(()) => Ok(()),
+            Err(e) if e == FALLBACK_SENTINEL => Err(e),
+            Err(e) => Err(format!("while replaying declaration '{}':\n{e}", input.name_text(kn))),
+        }
+    }
+
+    for prelude_kn in [str_of_list, char_of_nat] {
+        if let Some(&ci) = by_kname.get(&prelude_kn)
+            && state[ci as usize] == 0
+        {
+            replay_one(
+                prelude_kn,
+                ci as usize,
+                &pm.consts,
+                &mut tr,
+                input,
+                &by_kname,
+                &mut state,
+                post,
+                owners,
+                trans_imports,
+                quot_declared,
+                eq_name,
+                is_fresh,
+                emit_timing,
+                timings,
+            )?;
+        }
+    }
+
+    safe_order.sort_unstable_by_key(|&(kn, _)| kn);
+    for (kn, ci) in safe_order {
+        if state[ci as usize] == 0 {
+            replay_one(
+                kn,
+                ci as usize,
+                &pm.consts,
+                &mut tr,
+                input,
+                &by_kname,
+                &mut state,
+                post,
+                owners,
+                trans_imports,
+                quot_declared,
+                eq_name,
+                is_fresh,
+                emit_timing,
+                timings,
+            )?;
+        }
+    }
+
+    for c in &pm.consts {
+        if c.unsafe_ || matches!(c.kind, ModKind::Def { partial: true, .. }) {
+            continue;
+        }
+        let kn = tr.name(c.name);
+        let thm_all = match &c.kind {
+            ModKind::Thm { all, .. } | ModKind::ThmOmitted { all } => {
+                if all.len() == 1 && all[0] == c.name {
+                    ThmAll::Single
+                } else {
+                    ThmAll::Multi(all.iter().map(|&n| tr.name(n)).collect::<Vec<_>>().into_boxed_slice())
+                }
+            }
+            _ => ThmAll::NonThm,
+        };
+        owners.record(kn, mod_idx, thm_all);
+    }
+
+    Ok(())
+}
+
+/// Spawn the fresh isolated decoder child process and send `req` on its stdin.
+fn spawn_decoder_child(req: &DecodeRequest) -> Result<(std::process::Child, WireReader<BufReader<std::process::ChildStdout>>), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("locate current executable: {e}"))?;
+    let mut child = Command::new(&exe)
+        .arg("--leanchecker-decode-child")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("spawn decoder child {}: {e}", exe.display()))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("decoder child stdin missing")?;
+        let payload = serde_json::to_vec(req).map_err(|e| format!("encode decoder request: {e}"))?;
+        stdin.write_all(&payload).map_err(|e| format!("write decoder request: {e}"))?;
+    }
+    let stdout = child.stdout.take().ok_or("decoder child stdout missing")?;
+    Ok((child, WireReader::new(BufReader::with_capacity(256 * 1024, stdout))))
+}
+
+fn finish_child(mut child: std::process::Child, reader: &mut WireReader<BufReader<std::process::ChildStdout>>) -> Result<(), String> {
+    // Confirm no trailing bytes after TAG_EOF.
+    let mut extra = [0u8; 1];
+    if reader.r.read(&mut extra).map_err(|e| format!("decoder pipe read: {e}"))? != 0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("decoder child sent trailing bytes after EOF".into());
+    }
+    let status = child.wait().map_err(|e| format!("wait for decoder child: {e}"))?;
+    if !status.success() {
+        return Err(format!("decoder child exited with status {status}"));
+    }
+    Ok(())
+}
+
+fn kill_child(mut child: std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Isolated per-module view path (used when an `is_module` target hides unexposed import definitions or
+/// when a non-theorem sibling collision occurs). Skips empty non-cone import modules so large Mathlib
+/// closures only open/commit the small active cone, passing each active module's minimal direct active
+/// import frontier to `begin_module_artifact` so kernel views match Lean's exact import closure.
+fn replay_views_isolated(
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    k_threads: std::num::NonZeroUsize,
+) -> Result<bool, String> {
+    let t_total = Instant::now();
+    let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
+    let (child, mut reader) = spawn_decoder_child(req)?;
+    let header = match reader.read_header(&req.targets) {
+        Ok(h) => h,
+        Err(e) => {
+            kill_child(child);
+            return Err(e);
+        }
+    };
+    replay_views_isolated_from(child, reader, header, req, verbose, silent, t_total, emit_timing, k_threads)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_views_isolated_from(
+    child: std::process::Child,
+    mut reader: WireReader<BufReader<std::process::ChildStdout>>,
+    header: PipeHeader,
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    t_total: Instant,
+    emit_timing: bool,
+    k_threads: std::num::NonZeroUsize,
+) -> Result<bool, String> {
+    let mut input = Input::new(k_threads);
+    let mut k_names: Vec<kt::Name> = vec![0];
+    let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
+
+    let string_n = input.str_name(0, "String");
+    let str_of_list = input.str_name(string_n, "ofList");
+    let char_n = input.str_name(0, "Char");
+    let char_of_nat = input.str_name(char_n, "ofNat");
+    let eq_name = input.str_name(0, "Eq");
+    let quot_name = input.str_name(0, "Quot");
+
+    let n_mods = header.mods.len();
+    for (i, m) in header.mods.iter().enumerate() {
+        if let Err(e) = input.name_native_module(i as u32, &m.name) {
+            kill_child(child);
+            return Err(e.to_string());
+        }
+    }
+
+    // Precompute transitive imports, `import all` closures, and which modules are ever `import all`'d or depended on.
+    let mut trans_imports: Vec<ModBitSet> = vec![ModBitSet::new(n_mods); n_mods];
+    let mut import_all_closure: Vec<ModBitSet> = vec![ModBitSet::new(n_mods); n_mods];
+    let mut has_dependent: Vec<bool> = vec![false; n_mods];
+    for (idx, m) in header.mods.iter().enumerate() {
+        let mut trans = ModBitSet::new(n_mods);
+        let mut imp_all = ModBitSet::new(n_mods);
+        for &(j, flags) in &m.imports {
+            has_dependent[j as usize] = true;
+            trans.insert(j);
+            trans.union_with(&trans_imports[j as usize]);
+            if (flags & 1) != 0 {
+                imp_all.insert(j);
+                imp_all.union_with(&import_all_closure[j as usize]);
+            }
+        }
+        trans_imports[idx] = trans;
+        import_all_closure[idx] = imp_all;
+    }
+    let mut ever_hidden: Vec<bool> = vec![false; n_mods];
+    let mut ever_exposed_via_ia: Vec<bool> = vec![false; n_mods];
+    for idx in 0..n_mods {
+        if !header.mods[idx].is_module {
+            continue;
+        }
+        for j in trans_imports[idx].to_vec() {
+            if import_all_closure[idx].contains(j) {
+                ever_exposed_via_ia[j as usize] = true;
+            } else {
+                ever_hidden[j as usize] = true;
+            }
+        }
+    }
+
+    let small_nats = make_small_nats();
+    let mut uargs = UArgsCache::default();
+    let toolchain = crate::artifact::toolchain();
+    let mut section_hashes: Vec<Option<[u8; 32]>> = vec![None; n_mods];
+    // For skipped empty non-cone modules, the minimal frontier of committed active modules in their
+    // transitive import closure so downstream modules keep the exact same kernel closure with few imports.
+    let mut active_frontier: Vec<Vec<u32>> = vec![Vec::new(); n_mods];
+    // Committed modules whose `unexposed_defs` may be exposed via `import all` to some later `module`.
+    let mut exposable_mods: Vec<u32> = Vec::new();
+
+    let mut owners = FlatOwners::default();
+    let mut timings = ParentTimings::default();
+    let mut active_mods = 0usize;
+
+    for idx in 0..n_mods {
+        let m = &header.mods[idx];
+        let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
+        let t_r = emit_timing.then(Instant::now);
+        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit) {
+            Ok(StreamEvent::Module(pm)) => pm,
+            Ok(StreamEvent::Eof { .. }) => {
+                kill_child(child);
+                return Err("decoder stream ended before all modules were sent".into());
+            }
+            Err(e) => {
+                kill_child(child);
+                return Err(e);
+            }
+        };
+
+        let mut direct_active: Vec<u32> = Vec::new();
+        for &(j, _) in &m.imports {
+            if section_hashes[j as usize].is_some() {
+                direct_active.push(j);
+            } else {
+                direct_active.extend_from_slice(&active_frontier[j as usize]);
+            }
+        }
+        direct_active.sort_unstable();
+        direct_active.dedup();
+        if direct_active.len() > 1 {
+            let snapshot = direct_active.clone();
+            direct_active.retain(|&u| !snapshot.iter().any(|&v| v != u && trans_imports[v as usize].contains(u)));
+        }
+
+        if !m.is_target && pm.consts.is_empty() {
+            active_frontier[idx] = direct_active;
+            if let Some(t) = t_r {
+                timings.read_and_deps += t.elapsed();
+            }
+            continue;
+        }
+        active_mods += 1;
+
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, Some(&trans_imports[idx]));
+        if let Some(t) = t_r {
+            timings.read_and_deps += t.elapsed();
+        }
+
+        let expose_all = !m.is_module;
+        let expose_private_vec: Vec<u32> = if expose_all {
+            Vec::new()
+        } else {
+            exposable_mods
+                .iter()
+                .copied()
+                .filter(|&u| import_all_closure[idx].contains(u))
+                .collect()
+        };
+        let direct_k_imports: Vec<KImport> = direct_active
+            .iter()
+            .map(|&u| KImport {
+                module: u,
+                hash: section_hashes[u as usize].expect("active import section hash"),
+            })
+            .collect();
+        let k_mod = KModule {
+            index: idx as u32,
+            name: &m.name,
+            toolchain,
+            imports: &direct_k_imports,
+            partial_axioms: &[],
+            expose_all,
+            expose_private_of: &expose_private_vec,
+        };
+        let cp = match input.begin_module_artifact(&k_mod) {
+            Ok(cp) => cp,
+            Err(e) => {
+                kill_child(child);
+                if m.is_target {
+                    eprintln!("leanchecker found a problem in {}", m.name);
+                }
+                return Err(e.to_string());
+            }
+        };
+
+        if verbose {
+            if m.is_target {
+                println_unless_silent(&format!("replaying {}", m.name), silent);
+            } else {
+                eprintln!("leanchecker: rechecking import {}", m.name);
+            }
+        }
+
+        let mut post = PostChecks::default();
+        let mut quot_declared = input.get_decl(input.visible_constant(quot_name)).is_ok();
+        let feed_res = feed_module_flat(
+            idx as u32,
+            &pm,
+            &k_names,
+            &k_levels,
+            &small_nats,
+            &mut uargs,
+            &mut input,
+            &mut post,
+            &mut owners,
+            Some(&trans_imports[idx]),
+            &mut quot_declared,
+            str_of_list,
+            char_of_nat,
+            eq_name,
+            false,
+            true,
+            emit_timing,
+            &mut timings,
+        );
+        if let Err(e) = feed_res {
+            let _ = input.rollback_module_artifact(cp);
+            kill_child(child);
+            if m.is_target {
+                eprintln!("leanchecker found a problem in {}", m.name);
+            }
+            return Err(e);
+        }
+
+        let t_fl = emit_timing.then(Instant::now);
+        let mut res = input.flush().map_err(|e| e.to_string());
+        if let Some(t) = t_fl {
+            timings.flush += t.elapsed();
+        }
+        if res.is_ok() {
+            let t_p = emit_timing.then(Instant::now);
+            res = verify_post_checks(&mut input, &post);
+            if let Some(t) = t_p {
+                timings.post += t.elapsed();
+            }
+        }
+        if let Err(e) = res {
+            let _ = input.rollback_module_artifact(cp);
+            kill_child(child);
+            if m.is_target {
+                eprintln!("leanchecker found a problem in {}", m.name);
+            }
+            return Err(e);
+        }
+
+        // Only roll back on the final leaf target: rolling back an earlier module pops `Input`'s name/level
+        // arenas and would invalidate stream-global `k_names`/`k_levels` interned before it.
+        if idx + 1 == n_mods && m.is_target && !has_dependent[idx] {
+            if let Err(e) = input.rollback_module_artifact(cp) {
+                kill_child(child);
+                return Err(e.to_string());
+            }
+        } else {
+            let section = match input.commit_module_artifact(cp, &k_mod, Provenance::StandIn) {
+                Ok(s) => s,
+                Err(e) => {
+                    kill_child(child);
+                    return Err(e.to_string());
+                }
+            };
+            if has_dependent[idx] {
+                section_hashes[idx] = Some(section.hash);
+                if !pm.unexposed_defs.is_empty() && ever_hidden[idx] {
+                    let unexp_knames: Vec<kt::Name> = pm.unexposed_defs.iter().map(|&gid| k_names[gid as usize]).collect();
+                    if let Err(e) = input.register_unexposed_defs(idx as u32, &unexp_knames) {
+                        kill_child(child);
+                        return Err(format!("{}: {e}", m.name));
+                    }
+                    if ever_exposed_via_ia[idx] {
+                        exposable_mods.push(idx as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    let (discover_ms, decode_ms, child_rss_kib) =
+        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false) {
+            Ok(StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib })
+                if eof_n as usize == n_mods =>
+            {
+                (discover_ms, decode_ms, child_rss_kib)
+            }
+            Ok(_) => {
+                kill_child(child);
+                return Err("decoder stream module count mismatch at EOF".into());
+            }
+            Err(e) => {
+                kill_child(child);
+                return Err(e);
+            }
+        };
+    finish_child(child, &mut reader)?;
+
+    if emit_timing {
+        let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
+        let child_rss_mib = child_rss_kib as f64 / 1024.0;
+        eprintln!(
+            "leanchecker-timing: mode=views mods={n_mods} active_mods={active_mods} decls={} thms_full={} thms_omitted={} \
+             total_ms={} child_discover_ms={discover_ms} child_decode_ms={decode_ms} \
+             parent_read_ms={} parent_translate_ms={} parent_declare_ms={} parent_flush_ms={} parent_post_ms={} \
+             parent_hwm_mib={parent_rss_mib:.1} child_hwm_mib={child_rss_mib:.1}",
+            timings.n_decls,
+            timings.n_thms_full,
+            timings.n_thms_omitted,
+            t_total.elapsed().as_millis(),
+            timings.read_and_deps.as_millis(),
+            timings.translate.as_millis(),
+            timings.declare.as_millis(),
+            timings.flush.as_millis(),
+            timings.post.as_millis(),
+        );
+    }
+
+    Ok(header.used_release_core)
+}
+
+/// Result of `run_isolated_check_for_lake_check` (`leap check` / `lake check` over `.oleap` / `.olean`).
+pub(super) struct AxiomCheckResult {
+    pub(super) used_release_core: bool,
+    /// `(axiom_name, least_referring_const_name)` sorted by Lean `Name.cmp`.
+    pub(super) used_axioms: Vec<(String, String)>,
+    /// Subset of `used_axioms` whose axiom is not in the permitted list.
+    pub(super) illegal_axioms: Vec<(String, String)>,
+    /// `Some(msg)` if the kernel rejected the environment (only meaningful when `illegal_axioms.is_empty()`).
+    pub(super) kernel_error: Option<String>,
+}
+
+/// Exact Lean 4 `Name.cmp` (`Lean/Data/Name.lean:67-80`): `anonymous < num < str`, comparing prefixes first
+/// within the same constructor kind.
+fn cmp_kname(input: &Input, a: kt::Name, b: kt::Name) -> std::cmp::Ordering {
+    use leap_kernel::env::NameKey;
+    use std::cmp::Ordering;
+    if a == b {
+        return Ordering::Equal;
+    }
+    match (input.name_key(a), input.name_key(b)) {
+        (NameKey::Root, NameKey::Root) => Ordering::Equal,
+        (NameKey::Root, _) => Ordering::Less,
+        (_, NameKey::Root) => Ordering::Greater,
+        (NameKey::Num(_, _), NameKey::Str(_, _)) => Ordering::Less,
+        (NameKey::Str(_, _), NameKey::Num(_, _)) => Ordering::Greater,
+        (NameKey::Num(p1, i1), NameKey::Num(p2, i2)) => {
+            let (p1, p2) = (*p1, *p2);
+            match cmp_kname(input, p1, p2) {
+                Ordering::Equal => i1.cmp(i2),
+                ord => ord,
+            }
+        }
+        (NameKey::Str(p1, s1), NameKey::Str(p2, s2)) => {
+            let (p1, p2) = (*p1, *p2);
+            match cmp_kname(input, p1, p2) {
+                Ordering::Equal => s1.as_ref().cmp(s2.as_ref()),
+                ord => ord,
+            }
+        }
+    }
+}
+
+/// Record direct references to any declared `Axiom` constant from safe non-partial declarations in `pm`,
+/// matching `Lake.Check.usedAxioms` (`Lake/Check/Axioms.lean:62-75`).
+fn record_module_used_axioms(
+    pm: &PipeMod,
+    k_names: &[kt::Name],
+    input: &Input,
+    axiom_gids: &mut FxHashSet<u32>,
+    axiom_best_ref: &mut FxHashMap<kt::Name, kt::Name>,
+    allowed_axioms: &FxHashSet<kt::Name>,
+    has_illegal_axiom: &mut bool,
+) {
+    for c in &pm.consts {
+        if !c.unsafe_ && matches!(c.kind, ModKind::Axiom) {
+            axiom_gids.insert(c.name);
+        }
+    }
+    if axiom_gids.is_empty() {
+        return;
+    }
+    // Single forward pass over `pm.exprs` (wire order guarantees `child < parent`).
+    let mut has_ax = vec![false; pm.exprs.len()];
+    let mut any_ax = false;
+    for (i, ex) in pm.exprs.iter().enumerate() {
+        let hit = match ex {
+            ModExpr::Const(n, _, _) => axiom_gids.contains(n),
+            ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
+                has_ax[*f as usize] || has_ax[*a as usize]
+            }
+            ModExpr::Let(t, v, b) => {
+                has_ax[*t as usize] || has_ax[*v as usize] || has_ax[*b as usize]
+            }
+            ModExpr::Proj(_, _, inner) => has_ax[*inner as usize],
+            _ => false,
+        };
+        has_ax[i] = hit;
+        any_ax |= hit;
+    }
+    if !any_ax {
+        return;
+    }
+
+    let mut stack: Vec<u32> = Vec::new();
+    let mut seen_expr: Vec<u32> = vec![0; pm.exprs.len()];
+    let mut stamp: u32 = 0;
+
+    for c in &pm.consts {
+        if c.unsafe_ || matches!(c.kind, ModKind::Def { partial: true, .. }) {
+            continue;
+        }
+        let mut push_root = |e: u32, st: &mut Vec<u32>| {
+            if has_ax[e as usize] {
+                st.push(e);
+            }
+        };
+        stack.clear();
+        push_root(c.ty, &mut stack);
+        match &c.kind {
+            ModKind::Def { value, .. } | ModKind::Thm { value, .. } | ModKind::Opaque { value, .. } => {
+                push_root(*value, &mut stack);
+            }
+            ModKind::Rec { rules, .. } => {
+                for r in rules {
+                    push_root(r.rhs, &mut stack);
+                }
+            }
+            _ => {}
+        }
+        if stack.is_empty() {
+            continue;
+        }
+        stamp = stamp.wrapping_add(1);
+        if stamp == 0 {
+            seen_expr.fill(0);
+            stamp = 1;
+        }
+        let ref_kn = k_names[c.name as usize];
+        while let Some(eid) = stack.pop() {
+            if seen_expr[eid as usize] == stamp {
+                continue;
+            }
+            seen_expr[eid as usize] = stamp;
+            match &pm.exprs[eid as usize] {
+                ModExpr::Const(n, _, _) => {
+                    if *n != c.name && axiom_gids.contains(n) {
+                        let ax_kn = k_names[*n as usize];
+                        if !allowed_axioms.contains(&ax_kn) {
+                            *has_illegal_axiom = true;
+                        }
+                        axiom_best_ref
+                            .entry(ax_kn)
+                            .and_modify(|cur| {
+                                if cmp_kname(input, ref_kn, *cur) == std::cmp::Ordering::Less {
+                                    *cur = ref_kn;
+                                }
+                            })
+                            .or_insert(ref_kn);
+                    }
+                }
+                ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
+                    if has_ax[*f as usize] {
+                        stack.push(*f);
+                    }
+                    if has_ax[*a as usize] {
+                        stack.push(*a);
+                    }
+                }
+                ModExpr::Let(t, v, b) => {
+                    if has_ax[*t as usize] {
+                        stack.push(*t);
+                    }
+                    if has_ax[*v as usize] {
+                        stack.push(*v);
+                    }
+                    if has_ax[*b as usize] {
+                        stack.push(*b);
+                    }
+                }
+                ModExpr::Proj(_, _, inner) => {
+                    if has_ax[*inner as usize] {
+                        stack.push(*inner);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Run the isolated parent/child checker (both default mode and `--fresh` mode).
+/// Returns `Ok(used_release_core)` on acceptance.
+pub(super) fn run_isolated_check(
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+) -> Result<bool, String> {
+    let total_threads = kernel_threads();
+    if !req.fresh && req.skip_import_thm_proofs && req.targets.len() >= 16 && total_threads.get() >= 2 {
+        return run_isolated_check_sharded(req, verbose, silent, total_threads.get());
+    }
+    let res = run_isolated_check_inner(req, verbose, silent, None, total_threads)?;
+    if let Some(err) = res.kernel_error {
+        return Err(err);
+    }
+    Ok(res.used_release_core)
+}
+
+/// Parallel sharding for multi-target default-mode runs (e.g. `leanchecker Init`, `leanchecker Std`,
+/// or multi-module `module`-system projects): distributes sorted targets round-robin across
+/// `n_workers` independent isolated decoder+kernel pairs so heavy namespaces balance evenly while
+/// shared base imports are only replayed `n_workers` times. Every target module is checked in full
+/// in exactly one shard; non-owned imports use cone-pruning with imported theorem proofs omitted
+/// (matching stock).
+fn run_isolated_check_sharded(
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    total_threads: usize,
+) -> Result<bool, String> {
+    let t_total = Instant::now();
+    let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
+
+    let mut sorted = req.targets.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+
+    let n_targets = sorted.len();
+    let n_workers = total_threads.min(8).min((n_targets / 4).max(1)).max(1);
+    let k_per_worker = std::num::NonZeroUsize::new((total_threads / n_workers).max(1)).unwrap();
+
+    let mut buckets: Vec<Vec<String>> = (0..n_workers).map(|_| Vec::new()).collect();
+    for (i, m) in sorted.into_iter().enumerate() {
+        buckets[i % n_workers].push(m);
+    }
+    buckets.retain(|b| !b.is_empty());
+    let num_chunks = buckets.len();
+
+    let queue: Mutex<VecDeque<Vec<String>>> = Mutex::new(buckets.into_iter().collect());
+    let failed = AtomicBool::new(false);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let used_core = AtomicBool::new(false);
+
+    std::thread::scope(|s| {
+        for _ in 0..n_workers {
+            let queue = &queue;
+            let failed = &failed;
+            let first_err = &first_err;
+            let used_core = &used_core;
+            s.spawn(move || {
+                loop {
+                    if failed.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let chunk = {
+                        let mut g = queue.lock().unwrap();
+                        g.pop_front()
+                    };
+                    let Some(chunk_targets) = chunk else { return };
+                    let shard_req = DecodeRequest {
+                        targets: chunk_targets,
+                        decode_threads: Some(k_per_worker.get()),
+                        ..req.clone()
+                    };
+                    match run_isolated_check_inner(&shard_req, verbose, silent, None, k_per_worker) {
+                        Ok(res) => {
+                            if let Some(err) = res.kernel_error {
+                                failed.store(true, Ordering::Release);
+                                let mut g = first_err.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err);
+                                }
+                                return;
+                            }
+                            if res.used_release_core {
+                                used_core.store(true, Ordering::Release);
+                            }
+                        }
+                        Err(e) => {
+                            failed.store(true, Ordering::Release);
+                            let mut g = first_err.lock().unwrap();
+                            if g.is_none() {
+                                *g = Some(e);
+                            }
+                            return;
+                        }
+                    }
+                    if !queue.lock().unwrap().is_empty() {
+                        leap_sys::allocator::collect(true);
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
+    if emit_timing {
+        let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
+        eprintln!(
+            "leanchecker-timing: mode=sharded targets={n_targets} workers={n_workers} chunks={num_chunks} total_ms={} parent_hwm_mib={parent_rss_mib:.1}",
+            t_total.elapsed().as_millis(),
+        );
+    }
+    Ok(used_core.load(Ordering::Acquire))
+}
+
+/// Run the isolated parent/child `--fresh` checker for `leap check` / `lake check`, collecting
+/// `usedAxioms` before reporting kernel results and skipping kernel checks if an illegal axiom is found.
+pub(super) fn run_isolated_check_for_lake_check(
+    req: &DecodeRequest,
+    allowed_axioms: &[&str],
+) -> Result<AxiomCheckResult, String> {
+    if !req.fresh || req.skip_import_thm_proofs {
+        return Err("leap check requires fresh mode with all theorem proofs checked".into());
+    }
+    run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())
+}
+
+fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
+    let mut cur: kt::Name = 0;
+    for seg in dotted.split('.') {
+        cur = input.str_name(cur, seg);
+    }
+    cur
+}
+
+fn run_isolated_check_inner(
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    allowed_axioms_opt: Option<&[&str]>,
+    k_threads: std::num::NonZeroUsize,
+) -> Result<AxiomCheckResult, String> {
+    if allowed_axioms_opt.is_some() && (!req.fresh || req.skip_import_thm_proofs) {
+        return Err("axiom-checked replay requires fresh mode with all theorem proofs checked".into());
+    }
+    let t_total = Instant::now();
+    let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
+
+    let (child, mut reader) = spawn_decoder_child(req)?;
+    let header = match reader.read_header(&req.targets) {
+        Ok(h) => h,
+        Err(e) => {
+            kill_child(child);
+            return Err(e);
+        }
+    };
+
+    let n_mods = header.mods.len();
+    let total_imports = header.mods.iter().filter(|m| !m.is_target).count();
+    let any_module_target = !req.fresh && header.mods.iter().any(|m| m.is_target && m.is_module);
+    // Module-system targets use exact per-module views directly (reusing the already-spawned
+    // decoder child) so hidden definitions and `import all` visibility are checked in one pass.
+    if allowed_axioms_opt.is_none() && any_module_target {
+        let used_core = replay_views_isolated_from(
+            child,
+            reader,
+            header,
+            req,
+            verbose,
+            silent,
+            t_total,
+            emit_timing,
+            k_threads,
+        )?;
+        return Ok(AxiomCheckResult {
+            used_release_core: used_core,
+            used_axioms: Vec::new(),
+            illegal_axioms: Vec::new(),
+            kernel_error: None,
+        });
+    }
+
+    let mut mod_trans_imports: Vec<ModBitSet> = Vec::new();
+    if !req.fresh {
+        mod_trans_imports = vec![ModBitSet::new(n_mods); n_mods];
+        for (idx, m) in header.mods.iter().enumerate() {
+            let mut trans = ModBitSet::new(n_mods);
+            for &(j, _) in &m.imports {
+                trans.insert(j);
+                trans.union_with(&mod_trans_imports[j as usize]);
+            }
+            mod_trans_imports[idx] = trans;
+        }
+    }
+
+    let mut input = Input::new(k_threads);
+    let mut k_names: Vec<kt::Name> = vec![0];
+    let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
+
+    let string_n = input.str_name(0, "String");
+    let str_of_list = input.str_name(string_n, "ofList");
+    let char_n = input.str_name(0, "Char");
+    let char_of_nat = input.str_name(char_n, "ofNat");
+    let eq_name = input.str_name(0, "Eq");
+
+    let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
+        .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
+        .unwrap_or_default();
+    let mut axiom_gids: FxHashSet<u32> = FxHashSet::default();
+    let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
+    let mut has_illegal_axiom = false;
+    let mut deferred_kernel_err: Option<String> = None;
+
+    let small_nats = make_small_nats();
+    let mut uargs = UArgsCache::default();
+    let mut post = PostChecks::default();
+    let mut owners = FlatOwners::default();
+    let mut quot_declared = false;
+    let mut timings = ParentTimings::default();
+
+    let mut checked_imports = 0usize;
+    let mut last_progress = Instant::now();
+    let mut need_views_fallback = false;
+    let mut pending_fresh_decls = 0usize;
+    const FRESH_FLUSH_CHUNK: usize = 8_000;
+
+    for idx in 0..n_mods {
+        let m = &header.mods[idx];
+        let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
+        let trans_ref = if req.fresh { None } else { Some(&mod_trans_imports[idx]) };
+        let t_r = emit_timing.then(Instant::now);
+        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit) {
+            Ok(StreamEvent::Module(pm)) => pm,
+            Ok(StreamEvent::Eof { .. }) => {
+                kill_child(child);
+                return Err("decoder stream ended before all modules were sent".into());
+            }
+            Err(e) => {
+                kill_child(child);
+                return Err(e);
+            }
+        };
+        if allowed_axioms_opt.is_some() {
+            record_module_used_axioms(
+                &pm,
+                &k_names,
+                &input,
+                &mut axiom_gids,
+                &mut axiom_best_ref,
+                &allowed_axiom_knames,
+                &mut has_illegal_axiom,
+            );
+            if has_illegal_axiom || deferred_kernel_err.is_some() {
+                // Keep scanning remaining modules for complete axiom reporting without spending kernel work.
+                continue;
+            }
+        }
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, trans_ref);
+        if let Some(t) = t_r {
+            timings.read_and_deps += t.elapsed();
+        }
+
+        if !req.fresh {
+            if m.is_target {
+                if verbose {
+                    println_unless_silent(&format!("replaying {}", m.name), silent);
+                }
+            } else if verbose {
+                eprintln!("leanchecker: rechecking import {}", m.name);
+            }
+        }
+
+        let feed_res = feed_module_flat(
+            idx as u32,
+            &pm,
+            &k_names,
+            &k_levels,
+            &small_nats,
+            &mut uargs,
+            &mut input,
+            &mut post,
+            &mut owners,
+            trans_ref,
+            &mut quot_declared,
+            str_of_list,
+            char_of_nat,
+            eq_name,
+            req.fresh,
+            false,
+            emit_timing,
+            &mut timings,
+        );
+        match feed_res {
+            Ok(()) => {}
+            Err(e) if e == FALLBACK_SENTINEL => {
+                need_views_fallback = true;
+                break;
+            }
+            Err(e) => {
+                if allowed_axioms_opt.is_some() {
+                    deferred_kernel_err = Some(e);
+                    continue;
+                }
+                kill_child(child);
+                if !req.fresh && m.is_target {
+                    eprintln!("leanchecker found a problem in {}", m.name);
+                }
+                return Err(e);
+            }
+        }
+
+        if req.fresh {
+            pending_fresh_decls += pm.consts.len();
+            if pending_fresh_decls >= FRESH_FLUSH_CHUNK {
+                pending_fresh_decls = 0;
+                let t_fl = Instant::now();
+                if let Err(e) = input.flush().map_err(|e| e.to_string()) {
+                    if allowed_axioms_opt.is_some() {
+                        deferred_kernel_err = Some(e);
+                        continue;
+                    }
+                    kill_child(child);
+                    return Err(e);
+                }
+                timings.flush += t_fl.elapsed();
+                let t_post = Instant::now();
+                if let Err(e) = verify_post_checks(&mut input, &post) {
+                    if allowed_axioms_opt.is_some() {
+                        deferred_kernel_err = Some(e);
+                        continue;
+                    }
+                    kill_child(child);
+                    return Err(e);
+                }
+                timings.post += t_post.elapsed();
+                post = PostChecks::default();
+                leap_sys::allocator::collect(true);
+            }
+        } else if !m.is_target {
+            checked_imports += 1;
+            if total_imports > 10 && last_progress.elapsed() >= Duration::from_secs(5) {
+                eprintln!("leanchecker: checking imports ({checked_imports}/{total_imports})...");
+                last_progress = Instant::now();
+            }
+        }
+    }
+
+    if need_views_fallback {
+        kill_child(child);
+        if req.fresh {
+            return Err("fresh replay encountered conflicting non-theorem declarations across modules".into());
+        }
+        let used_core = replay_views_isolated(req, verbose, silent, k_threads)?;
+        return Ok(AxiomCheckResult {
+            used_release_core: used_core,
+            used_axioms: Vec::new(),
+            illegal_axioms: Vec::new(),
+            kernel_error: None,
+        });
+    }
+
+    let (discover_ms, decode_ms, child_rss_kib) =
+        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false) {
+            Ok(StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib })
+                if eof_n as usize == n_mods =>
+            {
+                (discover_ms, decode_ms, child_rss_kib)
+            }
+            Ok(_) => {
+                kill_child(child);
+                return Err("decoder stream module count mismatch at EOF".into());
+            }
+            Err(e) => {
+                kill_child(child);
+                return Err(e);
+            }
+        };
+    finish_child(child, &mut reader)?;
+
+    // Build sorted `usedAxioms` / `illegalAxioms` before freeing maps or flushing kernel.
+    let mut used_axioms = Vec::new();
+    let mut illegal_axioms = Vec::new();
+    if allowed_axioms_opt.is_some() {
+        let mut pairs: Vec<(kt::Name, kt::Name)> = axiom_best_ref.into_iter().collect();
+        pairs.sort_by(|(a, _), (b, _)| cmp_kname(&input, *a, *b));
+        for (ax_kn, ref_kn) in pairs {
+            let ax_s = input.name_text(ax_kn).to_string();
+            let ref_s = input.name_text(ref_kn).to_string();
+            if !allowed_axiom_knames.contains(&ax_kn) {
+                illegal_axioms.push((ax_s.clone(), ref_s.clone()));
+            }
+            used_axioms.push((ax_s, ref_s));
+        }
+        if !illegal_axioms.is_empty() {
+            return Ok(AxiomCheckResult {
+                used_release_core: header.used_release_core,
+                used_axioms,
+                illegal_axioms,
+                kernel_error: None,
+            });
+        }
+        if let Some(err) = deferred_kernel_err {
+            return Ok(AxiomCheckResult {
+                used_release_core: header.used_release_core,
+                used_axioms,
+                illegal_axioms,
+                kernel_error: Some(err),
+            });
+        }
+    }
+
+    // Free parent-only tracking maps and purge allocator pages before final `flush()`.
+    drop(owners);
+    drop(mod_trans_imports);
+    drop(k_names);
+    drop(k_levels);
+    drop(uargs);
+    drop(small_nats);
+    leap_sys::allocator::collect(true);
+    let pre_flush_hwm_mib = if emit_timing { current_vm_hwm_kib() as f64 / 1024.0 } else { 0.0 };
+
+    let t_fl = Instant::now();
+    if let Err(e) = input.flush().map_err(|e| e.to_string()) {
+        if allowed_axioms_opt.is_some() {
+            return Ok(AxiomCheckResult {
+                used_release_core: header.used_release_core,
+                used_axioms,
+                illegal_axioms,
+                kernel_error: Some(e),
+            });
+        }
+        if !req.fresh && let Some(t) = req.targets.first() {
+            eprintln!("leanchecker found a problem in {t}");
+        }
+        return Err(e);
+    }
+    timings.flush += t_fl.elapsed();
+
+    let t_post = Instant::now();
+    if let Err(e) = verify_post_checks(&mut input, &post) {
+        if allowed_axioms_opt.is_some() {
+            return Ok(AxiomCheckResult {
+                used_release_core: header.used_release_core,
+                used_axioms,
+                illegal_axioms,
+                kernel_error: Some(e),
+            });
+        }
+        if !req.fresh && let Some(t) = req.targets.first() {
+            eprintln!("leanchecker found a problem in {t}");
+        }
+        return Err(e);
+    }
+    timings.post += t_post.elapsed();
+
+    if emit_timing {
+        let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
+        let child_rss_mib = child_rss_kib as f64 / 1024.0;
+        eprintln!(
+            "leanchecker-timing: mods={n_mods} decls={} thms_full={} thms_omitted={} \
+             total_ms={} child_discover_ms={discover_ms} child_decode_ms={decode_ms} \
+             parent_read_ms={} parent_translate_ms={} parent_declare_ms={} parent_flush_ms={} parent_post_ms={} \
+             pre_flush_hwm_mib={pre_flush_hwm_mib:.1} parent_hwm_mib={parent_rss_mib:.1} child_hwm_mib={child_rss_mib:.1}",
+            timings.n_decls,
+            timings.n_thms_full,
+            timings.n_thms_omitted,
+            t_total.elapsed().as_millis(),
+            timings.read_and_deps.as_millis(),
+            timings.translate.as_millis(),
+            timings.declare.as_millis(),
+            timings.flush.as_millis(),
+            timings.post.as_millis(),
+        );
+    }
+
+    Ok(AxiomCheckResult {
+        used_release_core: header.used_release_core,
+        used_axioms,
+        illegal_axioms,
+        kernel_error: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_header(mods: &[(&str, bool, bool)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.push(TAG_HEADER);
+        buf.push(0); // used_release_core
+        buf.extend_from_slice(&(mods.len() as u32).to_le_bytes());
+        for &(name, is_module, is_target) in mods {
+            buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            buf.extend_from_slice(name.as_bytes());
+            buf.push(u8::from(is_module));
+            buf.push(u8::from(is_target));
+            buf.extend_from_slice(&0u32.to_le_bytes()); // n_imps
+        }
+        buf
+    }
+
+    #[test]
+    fn read_header_enforces_exact_requested_targets() {
+        let targets = vec!["Pkg.Target".to_string()];
+
+        // Valid: import marked false, requested target marked true.
+        let ok_bytes = encode_header(&[("Pkg.Imp", false, false), ("Pkg.Target", false, true)]);
+        let h = WireReader::new(&ok_bytes[..]).read_header(&targets).unwrap();
+        assert_eq!(h.mods.len(), 2);
+        assert!(!h.mods[0].is_target);
+        assert!(h.mods[1].is_target);
+
+        // Hostile/buggy child marks requested target as import (is_target = false): must fail.
+        let downgraded = encode_header(&[("Pkg.Imp", false, false), ("Pkg.Target", false, false)]);
+        let err = match WireReader::new(&downgraded[..]).read_header(&targets) {
+            Err(e) => e,
+            Ok(_) => panic!("expected target mismatch to fail"),
+        };
+        assert!(err.contains("target mismatch"), "{err}");
+
+        // Hostile/buggy child omits requested target completely: must fail.
+        let missing = encode_header(&[("Pkg.Imp", false, false)]);
+        let err = match WireReader::new(&missing[..]).read_header(&targets) {
+            Err(e) => e,
+            Ok(_) => panic!("expected omitted target to fail"),
+        };
+        assert!(err.contains("omitted requested target"), "{err}");
+
+        // Duplicate module name in header: must fail.
+        let dup = encode_header(&[("Pkg.Target", false, true), ("Pkg.Target", false, true)]);
+        let err = match WireReader::new(&dup[..]).read_header(&targets) {
+            Err(e) => e,
+            Ok(_) => panic!("expected duplicate module to fail"),
+        };
+        assert!(err.contains("duplicate module"), "{err}");
+    }
+
+    #[test]
+    fn next_module_rejects_omitted_theorem_when_disallowed() {
+        let mut arena = ModArena::new();
+        let name = arena.intern_name(ModName::Str(0, "T".into()));
+        let l0 = arena.push_level(ModLevel::Zero);
+        let prop = arena.push_expr(ModExpr::Sort(l0));
+        let dm = DecodedMod {
+            consts: vec![ModConst {
+                name,
+                lparams: Vec::new(),
+                ty: prop,
+                unsafe_: false,
+                kind: ModKind::ThmOmitted { all: vec![name] },
+                used_consts: Vec::new(),
+            }],
+            arena,
+            unexposed_defs: Vec::new(),
+        };
+        let mut bytes = Vec::new();
+        {
+            let mut w = WireWriter::new(&mut bytes);
+            w.write_module(0, &dm).unwrap();
+        }
+
+        // Disallowed (`--fresh` or target module): omitted proof must be refused.
+        let one = std::num::NonZeroUsize::new(1).unwrap();
+        let mut input = Input::new(one);
+        let mut k_names = vec![0u32];
+        let mut k_levels = vec![input.level(KUniv::Zero)];
+        let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, false) {
+            Err(e) => e,
+            Ok(_) => panic!("expected omitted theorem proof to be refused"),
+        };
+        assert!(err.contains("omit a required theorem proof"), "{err}");
+
+        // Allowed (default-mode non-target import): omitted proof is accepted.
+        let mut input2 = Input::new(one);
+        let mut k_names2 = vec![0u32];
+        let mut k_levels2 = vec![input2.level(KUniv::Zero)];
+        match WireReader::new(&bytes[..]).next_module(&mut input2, &mut k_names2, &mut k_levels2, 0, true) {
+            Ok(StreamEvent::Module(m)) => {
+                assert_eq!(m.consts.len(), 1);
+                assert!(matches!(m.consts[0].kind, ModKind::ThmOmitted { .. }));
+            }
+            Ok(StreamEvent::Eof { .. }) => panic!("expected module event"),
+            Err(e) => panic!("expected omitted import proof to be accepted: {e}"),
+        }
+    }
+
+    #[test]
+    fn part_consistency_rejects_mismatched_body() {
+        let mut arena = ModArena::new();
+        let f = arena.intern_name(ModName::Str(0, "f".into()));
+        let l0 = arena.push_level(ModLevel::Zero);
+        let prop = arena.push_expr(ModExpr::Sort(l0));
+        let v1 = arena.push_expr(ModExpr::Nat(1));
+        let v2 = arena.push_expr(ModExpr::Nat(2));
+        let priv_c = ModConst {
+            name: f,
+            lparams: vec![],
+            ty: prop,
+            kind: ModKind::Def { value: v2, hints: Hints::Opaque, all: vec![f], partial: false },
+            unsafe_: false,
+            used_consts: vec![],
+        };
+        let exp_mismatch = ModConst {
+            name: f,
+            lparams: vec![],
+            ty: prop,
+            kind: ModKind::Def { value: v1, hints: Hints::Opaque, all: vec![f], partial: false },
+            unsafe_: false,
+            used_consts: vec![],
+        };
+        let exp_stub = ModConst {
+            name: f,
+            lparams: vec![],
+            ty: prop,
+            kind: ModKind::Axiom,
+            unsafe_: false,
+            used_consts: vec![],
+        };
+        let mut priv_map = FxHashMap::default();
+        priv_map.insert(f, &priv_c);
+
+        assert!(verify_mod_part_constant(&arena, "M", "exported", &exp_stub, &priv_map).is_ok());
+        assert!(verify_mod_part_constant(&arena, "M", "exported", &exp_mismatch, &priv_map).is_err());
+    }
+
+    #[test]
+    fn unsafe_bit_on_theorem_or_quotient_is_rejected() {
+        // 1. Parent wire reader rejects unsafe=true on Thm, ThmOmitted, and Quot.
+        let one = std::num::NonZeroUsize::new(1).unwrap();
+        for kind_fn in [
+            |name, prop| ModKind::Thm { value: prop, all: vec![name] },
+            |name, _prop| ModKind::ThmOmitted { all: vec![name] },
+            |_name, _prop| ModKind::Quot(0),
+        ] {
+            let mut arena = ModArena::new();
+            let name = arena.intern_name(ModName::Str(0, "Bad".into()));
+            let l0 = arena.push_level(ModLevel::Zero);
+            let prop = arena.push_expr(ModExpr::Sort(l0));
+            let dm = DecodedMod {
+                consts: vec![ModConst {
+                    name,
+                    lparams: Vec::new(),
+                    ty: prop,
+                    unsafe_: true,
+                    kind: kind_fn(name, prop),
+                    used_consts: Vec::new(),
+                }],
+                arena,
+                unexposed_defs: Vec::new(),
+            };
+            let mut bytes = Vec::new();
+            WireWriter::new(&mut bytes).write_module(0, &dm).unwrap();
+            let mut input = Input::new(one);
+            let mut k_names = vec![0u32];
+            let mut k_levels = vec![input.level(KUniv::Zero)];
+            let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, true) {
+                Err(e) => e,
+                Ok(_) => panic!("expected unsafe theorem/quotient on wire to be refused"),
+            };
+            assert!(err.contains("unsafe flag set on theorem or quotient"), "{err}");
+        }
+
+        // 2. `.oleap` ConstSection raw decoders (full, cone index, and subset) reject a theorem
+        //    or quotient record whose serialized flags word carries bit 8 (`unsafe`), constructed
+        //    by flipping bit 8 directly in the serialized section bytes.
+        let mut st = crate::env::Store::empty();
+        let env = crate::env::Env::new(Vec::new());
+        let prop = st.prop();
+        let bad_thm_name = st.names.of("BadThm");
+        let bad_quot_name = st.names.of("BadQuot");
+        let bad_thm = crate::env::Const {
+            name: bad_thm_name,
+            lparams: vec![],
+            ty: prop,
+            kind: crate::env::Kind::Thm { value: crate::env::LazyExpr::ready(prop), all: crate::env::Block::Alone },
+            unsafe_: false,
+        };
+        let bad_quot = crate::env::Const {
+            name: bad_quot_name,
+            lparams: vec![],
+            ty: prop,
+            kind: crate::env::Kind::Quot(0),
+            unsafe_: false,
+        };
+        for (label, c) in [("thm", &bad_thm), ("quot", &bad_quot)] {
+            let mut bytes = crate::build::const_section::write(&st, &[c], &env);
+            // Flip bit 8 (`1 << 8`) in constant 0's flags word.
+            let u32_at = |b: &[u8], off: usize| u32::from_le_bytes(b[off..off + 4].try_into().unwrap()) as usize;
+            let off_const_offsets = u32_at(&bytes, 8 + 20 * 4);
+            let off_const_records = u32_at(&bytes, 8 + 21 * 4);
+            let rec_off = off_const_records + u32_at(&bytes, off_const_offsets);
+            let n_lparams = u32_at(&bytes, rec_off + 4);
+            let flags_off = rec_off + 8 + (n_lparams + 1) * 4;
+            let new_flags = u32::from_le_bytes(bytes[flags_off..flags_off + 4].try_into().unwrap()) | (1 << 8);
+            bytes[flags_off..flags_off + 4].copy_from_slice(&new_flags.to_le_bytes());
+
+            let sec = crate::build::const_section::ConstSection::parse(&bytes).unwrap();
+            let err_raw = sec.raw_const_record(0).err().expect("raw_const_record must reject unsafe flag");
+            assert!(err_raw.contains("unsafe flag"), "{label}: {err_raw}");
+            let err_idx = sec.raw_const_index_entry(0).err().expect("raw_const_index_entry must reject unsafe flag");
+            assert!(err_idx.contains("unsafe flag"), "{label}: {err_idx}");
+
+            // Store as a real `.oleap` set (`modules.txt` + `artifacts/<hash>.oleap`) and run
+            // full, index, subset decoders plus end-to-end `run_isolated_check` and
+            // `run_isolated_check_for_lake_check` via the real sandboxed child.
+            let tmp = std::env::temp_dir().join(format!(
+                "leap-unsafe-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            let arts = tmp.join("artifacts");
+            std::fs::create_dir_all(&arts).unwrap();
+            let hdr = crate::artifact::Header {
+                module: "BadMod".into(),
+                origin: crate::artifact::Origin::Built,
+                base: [0; 32],
+                direct: Vec::new(),
+            };
+            let hash = crate::artifact::store(&arts, &hdr, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
+            std::fs::write(tmp.join("modules.txt"), format!("BadMod {}\n", crate::artifact::hex(&hash))).unwrap();
+            let art_path = crate::artifact::path(&arts, &hash);
+            let art = crate::artifact::Artifact::open(&arts, &hash).unwrap();
+            assert!(
+                decode_oleap_mod_direct("BadMod", &art_path, &hash, false).is_err(),
+                "{label}: decode_oleap_mod_direct must fail"
+            );
+            assert!(scan_oleap_index_from_art("BadMod", &art).is_err(), "{label}: scan_oleap_index_from_art must fail");
+            let src = ChildModSource::Oleap { path: art_path, hash };
+            let mut pool = OleanBufPool::default();
+            assert!(
+                decode_subset_child("BadMod", &src, &[0], false, None, &mut pool).is_err(),
+                "{label}: decode_subset_child must fail"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+}

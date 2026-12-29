@@ -2850,6 +2850,8 @@ impl BuildKernel {
     /// Roll back the open module's kernel state to `cp` in O(1) by retracting tentative layers above `cp.depth`.
     /// Returns `Ok(true)` if the prefix layers were untouched and fast rollback succeeded, or `Ok(false)` if an
     /// earlier layer was retracted or mutated (caller falls back to `rollback_module` + prefix resubmit).
+    /// Taking back hundreds of layers takes longer than a short proof, so this doesn't wait for the kernel's answer: whatever
+    /// reads the next one, or [`Self::finish`], reads that first and reports a kernel lost in that work.
     pub fn rollback_to_command(&mut self, cp: &KernelCommandCheckpoint) -> Result<bool, String> {
         match self {
             Self::Background(w) => {
@@ -2866,7 +2868,8 @@ impl BuildKernel {
                 }
                 if w.kept.tentative.len() > cp.depth {
                     w.request(&Request::Retract(cp.depth as u32));
-                    w.answer()??;
+                    w.ensure_connected()?;
+                    w.pending_retract = true;
                     w.kept.retract_discard(cp.depth);
                 }
                 w.deferred_failure = None;
@@ -2990,6 +2993,8 @@ pub struct Worker {
     wire_axioms: WireAxiomEncoder,
     /// In-flight `Request::BeginModule` started by [`BuildKernel::begin_module_start`], awaiting its single reply.
     pending_begin_module: Option<u32>,
+    /// Whether the answer to an edit's [`Request::Retract`] is still to be read. It comes before any other.
+    pending_retract: bool,
     /// Outcome recorded if `finish_pending` settled `pending_begin_module` before [`BuildKernel::begin_module_finish`],
     /// so a refusal or worker loss is never silently dropped when `begin_module_finish` runs afterwards.
     settled_begin_module: Option<Result<(), RequestError>>,
@@ -3215,8 +3220,8 @@ pub(crate) struct Installation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CheckId(u64);
 
-/// At most four short receipts can be in the return pipe while the driver is writing
-/// the next batch. A refusal can be larger than either pipe, so it travels on demand.
+/// At most four short receipts, and the empty answer to an edit's retraction, can be in the return pipe while the driver is
+/// writing the next batch. A refusal can be larger than either pipe, so it travels on demand.
 pub(crate) const CHECK_WINDOW: usize = 4;
 const CHECK_DETAILS: &[u8] = &[1];
 
@@ -3419,7 +3424,8 @@ impl Worker {
     }
 
     fn submit(&mut self, st: &Store, env: &Env, cs: &[&Const]) -> Result<(), String> {
-        if !self.appends_to_pending(env, cs) { self.finish()?; }
+        // An edit's retraction leaves the kernel with what this side knows already: its answer needs no waiting for.
+        if !self.appends_to_pending(env, cs) { self.settle_queued().map_err(|error| self.panic_if_lost(error))?; }
         let branch = self.branch.clone();
         let env_view = Declarations::branch(env, branch.as_ref(), self.own_from);
         self.resolve(st, env_view);
@@ -3482,7 +3488,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId::new(0, 0, 0), child, panicked: None, ctrl: None, cancel_w: None, session_stream: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId::new(0, 0, 0), child, panicked: None, ctrl: None, cancel_w: None, session_stream: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, pending_retract: false, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false, waiting_root: None,
@@ -3651,8 +3657,10 @@ impl Worker {
         self.read_reply().map_err(|reason| self.retire(reason))
     }
 
-    /// [`Self::done`], interrupting the worker's check once `cancelled` while it waits.
+    /// [`Self::done`], interrupting the worker's check once `cancelled` while it waits. The check is the only request whose
+    /// answer is outstanding, so that the worker knows which one a cancellation is for.
     fn done_unless(&mut self, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
+        assert!(self.pending.is_empty() && !self.pending_retract, "a cancellable kernel check behind others");
         if cancelled() {
             self.endpoint.cancel();
         }
@@ -3670,8 +3678,23 @@ impl Worker {
 
     /// The outer result covers the protocol. The inner result is the kernel's check.
     fn read_reply(&mut self) -> Result<Result<Vec<u8>, String>, String> {
+        if std::mem::take(&mut self.pending_retract) {
+            let response = receive(&mut self.output)?;
+            self.read_retracted(response)?;
+        }
         let response = receive(&mut self.output)?;
         self.read_done(response)
+    }
+
+    /// The answer to an edit's retraction. The client has gone on without the layers, so a refusal loses the kernel.
+    fn read_retracted(&mut self, response: Response) -> Result<(), String> {
+        self.read_done(response)?.map(|_| ()).map_err(|refused| format!("retract kernel layers: {refused}"))
+    }
+
+    fn finish_retract(&mut self) -> Result<(), String> {
+        if !std::mem::take(&mut self.pending_retract) { return Ok(()); }
+        self.ensure_connected()?;
+        receive(&mut self.output).and_then(|response| self.read_retracted(response)).map_err(|reason| self.retire(reason))
     }
 
     fn internal_failure(&self) -> Option<&str> {
@@ -3787,7 +3810,7 @@ impl Worker {
     fn settle_before_pipelined(&mut self) -> Result<(), String> {
         self.ensure_connected()?;
         self.send_unexposed()?;
-        if self.pending_bootstrap.is_some() || self.pending_begin_module.is_some() || !self.pending.is_empty() || self.deferred_failure.is_some() || self.import_failure.is_some() {
+        if self.pending_retract || self.pending_bootstrap.is_some() || self.pending_begin_module.is_some() || !self.pending.is_empty() || self.deferred_failure.is_some() || self.import_failure.is_some() {
             self.finish_pending()?;
         }
         Ok(())
@@ -3825,10 +3848,12 @@ impl Worker {
     }
     /// Lean code can catch a refusal, but a worker loss must reach process recovery.
     fn finish(&mut self) -> Result<(), String> {
-        self.finish_pending().map_err(|error| {
-            if self.lost.is_some() { panic!("{error}"); }
-            error
-        })
+        self.finish_pending().map_err(|error| self.panic_if_lost(error))
+    }
+
+    fn panic_if_lost(&self, error: String) -> String {
+        if self.lost.is_some() { panic!("{error}"); }
+        error
     }
 
     fn completed_through(&self) -> CheckId {
@@ -3841,6 +3866,12 @@ impl Worker {
 
     /// Settle queued work for callers that handle a lost endpoint themselves.
     fn finish_pending(&mut self) -> Result<(), String> {
+        self.finish_retract()?;
+        self.settle_queued()
+    }
+
+    /// All that is queued but the answer to an edit's retraction, unless another answer is behind it.
+    fn settle_queued(&mut self) -> Result<(), String> {
         self.send_unexposed()?;
         self.finish_bootstrap()?;
         self.drain_imports()?;
@@ -3908,6 +3939,10 @@ impl Worker {
             };
             let used = bytes.len() - cursor.len();
             self.output.consume(used);
+            if std::mem::take(&mut self.pending_retract) {
+                self.read_retracted(response).map_err(|error| self.retire(error))?;
+                return self.poll_accepted();
+            }
             let answer = self.read_done(response).map_err(|error| self.retire(error))?;
             self.record_receipt(0, answer)?;
         }
@@ -9117,6 +9152,70 @@ mod tests {
         let cp = KernelCommandCheckpoint::empty(0);
         assert!(kernel.rollback_to_command(&cp).unwrap_err().starts_with(LOST_IDLE));
         assert!(!kernel.alive());
+    }
+
+    /// A rollback to a command goes on without the kernel's answer. It is read before any later one, and a kernel lost or a
+    /// refusal in between is reported there.
+    #[test]
+    fn an_edits_retraction_is_answered_before_later_requests() {
+        let mut st = Store::empty();
+        let ty = st.prop();
+        let good = Const { name: st.names.of("good"), lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
+        let wire = name(&st, good.name);
+        // The greeting, then the answers to the module's begin, to the check and, in `last`, to what follows them.
+        let rolled_back = |last: Vec<Result<Vec<u8>, RequestError>>| {
+            let mut reply = Vec::new();
+            let mut ep = Endpoint::local();
+            for answer in [Ok(ep.id.bytes()), Ok(Vec::new()), Ok(Vec::new())].into_iter().chain(last) {
+                send(&mut reply, &ep.response(answer, None, false)).unwrap();
+            }
+            let mut kernel = Worker::ready(None, Box::new(std::io::sink()), Box::new(std::io::Cursor::new(reply)), -1).unwrap();
+            kernel.begin_module(native(0)).unwrap();
+            let cp = kernel.command_checkpoint(0).unwrap();
+            let BuildKernel::Background(w) = &mut kernel else { unreachable!() };
+            w.request(&Request::Tentative(Writer::transport(&st, &[&good]), None, Budget::NONE));
+            w.answer().unwrap().unwrap();
+            let layer = w.kept.alloc_layer_id();
+            w.kept.push_identified_layer(layer, vec![good.name], Vec::new());
+            assert!(kernel.rollback_to_command(&cp).unwrap());
+            kernel
+        };
+        let declared = |kernel: &mut BuildKernel| {
+            let BuildKernel::Background(w) = kernel else { unreachable!() };
+            w.request(&Request::Declared(wire.clone()));
+            w.answer()
+        };
+        // The retraction's answer isn't taken for the next request's.
+        assert_eq!(declared(&mut rolled_back(vec![Ok(Vec::new()), Ok(vec![1])])).unwrap().unwrap(), [1]);
+        let mut finished = rolled_back(vec![Ok(Vec::new()), Ok(vec![1])]);
+        finished.finish().unwrap();
+        assert_eq!(declared(&mut finished).unwrap().unwrap(), [1]);
+
+        // A check is queued behind the retraction without reading anything, and its receipt isn't mistaken either.
+        let mut queued = rolled_back(vec![Ok(Vec::new()), Ok(Vec::new()), Ok(vec![1])]);
+        queued.submit(&st, &Env::new(vec![good.clone()]), &[&good]).unwrap();
+        let BuildKernel::Background(w) = &mut queued else { unreachable!() };
+        assert!(w.pending_retract && w.pending.len() == 1);
+        queued.finish().unwrap();
+        assert!(queued.take_refusals().is_empty());
+        assert_eq!(declared(&mut queued).unwrap().unwrap(), [1]);
+        // Polling reads it first too: a check whose receipt asks for its details isn't accepted by the empty answer before it.
+        let mut polled = rolled_back(vec![Ok(Vec::new()), Ok(CHECK_DETAILS.to_vec()), Ok(Vec::new()), Ok(vec![1])]);
+        polled.submit(&st, &Env::new(vec![good.clone()]), &[&good]).unwrap();
+        assert!(!polled.poll_checks().unwrap());
+        let BuildKernel::Background(w) = &mut polled else { unreachable!() };
+        let id = CheckId(w.submitted);
+        assert!(!w.pending_retract && !w.completed(id));
+        w.checks_through(id, true).unwrap();
+        assert_eq!(declared(&mut polled).unwrap().unwrap(), [1]);
+
+        for last in [vec![], vec![Err(RequestError::Refused("no such layer".into()))]] {
+            let refused = !last.is_empty();
+            let mut kernel = rolled_back(last);
+            let error = kernel.publish_frozen().unwrap_err();
+            assert!(error.starts_with(LOST_IN_REQUEST) && error.contains("no such layer") == refused, "{error}");
+            assert!(!kernel.alive());
+        }
     }
 
     #[test]

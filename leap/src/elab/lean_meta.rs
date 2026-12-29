@@ -2418,8 +2418,8 @@ pub(super) fn startup_pack_range() -> Option<(usize, usize)> {
 /// count of 2 thrashes whenever a user switches between two Mathlib projects plus a toolchain-only
 /// build or prewarm. An 8 GiB byte budget walks packs newest-first and keeps each pack that fits in
 /// the remaining budget (so an older smaller pack, such as the toolchain pack, can stay when a larger
-/// older pack is evicted), keeping two Mathlib packs (~2.3 GiB each) plus a toolchain pack (~1.5 GiB)
-/// resident together (~6.1 GiB) while capping disk usage.
+/// older pack is evicted), keeping two Mathlib packs (~1.4 GiB each) plus smaller ones resident together
+/// while capping disk usage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RegionPackBudget {
     Count(usize),
@@ -2436,7 +2436,7 @@ fn region_pack_budget_for_page_size(page_size: usize) -> RegionPackBudget {
     }
 }
 
-/// Pack all immutable reachable artifact sections (`Entries`, `ColdEntries`, `Ir`) into a single cached read-only
+/// Pack the immutable reachable artifact sections ([`PACKED_SECTIONS`]) into a single cached read-only
 /// `MAP_SHARED` file at `STARTUP_PACK_BASE`, collapsing thousands of per-module `rw-p` VMAs into one VMA.
 fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, budget: RegionPackBudget) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -2667,68 +2667,19 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     Some((key, pack_path, idx_path))
 }
 
-/// Artifacts that have a partial-artifact record (`<cache>/partial/<hash>.json`).
-/// Leap only admits truncated partial artifacts when a matching record exists (`artifact::recorded_cut`),
-/// so any artifact absent from `Known` is whole and needs no `stat(2)` in `section_in_file_with`.
-enum PartialRecords {
-    Known(rustc_hash::FxHashSet<[u8; 32]>),
-    Unknown,
-}
-
-fn partial_record_hashes_in(cache: &std::path::Path) -> PartialRecords {
-    let dir = cache.join("partial");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PartialRecords::Known(Default::default()),
-        Err(_) => return PartialRecords::Unknown,
-    };
-    let mut out = rustc_hash::FxHashSet::default();
-    for entry in entries {
-        let Ok(entry) = entry else { return PartialRecords::Unknown };
-        let name = entry.file_name();
-        let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".json")) else { continue };
-        if let Ok(hash) = crate::artifact::of_hex(stem) {
-            out.insert(hash);
-        }
-    }
-    PartialRecords::Known(out)
-}
-
-fn partial_record_hashes() -> PartialRecords {
-    partial_record_hashes_in(&crate::artifact::user_cache())
-}
-
-/// Whether the bytes of `section` of the artifact at `path` with hash `artifact_hash` and directory `directory`
-/// are in its file: a partial artifact lacks its cold entries until it is completed (`build::partial`).
-fn section_in_file_with(
-    artifact_hash: &[u8; 32],
-    path: &std::path::Path,
-    directory: &crate::artifact::Directory,
-    section: crate::artifact::Section,
-    partials: &PartialRecords,
-) -> bool {
-    if section != crate::artifact::Section::ColdEntries {
-        return true;
-    }
-    if let PartialRecords::Known(hashes) = partials
-        && !hashes.contains(artifact_hash)
-    {
-        return true;
-    }
-    std::fs::metadata(path).is_ok_and(|m| directory.within(section, m.len() as usize))
-}
+/// The sections of an artifact that a region pack holds: those whose pages a start over it reads. Its cold entries, which a partial artifact
+/// lacks, are mapped from the artifact on first use ([`lean_rt::images::DeferredCold`]).
+const PACKED_SECTIONS: [crate::artifact::Section; 2] = [crate::artifact::Section::Entries, crate::artifact::Section::Ir];
 
 /// The sections packed together for the entire toolchain.
 fn toolchain_sections(set: &crate::build::deps::DependencySet) -> Vec<([u8; 32], std::path::PathBuf, usize, usize)> {
-    let partials = partial_record_hashes();
     let cap = set.modules.len().saturating_mul(3);
     let mut raw: Vec<([u8; 32], std::path::PathBuf, usize, usize)> = Vec::with_capacity(cap);
     let mut seen_hashes = DigestHashSet::with_capacity_and_hasher(cap, Default::default());
     for m in &set.modules {
-        for sec in [crate::artifact::Section::Entries, crate::artifact::Section::ColdEntries, crate::artifact::Section::Ir] {
+        for sec in PACKED_SECTIONS {
             if let Ok((off, len, hash)) = m.directory.place(sec)
                 && len >= 96
-                && section_in_file_with(&m.hash, &m.path, &m.directory, sec, &partials)
                 && seen_hashes.insert(hash)
             {
                 raw.push((hash, m.path.clone(), off, len));
@@ -2744,15 +2695,13 @@ pub(crate) fn has_startup_pack(set: &crate::build::deps::DependencySet) -> bool 
     if region_packs_off() || !cache_dir().join("region-packs").is_dir() {
         return false;
     }
-    let partials = partial_record_hashes();
     let cap = set.modules.len().saturating_mul(3);
     let mut keys: Vec<([u8; 32], usize)> = Vec::with_capacity(cap);
     let mut seen_hashes = DigestHashSet::with_capacity_and_hasher(cap, Default::default());
     for m in &set.modules {
-        for sec in [crate::artifact::Section::Entries, crate::artifact::Section::ColdEntries, crate::artifact::Section::Ir] {
+        for sec in PACKED_SECTIONS {
             if let Ok((_, len, hash)) = m.directory.place(sec)
                 && len >= 96
-                && section_in_file_with(&m.hash, &m.path, &m.directory, sec, &partials)
                 && seen_hashes.insert(hash)
             {
                 keys.push((hash, len));
@@ -2793,7 +2742,6 @@ enum StartupPackMatch {
 /// and returning the module count. Used both for the allocation-free key pass and the cold pack writer.
 fn visit_startup_pack_sections(
     roots: &[String],
-    partials: &PartialRecords,
     mut visit: impl FnMut([u8; 32], &std::path::Path, usize, usize),
 ) -> usize {
     let toolchain = toolchain_set();
@@ -2802,14 +2750,13 @@ fn visit_startup_pack_sections(
     let mut seen_hashes = DigestHashSet::with_capacity_and_hasher(est_mods.saturating_mul(3), Default::default());
     let mut mod_count = 0usize;
     let mut push_sections = |name: &str, d: &DependencyImage| {
-        for sec in [crate::artifact::Section::Entries, crate::artifact::Section::ColdEntries, crate::artifact::Section::Ir] {
+        for sec in PACKED_SECTIONS {
             if sec == crate::artifact::Section::Ir {
                 let want_ir = complete || toolchain.as_ref().is_some_and(|t| t.contains_key(name)) || !toolchain_module(name);
                 if !want_ir { continue; }
             }
             if let Ok((off, len, hash)) = d.directory.place(sec)
                 && len >= 96
-                && (sec != crate::artifact::Section::ColdEntries || section_in_file_with(&d.hash, &d.path, &d.directory, sec, partials))
                 && seen_hashes.insert(hash)
             {
                 visit(hash, &d.path, off, len);
@@ -2888,10 +2835,9 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
         ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get),
         leap_sys::mmap::page_size(),
     );
-    let partials = partial_record_hashes();
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();
     let mut total_bytes = 0usize;
-    let mod_count = visit_startup_pack_sections(roots, &partials, |hash, _path, _off, len| {
+    let mod_count = visit_startup_pack_sections(roots, |hash, _path, _off, len| {
         keys.push((hash, len));
         total_bytes = total_bytes.saturating_add(len);
     });
@@ -2931,7 +2877,7 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
             (map_pack(sub.key, sub.pack_len, &sub.pack_path, entries), false)
         } else if allow_create {
             let mut raw = Vec::with_capacity(keys.len());
-            visit_startup_pack_sections(roots, &partials, |hash, path, off, len| {
+            visit_startup_pack_sections(roots, |hash, path, off, len| {
                 raw.push((hash, path.to_path_buf(), off, len));
             });
             let Some((key, pack_path, idx_path)) = write_startup_pack_if_missing(raw, 16) else { return StartupPackMatch::None; };
@@ -5101,6 +5047,12 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
         let _ = r.borrow().swap(rt, val.clone().into_obj());
     }
     rt.host.exts.restore_declared_realizations(saved.declared_realizations.clone());
+}
+
+/// After the last snapshots that an edit took back are gone: what [`restore_frontend_linters`] could not reclaim because
+/// they still held it.
+pub(crate) fn collect_taken_back<C: Core>(e: &mut Elab<C>) {
+    if let Some(mut meta) = Meta::enter(e) { meta.rt.host.exts.collect_taken_back(); }
 }
 
 /// The source backing the positioned syntax of a corpus diagnostic.
@@ -7338,6 +7290,7 @@ pub struct DependencyImage {
     pub hash: [u8; 32],
     pub header: crate::artifact::Header,
     pub directory: crate::artifact::Directory,
+    pub cold_exts: crate::build::deps::ColdExts,
     pub is_module: bool,
 }
 
@@ -7607,11 +7560,11 @@ fn module_data_part(reg: lean_rt::region::Region, rels: &mut [usize; 4], k: usiz
     wrap_module_data(reg, entries, imports, empty, is_module)
 }
 
-/// A module's cold `.olean` parts from its mapped `Section::ColdEntries` region `reg` (of hash `hash`, `packed` in the
-/// startup pack or not), whose parts' places `rels` caches.
-fn cold_parts(reg: lean_rt::region::Region, mut rels: [usize; 4], packed: bool, hash: [u8; 32], imports: Persistent, empty: Persistent, is_module: bool) -> [lean_rt::region::Region; 3] {
+/// A module's cold `.olean` parts from its mapped `Section::ColdEntries` region `reg` (of hash `hash`), whose parts' places
+/// `rels` caches.
+fn cold_parts(reg: lean_rt::region::Region, mut rels: [usize; 4], hash: [u8; 32], imports: Persistent, empty: Persistent, is_module: bool) -> [lean_rt::region::Region; 3] {
     let out = [0, 1, 2].map(|k| module_data_part(reg, &mut rels, k, imports, empty, is_module));
-    if !packed && reg.begin == reg.base
+    if reg.begin == reg.base
         && let Some(root_rel) = reg.encode_ref(reg.root())
     {
         record_region_header(hash, CachedSectionMeta { base: reg.base, root_rel, parts_rel: rels });
@@ -7720,47 +7673,23 @@ fn artifact_image_with(
         let cold_olean = d.directory.has_section(crate::artifact::Section::ColdEntries).then(|| {
             let (_, _, cold_hash) = d.directory.place(crate::artifact::Section::ColdEntries).unwrap_or_else(|e| panic!("{module}: {e}"));
             let is_module = d.is_module;
-            if let Some((reg, prels)) = lookup_startup_pack(&cold_hash) {
-                return lean_rt::images::ProvidedCold::Mapped(cold_parts(reg, prels, true, cold_hash, imports, empty, is_module));
-            }
-            // A partial artifact lacks its cold entries until it is completed (`build::partial`): they are mapped on first
-            // use, the artifact completed first.
-            // The length of the very file mapped: a completion meanwhile renames the whole over the path, not over it.
-            let file = open_file(&mut file_slot, module, d);
-            let readable = file.metadata().map(|m| m.len() as usize).unwrap_or_else(|e| panic!("{module}: {}: {e}", d.path.display()));
-            if d.directory.within(crate::artifact::Section::ColdEntries, readable) {
-                let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::ColdEntries, &d.path, file, &d.directory);
-                let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
-                return lean_rt::images::ProvidedCold::Mapped(cold_parts(reg, rels, false, cold_hash, imports, empty, is_module));
-            }
             let (name, path, hash, directory) = (module.to_string(), d.path.clone(), d.hash, d.directory.clone());
-            // The partial artifact's record names the extensions its cold entries hold, as its module data does.
-            let exts = crate::build::partial::record(&crate::artifact::user_cache(), &d.hash).unwrap_or_else(|cause| {
-                crate::build::partial::fatal(&crate::build::partial::CacheError { artifact: d.hash, module: Some(module.to_string()), theorem: None, cause })
-            }).and_then(|r| r.cold_exts);
+            let exts = d.cold_exts.clone();
+            // They are mapped on first use, a partial artifact, which lacks them, completed first (`build::partial`).
             static COLD_FP_HASHER: std::sync::LazyLock<blake3::Hasher> =
                 std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap deferred cold entries"));
-            lean_rt::images::ProvidedCold::Deferred(lean_rt::images::DeferredCold {
+            lean_rt::images::DeferredCold {
                 fingerprint: *COLD_FP_HASHER.clone().update(&cold_hash).finalize().as_bytes(),
                 holds: env::is_cold_entry_ext,
                 exts,
                 map: Box::new(move || {
-                    // The artifact completed, on the very file mapped: a record removed meanwhile leaves the prefix, which
-                    // has no cold entries to map.
-                    let path = crate::build::partial::whole_or_exit(&path, &hash);
-                    let fail = |cause: String| -> ! {
-                        crate::build::partial::fatal(&crate::build::partial::CacheError { artifact: hash, module: Some(name.clone()), theorem: None, cause })
-                    };
-                    let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(format!("{}: {}", path.display(), leap_sys::mmap::unless_limit(e))));
-                    let len = file.metadata().unwrap_or_else(|e| fail(format!("{}: {e}", path.display()))).len() as usize;
-                    if !directory.within(crate::artifact::Section::ColdEntries, len) {
-                        fail(format!("{}: {len} bytes, without its cold entries, and no record admits it as a prefix", path.display()));
-                    }
+                    let file = crate::build::partial::open_with(&path, &hash, &directory, crate::artifact::Section::ColdEntries)
+                        .unwrap_or_else(|e| crate::build::partial::fatal(&crate::build::partial::CacheError { module: Some(name.clone()), ..e }));
                     let (reg, _) = map_region(&name, &hash, crate::artifact::Section::ColdEntries, &path, &file, &directory);
                     let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
-                    cold_parts(reg, rels, false, cold_hash, imports, empty, is_module)
+                    cold_parts(reg, rels, cold_hash, imports, empty, is_module)
                 }),
-            })
+            }
         });
         let ir = has_artifact_ir.then(|| {
             if d.directory.has_section(crate::artifact::Section::Ir) {
@@ -7854,7 +7783,7 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
             data.into_iter().map(|d| d.is_module()).collect()
         };
         let images = set.modules.iter().zip(is_modules).map(|(m, is_module)| (m.header.module.clone(), DependencyImage {
-            path: m.path.clone(), hash: m.hash, header: m.header.clone(), directory: m.directory.clone(),
+            path: m.path.clone(), hash: m.hash, header: m.header.clone(), directory: m.directory.clone(), cold_exts: m.cold_exts.clone(),
             is_module,
         })).collect();
         Some(std::rc::Rc::new(images))
@@ -12324,49 +12253,6 @@ mod region_header_cache_tests {
         let group = intern_name(&mut cache, &mut by_addr, "Mathlib.Algebra.Group");
         assert_eq!(defs.erase().field(0).addr(), group.erase().addr());
         assert_eq!(basic.erase().field(0).addr(), group.erase().addr());
-    }
-
-    #[test]
-    fn partial_record_hashes_skip_absent_dir_and_track_recorded_hashes() {
-        let dir = std::env::temp_dir().join(format!("leap-partial-rec-hashes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // Missing `partial/` directory yields Known(empty), avoiding per-artifact stat calls.
-        let PartialRecords::Known(empty) = partial_record_hashes_in(&dir) else {
-            panic!("expected Known(empty) when partial/ is absent");
-        };
-        assert!(empty.is_empty());
-
-        let h1 = *blake3::hash(b"partial-art-1").as_bytes();
-        let h2 = *blake3::hash(b"whole-art-2").as_bytes();
-        let partial_dir = dir.join("partial");
-        std::fs::create_dir_all(&partial_dir).unwrap();
-        std::fs::write(partial_dir.join(format!("{}.json", crate::artifact::hex(&h1))), b"{}").unwrap();
-        std::fs::write(partial_dir.join("not-a-hash.txt"), b"ignored").unwrap();
-
-        let partials = partial_record_hashes_in(&dir);
-        let PartialRecords::Known(ref set) = partials else {
-            panic!("expected Known set when partial/ is readable");
-        };
-        assert!(set.contains(&h1));
-        assert!(!set.contains(&h2));
-
-        // Non-recorded hash skips stat (returns true even for a nonexistent path), while recorded hash
-        // falls back to metadata length check (returns false for a missing/truncated file).
-        let missing = dir.join("missing.oleap");
-        let empty_dir = crate::artifact::Directory::default();
-        assert!(section_in_file_with(&h2, &missing, &empty_dir, crate::artifact::Section::ColdEntries, &partials));
-        assert!(!section_in_file_with(&h1, &missing, &empty_dir, crate::artifact::Section::ColdEntries, &partials));
-
-        // Unreadable/non-directory `partial` (ENOTDIR) must fail closed to `Unknown` and fall back to metadata.
-        let _ = std::fs::remove_dir_all(&partial_dir);
-        std::fs::write(&partial_dir, b"not-a-dir").unwrap();
-        let unknown = partial_record_hashes_in(&dir);
-        assert!(matches!(unknown, PartialRecords::Unknown));
-        assert!(!section_in_file_with(&h2, &missing, &empty_dir, crate::artifact::Section::ColdEntries, &unknown));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
