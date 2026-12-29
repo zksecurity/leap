@@ -1323,6 +1323,41 @@ impl ExeFun<'_, '_> {
         }
     }
 
+    fn emit_tag_dispatch(&mut self, tag: &str, cases: &[(u32, String)], def: &str) {
+        if cases.is_empty() {
+            self.line(&format!("br label %{def}"));
+        } else if cases.len() == 1 {
+            let (c, ref lbl) = cases[0];
+            let cmp = self.t();
+            self.line(&format!("{cmp} = icmp eq i64 {tag}, {c}"));
+            self.line(&format!("br i1 {cmp}, label %{lbl}, label %{def}"));
+        } else {
+            let mut sw = format!("switch i64 {tag}, label %{def} [");
+            for (c, lbl) in cases {
+                let _ = write!(sw, " i64 {c}, label %{lbl}");
+            }
+            sw.push_str(" ]");
+            self.line(&sw);
+        }
+    }
+
+    fn emit_scalar_dispatch(&mut self, v: &str, cases: &[(u32, String)], def: &str) {
+        if cases.is_empty() {
+            self.line(&format!("br label %{def}"));
+        } else if cases.len() == 1 {
+            let (c, ref lbl) = cases[0];
+            let boxed = ((c as u64) << 1) | 1;
+            let pi = self.t();
+            self.line(&format!("{pi} = ptrtoint ptr {v} to i64"));
+            let cmp = self.t();
+            self.line(&format!("{cmp} = icmp eq i64 {pi}, {boxed}"));
+            self.line(&format!("br i1 {cmp}, label %{lbl}, label %{def}"));
+        } else {
+            let ts = self.unbx(v);
+            self.emit_tag_dispatch(&ts, cases, def);
+        }
+    }
+
     fn emit_block(&mut self, b: &Block) {
         let tail_var = match &*b.term {
             Term::Ret(Arg::Var(x)) => Some(*x),
@@ -1482,58 +1517,127 @@ impl ExeFun<'_, '_> {
                 self.line("unreachable");
             }
             Term::Case(_, x, ty, alts) => {
-                let tag = if ty.is_obj() {
-                    let v = self.rd_ptr(*x);
-                    let sc = self.is_scalar(&v);
-                    let (l_sc, l_ob, l_end) = (self.l(), self.l(), self.l());
-                    self.line(&format!("br i1 {sc}, label %{l_sc}, label %{l_ob}"));
-                    self.begin(&l_sc);
-                    let ts = self.unbx(&v);
-                    self.line(&format!("br label %{l_end}"));
-                    self.begin(&l_ob);
-                    let to = self.load("i8", &v, layout::TAG);
-                    self.line(&format!("br label %{l_end}"));
-                    self.begin(&l_end);
-                    self.phi((&ts, &l_sc), (&to, &l_ob))
-                } else {
-                    self.rd_i64(*x)
-                };
                 // Match `EmitC.lean:874-891`: an exhaustive `Case` (no explicit default arm) uses
                 // its last arm as the `switch` default so 2-arm cases lower to a single compare
                 // without an unreachable panic block.
+                //
+                // For object scrutinees (`ty.is_obj()`), every constructor arm in Lean IR carries
+                // its exact runtime representation (`heap_objs.is_none()` iff `size == usize ==
+                // ssize == 0`, encoded as tagged scalar `lean_box(cidx) = (cidx << 1) | 1`;
+                // `heap_objs.is_some()` iff heap-allocated `lean_object*` with `m_tag == cidx`).
+                // Dispatching by scalar vs heap layout avoids dead `is_scalar` tests on all-heap
+                // inductives, dead `m_tag` loads on 1-scalar+1-heap inductives (`List`, `Option`,
+                // `Tree`, `RBNode`), and unnecessary `lshr`/`phi` merges.
                 let mut default_lbl = None;
-                let mut cases = Vec::new();
+                let mut all_cases = Vec::new();
+                let mut scalar_arms = Vec::new();
+                let mut heap_arms = Vec::new();
                 let mut alt_blocks = Vec::new();
                 for (cidx, heap_objs, blk) in alts {
                     let lbl = self.l();
                     if let Some(c) = cidx {
-                        cases.push((*c, lbl.clone()));
+                        all_cases.push((*c, lbl.clone()));
+                        if heap_objs.is_some() {
+                            heap_arms.push((*c, lbl.clone()));
+                        } else {
+                            scalar_arms.push((*c, lbl.clone()));
+                        }
                     } else {
                         default_lbl = Some(lbl.clone());
                     }
                     alt_blocks.push((lbl, *heap_objs, blk));
                 }
-                let mut emit_unreachable_def = false;
-                let def = if let Some(d) = default_lbl {
-                    d
-                } else if let Some((_, last_lbl)) = cases.pop() {
-                    last_lbl
-                } else {
-                    emit_unreachable_def = true;
-                    self.l()
-                };
-                if cases.len() == 1 {
-                    let (c, ref lbl) = cases[0];
-                    let cmp = self.t();
-                    self.line(&format!("{cmp} = icmp eq i64 {tag}, {c}"));
-                    self.line(&format!("br i1 {cmp}, label %{lbl}, label %{def}"));
-                } else {
-                    let mut sw = format!("switch i64 {tag}, label %{def} [");
-                    for (c, lbl) in &cases {
-                        let _ = write!(sw, " i64 {c}, label %{lbl}");
+                let mut emit_unreachable_def = None;
+                let mut direct_heap_arm_lbl: Option<(String, String)> = None;
+                if !ty.is_obj() {
+                    let tag = self.rd_i64(*x);
+                    let def = if let Some(d) = default_lbl {
+                        d
+                    } else if let Some((_, last_lbl)) = all_cases.pop() {
+                        last_lbl
+                    } else {
+                        let d = self.l();
+                        emit_unreachable_def = Some(d.clone());
+                        d
+                    };
+                    self.emit_tag_dispatch(&tag, &all_cases, &def);
+                } else if let Some(def) = default_lbl {
+                    if scalar_arms.is_empty() && heap_arms.is_empty() {
+                        self.line(&format!("br label %{def}"));
+                    } else if heap_arms.is_empty() {
+                        let v = self.rd_ptr(*x);
+                        if scalar_arms.len() == 1 {
+                            // Heap pointers have low bit 0 and can never equal `(c << 1) | 1`.
+                            self.emit_scalar_dispatch(&v, &scalar_arms, &def);
+                        } else {
+                            let sc = self.is_scalar(&v);
+                            let l_sc = self.l();
+                            self.line(&format!("br i1 {sc}, label %{l_sc}, label %{def}"));
+                            self.begin(&l_sc);
+                            self.emit_scalar_dispatch(&v, &scalar_arms, &def);
+                        }
+                    } else if scalar_arms.is_empty() {
+                        let v = self.rd_ptr(*x);
+                        let sc = self.is_scalar(&v);
+                        let l_ob = self.l();
+                        self.line(&format!("br i1 {sc}, label %{def}, label %{l_ob}"));
+                        self.begin(&l_ob);
+                        self.assume_heap(&v);
+                        let tag = self.load("i8", &v, layout::TAG);
+                        self.emit_tag_dispatch(&tag, &heap_arms, &def);
+                    } else {
+                        let v = self.rd_ptr(*x);
+                        let sc = self.is_scalar(&v);
+                        let (l_sc, l_ob) = (self.l(), self.l());
+                        self.line(&format!("br i1 {sc}, label %{l_sc}, label %{l_ob}"));
+                        self.begin(&l_sc);
+                        self.emit_scalar_dispatch(&v, &scalar_arms, &def);
+                        self.begin(&l_ob);
+                        self.assume_heap(&v);
+                        let tag = self.load("i8", &v, layout::TAG);
+                        self.emit_tag_dispatch(&tag, &heap_arms, &def);
                     }
-                    sw.push_str(" ]");
-                    self.line(&sw);
+                } else if scalar_arms.is_empty() && heap_arms.is_empty() {
+                    let d = self.l();
+                    self.line(&format!("br label %{d}"));
+                    emit_unreachable_def = Some(d);
+                } else if scalar_arms.is_empty() {
+                    let v = self.rd_ptr(*x);
+                    self.assume_heap(&v);
+                    let (_, def) = heap_arms.pop().expect("non-empty heap_arms");
+                    if heap_arms.is_empty() {
+                        self.line(&format!("br label %{def}"));
+                    } else {
+                        let tag = self.load("i8", &v, layout::TAG);
+                        self.emit_tag_dispatch(&tag, &heap_arms, &def);
+                    }
+                } else if heap_arms.is_empty() {
+                    let v = self.rd_ptr(*x);
+                    let (_, def) = scalar_arms.pop().expect("non-empty scalar_arms");
+                    self.emit_scalar_dispatch(&v, &scalar_arms, &def);
+                } else {
+                    let v = self.rd_ptr(*x);
+                    let sc = self.is_scalar(&v);
+                    let (_, sc_def) = scalar_arms.pop().expect("non-empty scalar_arms");
+                    let (_, hp_def) = heap_arms.pop().expect("non-empty heap_arms");
+                    let sc_target = if scalar_arms.is_empty() { sc_def.clone() } else { self.l() };
+                    let hp_target = if heap_arms.is_empty() {
+                        direct_heap_arm_lbl = Some((hp_def.clone(), v.clone()));
+                        hp_def.clone()
+                    } else {
+                        self.l()
+                    };
+                    self.line(&format!("br i1 {sc}, label %{sc_target}, label %{hp_target}"));
+                    if !scalar_arms.is_empty() {
+                        self.begin(&sc_target);
+                        self.emit_scalar_dispatch(&v, &scalar_arms, &sc_def);
+                    }
+                    if !heap_arms.is_empty() {
+                        self.begin(&hp_target);
+                        self.assume_heap(&v);
+                        let tag = self.load("i8", &v, layout::TAG);
+                        self.emit_tag_dispatch(&tag, &heap_arms, &hp_def);
+                    }
                 }
                 let saved_known = self.known_ctor_objs.clone();
                 for (lbl, heap_objs, blk) in alt_blocks {
@@ -1545,10 +1649,15 @@ impl ExeFun<'_, '_> {
                         *slot = Some(objs);
                     }
                     self.begin(&lbl);
+                    if let Some((ref d_lbl, ref d_v)) = direct_heap_arm_lbl
+                        && d_lbl == &lbl
+                    {
+                        self.assume_heap(d_v);
+                    }
                     self.emit_block(blk);
                 }
                 self.known_ctor_objs = saved_known;
-                if emit_unreachable_def {
+                if let Some(def) = emit_unreachable_def {
                     self.begin(&def);
                     self.line("call void @lean_internal_panic_unreachable()");
                     self.line("unreachable");
@@ -3911,5 +4020,108 @@ mod tests {
         let _ = emit_lean_h_inline(&mut f, "lean_nat_add", &["%a".to_owned(), "%b".to_owned()], Ty::Object)
             .expect("lean_nat_add inline");
         assert_eq!(f.out.matches("call ptr @lean_nat_big_add(").count(), 2, "{}", f.out);
+    }
+
+    #[test]
+    fn case_layout_dispatch_elides_dead_checks() {
+        let world = ExeWorld::default();
+        let me = ExeName::from_strs(&["Test"]);
+        let callees: Vec<ExeName> = Vec::new();
+        let mut m = ModuleEmitter::new(&world);
+
+        let ret_lit = |_n: u64| Block {
+            instrs: Vec::new(),
+            term: Box::new(Term::Ret(Arg::Var(1))),
+        };
+        let emit_case_ir = |m: &mut ModuleEmitter<'_>, alts: Vec<(Option<u32>, Option<u32>, Block)>| -> String {
+            let code = Code {
+                params: vec![0],
+                nvars: 2,
+                jps: Vec::new(),
+                body: Block {
+                    instrs: Vec::new(),
+                    term: Box::new(Term::Case(
+                        Obj::<lean_rt::views::Name>::anonymous_impl(),
+                        0,
+                        Ty::TObject,
+                        alts,
+                    )),
+                },
+            };
+            let mut f = ExeFun {
+                m,
+                me_name: &me,
+                callees: &callees,
+                code: &code,
+                var_is_ptr: vec![true, false],
+                known_ctor_objs: vec![None; 2],
+                nparams: 1,
+                ret_ty: Ty::U64,
+                out: String::from("start:\n"),
+                cur_block: String::from("start"),
+                tmp: 0,
+                label: 0,
+                buf: 0,
+                wide_tail: false,
+            };
+            f.emit_block(&code.body);
+            f.out
+        };
+
+        // 1. Exhaustive 1-scalar + 1-heap (`List`/`Option`/`Tree`/`RBNode`): single `is_scalar`
+        //    branch, zero `load i8` tag read, zero `lshr`, zero `phi`, and `assume_heap` on heap arm.
+        let ir_1s1h = emit_case_ir(&mut m, vec![(Some(0), None, ret_lit(10)), (Some(1), Some(2), ret_lit(20))]);
+        assert_eq!(ir_1s1h.matches("and i64").count(), 1, "{ir_1s1h}");
+        assert_eq!(ir_1s1h.matches("load i8").count(), 0, "{ir_1s1h}");
+        assert_eq!(ir_1s1h.matches("lshr i64").count(), 0, "{ir_1s1h}");
+        assert_eq!(ir_1s1h.matches("phi i64").count(), 0, "{ir_1s1h}");
+        assert_eq!(ir_1s1h.matches("@llvm.assume").count(), 1, "{ir_1s1h}");
+
+        // 2. Exhaustive all-heap (`Except`/`EST.Out`/`Expr`): zero `is_scalar` (`and i64`), direct
+        //    `assume_heap` + `load i8` tag dispatch.
+        let ir_heap = emit_case_ir(&mut m, vec![(Some(0), Some(1), ret_lit(10)), (Some(1), Some(2), ret_lit(20))]);
+        assert_eq!(ir_heap.matches("and i64").count(), 0, "{ir_heap}");
+        assert_eq!(ir_heap.matches("load i8").count(), 1, "{ir_heap}");
+        assert_eq!(ir_heap.matches("lshr i64").count(), 0, "{ir_heap}");
+        assert_eq!(ir_heap.matches("@llvm.assume").count(), 1, "{ir_heap}");
+
+        // 3. Exhaustive all-scalar (`Bool`/`Ordering` boxed): zero `load i8`, direct boxed compare.
+        let ir_sc = emit_case_ir(&mut m, vec![(Some(0), None, ret_lit(10)), (Some(1), None, ret_lit(20))]);
+        assert_eq!(ir_sc.matches("load i8").count(), 0, "{ir_sc}");
+        assert_eq!(ir_sc.matches("icmp eq i64").count(), 1, "{ir_sc}");
+        assert!(ir_sc.contains(", 1\n"), "{ir_sc}");
+
+        // 4. Exhaustive 1-scalar + 2-heap (`Tree.Zipper`): 1 `is_scalar` branch, scalar jumps
+        //    directly without `lshr`, heap loads `m_tag` once and compares.
+        let ir_1s2h = emit_case_ir(
+            &mut m,
+            vec![
+                (Some(0), Some(3), ret_lit(10)),
+                (Some(1), Some(3), ret_lit(20)),
+                (Some(2), None, ret_lit(30)),
+            ],
+        );
+        assert_eq!(ir_1s2h.matches("and i64").count(), 1, "{ir_1s2h}");
+        assert_eq!(ir_1s2h.matches("lshr i64").count(), 0, "{ir_1s2h}");
+        assert_eq!(ir_1s2h.matches("load i8").count(), 1, "{ir_1s2h}");
+        assert_eq!(ir_1s2h.matches("phi i64").count(), 0, "{ir_1s2h}");
+
+        // 5. Non-exhaustive with `Default` + 1 explicit scalar arm: single boxed equality check,
+        //    zero `load i8` and zero `and i64`.
+        let ir_def_1s = emit_case_ir(&mut m, vec![(Some(2), None, ret_lit(10)), (None, None, ret_lit(20))]);
+        assert_eq!(ir_def_1s.matches("load i8").count(), 0, "{ir_def_1s}");
+        assert_eq!(ir_def_1s.matches("and i64").count(), 0, "{ir_def_1s}");
+        assert!(ir_def_1s.contains(", 5\n"), "expected boxed cidx 2 = 5 in:\n{ir_def_1s}");
+
+        // 6. Non-exhaustive with `Default` + explicit heap arms: scalar jumps straight to default,
+        //    heap loads `m_tag` once with `assume_heap`.
+        let ir_def_h = emit_case_ir(
+            &mut m,
+            vec![(Some(1), Some(2), ret_lit(10)), (None, None, ret_lit(20))],
+        );
+        assert_eq!(ir_def_h.matches("and i64").count(), 1, "{ir_def_h}");
+        assert_eq!(ir_def_h.matches("lshr i64").count(), 0, "{ir_def_h}");
+        assert_eq!(ir_def_h.matches("load i8").count(), 1, "{ir_def_h}");
+        assert_eq!(ir_def_h.matches("@llvm.assume").count(), 1, "{ir_def_h}");
     }
 }
