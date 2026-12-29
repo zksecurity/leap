@@ -13337,11 +13337,11 @@ fn has_self_call_in_mono_decls(decls: Ref<'_>) -> bool {
     for idx in 0..n {
         let decl = decls.array_get(idx);
         if decl.is_scalar() || decl.num_objs() < 2 {
-            continue;
+            return true;
         }
         let sig = decl.field(0);
         if sig.is_scalar() || sig.num_objs() < 4 {
-            continue;
+            return true;
         }
         let params = sig.field(3);
         if params.is_scalar() || params.array_size() == 0 {
@@ -13349,60 +13349,70 @@ fn has_self_call_in_mono_decls(decls: Ref<'_>) -> bool {
         }
         let val = decl.field(1);
         // `DeclValue.code` is tag 0 with 1 object field (`Code .pure`); `.extern` is tag 1.
-        if val.is_scalar() || val.tag() != 0 || val.num_objs() < 1 {
+        if val.is_scalar() {
+            return true;
+        }
+        if val.tag() == 1 {
             continue;
+        }
+        if val.tag() != 0 || val.num_objs() < 1 {
+            return true;
         }
         let target_name = sig.field(0);
         stack.clear();
         stack.push(val.field(0));
         while let Some(code) = stack.pop() {
             if code.is_scalar() {
-                continue;
+                return true;
             }
             match code.tag() {
                 // `Code.let (decl : LetDecl) (k : Code)`
                 0 if code.num_objs() >= 2 => {
                     let let_decl = code.field(0);
-                    if !let_decl.is_scalar() && let_decl.num_objs() >= 4 {
-                        let lv = let_decl.field(3);
-                        // `LetValue.const (declName : Name) ...` is tag 3.
-                        if !lv.is_scalar()
-                            && lv.tag() == 3
-                            && lv.num_objs() >= 1
-                            && lean_rt::name::name_quick_cmp(lv.field(0), target_name)
-                                == std::cmp::Ordering::Equal
-                        {
-                            return true;
-                        }
+                    if let_decl.is_scalar() || let_decl.num_objs() < 4 {
+                        return true;
+                    }
+                    let lv = let_decl.field(3);
+                    // `LetValue.const (declName : Name) ...` is tag 3.
+                    if !lv.is_scalar()
+                        && lv.tag() == 3
+                        && lv.num_objs() >= 1
+                        && lean_rt::name::name_quick_cmp(lv.field(0), target_name)
+                            == std::cmp::Ordering::Equal
+                    {
+                        return true;
                     }
                     stack.push(code.field(1));
                 }
                 // `Code.fun (decl : FunDecl) (k : Code)` / `Code.jp (decl : FunDecl) (k : Code)`
                 1 | 2 if code.num_objs() >= 2 => {
                     let fdecl = code.field(0);
-                    if !fdecl.is_scalar() && fdecl.num_objs() >= 5 {
-                        stack.push(fdecl.field(4));
+                    if fdecl.is_scalar() || fdecl.num_objs() < 5 {
+                        return true;
                     }
+                    stack.push(fdecl.field(4));
                     stack.push(code.field(1));
                 }
                 // `Code.cases (cases : Cases)`
                 4 if code.num_objs() >= 1 => {
                     let cases = code.field(0);
-                    if !cases.is_scalar() && cases.num_objs() >= 4 {
-                        let alts = cases.field(3);
-                        if !alts.is_scalar() {
-                            for j in 0..alts.array_size() {
-                                let alt = alts.array_get(j);
-                                if alt.is_scalar() {
-                                    continue;
-                                }
-                                match alt.tag() {
-                                    0 if alt.num_objs() >= 3 => stack.push(alt.field(2)),
-                                    1 if alt.num_objs() >= 2 => stack.push(alt.field(1)),
-                                    2 if alt.num_objs() >= 1 => stack.push(alt.field(0)),
-                                    _ => return true,
-                                }
-                            }
+                    if cases.is_scalar() || cases.num_objs() < 4 {
+                        return true;
+                    }
+                    let alts = cases.field(3);
+                    if alts.is_scalar() {
+                        return true;
+                    }
+                    for j in 0..alts.array_size() {
+                        let alt = alts.array_get(j);
+                        if alt.is_scalar() {
+                            return true;
+                        }
+                        match alt.tag() {
+                            0 if alt.num_objs() >= 3 => stack.push(alt.field(2)),
+                            1 if alt.num_objs() >= 2 => stack.push(alt.field(1)),
+                            2 if alt.num_objs() >= 1 => stack.push(alt.field(0)),
+                            _ => return true,
                         }
                     }
                 }
