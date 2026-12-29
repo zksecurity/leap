@@ -448,6 +448,7 @@ private structure RewriteState where
   venv : Std.HashMap FVarId VirtualVal := {}
   subst : Std.HashMap FVarId (Arg .pure) := {}
   ctorDefs : Std.HashMap FVarId (Name × Array (Arg .pure)) := {}
+  ctorVFields : Std.HashMap FVarId (Name × Nat × Array VirtualVal) := {}
   jpShapes : Std.HashMap FVarId (Array FlatShape) := {}
   calledLoops : NameSet := {}
 
@@ -531,7 +532,12 @@ private partial def unpackArg (arg : Arg .pure) (sh : FlatShape) (resultType : E
         unpackVirtualFields vfields fieldShapes resultType 0 #[] k
       else
         let rx := match s.subst[x]? with | some (.fvar y) => y | _ => x
-        if let some (cName, cArgs) := s.ctorDefs[rx]? then
+        if let some (cName, cNumParams, vfields) := s.ctorVFields[rx]? then
+          if cName == ctorName && cNumParams == numParams && vfields.size == fieldShapes.size then
+            unpackVirtualFields vfields fieldShapes resultType 0 #[] k
+          else
+            unpackViaCases rx indName ctorName fieldShapes resultType k
+        else if let some (cName, cArgs) := s.ctorDefs[rx]? then
           if cName == ctorName && cArgs.size == numParams + fieldShapes.size then
             unpackArgList cArgs numParams fieldShapes resultType 0 #[] k
           else
@@ -614,14 +620,41 @@ private partial def rewriteCode (loops : NameMap LoopPlan) (selfRename? : Option
       let cName' := match selfRename? with
         | some (oldN, newN) => if cName == oldN then newN else cName
         | none => cName
+      let ctorVFields? ← do
+        if let some (.ctorInfo ctorVal) := (← getEnv).find? cName' then
+          if args.size == ctorVal.numParams + ctorVal.numFields then
+            let s ← get
+            let mut vfields : Array VirtualVal := .emptyWithCapacity ctorVal.numFields
+            for i in [ctorVal.numParams : args.size] do
+              let a := args[i]!
+              let vv := match a with
+                | .fvar x =>
+                  if let some v := s.venv[x]? then v
+                  else .leaf (substArg s.subst a)
+                | _ => .leaf a
+              vfields := vfields.push vv
+            pure (some (cName', ctorVal.numParams, vfields))
+          else pure none
+        else pure none
       materializeArgs args fun args' => do
         let decl' ← decl.updateValue (.const cName' us args')
-        modify fun s => { s with ctorDefs := s.ctorDefs.insert decl'.fvarId (cName', args') }
+        modify fun s => {
+          s with
+          ctorDefs := s.ctorDefs.insert decl'.fvarId (cName', args')
+          ctorVFields := match ctorVFields? with
+            | some vf => s.ctorVFields.insert decl'.fvarId vf
+            | none => s.ctorVFields
+        }
         let k' ← rewriteCode loops selfRename? retType k
         return .let decl' k'
     | .proj _ idx struct =>
       let s ← get
       if let some (.ctor _ _ _ vfields) := s.venv[struct]? then
+        if h : idx < vfields.size then
+          bindVirtualOrSubst decl.fvarId vfields[idx]
+          return ← rewriteCode loops selfRename? retType k
+      let rstruct := match s.subst[struct]? with | some (.fvar y) => y | _ => struct
+      if let some (_, _, vfields) := s.ctorVFields[rstruct]? then
         if h : idx < vfields.size then
           bindVirtualOrSubst decl.fvarId vfields[idx]
           return ← rewriteCode loops selfRename? retType k
@@ -639,6 +672,8 @@ private partial def rewriteCode (loops : NameMap LoopPlan) (selfRename? : Option
         if let some a := s.subst[y]? then
           modify fun s => { s with subst := s.subst.insert decl.fvarId a }
           return ← rewriteCode loops selfRename? retType k
+        if let some vf := s.ctorVFields[y]? then
+          modify fun s => { s with ctorVFields := s.ctorVFields.insert decl.fvarId vf }
       materializeArg (.fvar y) fun ya => do
         let .fvar y' := ya | throwError "ExeFlatLoop: unexpected erased fvar head"
         materializeArgs args fun args' => do
@@ -650,7 +685,15 @@ private partial def rewriteCode (loops : NameMap LoopPlan) (selfRename? : Option
       return .let decl k'
   | .cases cs =>
     let s ← get
-    if let some (.ctor ctorName _ _ vfields) := s.venv[cs.discr]? then
+    let knownCtor? :=
+      match s.venv[cs.discr]? with
+      | some (.ctor ctorName _ _ vfields) => some (ctorName, vfields)
+      | _ =>
+        let rd := match s.subst[cs.discr]? with | some (.fvar y) => y | _ => cs.discr
+        match s.ctorVFields[rd]? with
+        | some (ctorName, _, vfields) => some (ctorName, vfields)
+        | none => none
+    if let some (ctorName, vfields) := knownCtor? then
       for alt in cs.alts do
         match alt with
         | .alt cName params altCode =>
@@ -736,14 +779,29 @@ private partial def rewriteCode (loops : NameMap LoopPlan) (selfRename? : Option
         return .let decl (.return decl.fvarId)
   | .unreach ty => return .unreach ty
 
+private partial def collectJpIds : Code .pure → Array FVarId → Array FVarId
+  | .let _ k, acc => collectJpIds k acc
+  | .jp jd k, acc => collectJpIds k (collectJpIds jd.value (acc.push jd.fvarId))
+  | .fun fd k, acc => collectJpIds k (collectJpIds fd.value acc)
+  | .cases cs, acc => cs.alts.foldl (init := acc) fun a alt =>
+    match alt with | .alt _ _ b | .default b => collectJpIds b a
+  | .jmp .., acc | .return .., acc | .unreach .., acc => acc
+
 private def buildFlatWorkerDecl (decl : Decl .pure) (plan : LoopPlan)
     (innerLoops : NameMap LoopPlan) : CompilerM (Decl .pure × NameSet) := do
+  let .code origBody := decl.value | throwError "ExeFlatLoop: extern loop"
+  let oldJpIds := collectJpIds origBody #[]
   let decl ← decl.internalize
   let .code body := decl.value | throwError "ExeFlatLoop: extern loop"
+  let newJpIds := collectJpIds body #[]
+  let mut remappedJpShapes : Std.HashMap FVarId (Array FlatShape) := {}
+  for (oldId, newId) in Array.zip oldJpIds newJpIds do
+    if let some sh := plan.jpParamShapes[oldId]? then
+      remappedJpShapes := remappedJpShapes.insert newId sh
   let some retType := peelReturnType decl.type decl.params.size
     | throwError "ExeFlatLoop: bad loop type"
   let mut newParams : Array (Param .pure) := #[]
-  let mut initState : RewriteState := { jpShapes := plan.jpParamShapes }
+  let mut initState : RewriteState := { jpShapes := remappedJpShapes }
   for h : i in [:decl.params.size] do
     let p := decl.params[i]
     match plan.paramShapes[i]! with
@@ -896,6 +954,35 @@ private partial def totalIrAllocs (countReuse : Bool) : IR.FnBody → Nat
   | .inc _ _ _ _ b | .dec _ _ _ _ b | .del _ b => totalIrAllocs countReuse b
   | .case _ _ _ alts => alts.foldl (init := 0) fun acc a => acc + totalIrAllocs countReuse a.body
   | .ret _ | .jmp _ _ | .unreachable => 0
+
+/-- Maximum direct allocations along any self-recursive back-edge path from entry to a
+    self-call `selfName` in `body`. Returns `none` if no back-edge path exists. -/
+private partial def backEdgeMaxAllocs (selfName : Name) (countReuse : Bool) (body : IR.FnBody) : Option Nat :=
+  go body {}
+where
+  combine (a b : Option Nat) : Option Nat :=
+    match a, b with
+    | none, x | x, none => x
+    | some x, some y => some (max x y)
+
+  go (b : IR.FnBody) (jps : Std.HashMap IR.JoinPointId (Option Nat)) : Option Nat :=
+    match b with
+    | .vdecl _ _ e k =>
+      match e with
+      | .fap c _ =>
+        if c == selfName then some 0
+        else go k jps
+      | _ =>
+        (go k jps).map (· + exprAllocCost countReuse e)
+    | .jdecl j _ v k =>
+      let jCost := go v jps
+      go k (jps.insert j jCost)
+    | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
+    | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => go k jps
+    | .case _ _ _ alts =>
+      alts.foldl (init := none) fun acc a => combine acc (go a.body jps)
+    | .jmp j _ => jps.getD j none
+    | .ret _ | .unreachable => none
 
 /-- Maximum (when `takeMax = true`) or minimum (`takeMax = false`) direct allocations along any
     non-self-recursive path from entry to `.ret` in `body`. Returns `none` if no exit path exists. -/
@@ -1153,19 +1240,26 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
           setEnv envSaved; pure none
         let .fdecl _ _ _ flatLBody _ := workerIr | do
           setEnv envSaved; pure none
-        let flatMax := (exitPathAllocs plan.flatName true flatLBody).getD 0
-        let flatMin := (exitPathAllocs plan.flatName false flatLBody).getD 0
-        let stockMax := (exitPathAllocs loopDecl.name true stockLBody).getD 0
-        let stockMin := (exitPathAllocs loopDecl.name false stockLBody).getD 0
-        let extraExit := max (flatMax - stockMax) (flatMin - stockMin)
-        -- Collect transitive inner worker deps in dependency order.
-        let mut innerDeps : Array Name := #[]
-        for inName in usedInner do
-          if let some iw := workers.find? inName then
-            for d in iw.innerDeps do
-              if !innerDeps.contains d then innerDeps := innerDeps.push d
-            if !innerDeps.contains inName then innerDeps := innerDeps.push inName
-        pure (some ({ plan, irDecls, extraExit, innerDeps } : CompiledWorker))
+        let flatLoopCtor := (backEdgeMaxAllocs plan.flatName false flatLBody).getD 0
+        let stockLoopCtor := (backEdgeMaxAllocs loopDecl.name false stockLBody).getD 0
+        let flatLoopAll := (backEdgeMaxAllocs plan.flatName true flatLBody).getD 0
+        let stockLoopAll := (backEdgeMaxAllocs loopDecl.name true stockLBody).getD 0
+        if flatLoopCtor > stockLoopCtor || flatLoopAll > stockLoopAll then
+          setEnv envSaved; pure none
+        else
+          let flatMax := (exitPathAllocs plan.flatName true flatLBody).getD 0
+          let flatMin := (exitPathAllocs plan.flatName false flatLBody).getD 0
+          let stockMax := (exitPathAllocs loopDecl.name true stockLBody).getD 0
+          let stockMin := (exitPathAllocs loopDecl.name false stockLBody).getD 0
+          let extraExit := max (flatMax - stockMax) (flatMin - stockMin)
+          -- Collect transitive inner worker deps in dependency order.
+          let mut innerDeps : Array Name := #[]
+          for inName in usedInner do
+            if let some iw := workers.find? inName then
+              for d in iw.innerDeps do
+                if !innerDeps.contains d then innerDeps := innerDeps.push d
+              if !innerDeps.contains inName then innerDeps := innerDeps.push inName
+          pure (some ({ plan, irDecls, extraExit, innerDeps } : CompiledWorker))
       catch _ =>
         pure none
       if let some cw := compiled? then

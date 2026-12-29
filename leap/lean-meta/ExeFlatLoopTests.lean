@@ -109,6 +109,22 @@ partial def mutualB (k : Nat) (acc : UInt64) : UInt64 :=
   if k == 0 then acc else mutualA (k - 1) (acc + 1)
 end
 
+/-- Nested single-constructor iterators inside a zipped iterator (regression test for
+    lazy constructor virtual fields: neither `Zip.mk` nor `ArrayIterator.mk` may be reallocated). -/
+def zipArrays (a b : Array Nat) : Nat := Id.run do
+  let mut acc : Nat := 0
+  for (x, y) in a.iter.zip b.iter do
+    acc := acc + x + y
+  return acc
+
+private partial def hasCtorNamed (substr : String) : IR.FnBody → Bool
+  | .vdecl _ _ (.ctor info _) k => (info.name.toString.splitOn substr).length > 1 || hasCtorNamed substr k
+  | .vdecl _ _ _ k | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
+  | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => hasCtorNamed substr k
+  | .jdecl _ _ v k => hasCtorNamed substr v || hasCtorNamed substr k
+  | .case _ _ _ alts => alts.any fun a => hasCtorNamed substr a.body
+  | .ret _ | .jmp _ _ | .unreachable => false
+
 private partial def hasIncOf (target : IR.VarId) : IR.FnBody → Bool
   | .inc x _ _ _ k => x == target || hasIncOf target k
   | .vdecl _ _ _ k | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
@@ -152,21 +168,29 @@ run_meta do
 
   for mustAccept in #[
       ``gcdFor, ``whileFour, ``breakFor, ``ifLoop, ``sumExt4,
-      ``iterTake, ``pairArrayFor, ``innerOuter, ``mutualA] do
+      ``iterTake, ``pairArrayFor, ``innerOuter, ``mutualA, ``zipArrays] do
     unless byCaller.contains mustAccept do
       throwError "expected flattened caller `{mustAccept}` to be accepted"
 
   if byCaller.contains ``ifLoopConst then
     throwError "expected `ifLoopConst` to be declined by final-IR 0-iteration bound"
 
-  -- Verify zero in-loop ctor/box allocations in gcdFor and sumExt4 workers.
-  for caller in #[``gcdFor, ``sumExt4] do
+  -- Verify zero in-loop ctor/box allocations in gcdFor, whileFour, ifLoop, and sumExt4 workers.
+  for caller in #[``gcdFor, ``whileFour, ``ifLoop, ``sumExt4] do
     let some ds := byCaller.find? caller | throwError "missing {caller}"
     let some worker := ds.find? (fun d => (d.name.toString.splitOn "_leap_flat").length > 1)
       | throwError "missing _leap_flat worker for {caller}"
     let .fdecl wName _ _ wBody _ := worker | throwError "worker not fdecl"
     if hasLoopBodyAlloc wName wBody then
       throwError "unexpected in-loop allocation in {wName}"
+
+  -- Verify zipArrays worker does not allocate ArrayIterator or Zip inside the loop.
+  let some zipDs := byCaller.find? ``zipArrays | throwError "missing zipArrays"
+  let some (.fdecl zipWName _ _ zipWBody _) :=
+      zipDs.find? (fun d => (d.name.toString.splitOn "_leap_flat").length > 1)
+    | throwError "missing zipArrays worker"
+  if hasCtorNamed "ArrayIterator" zipWBody || hasCtorNamed "Zip" zipWBody then
+    throwError "unexpected ArrayIterator/Zip allocation in {zipWName}"
 
   -- Verify pairArrayFor worker has no extra `inc` on its Array parameter (in-place push).
   let some paDs := byCaller.find? ``pairArrayFor | throwError "missing pairArrayFor"
