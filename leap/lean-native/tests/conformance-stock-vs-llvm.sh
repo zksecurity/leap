@@ -1033,10 +1033,10 @@ def whileFourU64 (n : Nat) (s0 : UInt64) : UInt64 := Id.run do
   let mut i := 0
   while i < n do
     let k := i.toUInt64
-    v1 := (v1 + k * 7) ^^^ (v1 >>> 5)
-    v2 := (v2 + k * 11) ^^^ (v2 >>> 7)
-    v3 := (v3 + k * 13) ^^^ (v3 >>> 9)
-    v4 := (v4 + k * 17) ^^^ (v4 >>> 11)
+    v1 := (v1 + k * (7 : UInt64)) ^^^ (v1 >>> 5)
+    v2 := (v2 + k * (11 : UInt64)) ^^^ (v2 >>> 7)
+    v3 := (v3 + k * (13 : UInt64)) ^^^ (v3 >>> 9)
+    v4 := (v4 + k * (17 : UInt64)) ^^^ (v4 >>> 11)
     i := i + 1
   return v1 ^^^ v2 ^^^ v3 ^^^ v4
 
