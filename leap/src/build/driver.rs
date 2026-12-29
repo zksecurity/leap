@@ -4466,6 +4466,13 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
     // have no commands to elaborate: prepare header options without building the environment or running
     // imported initializers in the parent, so both happen once inside the forked program process.
     if defer_program_inits && cx.reference.is_none() && fe.file.pos as usize >= text.len() {
+        // This wrapper skips begin_module_start, which normally drains the program's
+        // imports. Wait before forking so a dynamic import on a separate kernel
+        // session sees the committed sections even if it runs ahead of the parent.
+        if let Some(kernel) = &mut cx.e.m.kernel && let Err(reason) = kernel.flush_imports() {
+            if !kernel.alive() { cx.retire_kernel(reason.clone()); }
+            return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
+        }
         if let Err(reason) = crate::elab::lean_meta::prepare_program_module(&mut cx.e, &display, &text, settings) {
             return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
         }

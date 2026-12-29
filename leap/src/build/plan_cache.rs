@@ -1564,17 +1564,17 @@ fn validate_settled_with_bg<T: Send>(
     let aborted = std::sync::atomic::AtomicBool::new(false);
     let deferred_hash_checks: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-    let (fs_ok, git_ok, bg_out) = std::thread::scope(|s| {
+    let (fs_ok, git_ok, bg_out) = leap_sys::process::scope(|s| {
         let git_handle = (!obs.spawned.is_empty()).then(|| {
             let aborted = &aborted;
             let query_cache = query_cache.as_deref();
-            s.spawn(move || {
+            s.spawn_join(move || {
                 super::par::all_indexed_abort(obs.spawned.len(), aborted, |i| {
                     run_query(&obs.spawned[i], query_cache) == rec.spawned[i]
                 })
             })
         });
-        let bg_handle = s.spawn(bg);
+        let bg_handle = s.spawn_join(bg);
 
         let parent_map: rustc_hash::FxHashMap<&[u8], Option<PathBuf>> = if obs.real.len() > 8 {
             let mut unique_parents: Vec<&Path> = Vec::new();

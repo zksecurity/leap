@@ -1246,7 +1246,7 @@ impl<C: Core> Elab<C> {
                     let component = (!fields.is_empty()).then_some(IdentComponent { index: 0, fields: Some(fields.len()) });
                     me.check_term_deprecation(id, fe, component, crate::elab::lean_meta::DeprecationHint::Ident)?;
                     let info_stx = me.ident_component_syntax(id, component);
-                    me.add_term_info(&info_stx, fe, expected, None, super::info_tree::Elaborator::Anonymous, false);
+                    let fe = me.term_with_info(&info_stx, fe, expected);
                     let e = me.elab_app_lvals(fe, lv, named2, args2, expected, explicit, ellipsis)?;
                     if overloaded { me.ensure_has_type(expected, e) } else { Ok(e) }
                 })?;
@@ -1494,10 +1494,11 @@ impl<C: Core> Elab<C> {
         Syntax::with_info(crate::syntax::Node::Ident(sub_name, crate::syntax::IdentMeta::EMPTY), info)
     }
 
-    /// `addProjTermInfo`: the projection's field `stx`, as an `identProj` node, elaborated to `e`.
-    fn add_proj_term_info(&mut self, stx: &Syntax, e: Expr) {
+    /// `addProjTermInfo`: the projection's field `stx`, as an `identProj` node, elaborated to `e` ([`Elab::term_with_info`]).
+    #[must_use]
+    fn proj_term_with_info(&mut self, stx: &Syntax, e: Expr) -> Expr {
         let node = Syntax::node(self.k.ident_proj, vec![stx.clone()]);
-        self.add_term_info(&node, e, None, None, super::info_tree::Elaborator::Anonymous, false);
+        self.term_with_info(&node, e, None)
     }
 
     /// `mkProjAndCheck`: no data projected out of a proof.
@@ -1543,7 +1544,7 @@ impl<C: Core> Elab<C> {
             match res {
                 LRes::ProjIdx(s, idx) => {
                     f = self.mk_proj_and_check(s, idx, f)?;
-                    self.add_term_info(reference, f, None, None, super::info_tree::Elaborator::Anonymous, false);
+                    f = self.term_with_info(reference, f, None);
                     if last {
                         return self.elab_app_args(f, named, args, expected, explicit, ellipsis, true);
                     }
@@ -1560,7 +1561,7 @@ impl<C: Core> Elab<C> {
                     let pf = self.with_ref(reference, |me| me.mk_const(fi.proj_fn, &levels))?;
                     self.check_term_deprecation(reference, pf, component, crate::elab::lean_meta::DeprecationHint::Field)?;
                     let proj_stx = self.ident_component_syntax(reference, component);
-                    self.add_proj_term_info(&proj_stx, pf);
+                    let pf = self.proj_term_with_info(&proj_stx, pf);
                     let np = match self.m.const_kind(base_s) {
                         Some(crate::env::Kind::Induct { nparams, .. }) => *nparams,
                         _ => 0,
@@ -1582,7 +1583,7 @@ impl<C: Core> Elab<C> {
                     let pf = self.with_ref(reference, |me| me.mk_const(c, &levels))?;
                     self.check_term_deprecation(reference, pf, component, crate::elab::lean_meta::DeprecationHint::Field)?;
                     let proj_stx = self.ident_component_syntax(reference, component);
-                    self.add_proj_term_info(&proj_stx, pf);
+                    let pf = self.proj_term_with_info(&proj_stx, pf);
                     if last {
                         let (args2, named2) = self.add_lval_arg(base_s, f3, args.clone(), named.clone(), pf, explicit)?;
                         return self.elab_app_args(pf, named2, args2, expected, explicit, ellipsis, true);
@@ -1592,7 +1593,7 @@ impl<C: Core> Elab<C> {
                 }
                 LRes::LocalRec(base, fv) => {
                     let proj_stx = self.ident_component_syntax(reference, component);
-                    self.add_proj_term_info(&proj_stx, fv);
+                    let fv = self.proj_term_with_info(&proj_stx, fv);
                     if last {
                         let (args2, named2) = self.add_lval_arg(base, f, args.clone(), named.clone(), fv, explicit)?;
                         return self.elab_app_args(fv, named2, args2, expected, explicit, ellipsis, true);

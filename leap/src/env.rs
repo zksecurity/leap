@@ -853,7 +853,7 @@ pub(crate) struct Walk {
 const ZYGOTE_CONST_BASE: usize = 0x5c00_0000_0000;
 const ZYGOTE_CONST_CAP: usize = 16 << 30;
 
-static ZYGOTE_CONST_ARENA: OnceLock<std::sync::Mutex<Result<lean_rt::region::RegionArena, ()>>> = OnceLock::new();
+static ZYGOTE_CONST_ARENA: std::sync::Mutex<Option<Result<lean_rt::region::RegionArena, ()>>> = std::sync::Mutex::new(None);
 
 fn zygote_const_append(file: &std::fs::File, offset: usize, len: usize) -> Option<&'static [u8]> {
     if crate::build::recovery::in_lane()
@@ -862,13 +862,13 @@ fn zygote_const_append(file: &std::fs::File, offset: usize, len: usize) -> Optio
     {
         return None;
     }
-    let mu = ZYGOTE_CONST_ARENA.get_or_init(|| {
+    let mut guard = ZYGOTE_CONST_ARENA.lock().ok()?;
+    let slot = guard.get_or_insert_with(|| {
         let dir = crate::elab::lean_meta::cache_dir().join("region-packs");
-        std::sync::Mutex::new(lean_rt::region::RegionArena::open_bytes(&dir, ZYGOTE_CONST_BASE, ZYGOTE_CONST_CAP)
-            .map_err(|e| eprintln!("zygote constant pack: not opened, each process maps the build's constants itself: {e}")))
+        lean_rt::region::RegionArena::open_bytes(&dir, ZYGOTE_CONST_BASE, ZYGOTE_CONST_CAP)
+            .map_err(|e| eprintln!("zygote constant pack: not opened, each process maps the build's constants itself: {e}"))
     });
-    let mut guard = mu.lock().ok()?;
-    let Ok(arena) = guard.as_mut() else { return None };
+    let Ok(arena) = slot.as_mut() else { return None };
     arena.append_bytes(file, offset, len).unwrap_or_else(|e| {
         eprintln!("zygote constant pack: a section not appended, each process maps it itself: {e}");
         None
@@ -879,13 +879,14 @@ fn zygote_const_append(file: &std::fs::File, offset: usize, len: usize) -> Optio
 /// fresh per-worker unlinked pack file; an inherited arena already refuses child appends by
 /// owner PID in [`lean_rt::region::RegionArena::append_bytes`].
 pub(crate) fn after_fork() {
-    let _ = ZYGOTE_CONST_ARENA.set(std::sync::Mutex::new(Err(())));
+    if let Ok(mut guard) = ZYGOTE_CONST_ARENA.lock() {
+        let _ = guard.get_or_insert(Err(()));
+    }
 }
 
 fn zygote_const_used_range() -> Option<lean_rt::region::RegionRange> {
-    let mu = ZYGOTE_CONST_ARENA.get()?;
-    let guard = mu.lock().ok()?;
-    let Ok(arena) = guard.as_ref() else { return None };
+    let guard = ZYGOTE_CONST_ARENA.lock().ok()?;
+    let Ok(arena) = guard.as_ref()? else { return None };
     arena.used_range()
 }
 
@@ -946,13 +947,11 @@ struct ArtifactTable {
     by_hash: rustc_hash::FxHashMap<crate::artifact::Hash, u32>,
 }
 
-fn artifact_table() -> &'static std::sync::Mutex<ArtifactTable> {
-    static TABLE: OnceLock<std::sync::Mutex<ArtifactTable>> = OnceLock::new();
-    TABLE.get_or_init(|| std::sync::Mutex::new(ArtifactTable { hashes: Vec::new(), by_hash: Default::default() }))
-}
+static ARTIFACT_TABLE: std::sync::Mutex<Option<ArtifactTable>> = std::sync::Mutex::new(None);
 
 fn intern_artifact(hash: crate::artifact::Hash) -> u32 {
-    let mut t = artifact_table().lock().expect("artifact table");
+    let mut guard = ARTIFACT_TABLE.lock().expect("artifact table");
+    let t = guard.get_or_insert_with(|| ArtifactTable { hashes: Vec::new(), by_hash: Default::default() });
     if let Some(&id) = t.by_hash.get(&hash) {
         return id;
     }
@@ -963,7 +962,12 @@ fn intern_artifact(hash: crate::artifact::Hash) -> u32 {
 }
 
 pub(crate) fn artifact_hash(id: u32) -> crate::artifact::Hash {
-    artifact_table().lock().expect("artifact table").hashes[id as usize]
+    ARTIFACT_TABLE
+        .lock()
+        .expect("artifact table")
+        .as_ref()
+        .expect("artifact table initialized")
+        .hashes[id as usize]
 }
 
 /// Count distinct lanes that had to map each inherited constant section themselves.

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
@@ -15,8 +15,18 @@ const READ_AHEAD_MEMORY: u64 = 4 << 30;
 /// with enough memory available when the process first maps one, so that a build whose files are not in memory waits for
 /// the disk far less often. With less, or where the system does not tell, only the pages touched are read.
 pub fn reads_ahead() -> bool {
-    static READS_AHEAD: OnceLock<bool> = OnceLock::new();
-    *READS_AHEAD.get_or_init(|| reads_ahead_with(crate::memory::try_available_memory()))
+    // Atomic cache (0 = unset, 1 = false, 2 = true) avoids `OnceLock` (`queue::Once` on macOS)
+    // parking a pre-fork thread if parallel workers race on the first call.
+    static READS_AHEAD: AtomicU8 = AtomicU8::new(0);
+    match READS_AHEAD.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let v = reads_ahead_with(crate::memory::try_available_memory());
+            READS_AHEAD.store(if v { 2 } else { 1 }, Ordering::Relaxed);
+            v
+        }
+    }
 }
 
 fn reads_ahead_with(available: Option<u64>) -> bool {
@@ -33,8 +43,18 @@ const DEFAULT_MAPPINGS: usize = 65530;
 
 /// How many mappings a process may have (`vm.max_map_count`).
 pub fn max_mappings() -> usize {
-    static MAX: OnceLock<usize> = OnceLock::new();
-    *MAX.get_or_init(|| std::fs::read_to_string("/proc/sys/vm/max_map_count").ok().and_then(|n| n.trim().parse().ok()).unwrap_or(DEFAULT_MAPPINGS))
+    static MAX: AtomicUsize = AtomicUsize::new(0);
+    let cached = MAX.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let v = std::fs::read_to_string("/proc/sys/vm/max_map_count")
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .filter(|&n| n != 0)
+        .unwrap_or(DEFAULT_MAPPINGS);
+    MAX.store(v, Ordering::Relaxed);
+    v
 }
 
 /// The mappings of this process now, where the system tells.
@@ -245,8 +265,14 @@ impl<T: Copy> MapAllocation<T> {
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
     if cfg!(all(target_arch = "aarch64", target_os = "macos")) { return 16384; }
-    static PAGE: OnceLock<usize> = OnceLock::new();
-    *PAGE.get_or_init(aux_page_size)
+    static PAGE: AtomicUsize = AtomicUsize::new(0);
+    let cached = PAGE.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let page = aux_page_size();
+    PAGE.store(page, Ordering::Relaxed);
+    page
 }
 
 // The kernel worker cannot open /proc/self/auxv after disabling dumpability.

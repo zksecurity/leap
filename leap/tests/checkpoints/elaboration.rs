@@ -1572,6 +1572,25 @@ fn elab_general_compat_matches_stock() {
     ]);
 }
 
+/// The identifiers and projections of a pattern have the info that stock gives them, which linters and the editor read: functions with their
+/// arguments, projections in inaccessible terms, and what binds a variable (#1243).
+#[test]
+fn terms_of_patterns_have_stocks_info() {
+    let fixture = Project::temporary("pattern_terms");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    std::fs::write(root.join("Test.lean"), include_str!("../fixtures/pattern_terms.lean")).unwrap();
+    let messages = |command: &mut Command| {
+        let out = run_fixture_command(command.current_dir(root).arg("Test.lean").env("ELAN_HOME", &elan).env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let stock = messages(&mut Command::new(elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean")));
+    assert!(stock.contains("2: Bar.b false"), "{stock}");
+    assert_eq!(messages(Command::new(&leap).args(["env", "lean"]).env("HOME", &home)), stock);
+}
+
 /// Restoring after a postponed synthetic metavariable re-postpones (`resumePostponed`,
 /// `SavedState.restore (restoreInfo := true)`) drops the partial info written by `withInfoHole`,
 /// so enclosing `withSaveParentDeclInfoContext` (`let rec` / `where`) does not substitute a stale

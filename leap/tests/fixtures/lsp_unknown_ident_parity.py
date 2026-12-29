@@ -83,6 +83,19 @@ def request_actions(client: LspClient, rng: dict, only: list[str] | None = None)
     return out
 
 
+def cancelled_or_newest(response, version):
+    """That the answer to a request for code actions, which an edit is to cancel, is right: an empty one, or, from a server that has come to the
+    request only after the edit, the import for the newest `version`. The same for both, as only time decides which one comes."""
+    actions = response.get("result") or []
+    if actions:
+        imports = [a for a in actions if a.get("title") == "Import extraSpecialValue from App.Extra"]
+        assert imports and all((a.get("edit") or {}).get("documentChanges") for a in imports), actions
+        for action in actions:
+            for change in (action.get("edit") or {}).get("documentChanges") or []:
+                assert change["textDocument"]["version"] == version, f"an answer for an earlier version than {version}: {action}"
+    return "cancelled, or for the newest version"
+
+
 def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cancel: bool = False) -> dict:
     client = LspClient(cmd, project_dir, env=extra_env)
     client.start()
@@ -218,7 +231,8 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         # 3b. `didChange` in a declaration ABOVE the `codeAction` range while `mid2_ver` is still
         #     elaborating: put a nontrivial proof between the edited command and the target so
         #     neither server can reach `midElabDef2` before reading the second `didChange`. Stock
-        #     cancels from the changed command onward and returns `[]` promptly (without `-32801`).
+        #     cancels from the changed command onward and returns `[]` promptly (without `-32801`), unless it
+        #     reads both changes before it comes to the request.
         slow_steps = "\n".join(
             f"  have h{i} : Nat.add {i} 0 = {i} := by simp only [Nat.add_zero]"
             for i in range(40)
@@ -256,11 +270,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         assert "error" not in above_resp, (
             f"expected empty codeAction result after edit above range, got: {above_resp}"
         )
-        out["did_change_mid_elab_above"] = [
-            (a.get("title", ""), a.get("kind"), a.get("edit"))
-            for a in (above_resp.get("result") or [])
-        ]
-        assert out["did_change_mid_elab_above"] == [], out["did_change_mid_elab_above"]
+        out["did_change_mid_elab_above"] = cancelled_or_newest(above_resp, above_ver)
         cur_ver, cur_src = above_ver, above_src
         client.wait_for_diagnostics(main_uri, cur_ver)
 
@@ -325,11 +335,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         assert "error" not in same_resp, (
             f"expected empty codeAction result after same-command edit, got: {same_resp}"
         )
-        out["did_change_same_cmd_after_range"] = [
-            (a.get("title", ""), a.get("kind"), a.get("edit"))
-            for a in (same_resp.get("result") or [])
-        ]
-        assert out["did_change_same_cmd_after_range"] == [], out["did_change_same_cmd_after_range"]
+        out["did_change_same_cmd_after_range"] = cancelled_or_newest(same_resp, same_edit_ver)
         cur_ver, cur_src = same_edit_ver, same_edit_src
         client.wait_for_diagnostics(main_uri, cur_ver)
 

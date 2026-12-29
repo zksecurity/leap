@@ -6,12 +6,18 @@ const THREADS: usize = 16;
 
 /// Cached `available_parallelism()` capped at [`THREADS`], avoiding repeated Linux cgroup file scans per `par::map` call.
 pub(crate) fn threads() -> usize {
-    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        std::thread::available_parallelism()
-            .map_or(THREADS, std::num::NonZeroUsize::get)
-            .min(THREADS)
-    })
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CACHED: AtomicUsize = AtomicUsize::new(0);
+    let cached = CACHED.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let n = std::thread::available_parallelism()
+        .map_or(THREADS, std::num::NonZeroUsize::get)
+        .min(THREADS)
+        .max(1);
+    CACHED.store(n, Ordering::Relaxed);
+    n
 }
 
 /// `f` of each of `items`, in order, on up to [`THREADS`] threads, each taking a contiguous share.
@@ -43,10 +49,10 @@ pub(crate) fn map_with_threads<T: Sync, U: Send>(items: &[T], max_threads: usize
         return items.iter().map(f).collect();
     }
     let share = items.len().div_ceil(max_threads).max(1);
-    std::thread::scope(|s| {
+    leap_sys::process::scope(|s| {
         let mut chunks = items.chunks(share);
         let first = chunks.next().unwrap_or(&[]);
-        let parts: Vec<_> = chunks.map(|part| s.spawn(|| part.iter().map(&f).collect::<Vec<U>>())).collect();
+        let parts: Vec<_> = chunks.map(|part| s.spawn_join(|| part.iter().map(&f).collect::<Vec<U>>())).collect();
         let mut out: Vec<U> = first.iter().map(&f).collect();
         for part in parts {
             out.extend(part.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
@@ -113,10 +119,9 @@ pub(crate) fn after<U: Send + Sync>(needs: &[Vec<usize>], f: impl Fn(usize, &[st
                 now.0.extend(free);
             }
         };
-        std::thread::scope(|s| {
-            let others: Vec<_> = (1..workers).map(|_| s.spawn(work)).collect();
+        leap_sys::process::scope(|s| {
+            for _ in 1..workers { s.spawn(work); }
             work();
-            for other in others { other.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)); }
         });
     }
     done.into_iter().map(|r| r.into_inner().expect("every index done")).collect()
@@ -147,25 +152,23 @@ pub(crate) fn all_indexed_abort(
         return !abort.load(Ordering::Relaxed);
     }
     let share = len.div_ceil(cpus).max(1);
-    std::thread::scope(|s| {
+    leap_sys::process::scope(|s| {
         let mut ranges = (0..len).step_by(share).map(|start| start..(start + share).min(len));
         let first = ranges.next().unwrap_or(0..0);
-        let parts: Vec<_> = ranges
-            .map(|range| {
-                let f = &f;
-                s.spawn(move || {
-                    for i in range {
-                        if abort.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        if !f(i) {
-                            abort.store(true, Ordering::Relaxed);
-                            return;
-                        }
+        for range in ranges {
+            let f = &f;
+            s.spawn(move || {
+                for i in range {
+                    if abort.load(Ordering::Relaxed) {
+                        return;
                     }
-                })
-            })
-            .collect();
+                    if !f(i) {
+                        abort.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            });
+        }
         for i in first {
             if abort.load(Ordering::Relaxed) {
                 break;
@@ -174,9 +177,6 @@ pub(crate) fn all_indexed_abort(
                 abort.store(true, Ordering::Relaxed);
                 break;
             }
-        }
-        for part in parts {
-            part.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         }
     });
     !abort.load(Ordering::Relaxed)

@@ -18639,7 +18639,7 @@ fn add_decl_in<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>) -> R<Obj<lean_rt::
     });
     super::leave_caller(rt, view);
     let r = r?;
-    if async_check {
+    if async_check && r.borrow().ok().is_some() {
         advance_decl_ngen(rt, call.state)?;
     }
     Ok(r)
@@ -18729,6 +18729,14 @@ fn decode_decls<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<Vec<crate::elab::de
     Ok(aux)
 }
 
+/// Whether `name` is already declared on the current environment branch (`Environment.containsOnBranch`),
+/// covering both published constants visible in the caller's branch view and uncommitted `aux_decls` staged
+/// earlier on the same branch.
+fn already_declared_on_branch<C: Core>(elab: &crate::elab::Elab<C>, name: Name) -> bool {
+    elab.m.sees_name_in_view(name)
+        || (!elab.m.branch_hides(name) && elab.aux_decls.iter().any(|d| d.name == name))
+}
+
 /// A raw mutual declaration has one safety annotation and one list of universe parameters for the block.
 /// Check the headers before encoding the kernel request, whose constants have unique names.
 fn mutual_header_error<C: Core>(elab: &crate::elab::Elab<C>, defs: &[crate::elab::decl::AuxDecl]) -> Option<crate::kernel::report::Report> {
@@ -18750,7 +18758,7 @@ fn mutual_header_error<C: Core>(elab: &crate::elab::Elab<C>, defs: &[crate::elab
         if !seen.insert(def.name) {
             return invalid(&format!("invalid mutual definition, duplicate declaration name '{}'", names.display(def.name)));
         }
-        if elab.m.sees_name_in_view(def.name) {
+        if already_declared_on_branch(elab, def.name) {
             return Some(Report::already_declared(names, def.name));
         }
     }
@@ -18772,10 +18780,7 @@ fn check_staged_add_decl<C: Core>(
     let limits = crate::kernel::worker::Limits { heartbeats: limit.heartbeats, max_rec_depth: limit.max_rec_depth, cancelled: &|| false };
     let elab = rt.elab();
     let names: Vec<_> = aux.iter().map(|x| x.name).collect();
-    if let [name] = names.as_slice()
-        && (elab.m.sees_name_in_view(*name)
-            || !elab.m.branch_hides(*name) && elab.aux_decls.iter().any(|d| d.name == *name))
-    {
+    if let [name] = names.as_slice() && already_declared_on_branch(elab, *name) {
         let report = crate::core::KernelReport::without_source(
             crate::kernel::report::Report::already_declared(&elab.m.st_ref().names, *name),
         );
@@ -18816,10 +18821,11 @@ fn check_staged_add_decl<C: Core>(
         }
         _ => None,
     };
+    let axiom_names: Vec<_> = names.iter().copied().filter(|&n| !already_declared_on_branch(elab, n)).collect();
     let axiom = if matches!(&refusal, StagedRefusal::Kernel(Some(r), _) if r.exhausted()) {
         None
     } else {
-        elab.add_as_axiom_with(&names, at_type, |me, a| me.check_staged_aux(&[a], false, &limits))
+        elab.add_as_axiom_with(&axiom_names, at_type, |me, a| me.check_staged_aux(&[a], false, &limits))
     };
     if let Some(reason) = elab.m.kernel_internal_failure() { return trap(reason); }
     let mut retained = None;
@@ -18970,6 +18976,19 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
     let limit = super::boundary::declaration_limit(rt, opts)?;
     let crate::kernel::worker::CheckLimit { heartbeats, max_rec_depth } = limit;
     let mutual = d.obj_tag() == 5;
+    let older = rt.host.realizing.last().copied().flatten();
+    // Match `AddDecl.lean:150-151`: reject a singleton declaration whose name is already on the current branch
+    // before `warnIfUsesSorry` or staging an async check, so re-entrant term elaborators and speculative branches
+    // observe `Kernel.Exception.alreadyDeclared` instead of staging duplicates.
+    if older.is_none()
+        && let [d] = aux.as_slice()
+        && already_declared_on_branch(rt.elab(), d.name)
+    {
+        let report = crate::core::KernelReport::without_source(
+            crate::kernel::report::Report::already_declared(&rt.elab().m.st_ref().names, d.name),
+        );
+        return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
+    }
     // Constants of these names that an environment Lean code went back from has stay for the environments that have
     // them, superseded where these are bound.
     let added: Vec<Name> = aux.iter().map(|x| x.name).collect();
@@ -18991,7 +19010,6 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
     // elaborator's. Realizations for an already visible declaration run in the attribute's context and keep their
     // original proofs and export metadata, and the handler's own declarations (`mkAuxLemma`) are added as any
     // command's.
-    let older = rt.host.realizing.last().copied().flatten();
     if let Some(attr) = rt.host.adds_native.clone().filter(|_| rt.host.realizing.last() == Some(&None)) {
         let names: Vec<String> = aux.iter().map(|x| rt.elab().m.st_ref().names.display(x.name).to_string()).collect();
         let msg = format!("attribute {attr}: Lean's code adds {}, which must be the native elaborator's", names.join(", "));

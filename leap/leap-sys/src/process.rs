@@ -921,6 +921,29 @@ impl Drop for PidFd {
     }
 }
 
+/// Handle returned by [`ForkSafeScope::spawn_join`] that explicitly joins via `pthread_join` on
+/// [`ScopedHandle::join`] or on drop (so early returns or panics still join before `std::thread::scope`
+/// can call `Thread::park()`).
+#[must_use = "dropping a ScopedHandle immediately joins the spawned thread"]
+pub struct ScopedHandle<'scope, T>(Option<std::thread::ScopedJoinHandle<'scope, T>>);
+
+impl<'scope, T> ScopedHandle<'scope, T> {
+    /// Wait for the spawned thread to exit and return its result.
+    pub fn join(mut self) -> std::thread::Result<T> {
+        self.0.take().expect("scoped handle already joined").join()
+    }
+}
+
+impl<T> Drop for ScopedHandle<'_, T> {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            if let Err(panic) = h.join() && !std::thread::panicking() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+}
+
 /// Scoped thread spawner for [`scope`] whose threads are always joined explicitly via `pthread_join`
 /// before the underlying [`std::thread::scope`] returns.
 ///
@@ -946,6 +969,15 @@ impl<'scope, 'env: 'scope> ForkSafeScope<'scope, 'env> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(self.inner.spawn(f));
+    }
+
+    /// Spawn a scoped thread returning `T` whose [`ScopedHandle`] joins explicitly on `.join()` or drop.
+    pub fn spawn_join<F, T>(&self, f: F) -> ScopedHandle<'scope, T>
+    where
+        F: FnOnce() -> T + Send + 'scope,
+        T: Send + 'scope,
+    {
+        ScopedHandle(Some(self.inner.spawn(f)))
     }
 
     fn join_all(self) -> Option<Box<dyn std::any::Any + Send>> {
@@ -2453,5 +2485,41 @@ mod fork_thread_tests {
         assert!(res.is_err(), "worker panic must propagate out of process::scope");
         assert!(done.load(Ordering::Acquire), "all scoped workers must be joined before scope unwinds");
         assert_no_extra_threads("test-scope-panic");
+    }
+
+    #[test]
+    fn scope_spawn_join_drops_early_without_parking_before_fork() {
+        std::thread::spawn(|| {
+            let val: Result<usize, &str> = scope(|s| {
+                let h1 = s.spawn_join(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    42usize
+                });
+                let _h2 = s.spawn_join(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    99usize
+                });
+                if true {
+                    return Err("early return");
+                }
+                Ok(h1.join().unwrap())
+            });
+            assert_eq!(val, Err("early return"));
+            match fork_process().unwrap() {
+                None => {
+                    std::thread::park_timeout(std::time::Duration::from_millis(5));
+                    exit_now(0);
+                }
+                Some(pid) => {
+                    let st = wait(pid).unwrap();
+                    assert!(
+                        libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0,
+                        "forked child must survive parking after early-dropped ScopedHandle, got {st:#x}"
+                    );
+                }
+            }
+        })
+        .join()
+        .unwrap();
     }
 }

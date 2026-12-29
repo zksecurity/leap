@@ -2410,12 +2410,38 @@ pub(super) fn startup_pack_range() -> Option<(usize, usize)> {
     STARTUP_PACK.with(|cell| cell.borrow().as_ref().map(|p| (p.range.begin(), p.range.size())))
 }
 
+/// Retention budget for `~/.cache/leap/region-packs/`.
+///
+/// On 4 KiB-page hosts, only multi-module builds and workspace-prefix sets write packs, so keeping at
+/// most 2 packs suffices. On `> 4 KiB` hosts (e.g. Apple Silicon macOS at 16 KiB), standalone and
+/// single-module builds also rely on packs to avoid CoW-relocating 4 KiB-aligned sections; a fixed
+/// count of 2 thrashes whenever a user switches between two Mathlib projects plus a toolchain-only
+/// build or prewarm. An 8 GiB byte budget walks packs newest-first and keeps each pack that fits in
+/// the remaining budget (so an older smaller pack, such as the toolchain pack, can stay when a larger
+/// older pack is evicted), keeping two Mathlib packs (~2.3 GiB each) plus a toolchain pack (~1.5 GiB)
+/// resident together (~6.1 GiB) while capping disk usage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionPackBudget {
+    Count(usize),
+    Bytes(u64),
+}
+
+const REGION_PACK_MAX_BYTES_LARGE_PAGE: u64 = 8 << 30;
+
+fn region_pack_budget_for_page_size(page_size: usize) -> RegionPackBudget {
+    if page_size > crate::artifact::PAGE {
+        RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE)
+    } else {
+        RegionPackBudget::Count(2)
+    }
+}
+
 /// Pack all immutable reachable artifact sections (`Entries`, `ColdEntries`, `Ir`) into a single cached read-only
 /// `MAP_SHARED` file at `STARTUP_PACK_BASE`, collapsing thousands of per-module `rw-p` VMAs into one VMA.
-fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, max_packs: usize) {
+fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, budget: RegionPackBudget) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let now = std::time::SystemTime::now();
-    let mut packs: Vec<(std::time::SystemTime, String)> = Vec::new();
+    let mut packs: Vec<(std::time::SystemTime, u64, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
@@ -2429,20 +2455,43 @@ fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, max_packs: usize) 
             continue;
         }
         if let Some(stem) = name.strip_suffix(".pack") {
-            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            packs.push((mtime, stem.to_string()));
+            let meta = entry.metadata().ok();
+            let mtime = meta.as_ref().and_then(|m| m.modified().ok()).unwrap_or(std::time::UNIX_EPOCH);
+            let size = meta.map_or(0, |m| m.len());
+            packs.push((mtime, size, stem.to_string()));
         }
     }
-    if packs.len() <= max_packs { return; }
     packs.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut kept = 0usize;
-    for (_, stem) in packs {
-        if stem == keep_stem || kept + 1 < max_packs {
-            kept += 1;
-            continue;
+    match budget {
+        RegionPackBudget::Count(max_packs) => {
+            if packs.len() <= max_packs { return; }
+            let mut kept = 0usize;
+            for (_, _, stem) in packs {
+                if stem == keep_stem || kept + 1 < max_packs {
+                    kept += 1;
+                    continue;
+                }
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
+            }
         }
-        let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
-        let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
+        RegionPackBudget::Bytes(max_bytes) => {
+            let mut used: u64 = packs
+                .iter()
+                .find(|(_, _, stem)| stem == keep_stem)
+                .map_or(0, |(_, size, _)| *size);
+            for (_, size, stem) in packs {
+                if stem == keep_stem {
+                    continue;
+                }
+                if used.saturating_add(size) <= max_bytes {
+                    used = used.saturating_add(size);
+                    continue;
+                }
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
+            }
+        }
     }
 }
 
@@ -2614,7 +2663,7 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     } else {
         let _ = std::fs::remove_file(&idx_tmp);
     }
-    prune_region_packs(&dir, &stem, 2);
+    prune_region_packs(&dir, &stem, region_pack_budget_for_page_size(leap_sys::mmap::page_size()));
     Some((key, pack_path, idx_path))
 }
 
@@ -12415,5 +12464,55 @@ mod region_header_cache_tests {
         assert!(should_create_startup_pack(false, true, 4096));
         assert!(should_create_startup_pack(false, false, 16384));
         assert!(should_create_startup_pack(false, false, 65536));
+    }
+
+    #[test]
+    fn region_pack_budget_uses_byte_cap_on_large_pages_and_count_on_4k() {
+        assert_eq!(region_pack_budget_for_page_size(4096), RegionPackBudget::Count(2));
+        assert_eq!(
+            region_pack_budget_for_page_size(16384),
+            RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE),
+        );
+        assert_eq!(
+            region_pack_budget_for_page_size(65536),
+            RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE),
+        );
+    }
+
+    #[test]
+    fn prune_region_packs_byte_budget_keeps_two_mathlib_plus_toolchain_and_evicts_lru() {
+        let dir = crate::cli::TempDir::new("leap-region-pack-prune");
+        let write_pack = |stem: &str, bytes: usize, age_secs: u64| {
+            let p = dir.path().join(format!("{stem}.pack"));
+            let i = dir.path().join(format!("{stem}.idx"));
+            std::fs::write(&p, vec![0u8; bytes]).unwrap();
+            std::fs::write(&i, b"idx").unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        };
+
+        // Two Mathlib packs (2300 each) + toolchain pack (1500) = 6100 <= 8000: all three stay.
+        write_pack("mathlib-a", 2300, 300);
+        write_pack("mathlib-b", 2300, 200);
+        write_pack("toolchain", 1500, 100);
+        prune_region_packs(dir.path(), "toolchain", RegionPackBudget::Bytes(8000));
+        assert!(dir.path().join("mathlib-a.pack").exists());
+        assert!(dir.path().join("mathlib-b.pack").exists());
+        assert!(dir.path().join("toolchain.pack").exists());
+
+        // Adding a fourth 2300-byte pack (8400 > 8000) evicts only the oldest (mathlib-a).
+        write_pack("mathlib-c", 2300, 10);
+        prune_region_packs(dir.path(), "mathlib-c", RegionPackBudget::Bytes(8000));
+        assert!(!dir.path().join("mathlib-a.pack").exists());
+        assert!(!dir.path().join("mathlib-a.idx").exists());
+        assert!(dir.path().join("mathlib-b.pack").exists());
+        assert!(dir.path().join("toolchain.pack").exists());
+        assert!(dir.path().join("mathlib-c.pack").exists());
+
+        // keep_stem always survives even when it alone exceeds max_bytes.
+        prune_region_packs(dir.path(), "mathlib-c", RegionPackBudget::Bytes(1000));
+        assert!(dir.path().join("mathlib-c.pack").exists());
+        assert!(!dir.path().join("mathlib-b.pack").exists());
+        assert!(!dir.path().join("toolchain.pack").exists());
     }
 }

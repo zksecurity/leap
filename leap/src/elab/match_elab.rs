@@ -1538,11 +1538,13 @@ impl<C: Core> Elab<C> {
         erase(self.m.st(), key, e)
     }
 
-    /// `Match.isNamedPattern?`: `namedPattern α x p h`.
-    fn named_pattern_args(&mut self, e: Expr) -> Option<Vec<Expr>> {
-        let (f, args) = self.m.st_ref().app_args(e);
+    /// `Match.isNamedPattern?`: the function and arguments of `namedPattern α x p h`, through metadata on it and on the function.
+    fn named_pattern(&mut self, e: Expr) -> Option<(Expr, Vec<Expr>)> {
         let np = self.m.n("namedPattern");
-        (self.m.st_ref().const_name(f) == Some(np) && args.len() == 4).then(|| args.to_vec())
+        let st = self.m.st_ref();
+        let consume = |mut e| { while let E::MData(_, inner) = st.get(e) { e = inner; } e };
+        let (f, args) = st.app_args(consume(e));
+        (args.len() == 4 && st.const_name(consume(f)) == Some(np)).then(|| (f, args.to_vec()))
     }
 
     /// Lean's `arrayLit?` and `listLit?`: recognize literal applications through metadata on their spines.
@@ -1606,7 +1608,7 @@ impl<C: Core> Elab<C> {
             }
             return Ok(self.mk_array_lit_pub(t, &ys));
         }
-        if let Some(args) = self.named_pattern_args(e) {
+        if let Some((f, args)) = self.named_pattern(e) {
             let (x, p, h) = (args[1], args[2], args[3]);
             let (xs, hs) = (self.m.st().strip_mdata(x), self.m.st().strip_mdata(h));
             if !matches!(self.m.st_ref().get(xs), E::FVar(_)) || !matches!(self.m.st_ref().get(hs), E::FVar(_)) {
@@ -1615,7 +1617,6 @@ impl<C: Core> Elab<C> {
             self.dep_add_var(st, xs);
             let p = self.dep_normalize(st, p, user_name)?;
             self.dep_add_var(st, hs);
-            let (f, _) = self.m.st_ref().app_args(e);
             return Ok(self.m.st().apps(f, &[args[0], x, p, h]));
         }
         if self.is_match_value(e)? {
@@ -1792,7 +1793,7 @@ impl<C: Core> Elab<C> {
             }
             return Ok(Pattern::ArrayLit(t, ps));
         }
-        if let Some(args) = self.named_pattern_args(e) {
+        if let Some((_, args)) = self.named_pattern(e) {
             let p = self.dep_to_pattern(args[2])?;
             return match (self.m.st_ref().get(args[1]), self.m.st_ref().get(args[3])) {
                 (E::FVar(x), E::FVar(h)) => Ok(Pattern::As(x, Box::new(p), h)),

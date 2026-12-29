@@ -544,22 +544,27 @@ impl<C: Core> Elab<C> {
         e
     }
 
+    /// `mkPatternWithRef`: `e`, a term of a pattern, with the syntax `stx` that it is of, unless it has one.
+    fn mk_pattern_with_ref(&mut self, e: Expr, stx: &Syntax) -> Expr {
+        let key = self.m.k().pattern_ref;
+        if let E::MData(kv, _) = self.m.st_ref().get(e)
+            && matches!(self.m.st_ref().kv_get(kv, key), Some(crate::expr::KVal::Syntax(_)))
+        {
+            return e;
+        }
+        let src = self.parser_view.as_ref().map_or_else(|| "".into(), |v| v.src.clone());
+        let stx = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &src);
+        let kv = self.m.st().kv(&[(key, crate::expr::KVal::Syntax(stx.into()))]);
+        self.m.st().mdata(kv, e)
+    }
+
     /// `Term.withTermInfoContext'`: the trees `f` records under a node for the term it elaborates `stx` to.
     /// In a pattern, the info is recorded once the pattern is elaborated (Lean annotates the pattern's terms with
     /// their syntax, `mkPatternWithRef`, for `savePatternInfo`).
     pub(crate) fn with_term_info_context(&mut self, elaborator: Elaborator, stx: &Syntax, expected: Option<Expr>, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
         if self.in_pattern {
             let e = f(self)?;
-            let key = self.m.k().pattern_ref;
-            if let E::MData(kv, _) = self.m.st_ref().get(e)
-                && matches!(self.m.st_ref().kv_get(kv, key), Some(crate::expr::KVal::Syntax(_)))
-            {
-                return Ok(e);
-            }
-            let src = self.parser_view.as_ref().map_or_else(|| "".into(), |v| v.src.clone());
-            let stx = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &src);
-            let kv = self.m.st().kv(&[(key, crate::expr::KVal::Syntax(stx.into()))]);
-            return Ok(self.m.st().mdata(kv, e));
+            return Ok(self.mk_pattern_with_ref(e, stx));
         }
         self.with_info_context(
             f,
@@ -568,8 +573,17 @@ impl<C: Core> Elab<C> {
         )
     }
 
-    /// `Term.addTermInfo'`: a leaf for the term `e` that `stx` stands for, outside patterns (Lean annotates a
-    /// pattern's terms instead, recorded once the pattern is elaborated).
+    /// `Term.addTermInfo`: a leaf for the term `e` that `stx` stands for. In a pattern, `e` with its syntax instead, by which the info is
+    /// recorded once the pattern is elaborated.
+    #[must_use]
+    pub(crate) fn term_with_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>) -> Expr {
+        if self.in_pattern { return self.mk_pattern_with_ref(e, stx); }
+        self.push_term_info(stx, e, expected, None, Elaborator::Anonymous, false);
+        e
+    }
+
+    /// `Term.addTermInfo'`: a leaf for the term `e` that `stx` stands for, outside patterns: what Lean marks in one is dropped with the
+    /// term that it returns.
     pub(crate) fn add_term_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>, lctx: Option<Ctx>, elaborator: Elaborator, is_binder: bool) {
         if !self.in_pattern { self.push_term_info(stx, e, expected, lctx, elaborator, is_binder); }
     }

@@ -2818,7 +2818,10 @@ pub fn mark_mt(o: O) { mark_mt_inner(o); }
 /// Address ranges `[begin, end)` of mapped compacted regions (`.olean`/`.ir`/`Section::Entries`/`Section::Ir`).
 /// Every object inside a compacted region has `rc == 0` and is never a `Task` or `Promise`, so `mark_persistent`
 /// and `mark_mt` can skip them without dereferencing their headers (avoiding major page faults on unfaulted pages).
-static IMMUTABLE_RANGES: std::sync::RwLock<Vec<(usize, usize)>> = std::sync::RwLock::new(Vec::new());
+///
+/// Uses `Mutex` (POSIX `pthread_mutex` on macOS) rather than `RwLock` (`queue::RwLock` on macOS) so cold-path
+/// misses cannot call `Thread::park()` before `fork()`; hot lookups stay in the TLS span cache.
+static IMMUTABLE_RANGES: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
 static IMMUTABLE_MIN: AtomicUsize = AtomicUsize::new(usize::MAX);
 static IMMUTABLE_MAX: AtomicUsize = AtomicUsize::new(0);
 static IMMUTABLE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -2853,7 +2856,7 @@ thread_local! {
 pub fn register_immutable_range(begin: usize, size: usize) {
     if size == 0 { return; }
     let end = begin.saturating_add(size);
-    let mut ranges = IMMUTABLE_RANGES.write().expect("immutable ranges lock");
+    let mut ranges = IMMUTABLE_RANGES.lock().expect("immutable ranges lock");
     let pos = ranges.partition_point(|r| r.0 < begin);
     ranges.insert(pos, (begin, end));
     let _ = IMMUTABLE_MIN.fetch_min(begin, Ordering::Release);
@@ -2865,7 +2868,7 @@ pub fn register_immutable_range(begin: usize, size: usize) {
 pub fn unregister_immutable_range(begin: usize, size: usize) {
     if size == 0 { return; }
     let end = begin.saturating_add(size);
-    let mut ranges = IMMUTABLE_RANGES.write().expect("immutable ranges lock");
+    let mut ranges = IMMUTABLE_RANGES.lock().expect("immutable ranges lock");
     if let Some(pos) = ranges.iter().position(|&r| r == (begin, end)) {
         ranges.remove(pos);
     }
@@ -2880,10 +2883,9 @@ pub fn unregister_immutable_range(begin: usize, size: usize) {
 /// most recently hit non-immutable (heap) span and immutable (region) span in registers so mixed graphs do
 /// not ping-pong through the TLS cache.
 ///
-/// A cache miss lazily holds a read guard on `IMMUTABLE_RANGES` until `SpanLookup` is dropped, so callers
-/// must not keep a `SpanLookup` alive across `register_immutable_range`/`unregister_immutable_range` or any
-/// call that constructs another `SpanLookup`.
-pub(crate) struct SpanLookup<'a> {
+/// Cold TLS-cache misses lock `IMMUTABLE_RANGES` only for the binary search and drop the lock immediately,
+/// avoiding cross-thread serialization during concurrent traversals and self-deadlock on nested lookups.
+pub(crate) struct SpanLookup {
     min: usize,
     max: usize,
     epoch: u64,
@@ -2891,10 +2893,9 @@ pub(crate) struct SpanLookup<'a> {
     mut_hi: usize,
     imm_lo: usize,
     imm_hi: usize,
-    guard: Option<std::sync::RwLockReadGuard<'a, Vec<(usize, usize)>>>,
 }
 
-impl SpanLookup<'_> {
+impl SpanLookup {
     #[inline(always)]
     pub(crate) fn new() -> Self {
         let max = IMMUTABLE_MAX.load(Ordering::Acquire);
@@ -2911,7 +2912,7 @@ impl SpanLookup<'_> {
         } else {
             ((0, 0), (0, 0))
         };
-        Self { min, max, epoch, mut_lo, mut_hi, imm_lo, imm_hi, guard: None }
+        Self { min, max, epoch, mut_lo, mut_hi, imm_lo, imm_hi }
     }
 
     #[inline(always)]
@@ -2969,19 +2970,25 @@ impl SpanLookup<'_> {
             self.record_inline(lo, hi, imm);
             return imm;
         }
-        let guard = self.guard.get_or_insert_with(|| IMMUTABLE_RANGES.read().expect("immutable ranges lock"));
-        let (lo, hi, imm) = range_span(guard, self.min, self.max, addr);
-        IMMUTABLE_SPAN_CACHE.with(|cache| {
-            let slot = (cache.next.get() as usize) & (SPAN_CACHE_LEN - 1);
-            cache.entries[slot].set((lo, hi, imm));
-            cache.next.set(((slot + 1) & (SPAN_CACHE_LEN - 1)) as u8);
-            if imm {
-                cache.last_imm.set((lo, hi));
-            } else {
-                cache.last_mut.set((lo, hi));
-            }
-        });
-        self.record_inline(lo, hi, imm);
+        let (lo, hi, imm, epoch) = {
+            let guard = IMMUTABLE_RANGES.lock().expect("immutable ranges lock");
+            let epoch = IMMUTABLE_EPOCH.load(Ordering::Acquire);
+            let (lo, hi, imm) = range_span(&guard, self.min, self.max, addr);
+            (lo, hi, imm, epoch)
+        };
+        if epoch == self.epoch {
+            IMMUTABLE_SPAN_CACHE.with(|cache| {
+                let slot = (cache.next.get() as usize) & (SPAN_CACHE_LEN - 1);
+                cache.entries[slot].set((lo, hi, imm));
+                cache.next.set(((slot + 1) & (SPAN_CACHE_LEN - 1)) as u8);
+                if imm {
+                    cache.last_imm.set((lo, hi));
+                } else {
+                    cache.last_mut.set((lo, hi));
+                }
+            });
+            self.record_inline(lo, hi, imm);
+        }
         imm
     }
 }
@@ -3049,7 +3056,7 @@ fn is_task_shared_node_done(r: Ref<'_>) -> bool {
 /// Marking on push prevents duplicate DAG references from entering the worklist and avoids re-checking
 /// popped nodes.
 #[inline(always)]
-fn enter_task_share(c: Ref<'_>, imm: &mut SpanLookup<'_>) -> bool {
+fn enter_task_share(c: Ref<'_>, imm: &mut SpanLookup) -> bool {
     if c.is_scalar() || imm.is_immutable(c.addr()) {
         return false;
     }
@@ -3121,7 +3128,7 @@ fn is_in_immutable_range(addr: usize) -> bool {
     if max == 0 || addr >= max { return false; }
     let min = IMMUTABLE_MIN.load(Ordering::Acquire);
     if addr < min { return false; }
-    let ranges = IMMUTABLE_RANGES.read().expect("immutable ranges lock");
+    let ranges = IMMUTABLE_RANGES.lock().expect("immutable ranges lock");
     range_span(&ranges, min, max, addr).2
 }
 
@@ -4665,8 +4672,8 @@ mod tests {
         assert!(arr.get().array_get(0).same(direct.get()));
         assert_eq!(arr.get().array_get(1).addr(), base + 0x100);
         // Dual-slot SpanLookup handles alternating heap and immutable addresses without deref.
-        // Force a TLS cache miss so `span` acquires the `IMMUTABLE_RANGES` read guard and must be
-        // dropped before `unregister_immutable_range` takes the write lock.
+        // Force a TLS cache miss and confirm `span` drops the `IMMUTABLE_RANGES` lock immediately
+        // after the lookup (so nested lookups or concurrent registrations cannot deadlock or block).
         IMMUTABLE_SPAN_CACHE.with(|cache| cache.epoch.set(0));
         {
             let mut span = SpanLookup::new();
@@ -4675,7 +4682,8 @@ mod tests {
                 assert!(!span.is_immutable(heap_addr));
                 assert!(span.is_immutable(base + 0x100));
             }
-            assert!(span.guard.is_some());
+            assert!(IMMUTABLE_RANGES.try_lock().is_ok());
+            assert!(SpanLookup::new().is_immutable(base + 0x100));
         }
         unregister_immutable_range(base, 4096);
         assert!(!is_in_immutable_range(base + 0x100));

@@ -3392,12 +3392,11 @@ impl<'a> Zygote<'a> {
             let wave_ref = &wave;
             let prep_ref = &prep_slots;
             let names_ref = &self.layout.names;
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
+            leap_sys::process::scope(|s| {
                 for _ in 0..workers {
                     let next = &next;
                     let out_mutex = &out_mutex;
-                    handles.push(s.spawn(move || loop {
+                    s.spawn(move || loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= wave_ref.len() {
                             return;
@@ -3411,10 +3410,7 @@ impl<'a> Zygote<'a> {
                             p.stream, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance,
                         );
                         out_mutex.lock().unwrap()[i] = Some(res);
-                    }));
-                }
-                for h in handles {
-                    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+                    });
                 }
             });
             out.into_iter().map(|r| r.expect("repack dispatch slot")).collect()
@@ -4069,12 +4065,21 @@ impl<'a> Zygote<'a> {
             let batch_ref = &batch;
             let names_ref = &self.layout.names;
 
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
+            struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+            impl Drop for CancelOnDrop<'_> {
+                fn drop(&mut self) {
+                    let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    g.cancel = true;
+                    for slot in &mut g.slots { *slot = None; }
+                    self.1.notify_all();
+                }
+            }
+            leap_sys::process::scope(|s| {
+                let _cancel = CancelOnDrop(&shared, &cv);
                 for _ in 0..workers {
                     let shared = &shared;
                     let cv = &cv;
-                    handles.push(s.spawn(move || {
+                    s.spawn(move || {
                         let mut buf = vec![0u8; crate::artifact::VERIFY_BUF];
                         loop {
                             let idx = {
@@ -4114,7 +4119,7 @@ impl<'a> Zygote<'a> {
                             g.slots[idx % window] = Some(prefetched);
                             cv.notify_all();
                         }
-                    }));
+                    });
                 }
 
                 let phase_start = std::time::Instant::now();
@@ -4163,9 +4168,6 @@ impl<'a> Zygote<'a> {
                         }
                         break;
                     }
-                }
-                for h in handles {
-                    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
                 }
             });
         }
@@ -4760,12 +4762,21 @@ impl<'a> Zygote<'a> {
         let names_ref = &self.layout.names;
         let missing_ref = &missing;
         let mut first_err: Option<String> = None;
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
+        struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+        impl Drop for CancelOnDrop<'_> {
+            fn drop(&mut self) {
+                let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.cancel = true;
+                for slot in &mut g.slots { *slot = None; }
+                self.1.notify_all();
+            }
+        }
+        leap_sys::process::scope(|s| {
+            let _cancel = CancelOnDrop(&shared, &cv);
             for _ in 0..workers {
                 let shared = &shared;
                 let cv = &cv;
-                handles.push(s.spawn(move || {
+                s.spawn(move || {
                     let mut buf = Vec::new();
                     loop {
                         let idx = {
@@ -4791,7 +4802,7 @@ impl<'a> Zygote<'a> {
                         g.slots[idx % window] = Some(loaded);
                         cv.notify_all();
                     }
-                }));
+                });
             }
 
             for (idx, &(k, hash, _, from_cache, need_verify)) in missing.iter().enumerate() {
@@ -4820,9 +4831,6 @@ impl<'a> Zygote<'a> {
                     last_phase_report = std::time::Instant::now();
                     self.emit_phase_progress("dep-kernel", idx + 1, total);
                 }
-            }
-            for h in handles {
-                h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
             }
         });
         if let Some(e) = first_err {
@@ -4906,10 +4914,9 @@ impl<'a> Zygote<'a> {
         let number = self.restages;
         let image = self.root.join(format!("kernel-{number}.image"));
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-        // Publish even small dependency images for later builds. Loading one back into this
-        // build only pays off when the live worker has accumulated enough replayed sections.
+        // Publish even small dependency images for later builds.
         let remaining = self.remaining_unpublished();
-        let swap_worker = remaining > 1 && should_swap_worker_on_capture(
+        let swap_worker = remaining > 1 && should_swap_worker_on_dep_capture(
             !self.has_reachable_ws_preinstalled(),
             remaining,
             replayed,
@@ -9266,11 +9273,14 @@ mod stand_in_validation_tests {
     }
 
     #[test]
-    fn small_dependency_capture_keeps_the_live_worker_until_the_restage_threshold() {
+    fn a_small_build_keeps_the_live_worker_after_a_dependency_capture_until_the_restage_threshold() {
         let remaining = 10;
         let threshold = restage_threshold(remaining).unwrap();
-        assert!(!should_swap_worker_on_capture(true, remaining, threshold - 1));
-        assert!(should_swap_worker_on_capture(true, remaining, threshold));
+        assert!(!should_swap_worker_on_dep_capture(true, remaining, threshold - 1));
+        assert!(should_swap_worker_on_dep_capture(true, remaining, threshold));
+        assert!(!should_swap_worker_on_dep_capture(true, DEP_SWAP_REMAINING - 1, 1));
+        assert!(should_swap_worker_on_dep_capture(true, DEP_SWAP_REMAINING, 1));
+        assert!(!should_swap_worker_on_dep_capture(false, DEP_SWAP_REMAINING, threshold));
     }
 
     #[test]
@@ -9967,6 +9977,17 @@ fn ws_capture_worker_ready(at_shutdown: bool, retiring: impl FnOnce() -> bool) -
 /// delayed verification failure must still be able to replay every settled delta module on fallback.
 fn should_swap_worker_on_capture(preinstalled_empty: bool, remaining_unpublished: usize, replayed_bytes: u64) -> bool {
     preinstalled_empty && restage_threshold(remaining_unpublished).is_some_and(|t| replayed_bytes >= t)
+}
+
+/// The modules left to build from which a build loads its dependencies' image back whatever the live worker has replayed:
+/// loading it takes about half a billion instructions, less than one module of Mathlib.
+const DEP_SWAP_REMAINING: usize = 1000;
+
+/// Whether the capture of the dependencies' image may swap the live kernel worker ([`should_swap_worker_on_capture`]): a
+/// small build keeps a worker that has replayed little, as loading the image back costs it more than it saves.
+fn should_swap_worker_on_dep_capture(preinstalled_empty: bool, remaining_unpublished: usize, replayed_bytes: u64) -> bool {
+    preinstalled_empty && remaining_unpublished >= DEP_SWAP_REMAINING
+        || should_swap_worker_on_capture(preinstalled_empty, remaining_unpublished, replayed_bytes)
 }
 
 /// While a background dependency kernel image write is still running, skip starting a competing

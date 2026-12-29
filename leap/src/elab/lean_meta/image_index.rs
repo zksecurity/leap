@@ -563,10 +563,10 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
             let mut ordered: Vec<Option<Result<(Directory, Directory), lean_rt::region::Error>>> =
                 (0..slices.len()).map(|_| None).collect();
             let per_worker: Vec<Vec<(usize, Result<(Directory, Directory), lean_rt::region::Error>)>> =
-                std::thread::scope(|scope| {
+                leap_sys::process::scope(|scope| {
                     let handles: Vec<_> = (0..workers)
                         .map(|_| {
-                            scope.spawn(|| {
+                            scope.spawn_join(|| {
                                 let mut out = Vec::new();
                                 loop {
                                     let idx = next_slice.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

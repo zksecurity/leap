@@ -57,10 +57,10 @@ fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, modules: &[Module]) ->
     let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 16).min(modules.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut scans: Vec<Option<Result<Scan<H>, Error>>> = (0..modules.len()).map(|_| None).collect();
-    std::thread::scope(|scope| {
+    leap_sys::process::scope(|scope| {
         let workers: Vec<_> = (0..workers)
             .map(|_| {
-                scope.spawn(|| {
+                scope.spawn_join(|| {
                     let regions = Regions::new(im);
                     let mut done = Vec::new();
                     loop {

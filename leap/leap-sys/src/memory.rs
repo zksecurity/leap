@@ -74,10 +74,19 @@ fn macos_total_memory() -> Option<u64> {
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
 fn macos_host_port() -> libc::mach_port_t {
-    static PORT: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
-    // SAFETY: `mach_host_self` returns a send right to the host port; caching it in a process-wide
-    // `OnceLock` acquires the port reference once instead of leaking a reference per call.
-    *PORT.get_or_init(|| unsafe { libc::mach_host_self() })
+    // Keyed by PID so forked children re-acquire their own host port (Mach ports are not
+    // inherited across `fork()`), and protected by `Mutex` (POSIX `pthread_mutex` on macOS)
+    // instead of `OnceLock` (`queue::Once`) so concurrent pre-fork callers never call `Thread::park()`.
+    static PORT: std::sync::Mutex<(u32, libc::mach_port_t)> = std::sync::Mutex::new((0, 0));
+    let pid = std::process::id();
+    let mut cached = PORT.lock().unwrap_or_else(|e| e.into_inner());
+    if cached.0 != pid {
+        // SAFETY: `mach_host_self` returns a send right to the host port; caching it per PID
+        // acquires the port reference once per process instead of leaking a reference per call.
+        cached.1 = unsafe { libc::mach_host_self() };
+        cached.0 = pid;
+    }
+    cached.1
 }
 
 #[cfg(target_os = "macos")]
@@ -351,5 +360,24 @@ mod tests {
         assert!(kids.contains(&child_pid), "expected {child_pid} in {kids:?}");
         let child_mem = child_mem.expect("process_memory(child)");
         assert!(child_mem.rss > 0, "expected positive child RSS, got {child_mem:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_available_memory_works_in_forked_child() {
+        assert!(try_available_memory().is_some(), "parent try_available_memory");
+        match crate::process::fork_process().unwrap() {
+            None => {
+                let ok = try_available_memory().is_some();
+                crate::process::exit_now(if ok { 0 } else { 1 });
+            }
+            Some(pid) => {
+                let st = crate::process::wait(pid).unwrap();
+                assert!(
+                    libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0,
+                    "forked child must re-acquire macos host port after fork, status={st:#x}"
+                );
+            }
+        }
     }
 }

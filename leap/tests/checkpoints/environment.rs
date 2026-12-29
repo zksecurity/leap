@@ -10354,3 +10354,10 @@ fn a_library_builds_without_what_leap_does_not_load() {
         }
     }
 }
+
+/// Staged `addDecl` from a term elaborator rejects a name already declared on the current branch even under
+/// `Elab.async = true` (`AddDecl.lean:150-151`), including re-entrant term elaborators and `mutualDefnDecl`.
+#[test]
+fn staged_add_decl_rejects_already_declared_under_async() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/add_decl_already_declared_async.lean"))]);
+}

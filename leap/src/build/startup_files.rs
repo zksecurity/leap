@@ -495,12 +495,11 @@ fn read_with_stop(
     if workers <= 1 {
         run_worker();
     } else {
-        std::thread::scope(|s| {
-            let handles: Vec<_> = (1..workers).map(|_| s.spawn(run_worker)).collect();
-            run_worker();
-            for h in handles {
-                h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        leap_sys::process::scope(|s| {
+            for _ in 1..workers {
+                s.spawn(run_worker);
             }
+            run_worker();
         });
     }
 }
