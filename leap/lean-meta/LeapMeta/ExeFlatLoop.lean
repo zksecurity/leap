@@ -302,11 +302,22 @@ private structure LoopPlan where
   jpParamShapes : Std.HashMap FVarId (Array FlatShape)
   deriving Inhabited
 
+private partial def hasDirectSelfCall (fnName : Name) : Code .pure → Bool
+  | .let decl k =>
+    (match decl.value with | .const cName _ _ => cName == fnName | _ => false) ||
+    hasDirectSelfCall fnName k
+  | .jp jd k => hasDirectSelfCall fnName jd.value || hasDirectSelfCall fnName k
+  | .fun _ k => hasDirectSelfCall fnName k
+  | .cases cs => cs.alts.any fun
+    | .alt _ _ b | .default b => hasDirectSelfCall fnName b
+  | .jmp .. | .return .. | .unreach .. => false
+
 /-- Analyze a local `mono` decl `decl` to determine if it is a self-tail-recursive loop with
     at least one flattenable product/struct parameter. -/
 private def analyzeLoop? (decl : Decl .pure) : CoreM (Option LoopPlan) := do
   let .code body := decl.value | return none
   if decl.params.isEmpty || decl.name == `main then return none
+  if !hasDirectSelfCall decl.name body then return none
   let env ← getEnv
   if isExtern env decl.name then return none
   let info := collectBodyInfo env decl.name body
@@ -320,38 +331,55 @@ private def analyzeLoop? (decl : Decl .pure) : CoreM (Option LoopPlan) := do
     paramShapes := paramShapes.push sh
   if !paramShapes.any (·.isExpanded) then return none
 
-  -- Propagate shapes to join-point params that flow directly into flattened loop/jp params.
+  -- Propagate shapes to join-point params that flow into flattened loop/jp params
+  -- (directly or as fields of constructors passed to them).
   let mut jpShapes : Std.HashMap FVarId (Array FlatShape) := {}
   for (jpId, jps) in info.jpParams do
     if info.jpReachesSelf.contains jpId then
       jpShapes := jpShapes.insert jpId (jps.map fun p => FlatShape.leaf p.type)
 
-  for _ in [:4] do
+  for _ in [:8] do
+    let mut flowShape : Std.HashMap FVarId FlatShape := {}
+    for (v, slots) in info.selfFlows do
+      for slot in slots do
+        let sh := paramShapes[slot]!
+        if sh.isExpanded then
+          flowShape := flowShape.insert v sh
+    for (v, dsts) in info.jpFlows do
+      for (dstJp, dstIdx) in dsts do
+        if let some dstArr := jpShapes[dstJp]? then
+          if h2 : dstIdx < dstArr.size then
+            let sh := dstArr[dstIdx]
+            if sh.isExpanded then
+              flowShape := flowShape.insert v sh
+    for _ in [:maxShapeDepth] do
+      let mut cChanged := false
+      for (cv, (cName, cArgs)) in info.ctorDefs do
+        if let some (.ctor _ ctorName numParams _ fshapes) := flowShape[cv]? then
+          if cName == ctorName && cArgs.size == numParams + fshapes.size then
+            for h : fi in [:fshapes.size] do
+              if fshapes[fi].isExpanded then
+                if let .fvar fv := cArgs[numParams + fi]! then
+                  let rfv := resolveAlias info.aliases fv
+                  if !flowShape.contains rfv then
+                    flowShape := flowShape.insert rfv fshapes[fi]
+                    cChanged := true
+      if !cChanged then break
     let mut changed := false
     for (jpId, jps) in info.jpParams do
       if !info.jpReachesSelf.contains jpId then continue
       let cur := jpShapes.getD jpId #[]
       let mut next := cur
+      let mut jpCh := false
       for h : idx in [:jps.size] do
         let p := jps[idx]
         if cur[idx]!.isExpanded then continue
         if info.loopUses.contains p.fvarId then continue
-        let mut cand? : Option FlatShape := none
-        for slot in info.selfFlows.getD p.fvarId #[] do
-          let sh := paramShapes[slot]!
+        if let some sh := flowShape[p.fvarId]? then
           if sh.isExpanded && sh.type == p.type then
-            cand? := some sh
-        if cand?.isNone then
-          for (dstJp, dstIdx) in info.jpFlows.getD p.fvarId #[] do
-            if let some dstArr := jpShapes[dstJp]? then
-              if h2 : dstIdx < dstArr.size then
-                let sh := dstArr[dstIdx]
-                if sh.isExpanded && sh.type == p.type then
-                  cand? := some sh
-        if let some sh := cand? then
-          next := next.set! idx sh
-          changed := true
-      if changed then
+            next := next.set! idx sh
+            jpCh := true; changed := true
+      if jpCh then
         jpShapes := jpShapes.insert jpId next
     if !changed then break
 
