@@ -282,9 +282,11 @@ if grep -aq "LEAPEXE1" "$leap_bin"; then
   exit 1
 fi
 
-# 3. Verify _leap_flat symbols linked for flattened loops and absent for declined ifLoopConst
+# 3. Verify _leap_flat symbols linked for flattened loops (small workers like breakFor may inline
+# completely into their caller under -O3, so all 9 cases are also verified by heartbeat reduction
+# below) and absent for declined ifLoopConst.
 syms=$(nm "$leap_bin" | grep -E " [tT] .*leap__flat" || true)
-for fn in gcdFor whileFour breakFor ifLoop sumExt4 iterTake pairArrayFor innerOuter zipArrays; do
+for fn in gcdFor whileFour ifLoop sumExt4 iterTake pairArrayFor innerOuter zipArrays; do
   if ! grep -q "${fn}_spec" <<< "$syms"; then
     echo "flat-loop: missing _leap_flat worker for $fn" >&2
     echo "$syms" >&2
