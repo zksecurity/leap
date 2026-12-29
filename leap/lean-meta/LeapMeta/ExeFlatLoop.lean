@@ -424,17 +424,6 @@ private def analyzeLoop? (decl : Decl .pure) : CoreM (Option LoopPlan) := do
     acc + match sh with | .leaf _ => 1 | .ctor .. => sh.leafTypes.size
   if totalFlat > maxFlatParams then return none
 
-  -- Require that flattening actually eliminates at least one constructor or read-only struct param.
-  let mut varShapes : Std.HashMap FVarId FlatShape := {}
-  for h : i in [:decl.params.size] do
-    if paramShapes[i]!.isExpanded then
-      varShapes := varShapes.insert decl.params[i].fvarId paramShapes[i]!
-  for (jpId, jps) in info.jpParams do
-    if let some arr := jpShapes[jpId]? then
-      for h : i in [:jps.size] do
-        if arr[i]!.isExpanded then
-          varShapes := varShapes.insert jps[i].fvarId arr[i]!
-
   -- Drop expanded jpShapes entries that have no expanded params.
   let mut prunedJpShapes : Std.HashMap FVarId (Array FlatShape) := {}
   for (jpId, arr) in jpShapes do
@@ -681,9 +670,9 @@ private partial def rewriteCode (loops : NameMap LoopPlan) (selfRename? : Option
         let saved ← get
         let res ← match alt with
           | .alt cName params altCode =>
-            return .alt cName params (← rewriteCode loops selfRename? retType altCode)
+            pure <| .alt cName params (← rewriteCode loops selfRename? retType altCode)
           | .default altCode =>
-            return .default (← rewriteCode loops selfRename? retType altCode)
+            pure <| .default (← rewriteCode loops selfRename? retType altCode)
         let called := (← get).calledLoops
         set { saved with calledLoops := called }
         return res
@@ -800,11 +789,12 @@ private def buildRewrittenCallerDecl (decl : Decl .pure) (freshName : Name)
 
 /-! ### Dynamic post-`saveMono` compilation and final-IR checks -/
 
-private def runPostSaveMono (decl : Decl .pure) : CompilerM (Array IR.Decl) := do
+private def runPostSaveMono (decl : Decl .pure)
+    (pinOwned? : Option (Name × Array Bool) := none) : CompilerM (Array IR.Decl) := do
   let decl ← normalizeFVarIds decl
   let decl ← decl.internalize
-  decl.check
   decl.saveMono
+  withPhase .mono decl.check
   let manager ← getPassManager
   let some saveIdx := manager.monoPassesNoLambda.findIdx? (·.name == `saveMono)
     | throwError "ExeFlatLoop: saveMono pass not found"
@@ -823,6 +813,26 @@ private def runPostSaveMono (decl : Decl .pure) : CompilerM (Array IR.Decl) := d
         Purity.impure.withAssertPurity pass.phase.toPurity fun h =>
           pass.run (h ▸ ds)
       ds := pass.phaseOut.toPurity.withAssertPurity .impure fun h => h ▸ res
+      -- When flattening a loop lets `inferBorrow` infer a parameter of caller `P_fresh` as
+      -- borrowed where stock `P` takes it owned (e.g. `n : Nat` no longer packed into `Range`),
+      -- weaken `borrow := true -> false` before `explicitRc` so `P_exe` keeps stock `P`'s exact ABI.
+      if pass.name == `inferBorrow then
+        if let some (targetName, stockBorrows) := pinOwned? then
+          ds ← ds.mapM fun d => do
+            if d.name == targetName && d.params.size == stockBorrows.size then
+              let mut ps := d.params
+              let mut changed := false
+              for i in [:d.params.size] do
+                if !stockBorrows[i]! && ps[i]!.borrow then
+                  let p' := { ps[i]! with borrow := false }
+                  modifyLCtx fun lctx => lctx.addParam p'
+                  ps := ps.set! i p'
+                  changed := true
+              if changed then
+                let d' := { d with params := ps }
+                d'.saveImpure
+                return d'
+            return d
     return ds
   let irDecls ← IR.toIR impureDecls
   IR.compile irDecls
@@ -1082,7 +1092,6 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
   if loopPlans.isEmpty then return #[]
 
   -- Topological order of loops (inner loops before outer loops calling them).
-  let loopSet : NameSet := loopPlans.foldl (init := {}) fun s (d, _) => s.insert d.name
   let mut calleesOf : NameMap NameSet := {}
   for (d, _) in loopPlans do
     if let .code body := d.value then
@@ -1168,6 +1177,7 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
     -- Step 2: Rewrite and verify every caller P (in deterministic order) that calls an active loop.
     let mut results : Array (Name × Array IR.Decl) := #[]
     for callerDecl in localMono do
+      if workers.contains callerDecl.name then continue
       let .code body := callerDecl.value | continue
       let callees := collectDirectCallees body
       if !callees.any (fun c => workers.contains c) then continue
@@ -1176,12 +1186,13 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
       let freshName := callerDecl.name ++ `_leap_flat_c
       let freshBoxed := freshName ++ `_boxed
       let origBoxed := callerDecl.name ++ `_boxed
+      let stockBorrows := stockIrP.params.map (·.borrow)
       let envBeforeP ← getEnv
       let accepted? ← try
         let some (rewrittenP, calledLoops) ← CompilerM.run <|
           buildRewrittenCallerDecl callerDecl freshName activePlans
           | pure none
-        let callerIrRaw ← CompilerM.run <| runPostSaveMono rewrittenP
+        let callerIrRaw ← CompilerM.run <| runPostSaveMono rewrittenP (some (freshName, stockBorrows))
         let callerIrRenamed := callerIrRaw.filterMap fun d =>
           if d.name == freshBoxed then none
           else
