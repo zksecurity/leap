@@ -2516,11 +2516,11 @@ struct LoadedSubpack {
     entries: Vec<([u8; 32], PackedSection)>,
 }
 
-/// A writer requires 75% coverage of the request before forgoing a new pack. Read-only builds
-/// also use a pack that covers a quarter of the request or is itself at least 75% in use. A
-/// workspace can grow much larger than its toolchain pack while still using the entire pack.
+/// The pack that serves the most of a request. With `cover` it must have 75% of the request. Without it, a pack is
+/// enough that covers a quarter of the request or is itself at least 75% in use: a workspace can grow much larger than
+/// its toolchain pack while still using the entire pack.
 fn workspace_subpack_loaded(
-    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize, allow_create: bool,
+    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize, cover: bool,
 ) -> Option<LoadedSubpack> {
     let mut best: Option<(usize, std::cmp::Reverse<usize>, LoadedSubpack)> = None;
     for file in std::fs::read_dir(dir).ok()?.flatten() {
@@ -2541,7 +2541,7 @@ fn workspace_subpack_loaded(
             }
         }
         if matched_count == 0 { continue; }
-        let enough = if allow_create {
+        let enough = if cover {
             matched_count >= hashes.len() - hashes.len() / 4 && matched_bytes >= bytes - bytes / 4
         } else {
             (matched_count >= hashes.len().div_ceil(4) && matched_bytes >= bytes.div_ceil(4))
@@ -2722,13 +2722,24 @@ pub fn prewarm_startup_pack_from_set(set: &crate::build::deps::DependencySet) {
     let _ = write_startup_pack_if_missing(raw, 4);
 }
 
-thread_local! {
-    static ALLOW_STARTUP_PACK_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// When a build writes a region pack to `~/.cache/leap/region-packs/`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StartupPackWrites {
+    Never,
+    /// A small edit over a workspace's cached prefix: a pack is hundreds of megabytes, so it uses any that serves it, and
+    /// writes one only when there is none. Without one, every later edit would map its sections one by one.
+    WithoutFit,
+    /// Dependency warmup and larger builds, whose pack many processes share: unless one covers most of what they need.
+    WithoutCover,
 }
 
-/// Allow explicit dependency warmup to write a region pack even with a single startup target.
-pub(crate) fn set_allow_startup_pack_create(allow: bool) {
-    ALLOW_STARTUP_PACK_CREATE.with(|c| c.set(allow));
+thread_local! {
+    static STARTUP_PACK_WRITES: std::cell::Cell<StartupPackWrites> = const { std::cell::Cell::new(StartupPackWrites::Never) };
+}
+
+/// What a build with a single startup target may write.
+pub(crate) fn set_startup_pack_writes(writes: StartupPackWrites) {
+    STARTUP_PACK_WRITES.with(|c| c.set(writes));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2816,23 +2827,22 @@ fn visit_startup_pack_sections(
     mod_count
 }
 
-/// Whether a build may create a new shared region pack in `~/.cache/leap/region-packs/`.
+/// What a build may write, with `asked` for one of a single startup target.
 ///
 /// On 4 KiB-page hosts, individual `.oleap` sections (`artifact::PAGE = 4096`) already fixed-map
-/// read-only without CoW relocation, so pack creation is limited to multi-module builds and explicit
-/// dependency warmup. On hosts with larger pages (e.g. Apple Silicon macOS at 16 KiB or 64 KiB
+/// read-only without CoW relocation. On hosts with larger pages (e.g. Apple Silicon macOS at 16 KiB or 64 KiB
 /// aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would otherwise be displaced and
 /// CoW-relocated into ~1.2 GiB of private anonymous memory on every small-project build, so creating
 /// the pack once pays off immediately even for single-module builds.
-fn should_create_startup_pack(multi_module: bool, warmup: bool, page_size: usize) -> bool {
-    multi_module || warmup || page_size > crate::artifact::PAGE
+fn startup_pack_writes(multi_module: bool, asked: StartupPackWrites, page_size: usize) -> StartupPackWrites {
+    if multi_module || page_size > crate::artifact::PAGE { StartupPackWrites::WithoutCover } else { asked }
 }
 
 fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     if region_packs_off() { return StartupPackMatch::None; }
-    let allow_create = should_create_startup_pack(
+    let writes = startup_pack_writes(
         is_multi_module_build(),
-        ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get),
+        STARTUP_PACK_WRITES.with(std::cell::Cell::get),
         leap_sys::mmap::page_size(),
     );
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();
@@ -2868,14 +2878,15 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     } else {
         let seen_hashes: rustc_hash::FxHashSet<[u8; 32]> = keys.iter().map(|(h, _)| *h).collect();
         if let Some(sub) = workspace_subpack_loaded(
-            pack_path.parent().expect("region-packs dir"), &seen_hashes, total_bytes, allow_create,
+            pack_path.parent().expect("region-packs dir"), &seen_hashes, total_bytes,
+            writes == StartupPackWrites::WithoutCover,
         ) {
             let mut entries = DigestHashMap::with_capacity_and_hasher(sub.entries.len(), Default::default());
             for (h, sec) in sub.entries {
                 entries.insert(h, sec);
             }
             (map_pack(sub.key, sub.pack_len, &sub.pack_path, entries), false)
-        } else if allow_create {
+        } else if writes != StartupPackWrites::Never {
             let mut raw = Vec::with_capacity(keys.len());
             visit_startup_pack_sections(roots, |hash, path, off, len| {
                 raw.push((hash, path.to_path_buf(), off, len));
@@ -12345,11 +12356,12 @@ mod region_header_cache_tests {
 
     #[test]
     fn startup_pack_creation_enabled_when_host_page_exceeds_artifact_page() {
-        assert!(!should_create_startup_pack(false, false, 4096));
-        assert!(should_create_startup_pack(true, false, 4096));
-        assert!(should_create_startup_pack(false, true, 4096));
-        assert!(should_create_startup_pack(false, false, 16384));
-        assert!(should_create_startup_pack(false, false, 65536));
+        use super::StartupPackWrites::*;
+        for asked in [Never, WithoutFit, WithoutCover] {
+            assert_eq!(super::startup_pack_writes(false, asked, 4096), asked);
+            assert_eq!(super::startup_pack_writes(true, asked, 4096), WithoutCover);
+            for page in [16384, 65536] { assert_eq!(super::startup_pack_writes(false, asked, page), WithoutCover); }
+        }
     }
 
     #[test]

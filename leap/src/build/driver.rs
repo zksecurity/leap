@@ -499,7 +499,9 @@ fn build_with(
     let user_cache_source = crate::elab::lean_meta::cache_dir();
     let is_ws_set = matches!(inputs, super::Inputs::Plan { .. })
         && set.dir.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("ws-sets"));
-    crate::elab::lean_meta::set_allow_startup_pack_create(*startup_only && set.layers.is_some());
+    use crate::elab::lean_meta::StartupPackWrites;
+    crate::elab::lean_meta::set_startup_pack_writes(if *startup_only && set.layers.is_some() { StartupPackWrites::WithoutCover }
+        else if is_ws_set { StartupPackWrites::WithoutFit } else { StartupPackWrites::Never });
     let ws_cache_source = user_cache_source.join("ws-snapshots");
     let cache_source = match inputs {
         super::Inputs::Stock { export, .. } => export.as_path(),
