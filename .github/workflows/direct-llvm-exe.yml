@@ -8,6 +8,8 @@ on:
     paths:
       - leap/lean-native/**
       - leap/lean-rt/**
+      - leap/lean-meta/LeapMeta/ExeFlatLoop.lean
+      - leap/lean-meta/ExeFlatLoopTests.lean
       - leap/rust-toolchain.toml
       - leap/lean-meta/lean-toolchain
       - .github/workflows/direct-llvm-exe.yml
@@ -29,6 +31,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/lean
+      - name: Pre-boxing loop-flattening tests
+        run: |
+          cd leap/lean-meta
+          lake build LeapMeta.ExeFlatLoop
+          lake env lean ExeFlatLoopTests.lean
       - name: Build and test lean-native
         run: |
           cd leap
