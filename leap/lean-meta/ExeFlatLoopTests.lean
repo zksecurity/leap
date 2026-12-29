@@ -156,6 +156,36 @@ def longIfChain (n : Nat) (a0 b0 : UInt64) : UInt64 × UInt64 := Id.run do
     if (u &&& 536870912) != 0 then a := a - 19 else b := b - 23
   return (a, b)
 
+-- Regression test for `auxDeclCacheExt` isolation across workers: `sharedClosedDeclined` has a
+-- constant initial tuple (so its caller is declined, leaving its worker and worker `_closed_*`
+-- unemitted), while `sharedClosedAccepted` uses the exact same closed term inside its loop body
+-- and is accepted. The accepted worker must not reference the declined worker's `_closed_*`.
+set_option compiler.extract_closed false in
+def sharedClosedDeclined (xs : Array UInt64) : UInt64 × UInt64 := Id.run do
+  let mut a : UInt64 := 0
+  let mut b : UInt64 := 1
+  for i in [0:xs.size] do
+    let v := xs[i]!
+    if v == 7777777 then
+      let tag := "exe_flat_shared_closed_tag_regression"
+      a := a + tag.length.toUInt64
+    else
+      b := b ^^^ v
+  return (a, b)
+
+set_option compiler.extract_closed false in
+def sharedClosedAccepted (xs : Array UInt64) (a0 b0 : UInt64) : UInt64 × UInt64 := Id.run do
+  let mut a : UInt64 := a0
+  let mut b : UInt64 := b0
+  for i in [0:xs.size] do
+    let v := xs[i]!
+    if v == 7777777 then
+      let tag := "exe_flat_shared_closed_tag_regression"
+      a := a + tag.length.toUInt64
+    else
+      b := b ^^^ v
+  return (a, b)
+
 private partial def hasCtorNamed (substr : String) : IR.FnBody → Bool
   | .vdecl _ _ (.ctor info _) k => (info.name.toString.splitOn substr).length > 1 || hasCtorNamed substr k
   | .vdecl _ _ _ k | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
@@ -207,12 +237,15 @@ run_meta do
 
   for mustAccept in #[
       ``gcdFor, ``whileFour, ``breakFor, ``ifLoop, ``sumExt4,
-      ``iterTake, ``pairArrayFor, ``innerOuter, ``mutualA, ``zipArrays, ``longIfChain] do
+      ``iterTake, ``pairArrayFor, ``innerOuter, ``mutualA, ``zipArrays, ``longIfChain,
+      ``sharedClosedAccepted] do
     unless byCaller.contains mustAccept do
       throwError "expected flattened caller `{mustAccept}` to be accepted"
 
   if byCaller.contains ``ifLoopConst then
     throwError "expected `ifLoopConst` to be declined by final-IR 0-iteration bound"
+  if byCaller.contains ``sharedClosedDeclined then
+    throwError "expected `sharedClosedDeclined` to be declined by final-IR 0-iteration bound"
 
   -- Verify zero in-loop ctor/box allocations in gcdFor, whileFour, ifLoop, sumExt4, and longIfChain workers.
   for caller in #[``gcdFor, ``whileFour, ``ifLoop, ``sumExt4, ``longIfChain] do

@@ -1,6 +1,8 @@
 module
 
 public import Lean
+import all Lean.Compiler.ClosedTermCache
+import all Lean.Compiler.LCNF.AuxDeclCache
 import all Lean.Compiler.LCNF.PhaseExt
 import all Lean.Compiler.LCNF.PublicDeclsExt
 import all Lean.Compiler.LCNF.Passes
@@ -1557,6 +1559,26 @@ private def declMentionsFun (target : Name) : IR.Decl → Bool
   | .fdecl _ _ _ b _ => irMentionsFun target b
   | .extern .. => false
 
+private partial def collectIrRefs (b : IR.FnBody) (acc : NameSet) : NameSet :=
+  match b with
+  | .vdecl _ _ (.fap c _) k | .vdecl _ _ (.pap c _) k => collectIrRefs k (acc.insert c)
+  | .vdecl _ _ _ k | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
+  | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => collectIrRefs k acc
+  | .jdecl _ _ v k => collectIrRefs k (collectIrRefs v acc)
+  | .case _ _ _ alts => alts.foldl (init := acc) fun a alt => collectIrRefs alt.body a
+  | .ret _ | .jmp _ _ | .unreachable => acc
+
+private def allFlatRefsDefined (decls : Array IR.Decl) : Bool := Id.run do
+  let mut defined : NameSet := {}
+  for d in decls do
+    defined := defined.insert d.name
+  for d in decls do
+    if let .fdecl _ _ _ b _ := d then
+      for r in collectIrRefs b {} do
+        if (r.toString.splitOn "_leap_flat").length > 1 && !defined.contains r then
+          return false
+  return true
+
 private structure CompiledWorker where
   plan : LoopPlan
   irDecls : Array IR.Decl
@@ -1612,6 +1634,11 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
       break
 
   let stockIrMap := IR.declMapExt.getState env0
+  let stockAuxCache := auxDeclCacheExt.getState env0
+  let stockClosedCache := closedTermCacheExt.getState env0
+  let resetSideCaches : CoreM Unit := modifyEnv fun env =>
+    let env := auxDeclCacheExt.setState env stockAuxCache
+    closedTermCacheExt.setState env stockClosedCache
   let origState ← get
   let res ← withoutModifyingEnv do
     -- Deterministic NGen for side-compilation.
@@ -1650,6 +1677,10 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
               for d in iw.innerDeps do
                 if !innerDeps.contains d then innerDeps := innerDeps.push d
               if !innerDeps.contains inName then innerDeps := innerDeps.push inName
+          -- Reset closed-term/aux-decl caches back to stock's `env0` so another worker or caller
+          -- cannot reuse this worker's `_closed_*` / `_lam_*` aux decls (which are not emitted if
+          -- this worker's callers are later declined).
+          resetSideCaches
           pure (some ({ plan, irDecls, extraExit, returnFreshShape, innerDeps } : CompiledWorker))
         catch e =>
           setEnv envSaved
@@ -1728,7 +1759,10 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
             if d.name != callerDecl.name then
               ordered := ordered.push d
           ordered := ordered.push exeIrP
-          pure (some (callerDecl.name, ordered))
+          if allFlatRefsDefined ordered then
+            pure (some (callerDecl.name, ordered))
+          else
+            pure none
       catch e =>
         setEnv envBeforeP
         match e with
