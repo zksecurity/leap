@@ -6971,4 +6971,278 @@ mod tests {
             "caller_over_budget must be rejected by 0-iter allocation bound"
         );
     }
+
+    #[test]
+    fn flattens_while_loop_with_reuse_only_exit() {
+        // Lean `while` (`repeatM_erased`) resets the loop state BEFORE checking the condition,
+        // so the ONLY exit returns a `reuse_jp` reconstruction (never the raw state parameter).
+        let callees = vec![
+            ExeName::from_strs(&["while_loop"]),
+            ExeName::from_strs(&["Nat", "decLt"]),
+            ExeName::from_strs(&["Nat", "add"]),
+            ExeName::from_strs(&["UInt64", "add"]),
+            ExeName::from_strs(&["caller"]),
+        ];
+        let loop_head = mk_head(
+            "while_loop",
+            vec![param(0, true, Ty::Object), param(1, false, Ty::Object)],
+            Ty::Object,
+        );
+        let loop_code = Code {
+            params: vec![0, 1],
+            nvars: 24,
+            jps: vec![
+                // jp0 = resetjp(tok=6, is_sh=7)
+                JoinPoint {
+                    params: vec![param(6, false, Ty::Object), param(7, false, Ty::U8)],
+                    body: Block {
+                        instrs: vec![Instr::VDecl(
+                            8,
+                            Ty::U8,
+                            Expr::Fap(1, vec![Arg::Var(4), Arg::Var(0)]),
+                        )],
+                        term: Box::new(Term::Case(
+                            mk_name("Bool").to_owned(),
+                            8,
+                            Ty::U8,
+                            vec![
+                                (
+                                    Some(0),
+                                    None,
+                                    Block {
+                                        // exit: no-op reuse split returning (v, i)
+                                        instrs: vec![],
+                                        term: Box::new(Term::Case(
+                                            mk_name("Bool").to_owned(),
+                                            7,
+                                            Ty::U8,
+                                            vec![
+                                                (
+                                                    Some(0),
+                                                    None,
+                                                    Block {
+                                                        instrs: vec![],
+                                                        term: Box::new(Term::Jmp(
+                                                            1,
+                                                            vec![Arg::Var(6)],
+                                                        )),
+                                                    },
+                                                ),
+                                                (
+                                                    Some(1),
+                                                    None,
+                                                    Block {
+                                                        instrs: vec![Instr::VDecl(
+                                                            9,
+                                                            Ty::Object,
+                                                            Expr::Ctor(
+                                                                ci(0, 2, 0, 0),
+                                                                vec![Arg::Var(3), Arg::Var(4)],
+                                                            ),
+                                                        )],
+                                                        term: Box::new(Term::Jmp(
+                                                            1,
+                                                            vec![Arg::Var(9)],
+                                                        )),
+                                                    },
+                                                ),
+                                            ],
+                                        )),
+                                    },
+                                ),
+                                (
+                                    Some(1),
+                                    None,
+                                    Block {
+                                        // continue: v' = box(unbox(v) + 1), i' = i + 1
+                                        instrs: vec![
+                                            Instr::VDecl(10, Ty::U64, Expr::Unbox(3)),
+                                            Instr::Dec(3, 1, true),
+                                            Instr::VDecl(
+                                                11,
+                                                Ty::U64,
+                                                Expr::Lit(lean_rt::ir::Lit::number(1)),
+                                            ),
+                                            Instr::VDecl(
+                                                12,
+                                                Ty::U64,
+                                                Expr::Fap(3, vec![Arg::Var(10), Arg::Var(11)]),
+                                            ),
+                                            Instr::VDecl(
+                                                13,
+                                                Ty::Object,
+                                                Expr::Box(Ty::U64, 12),
+                                            ),
+                                            Instr::VDecl(
+                                                14,
+                                                Ty::Object,
+                                                Expr::Lit(lean_rt::ir::Lit::number(1)),
+                                            ),
+                                            Instr::VDecl(
+                                                15,
+                                                Ty::Object,
+                                                Expr::Fap(2, vec![Arg::Var(4), Arg::Var(14)]),
+                                            ),
+                                            Instr::Dec(14, 1, true),
+                                            Instr::Dec(4, 1, true),
+                                        ],
+                                        term: Box::new(Term::Case(
+                                            mk_name("Bool").to_owned(),
+                                            7,
+                                            Ty::U8,
+                                            vec![
+                                                (
+                                                    Some(0),
+                                                    None,
+                                                    Block {
+                                                        instrs: vec![
+                                                            Instr::Set(6, 0, Arg::Var(13)),
+                                                            Instr::Set(6, 1, Arg::Var(15)),
+                                                        ],
+                                                        term: Box::new(Term::Jmp(
+                                                            2,
+                                                            vec![Arg::Var(6)],
+                                                        )),
+                                                    },
+                                                ),
+                                                (
+                                                    Some(1),
+                                                    None,
+                                                    Block {
+                                                        instrs: vec![Instr::VDecl(
+                                                            16,
+                                                            Ty::Object,
+                                                            Expr::Ctor(
+                                                                ci(0, 2, 0, 0),
+                                                                vec![Arg::Var(13), Arg::Var(15)],
+                                                            ),
+                                                        )],
+                                                        term: Box::new(Term::Jmp(
+                                                            2,
+                                                            vec![Arg::Var(16)],
+                                                        )),
+                                                    },
+                                                ),
+                                            ],
+                                        )),
+                                    },
+                                ),
+                            ],
+                        )),
+                    },
+                },
+                // jp1 = reusejp_exit(ret_s=17)
+                JoinPoint {
+                    params: vec![param(17, false, Ty::Object)],
+                    body: Block {
+                        instrs: vec![],
+                        term: Box::new(Term::Ret(Arg::Var(17))),
+                    },
+                },
+                // jp2 = reusejp_continue(next_s=18)
+                JoinPoint {
+                    params: vec![param(18, false, Ty::Object)],
+                    body: Block {
+                        instrs: vec![Instr::VDecl(
+                            19,
+                            Ty::Object,
+                            Expr::Fap(0, vec![Arg::Var(0), Arg::Var(18)]),
+                        )],
+                        term: Box::new(Term::Ret(Arg::Var(19))),
+                    },
+                },
+            ],
+            body: Block {
+                instrs: vec![
+                    Instr::VDecl(3, Ty::Object, Expr::Proj(0, 1)),
+                    Instr::VDecl(4, Ty::Object, Expr::Proj(1, 1)),
+                    Instr::VDecl(5, Ty::U8, Expr::IsShared(1)),
+                ],
+                term: Box::new(Term::Case(
+                    mk_name("Bool").to_owned(),
+                    5,
+                    Ty::U8,
+                    vec![
+                        (
+                            Some(0),
+                            None,
+                            Block {
+                                instrs: vec![],
+                                term: Box::new(Term::Jmp(0, vec![Arg::Var(1), Arg::Var(5)])),
+                            },
+                        ),
+                        (
+                            Some(1),
+                            None,
+                            Block {
+                                instrs: vec![
+                                    Instr::Inc(4, 1, true),
+                                    Instr::Inc(3, 1, true),
+                                    Instr::Dec(1, 1, true),
+                                ],
+                                term: Box::new(Term::Jmp(0, vec![Arg::Erased, Arg::Var(5)])),
+                            },
+                        ),
+                    ],
+                )),
+            },
+        };
+        let caller_head = mk_head(
+            "caller",
+            vec![param(0, false, Ty::Object), param(1, false, Ty::U64)],
+            Ty::U64,
+        );
+        let caller_code = Code {
+            params: vec![0, 1],
+            nvars: 12,
+            jps: vec![],
+            body: Block {
+                instrs: vec![
+                    Instr::VDecl(2, Ty::Object, Expr::Box(Ty::U64, 1)),
+                    Instr::VDecl(3, Ty::Object, Expr::Lit(lean_rt::ir::Lit::number(0))),
+                    Instr::VDecl(
+                        4,
+                        Ty::Object,
+                        Expr::Ctor(ci(0, 2, 0, 0), vec![Arg::Var(2), Arg::Var(3)]),
+                    ),
+                    Instr::VDecl(
+                        5,
+                        Ty::Object,
+                        Expr::Fap(0, vec![Arg::Var(0), Arg::Var(4)]),
+                    ),
+                    Instr::Dec(0, 1, true),
+                    Instr::VDecl(6, Ty::Object, Expr::Proj(0, 5)),
+                    Instr::VDecl(7, Ty::U64, Expr::Unbox(6)),
+                    Instr::Dec(5, 1, true),
+                ],
+                term: Box::new(Term::Ret(Arg::Var(7))),
+            },
+        };
+        let fdecls = vec![
+            (loop_head, loop_code, callees[0].clone()),
+            (caller_head, caller_code, callees[4].clone()),
+        ];
+        let lookup_sig = |n: &ExeName| -> Option<(Vec<Ty>, Ty)> {
+            match n.to_string().as_str() {
+                "while_loop" => Some((vec![Ty::Object, Ty::Object], Ty::Object)),
+                "Nat.decLt" => Some((vec![Ty::Object, Ty::Object], Ty::U8)),
+                "Nat.add" => Some((vec![Ty::Object, Ty::Object], Ty::Object)),
+                "UInt64.add" => Some((vec![Ty::U64, Ty::U64], Ty::U64)),
+                "caller" => Some((vec![Ty::Object, Ty::U64], Ty::U64)),
+                _ => None,
+            }
+        };
+        let lookup_ob = |n: &ExeName| -> Option<u64> {
+            match n.to_string().as_str() {
+                "while_loop" => Some(0b01),
+                "Nat.decLt" | "Nat.add" => Some(0b11),
+                "UInt64.add" | "caller" => Some(0),
+                _ => None,
+            }
+        };
+        let plan = optimize_module(&fdecls, &callees, &lookup_sig, &lookup_ob);
+        assert_eq!(plan.workers.len(), 1);
+        assert_eq!(plan.workers[0].ret_tys, vec![Ty::U64, Ty::Object]);
+        assert!(plan.rewritten_callers.contains_key(&1));
+    }
 }
