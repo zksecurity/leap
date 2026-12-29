@@ -36,7 +36,9 @@ kit=$work/kit
 mkdir -p "$home" "$dist/bin" "$kit/bin" "$kit/lib/lean"
 
 # Assemble a lightweight local distribution + direct-LLVM executable kit backed by stock's toolchain.
-ln -s "$leap" "$dist/bin/leap-elab"
+# Hardlink (or copy across filesystems) `leap-elab` so `current_exe()` resolves inside `$dist/bin/`
+# and reads `$dist/metadata.json`.
+ln "$leap" "$dist/bin/leap-elab" 2>/dev/null || cp "$leap" "$dist/bin/leap-elab"
 ln -s leap-elab "$dist/bin/leap"
 ln -s "$toolchain" "$dist/toolchain"
 ln -s "$native_dir" "$dist/bin/native"
