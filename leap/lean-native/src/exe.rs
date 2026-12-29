@@ -17,6 +17,7 @@ use crate::exe_borrow::{
     BorrowDeclInput, BorrowWorkerSummary, CalleeTarget, analyze_module_borrow, borrow_worker_sym,
     rewrite_caller_calls, rewrite_precomputed_workers,
 };
+use crate::exe_flat_loop::{FlatCalleeRef, FlatWorker, optimize_module as optimize_flat_loops};
 use crate::exe_lean_h::emit_lean_h_inline;
 use lean_rt::ir::*;
 use lean_rt::layout;
@@ -389,9 +390,9 @@ fn collect_block_var_tys(b: &Block, var_is_ptr: &mut [bool]) {
     }
 }
 
-fn compute_var_is_ptr(head: &DeclHead, code: &Code) -> Vec<bool> {
+fn compute_var_is_ptr_params(params: &[Param], code: &Code) -> Vec<bool> {
     let mut var_is_ptr = vec![true; code.nvars as usize];
-    for p in &head.params {
+    for p in params {
         if let Some(slot) = var_is_ptr.get_mut(p.x as usize) {
             *slot = is_ptr_ty(&p.ty);
         }
@@ -408,10 +409,33 @@ fn compute_var_is_ptr(head: &DeclHead, code: &Code) -> Vec<bool> {
     var_is_ptr
 }
 
+fn compute_var_is_ptr(head: &DeclHead, code: &Code) -> Vec<bool> {
+    compute_var_is_ptr_params(&head.params, code)
+}
+
+fn flat_ret_ll_ty(ret_tys: &[Ty]) -> String {
+    if ret_tys.len() == 1 {
+        ll_val_ty(&ret_tys[0]).to_owned()
+    } else {
+        format!(
+            "{{ {} }}",
+            ret_tys
+                .iter()
+                .map(ll_val_ty)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
 pub(crate) struct ExeFun<'a, 'b> {
     m: &'a mut ModuleEmitter<'b>,
     me_target: CalleeTarget,
     callees: &'a [CalleeTarget],
+    flat_workers: &'a [FlatWorker],
+    flat_callee_map: Option<&'a [FlatCalleeRef]>,
+    is_flat_worker: Option<usize>,
+    flat_ret_tys: Option<&'a [Ty]>,
     code: &'a Code,
     var_is_ptr: Vec<bool>,
     known_ctor_objs: Vec<Option<u32>>,
@@ -1009,7 +1033,12 @@ impl ExeFun<'_, '_> {
             args.push("i64 0".into());
         }
         let callee_cc = exe_fn_cc(arity);
-        let caller_cc = exe_fn_cc(self.nparams);
+        let caller_cc = if self.is_flat_worker.is_some() {
+            ""
+        } else {
+            exe_fn_cc(self.nparams)
+        };
+        let tail = tail && self.is_flat_worker.is_none();
         let rty = exe_fn_ret_ty(arity, &ret);
         let raw = self.t();
         if !tail && shimmed {
@@ -1112,7 +1141,20 @@ impl ExeFun<'_, '_> {
                 )
             }
             Expr::Fap(k, ys) => {
-                if let CalleeTarget::BorrowWorker(callee, ws) = &self.callees[*k as usize] {
+                let norm_k = if let Some(cmap) = self.flat_callee_map {
+                    match cmap[*k as usize] {
+                        FlatCalleeRef::Normal(ok) => ok as usize,
+                        FlatCalleeRef::FlatWorker(wi) => {
+                            return self.call_flat_worker_single(wi, ys);
+                        }
+                        FlatCalleeRef::FlatRetMulti => {
+                            panic!("lean-native exe: FlatRetMulti outside tail return")
+                        }
+                    }
+                } else {
+                    *k as usize
+                };
+                if let CalleeTarget::BorrowWorker(callee, ws) = &self.callees[norm_k] {
                     let callee = callee.clone();
                     let ws = *ws;
                     let (ptys, _) = self.m.fn_sig(&callee, ys.len());
@@ -1126,7 +1168,7 @@ impl ExeFun<'_, '_> {
                         .collect();
                     return self.call_tail_fn(&callee, Some(ws), &vs, tail);
                 }
-                let callee = self.callees[*k as usize].name().clone();
+                let callee = self.callees[norm_k].name().clone();
                 if let Some(sig) = self.m.world.c_extern(&callee) {
                     let vs: Vec<(String, bool)> = ys
                         .iter()
@@ -1205,7 +1247,15 @@ impl ExeFun<'_, '_> {
                 self.call_lean_fn(&callee, &vs, tail)
             }
             Expr::Pap(k, ys) => {
-                let callee = self.callees[*k as usize].name().clone();
+                let norm_k = if let Some(cmap) = self.flat_callee_map {
+                    match cmap[*k as usize] {
+                        FlatCalleeRef::Normal(ok) => ok as usize,
+                        _ => panic!("lean-native exe: Pap targeting flat worker"),
+                    }
+                } else {
+                    *k as usize
+                };
+                let callee = self.callees[norm_k].name().clone();
                 let arity = self.m.world.arity(&callee).unwrap_or_else(|| {
                     panic!("lean-native exe: missing arity for Pap callee '{callee}'")
                 });
@@ -1361,38 +1411,114 @@ impl ExeFun<'_, '_> {
         }
     }
 
+    fn call_flat_worker_raw(&mut self, wi: usize, ys: &[Arg]) -> (String, String) {
+        let w = &self.flat_workers[wi];
+        let mut args = Vec::with_capacity(ys.len());
+        for (a, p) in ys.iter().zip(&w.params) {
+            let wp = is_ptr_ty(&p.ty);
+            let ll_ty = if wp { "ptr" } else { "i64" };
+            let v = self.arg_as(a, wp);
+            args.push(format!("{ll_ty} {v}"));
+        }
+        let rty = flat_ret_ll_ty(&w.ret_tys);
+        let sym = w.sym.clone();
+        let raw = self.t();
+        self.line(&format!("{raw} = call {rty} {sym}({})", args.join(", ")));
+        (raw, rty)
+    }
+
+    fn call_flat_worker_single(&mut self, wi: usize, ys: &[Arg]) -> (String, bool) {
+        let (raw, _) = self.call_flat_worker_raw(wi, ys);
+        let is_p = is_ptr_ty(&self.flat_workers[wi].ret_tys[0]);
+        (raw, is_p)
+    }
+
     fn emit_block(&mut self, b: &Block) {
         let tail_var = match &*b.term {
             Term::Ret(Arg::Var(x)) => Some(*x),
             _ => None,
         };
         let n = b.instrs.len();
-        for (idx, ins) in b.instrs.iter().enumerate() {
+        let mut idx = 0usize;
+        while idx < n {
+            let ins = &b.instrs[idx];
             let is_tail_vdecl =
                 idx + 1 == n && matches!(ins, Instr::VDecl(x, _, _) if tail_var == Some(*x));
             match ins {
                 Instr::VDecl(x, ty, e) => {
-                    // Self-tail-call loop lowering.
-                    if is_tail_vdecl
-                        && let Expr::Fap(k, ys) = e
-                        && self.callees[*k as usize] == self.me_target
-                        && ys.len() == self.nparams
-                        && self.nparams > 0
-                    {
-                        let params = self.code.params.clone();
-                        let vs: Vec<(String, bool)> = ys
-                            .iter()
-                            .zip(&params)
-                            .map(|(a, &p)| {
-                                let wp = self.var_is_ptr.get(p as usize).copied().unwrap_or(true);
-                                (self.arg_as(a, wp), wp)
-                            })
-                            .collect();
-                        for (p, (v, is_p)) in params.into_iter().zip(vs) {
-                            self.st_var(p, &v, is_p);
+                    // Self-tail-call loop lowering (both normal functions and flat workers).
+                    if is_tail_vdecl && let Expr::Fap(k, ys) = e {
+                        let is_self = if let Some(my_wi) = self.is_flat_worker {
+                            self.flat_callee_map
+                                .is_some_and(|cm| cm[*k as usize] == FlatCalleeRef::FlatWorker(my_wi))
+                        } else if let Some(cm) = self.flat_callee_map {
+                            matches!(cm[*k as usize], FlatCalleeRef::Normal(ok) if self.callees[ok as usize] == self.me_target)
+                        } else {
+                            self.callees[*k as usize] == self.me_target
+                        };
+                        if is_self && ys.len() == self.nparams && self.nparams > 0 {
+                            let params = self.code.params.clone();
+                            let vs: Vec<(String, bool)> = ys
+                                .iter()
+                                .zip(&params)
+                                .map(|(a, &p)| {
+                                    let wp =
+                                        self.var_is_ptr.get(p as usize).copied().unwrap_or(true);
+                                    (self.arg_as(a, wp), wp)
+                                })
+                                .collect();
+                            for (p, (v, is_p)) in params.into_iter().zip(vs) {
+                                self.st_var(p, &v, is_p);
+                            }
+                            self.line("br label %start");
+                            return;
                         }
-                        self.line("br label %start");
-                        return;
+                        // Multi-value return from a flat worker.
+                        if self.flat_callee_map
+                            .is_some_and(|cm| cm[*k as usize] == FlatCalleeRef::FlatRetMulti)
+                            && let Some(ret_tys) = self.flat_ret_tys
+                        {
+                            let rty = flat_ret_ll_ty(ret_tys);
+                            let mut agg = "poison".to_owned();
+                            for (i, (a, rleaf_ty)) in ys.iter().zip(ret_tys).enumerate() {
+                                let wp = is_ptr_ty(rleaf_ty);
+                                let lty = if wp { "ptr" } else { "i64" };
+                                let v = self.arg_as(a, wp);
+                                let next = self.t();
+                                self.line(&format!(
+                                    "{next} = insertvalue {rty} {agg}, {lty} {v}, {i}"
+                                ));
+                                agg = next;
+                            }
+                            self.line(&format!("ret {rty} {agg}"));
+                            return;
+                        }
+                    }
+                    // Multi-value call to a flat worker followed by `m` `Proj(i, tok)` unpackings.
+                    if let Expr::Fap(k, ys) = e
+                        && let Some(cm) = self.flat_callee_map
+                        && let FlatCalleeRef::FlatWorker(wi) = cm[*k as usize]
+                        && self.flat_workers[wi].ret_tys.len() > 1
+                    {
+                        let m = self.flat_workers[wi].ret_tys.len();
+                        let (agg, rty) = self.call_flat_worker_raw(wi, ys);
+                        for j in 0..m {
+                            let Instr::VDecl(lv, lty, Expr::Proj(pj, py)) =
+                                &b.instrs[idx + 1 + j]
+                            else {
+                                panic!("lean-native exe: expected Proj({j}) after multi-value flat call");
+                            };
+                            assert_eq!(*pj, j as u32);
+                            assert_eq!(*py, *x);
+                            let ev = self.t();
+                            self.line(&format!("{ev} = extractvalue {rty} {agg}, {j}"));
+                            self.st_var(*lv, &ev, is_ptr_ty(lty));
+                            if let Some(slot) = self.known_ctor_objs.get_mut(*lv as usize) {
+                                *slot = None;
+                            }
+                        }
+                        idx += 1 + m;
+                        continue;
                     }
                     let (v, v_is_p) = self.eval_expr(e, ty, is_tail_vdecl);
                     self.st_var(*x, &v, v_is_p);
@@ -1483,21 +1609,30 @@ impl ExeFun<'_, '_> {
                     self.begin(&done);
                 }
             }
+            idx += 1;
         }
         match &*b.term {
             Term::Ret(a) => {
-                let ret_ty = self.ret_ty;
-                let rty = exe_fn_ret_ty(self.nparams, &ret_ty);
-                if rty == "ptr" {
-                    let v = self.arg_as(a, true);
-                    self.line(&format!("ret ptr {v}"));
-                } else if rty == "i64" {
-                    let v = self.arg_as(a, false);
-                    self.line(&format!("ret i64 {v}"));
+                if let Some(ret_tys) = self.flat_ret_tys {
+                    debug_assert_eq!(ret_tys.len(), 1);
+                    let wp = is_ptr_ty(&ret_tys[0]);
+                    let lty = if wp { "ptr" } else { "i64" };
+                    let v = self.arg_as(a, wp);
+                    self.line(&format!("ret {lty} {v}"));
                 } else {
-                    let v = self.arg_as(a, false);
-                    let rv = self.narrow_for_c_abi(&v, false, &ret_ty);
-                    self.line(&format!("ret {rty} {rv}"));
+                    let ret_ty = self.ret_ty;
+                    let rty = exe_fn_ret_ty(self.nparams, &ret_ty);
+                    if rty == "ptr" {
+                        let v = self.arg_as(a, true);
+                        self.line(&format!("ret ptr {v}"));
+                    } else if rty == "i64" {
+                        let v = self.arg_as(a, false);
+                        self.line(&format!("ret i64 {v}"));
+                    } else {
+                        let v = self.arg_as(a, false);
+                        let rv = self.narrow_for_c_abi(&v, false, &ret_ty);
+                        self.line(&format!("ret {rty} {rv}"));
+                    }
                 }
             }
             Term::Jmp(j, ys) => {
@@ -2078,6 +2213,8 @@ pub fn emit_exe_module_with_refs_in_closure(
                       code: &Code,
                       me_target: CalleeTarget,
                       fn_targets: &[CalleeTarget],
+                      flat_workers: &[FlatWorker],
+                      flat_callee_map: Option<&[FlatCalleeRef]>,
                       sym: &str,
                       linkage: &str| {
         let nparams = head.params.len();
@@ -2086,6 +2223,10 @@ pub fn emit_exe_module_with_refs_in_closure(
             m,
             me_target,
             callees: fn_targets,
+            flat_workers,
+            flat_callee_map,
+            is_flat_worker: None,
+            flat_ret_tys: None,
             code,
             var_is_ptr: var_is_ptr.clone(),
             known_ctor_objs: vec![None; code.nvars as usize],
@@ -2187,7 +2328,70 @@ pub fn emit_exe_module_with_refs_in_closure(
         .collect();
     let module_has_worker_callee = normal_target_workers.iter().any(Option::is_some);
 
-    for (head, code, fname) in &fdecls {
+    let flat_plan = optimize_flat_loops(&fdecls, &callees.names, &lookup_sig, &lookup_ob);
+
+    // Emit private `internal` `@fl_<mangled>` flattened loop workers.
+    for (wi, fw) in flat_plan.workers.iter().enumerate() {
+        let nparams = fw.params.len();
+        let var_is_ptr = compute_var_is_ptr_params(&fw.params, &fw.code);
+        let mut f = ExeFun {
+            m: &mut m,
+            me_target: CalleeTarget::Normal(fw.orig_name.clone()),
+            callees: &normal_targets,
+            flat_workers: &flat_plan.workers,
+            flat_callee_map: Some(&fw.callee_map),
+            is_flat_worker: Some(wi),
+            flat_ret_tys: Some(&fw.ret_tys),
+            code: &fw.code,
+            var_is_ptr: var_is_ptr.clone(),
+            known_ctor_objs: vec![None; fw.code.nvars as usize],
+            nparams,
+            ret_ty: fw.ret_tys[0],
+            out: String::from("start:\n"),
+            cur_block: String::from("start"),
+            tmp: 0,
+            label: 0,
+            buf: 0,
+            wide_tail: false,
+        };
+        f.emit_block(&fw.code.body);
+        for (j, jp) in fw.code.jps.iter().enumerate() {
+            f.known_ctor_objs.fill(None);
+            f.begin(&format!("jp{j}"));
+            f.emit_block(&jp.body);
+        }
+        let fn_body = f.out;
+        let buf = f.buf;
+        let params: Vec<String> = fw
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!("{} %a{i}", ll_val_ty(&p.ty)))
+            .collect();
+        let rty = flat_ret_ll_ty(&fw.ret_tys);
+        let _ = writeln!(
+            body_out,
+            "define internal {rty} {}({}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:",
+            fw.sym,
+            params.join(", ")
+        );
+        for v in 0..fw.code.nvars {
+            let slot_ty = if var_is_ptr[v as usize] { "ptr" } else { "i64" };
+            let _ = writeln!(body_out, "  %v{v} = alloca {slot_ty}");
+        }
+        if buf > 0 {
+            let _ = writeln!(body_out, "  %buf = alloca [{buf} x ptr]");
+        }
+        for (i, p) in fw.code.params.iter().enumerate() {
+            let slot_ty = if var_is_ptr[*p as usize] { "ptr" } else { "i64" };
+            let _ = writeln!(body_out, "  store {slot_ty} %a{i}, ptr %v{p}");
+        }
+        let _ = writeln!(body_out, "  br label %start");
+        body_out.push_str(&fn_body);
+        body_out.push_str("}\n");
+    }
+
+    for (decl_idx, (head, code, fname)) in fdecls.iter().enumerate() {
         let nparams = head.params.len();
         let sym = if nparams == 0 {
             format!("@initval_{}", fname.mangle(""))
@@ -2196,43 +2400,63 @@ pub fn emit_exe_module_with_refs_in_closure(
         };
         let linkage = if nparams == 0 { "internal " } else { "dso_local hidden " };
 
-        // Emit the full owned-convention `@t_<mangled>` body (redirecting eligible non-tail /
-        // zero-dec calls to verified `@b_*` workers when `ownership::check == Ok(true)`).
-        let caller_rewritten = if nparams > 0 && module_has_worker_callee {
-            rewrite_caller_calls(
-                &head.params,
-                code,
-                &normal_targets,
-                Some(&normal_target_workers),
-                &lookup_sig,
-                &lookup_ob,
-                &lookup_worker,
-            )
-        } else {
-            None
-        };
-        if let Some((rc, rt)) = &caller_rewritten {
+        // Emit the full owned-convention `@t_<mangled>` body: prefer intra-module flattened loop
+        // caller rewrite when applicable, otherwise redirect eligible calls to verified `@b_*`
+        // workers when `ownership::check == Ok(true)`.
+        if let Some((fc, fcmap)) = flat_plan.rewritten_callers.get(&decl_idx) {
             emit_ir_fn(
                 &mut m,
                 &mut body_out,
                 head,
-                rc,
+                fc,
                 CalleeTarget::Normal(fname.clone()),
-                rt,
+                &normal_targets,
+                &flat_plan.workers,
+                Some(fcmap),
                 &sym,
                 linkage,
             );
         } else {
-            emit_ir_fn(
-                &mut m,
-                &mut body_out,
-                head,
-                code,
-                CalleeTarget::Normal(fname.clone()),
-                &normal_targets,
-                &sym,
-                linkage,
-            );
+            let caller_rewritten = if nparams > 0 && module_has_worker_callee {
+                rewrite_caller_calls(
+                    &head.params,
+                    code,
+                    &normal_targets,
+                    Some(&normal_target_workers),
+                    &lookup_sig,
+                    &lookup_ob,
+                    &lookup_worker,
+                )
+            } else {
+                None
+            };
+            if let Some((rc, rt)) = &caller_rewritten {
+                emit_ir_fn(
+                    &mut m,
+                    &mut body_out,
+                    head,
+                    rc,
+                    CalleeTarget::Normal(fname.clone()),
+                    rt,
+                    &flat_plan.workers,
+                    None,
+                    &sym,
+                    linkage,
+                );
+            } else {
+                emit_ir_fn(
+                    &mut m,
+                    &mut body_out,
+                    head,
+                    code,
+                    CalleeTarget::Normal(fname.clone()),
+                    &normal_targets,
+                    &flat_plan.workers,
+                    None,
+                    &sym,
+                    linkage,
+                );
+            }
         }
 
         // Emit the second `dso_local hidden` `@b_<orig>_<eff>_<mangled>` worker body if finalized.
@@ -2269,6 +2493,8 @@ pub fn emit_exe_module_with_refs_in_closure(
                     rc,
                     CalleeTarget::BorrowWorker(fname.clone(), *ws),
                     rt,
+                    &flat_plan.workers,
+                    None,
                     &wsym,
                     "dso_local hidden ",
                 );
@@ -2280,6 +2506,8 @@ pub fn emit_exe_module_with_refs_in_closure(
                     wcode,
                     CalleeTarget::BorrowWorker(fname.clone(), *ws),
                     wtargets,
+                    &flat_plan.workers,
+                    None,
                     &wsym,
                     "dso_local hidden ",
                 );
@@ -2407,6 +2635,10 @@ pub fn emit_exe_module_with_refs_in_closure(
                 m: &mut m,
                 me_target: CalleeTarget::Normal(callee.clone()),
                 callees: &[],
+                flat_workers: &[],
+                flat_callee_map: None,
+                is_flat_worker: None,
+                flat_ret_tys: None,
                 code: &empty_code,
                 var_is_ptr: Vec::new(),
                 known_ctor_objs: Vec::new(),
@@ -3967,6 +4199,10 @@ mod tests {
                 m,
                 me_target: CalleeTarget::Normal(me.clone()),
                 callees: &callees,
+                flat_workers: &[],
+                flat_callee_map: None,
+                is_flat_worker: None,
+                flat_ret_tys: None,
                 code,
                 var_is_ptr: vec![true; code.nvars as usize],
                 known_ctor_objs: vec![None; code.nvars as usize],
@@ -4074,6 +4310,10 @@ mod tests {
             m: &mut m,
             me_target: CalleeTarget::Normal(me.clone()),
             callees: &callees,
+            flat_workers: &[],
+            flat_callee_map: None,
+            is_flat_worker: None,
+            flat_ret_tys: None,
             code: &code_jp,
             var_is_ptr: vec![true; code_jp.nvars as usize],
             known_ctor_objs: vec![None; code_jp.nvars as usize],
@@ -4187,6 +4427,10 @@ mod tests {
             m: &mut m,
             me_target: CalleeTarget::Normal(me.clone()),
             callees: &callees,
+            flat_workers: &[],
+            flat_callee_map: None,
+            is_flat_worker: None,
+            flat_ret_tys: None,
             code: &code_ctor,
             var_is_ptr: vec![true; 4],
             known_ctor_objs: vec![None; 4],
@@ -4224,6 +4468,10 @@ pub(crate) fn test_emit_lean_h_inline_ir(c_sym: &str) -> Option<String> {
         m: &mut m,
         me_target: CalleeTarget::Normal(me),
         callees: &callees,
+        flat_workers: &[],
+        flat_callee_map: None,
+        is_flat_worker: None,
+        flat_ret_tys: None,
         code: &code,
         var_is_ptr: vec![false; 4],
         known_ctor_objs: vec![None; 4],

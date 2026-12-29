@@ -6,6 +6,7 @@ pub mod emit;
 pub mod exe;
 pub mod exe_borrow;
 pub mod exe_build;
+pub mod exe_flat_loop;
 pub mod exe_lean_h;
 pub mod exe_meta;
 

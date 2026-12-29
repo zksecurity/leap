@@ -824,16 +824,18 @@ def runCase (label : String) (act : IO String) : IO Unit := do
   let h1 ← IO.getNumHeartbeats
   IO.println s!"{label}: {res} (hb={h1 - h0})"
 
+def cmpLoop : Nat → Nat → Nat
+  | 0, acc => acc
+  | i + 1, acc =>
+    let p := mkPair i
+    let q := mkPair i
+    let r := mkPair (i + 1)
+    let acc' := if cmpPair p q && !cmpPair p r then acc + 1 else acc
+    cmpLoop i acc'
+
 def main : IO Unit := do
   runCase "cmpPair" do
-    let mut acc := 0
-    for i in [0:5] do
-      let p := mkPair i
-      let q := mkPair i
-      let r := mkPair (i + 1)
-      if cmpPair p q && !cmpPair p r then
-        acc := acc + 1
-    pure (toString acc)
+    pure (toString (cmpLoop 5 0))
 
   runCase "mutRec200k" do
     let p := mkPair 7
@@ -917,6 +919,199 @@ if [ "$FAILS" -ne 0 ]; then
   exit 1
 fi
 
+# ==============================================================================
+# 9. FlatLoopState: intra-module loop-state flattening across multi-mut `for`
+#    loops (nested MProd + Box(UInt64) + field swap, ByteArray x UInt32, paired
+#    Array in-place exclusivity, 4-UInt32 scalar struct, early break, big-Nat
+#    range, and 0-iteration parameter wrapper). Checks exact output parity,
+#    determinism, and hb_llvm <= hb_stock on 0/1/N iterations (and strictly <
+#    stock on multi-iteration loops).
+# ==============================================================================
+cat >"$WORK/src/FlatLoopTest.lean" <<'EOF'
+structure Ext4 where
+  a0 : UInt32
+  a1 : UInt32
+  a2 : UInt32
+  a3 : UInt32
+
+@[noinline]
+def gcdFor (rounds : Nat) (a b : UInt64) (f0 g0 f1 g1 : Int64) :
+    UInt64 × UInt64 × Int64 × Int64 × Int64 × Int64 := Id.run do
+  let mut a := a
+  let mut b := b
+  let mut f0 := f0
+  let mut g0 := g0
+  let mut f1 := f1
+  let mut g1 := g1
+  for _ in [:rounds] do
+    if a &&& 1 == 0 then
+      a := a >>> 1
+      f1 := f1 * 2
+      g1 := g1 * 2
+    else if a < b then
+      let a' := (b - a) >>> 1
+      let b' := a
+      let f0' := f1 - f0
+      let g0' := g1 - g0
+      let f1' := f0 * 2
+      let g1' := g0 * 2
+      a := a'; b := b'; f0 := f0'; g0 := g0'; f1 := f1'; g1 := g1'
+    else
+      a := (a - b) >>> 1
+      f0 := f0 - f1
+      g0 := g0 - g1
+      f1 := f1 * 2
+      g1 := g1 * 2
+  return (a, b, f0, g0, f1, g1)
+
+@[noinline]
+def scanFor (s : @& ByteArray) (out : ByteArray) (acc : UInt32) (k rem : Nat) :
+    ByteArray × UInt32 := Id.run do
+  let mut out := out
+  let mut acc := acc
+  for j in [k : k + rem] do
+    if j < out.size then
+      out := out.set! j acc.toUInt8
+    if j < s.size then
+      acc := acc + (s.get! j).toUInt32 + 1
+  return (out, acc)
+
+@[noinline]
+def pairArrayFor (n : Nat) (a b : Array UInt32) : Array UInt32 × Array UInt32 := Id.run do
+  let mut a := a
+  let mut b := b
+  for j in [:n] do
+    let u := a.getD j 0
+    let v := b.getD j 0
+    a := a.set! j (u + v)
+    b := b.set! j (u ^^^ v)
+  return (a, b)
+
+@[noinline]
+def ext4For (n : Nat) (init : Ext4) : Ext4 := Id.run do
+  let mut e := init
+  for j in [:n] do
+    let x := j.toUInt32
+    e := { a0 := e.a0 + e.a1 + x, a1 := e.a1 + 3, a2 := e.a2 ^^^ x, a3 := e.a3 + e.a2 }
+  return e
+
+@[noinline]
+def breakFor (n stopAt : Nat) (x0 y0 : UInt64) : UInt64 × UInt64 := Id.run do
+  let mut x := x0
+  let mut y := y0
+  for j in [:n] do
+    if j == stopAt then
+      break
+    x := x + j.toUInt64 + 1
+    y := y ^^^ (x * 3)
+  return (x, y)
+
+@[noinline]
+def bigNatFor (base : Nat) (n : Nat) : UInt64 × UInt64 := Id.run do
+  let mut a : UInt64 := 1
+  let mut b : UInt64 := 2
+  for j in [base : base + n] do
+    a := a + (j % 97).toUInt64
+    b := b ^^^ a
+  return (a, b)
+
+@[noinline]
+def foldPairLoop (s : Nat × Nat) : List Nat → Nat × Nat
+  | [] => s
+  | x :: xs => foldPairLoop (s.1 + x, s.2 + 1) xs
+
+@[noinline]
+def foldPairWrapper (s : Nat × Nat) (xs : List Nat) : Nat × Nat :=
+  foldPairLoop s xs
+
+def runCase (label : String) (act : Unit → String) : IO Unit := do
+  let h0 ← IO.getNumHeartbeats
+  let res := act ()
+  let h1 ← IO.getNumHeartbeats
+  IO.println s!"{label}|{res}|{h1 - h0}"
+
+def main : IO Unit := do
+  for rounds in [0, 1, 31] do
+    runCase s!"gcd_{rounds}" fun _ =>
+      let (a, b, f0, g0, f1, g1) := gcdFor rounds 1000001 3 1 0 0 1
+      s!"{a},{b},{f0},{g0},{f1},{g1}"
+
+  let s := ByteArray.mk (Array.replicate 64 5)
+  for rem in [0, 1, 64] do
+    runCase s!"scan_{rem}" fun _ =>
+      let out := ByteArray.mk (Array.replicate 64 0)
+      let (o, a) := scanFor s out 7 0 rem
+      s!"{a},{o.get! 0},{o.get! 63}"
+
+  for n in [0, 1, 32] do
+    runCase s!"pair_{n}" fun _ =>
+      let a := Array.replicate 32 (3 : UInt32)
+      let b := Array.replicate 32 (5 : UInt32)
+      let (a', b') := pairArrayFor n a b
+      s!"{a'.getD 0 0},{a'.getD 31 0},{b'.getD 0 0},{b'.getD 31 0}"
+
+  for n in [0, 1, 40] do
+    runCase s!"ext4_{n}" fun _ =>
+      let e := ext4For n { a0 := 1, a1 := 2, a2 := 3, a3 := 4 }
+      s!"{e.a0},{e.a1},{e.a2},{e.a3}"
+
+  for (n, stopAt) in [(0, 10), (1, 10), (20, 7), (20, 100)] do
+    runCase s!"break_{n}_{stopAt}" fun _ =>
+      let (x, y) := breakFor n stopAt 11 22
+      s!"{x},{y}"
+
+  let bigBase : Nat := 1 <<< 80
+  for n in [0, 1, 16] do
+    runCase s!"bignat_{n}" fun _ =>
+      let (a, b) := bigNatFor bigBase n
+      s!"{a},{b}"
+
+  runCase "wrapper_0" fun _ =>
+    let p : Nat × Nat := (10, 20)
+    let r := foldPairWrapper p []
+    s!"{r.1},{r.2}"
+EOF
+
+compile_lean_ir FlatLoopTest
+build_stock FlatLoopTest 0 0
+"$BIN" --root FlatLoopTest --search "$WORK/out" --search "$STOCK_LIB" \
+  --stock-toolchain "$STOCK" --cache "$CACHE" --out "$WORK/out/FlatLoopTest.llvm" >/dev/null
+"$WORK/out/FlatLoopTest.stock" >"$WORK/out/FlatLoopTest.stock.out"
+"$WORK/out/FlatLoopTest.llvm" >"$WORK/out/FlatLoopTest.llvm.out1"
+"$WORK/out/FlatLoopTest.llvm" >"$WORK/out/FlatLoopTest.llvm.out2"
+if ! diff -u "$WORK/out/FlatLoopTest.llvm.out1" "$WORK/out/FlatLoopTest.llvm.out2" >/dev/null; then
+  echo "FAIL [FlatLoopState]: non-deterministic output/heartbeats across two runs" >&2
+  FAILS=$((FAILS + 1))
+elif ! python3 - "$WORK/out/FlatLoopTest.stock.out" "$WORK/out/FlatLoopTest.llvm.out1" <<'PY'
+import sys
+stock = [l.strip().split("|") for l in open(sys.argv[1]) if l.strip()]
+llvm = [l.strip().split("|") for l in open(sys.argv[2]) if l.strip()]
+assert len(stock) == len(llvm), f"line count mismatch {len(stock)} vs {len(llvm)}"
+strictly_fewer = {"gcd_31", "scan_64", "ext4_40", "break_20_7", "break_20_100"}
+strongly_fewer = {"gcd_31", "break_20_7", "break_20_100"}
+for (ls, rs, hs), (ll, rl, hl) in zip(stock, llvm):
+    assert ls == ll, f"label mismatch {ls} vs {ll}"
+    assert rs == rl, f"result mismatch on {ls}: stock={rs!r} llvm={rl!r}"
+    hs_i, hl_i = int(hs), int(hl)
+    assert hl_i <= hs_i, f"heartbeat regression on {ls}: stock={hs_i} llvm={hl_i}"
+    if ls in strictly_fewer:
+        assert hl_i < hs_i, f"expected strictly fewer heartbeats on {ls}: stock={hs_i} llvm={hl_i}"
+    if ls in strongly_fewer:
+        assert hl_i * 4 < hs_i, f"expected >4x fewer heartbeats on {ls}: stock={hs_i} llvm={hl_i}"
+print("FlatLoopState checked", len(stock), "cases (all results exact, all hb_llvm <= hb_stock, hot loops strictly <)")
+PY
+then
+  echo "FAIL [FlatLoopState]: result or heartbeat check failed" >&2
+  FAILS=$((FAILS + 1))
+else
+  echo "PASS [FlatLoopState]"
+fi
+
+if [ "$FAILS" -ne 0 ]; then
+  echo "$FAILS CONFORMANCE SUITE(S) FAILED" >&2
+  exit 1
+fi
+
 # Exhaustive FlatBaseWorld parity check over the entire stock base set (Init/Std/Lean/Lake).
 "$BIN" --verify-flat-base --search "$STOCK_LIB"
-echo "ALL 8 CONFORMANCE SUITES PASSED"
+echo "ALL 9 CONFORMANCE SUITES PASSED"

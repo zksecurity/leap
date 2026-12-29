@@ -57,6 +57,7 @@ pub fn exe_compiler_id() -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(include_bytes!("exe.rs"));
     h.update(include_bytes!("exe_borrow.rs"));
+    h.update(include_bytes!("exe_flat_loop.rs"));
     h.update(include_bytes!("exe_lean_h.rs"));
     h.update(include_bytes!("exe_build.rs"));
     h.update(include_bytes!("exe_meta.rs"));
