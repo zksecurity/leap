@@ -1627,14 +1627,18 @@ where
             FlatParamKind::ReadOnlyCtor(slots) => flat_param_count += slots.len(),
             FlatParamKind::LoopState(shape) => {
                 let lc = shape.leaf_count();
-                if lc > MAX_FLAT_LEAVES {
+                if lc == 0 || lc > MAX_FLAT_LEAVES {
                     return None;
                 }
                 flat_param_count += lc;
             }
         }
     }
-    if flat_param_count > MAX_TOTAL_PARAMS || ret_shape.leaf_count() > MAX_FLAT_LEAVES {
+    if flat_param_count == 0
+        || flat_param_count > MAX_TOTAL_PARAMS
+        || ret_shape.leaf_count() == 0
+        || ret_shape.leaf_count() > MAX_FLAT_LEAVES
+    {
         return None;
     }
 
