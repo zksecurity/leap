@@ -2271,6 +2271,19 @@ fn prune_and_validate_shapes(
                         });
                     }
                 }
+                if seeded.is_none() && head.ret.is_obj() {
+                    // Lean `while` loops (`repeatM_erased`) reset the loop-state parameter before
+                    // testing the loop condition, so every exit returns a `reuse_jp` reconstruction
+                    // rather than the raw parameter. When there is a unique `LoopState` parameter,
+                    // seed exit shape propagation from it.
+                    let mut state_shapes = param_kinds.iter().filter_map(|k| match k {
+                        FlatParamKind::LoopState(sh) if sh.is_virtual() => Some(sh),
+                        _ => None,
+                    });
+                    if let (Some(only), None) = (state_shapes.next(), state_shapes.next()) {
+                        seeded = Some(only.clone());
+                    }
+                }
                 if let Some(ref target_sh) = seeded
                     && target_sh.is_virtual()
                 {

@@ -1024,6 +1024,22 @@ def foldPairLoop (s : Nat × Nat) : List Nat → Nat × Nat
 def foldPairWrapper (s : Nat × Nat) (xs : List Nat) : Nat × Nat :=
   foldPairLoop s xs
 
+@[noinline]
+def whileFourU64 (n : Nat) (s0 : UInt64) : UInt64 := Id.run do
+  let mut v1 := s0 + 1
+  let mut v2 := s0 + 2
+  let mut v3 := s0 + 3
+  let mut v4 := s0 + 4
+  let mut i := 0
+  while i < n do
+    let k := i.toUInt64
+    v1 := (v1 + k * 7) ^^^ (v1 >>> 5)
+    v2 := (v2 + k * 11) ^^^ (v2 >>> 7)
+    v3 := (v3 + k * 13) ^^^ (v3 >>> 9)
+    v4 := (v4 + k * 17) ^^^ (v4 >>> 11)
+    i := i + 1
+  return v1 ^^^ v2 ^^^ v3 ^^^ v4
+
 def runCase (label : String) (act : Unit → String) : IO Unit := do
   let h0 ← IO.getNumHeartbeats
   let res := act ()
@@ -1070,6 +1086,11 @@ def main : IO Unit := do
     let p : Nat × Nat := (10, 20)
     let r := foldPairWrapper p []
     s!"{r.1},{r.2}"
+
+  for n in [0, 1, 32] do
+    runCase s!"while4_{n}" fun _ =>
+      let r := whileFourU64 n 99
+      s!"{r}"
 EOF
 
 compile_lean_ir FlatLoopTest
@@ -1087,8 +1108,8 @@ import sys
 stock = [l.strip().split("|") for l in open(sys.argv[1]) if l.strip()]
 llvm = [l.strip().split("|") for l in open(sys.argv[2]) if l.strip()]
 assert len(stock) == len(llvm), f"line count mismatch {len(stock)} vs {len(llvm)}"
-strictly_fewer = {"gcd_31", "scan_64", "ext4_40", "break_20_7", "break_20_100"}
-strongly_fewer = {"gcd_31", "break_20_7", "break_20_100"}
+strictly_fewer = {"gcd_31", "scan_64", "ext4_40", "break_20_7", "break_20_100", "while4_32"}
+strongly_fewer = {"gcd_31", "break_20_7", "break_20_100", "while4_32"}
 for (ls, rs, hs), (ll, rl, hl) in zip(stock, llvm):
     assert ls == ll, f"label mismatch {ls} vs {ll}"
     assert rs == rl, f"result mismatch on {ls}: stock={rs!r} llvm={rl!r}"
