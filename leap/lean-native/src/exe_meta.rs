@@ -1113,6 +1113,28 @@ pub struct ModuleWorldDelta {
 
 impl ExeWorld {
     /// Merge a module's world delta into `self`, marking it as a stock core module when `is_stock_core` is true.
+    /// Register local overlay declarations (flattened workers and their closed terms) in `world`
+    /// so `emit_exe_module` sees their arities, signatures, nullary types, and closed-term status.
+    pub fn register_overlay_decls(&mut self, module_name: &ExeName, decls: &[Ref<'_, IrDecl>]) {
+        let pkg = self.module_pkgs.get(module_name).cloned().flatten();
+        for &d in decls {
+            let head = decode_head(d);
+            let fname = ExeName::from_lean(head.name());
+            let ptys: Vec<Ty> = head.params.iter().map(|p| p.ty).collect();
+            let ret = head.ret;
+            self.arities.insert(fname.clone(), ptys.len());
+            self.decl_sigs.insert(fname.clone(), (ptys.clone(), ret));
+            self.decl_pkg.insert(fname.clone(), pkg.clone());
+            self.decl_module.insert(fname.clone(), module_name.clone());
+            if ptys.is_empty() {
+                self.nullary_types.insert(fname.clone(), ret);
+                if fname.is_closed_term() {
+                    self.closed_terms.insert(fname);
+                }
+            }
+        }
+    }
+
     pub fn apply_delta(&mut self, delta: &ModuleWorldDelta, is_stock_core: bool) {
         self.module_pkgs
             .insert(delta.module_name.clone(), delta.pkg.clone());
@@ -1688,33 +1710,141 @@ pub fn read_init_order_from_entries(entries: Ref<'_>, out: &mut Vec<ExeName>) {
     }
 }
 
-/// Alternate IR declarations produced by pre-boxing loop flattening (`Leap.exeFlatIrExt`) for
-/// direct-LLVM executable compilation: `(origCallerName, replacementDecls)` where
-/// `replacementDecls` places any new `_closed_*` terms and flattened workers directly before the
-/// rewritten caller declaration.
-pub fn read_exe_flat_ir_from_entries<'a>(entries: Ref<'a>) -> Vec<(ExeName, Vec<Ref<'a, IrDecl>>)> {
-    let Some(es) = lookup_entries_in_array(entries, "Leap.exeFlatIrExt") else {
+/// Alternate IR declarations produced by standalone pre-boxing loop flattening
+/// (`Leap.ExeFlatLoop.overlayExt`): `(modName, #[(origCallerName, replacementDecls), ...])`
+/// where `replacementDecls` places any new `_closed_*` terms and flattened workers directly before
+/// the rewritten caller declaration.
+pub fn read_exe_flat_overlays_from_entries<'a>(
+    entries: Ref<'a>,
+) -> Vec<(ExeName, Vec<(ExeName, Vec<Ref<'a, IrDecl>>)>)> {
+    let Some(es) = lookup_entries_in_array(entries, "Leap.ExeFlatLoop.overlayExt") else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(es.array_size());
     for i in 0..es.array_size() {
-        let pair = es.array_get(i);
-        if pair.is_scalar() || pair.num_objs() < 2 {
+        let mod_pair = es.array_get(i);
+        if mod_pair.is_scalar() || mod_pair.num_objs() < 2 {
             continue;
         }
-        let Ok(name) = pair.field(0).downcast::<Name>() else { continue };
-        let decls_arr = pair.field(1);
-        let mut decls = Vec::with_capacity(decls_arr.array_size());
-        for j in 0..decls_arr.array_size() {
-            if let Ok(d) = decls_arr.array_get(j).downcast::<IrDecl>() {
-                decls.push(d);
+        let Ok(mod_name) = mod_pair.field(0).downcast::<Name>() else { continue };
+        let callers_arr = mod_pair.field(1);
+        let mut callers = Vec::with_capacity(callers_arr.array_size());
+        for j in 0..callers_arr.array_size() {
+            let pair = callers_arr.array_get(j);
+            if pair.is_scalar() || pair.num_objs() < 2 {
+                continue;
+            }
+            let Ok(name) = pair.field(0).downcast::<Name>() else { continue };
+            let decls_arr = pair.field(1);
+            let mut decls = Vec::with_capacity(decls_arr.array_size());
+            for k in 0..decls_arr.array_size() {
+                if let Ok(d) = decls_arr.array_get(k).downcast::<IrDecl>() {
+                    decls.push(d);
+                }
+            }
+            if !decls.is_empty() {
+                callers.push((ExeName::from_lean(name), decls));
             }
         }
-        if !decls.is_empty() {
-            out.push((ExeName::from_lean(name), decls));
+        if !callers.is_empty() {
+            out.push((ExeName::from_lean(mod_name), callers));
         }
     }
     out
+}
+
+/// Fast pre-filter over `Lean.Compiler.LCNF.monoExt` entries in an artifact's extension table:
+/// returns `true` iff at least one declaration with parameters has a `.code` body containing a
+/// direct self-call (`LetValue.const decl.name`), falling back conservatively on unexpected shapes.
+pub fn has_self_call_in_mono_entries(entries: Ref<'_>) -> bool {
+    let Some(decls) = lookup_entries_in_array(entries, "Lean.Compiler.LCNF.monoExt") else {
+        return false;
+    };
+    let n = decls.array_size();
+    let mut stack: Vec<Ref<'_>> = Vec::new();
+    for idx in 0..n {
+        let decl = decls.array_get(idx);
+        if decl.is_scalar() || decl.num_objs() < 2 {
+            return true;
+        }
+        let sig = decl.field(0);
+        if sig.is_scalar() || sig.num_objs() < 4 {
+            return true;
+        }
+        let params = sig.field(3);
+        if params.is_scalar() || params.array_size() == 0 {
+            continue;
+        }
+        let val = decl.field(1);
+        if val.is_scalar() {
+            return true;
+        }
+        if val.tag() == 1 {
+            continue;
+        }
+        if val.tag() != 0 || val.num_objs() < 1 {
+            return true;
+        }
+        let target_name = sig.field(0);
+        stack.clear();
+        stack.push(val.field(0));
+        while let Some(code) = stack.pop() {
+            if code.is_scalar() {
+                return true;
+            }
+            match code.tag() {
+                0 if code.num_objs() >= 2 => {
+                    let let_decl = code.field(0);
+                    if let_decl.is_scalar() || let_decl.num_objs() < 4 {
+                        return true;
+                    }
+                    let lv = let_decl.field(3);
+                    if !lv.is_scalar()
+                        && lv.tag() == 3
+                        && lv.num_objs() >= 1
+                        && lean_rt::name::name_quick_cmp(lv.field(0), target_name)
+                            == std::cmp::Ordering::Equal
+                    {
+                        return true;
+                    }
+                    stack.push(code.field(1));
+                }
+                1 | 2 if code.num_objs() >= 2 => {
+                    let fdecl = code.field(0);
+                    if fdecl.is_scalar() || fdecl.num_objs() < 5 {
+                        return true;
+                    }
+                    stack.push(fdecl.field(4));
+                    stack.push(code.field(1));
+                }
+                4 if code.num_objs() >= 1 => {
+                    let cases = code.field(0);
+                    if cases.is_scalar() || cases.num_objs() < 4 {
+                        return true;
+                    }
+                    let alts = cases.field(3);
+                    if alts.is_scalar() {
+                        return true;
+                    }
+                    for j in 0..alts.array_size() {
+                        let alt = alts.array_get(j);
+                        if alt.is_scalar() {
+                            return true;
+                        }
+                        match alt.tag() {
+                            0 if alt.num_objs() >= 3 => stack.push(alt.field(2)),
+                            1 if alt.num_objs() >= 2 => stack.push(alt.field(1)),
+                            2 if alt.num_objs() >= 1 => stack.push(alt.field(0)),
+                            _ => return true,
+                        }
+                    }
+                }
+                3 | 5 | 6 => {}
+                _ => return true,
+            }
+        }
+    }
+    false
 }
 
 /// Merge `preserveOrder := true` `builtinInitAttr` and `regularInitAttr` lists by the module's own `order`, or else into source order

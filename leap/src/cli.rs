@@ -12681,6 +12681,14 @@ const LAKE_OPTIONS: &str = include_str!("../lean-meta/LakeOptions.lean");
 
 /// The source of `LeapServer`, the LSP request adapter (leap/lean-meta/LeapServer.lean).
 const LEAP_SERVER: &str = include_str!("../lean-meta/LeapServer.lean");
+
+/// The source of `LeapExeFlatLoop`, the standalone pre-boxing loop-flattening pass for direct-LLVM
+/// executable builds (leap/lean-meta/LeapExeFlatLoop.lean).
+const LEAP_EXE_FLAT_LOOP: &str = include_str!("../lean-meta/LeapExeFlatLoop.lean");
+
+pub(super) fn exe_flat_loop_key() -> crate::artifact::Hash {
+    blake3::hash(LEAP_EXE_FLAT_LOOP.as_bytes()).into()
+}
 const BUNDLED_MATHLIB_LAKEFILE: &[u8] = include_bytes!("../lakefiles/mathlib.lean");
 const BUNDLED_PROOFWIDGETS_LAKEFILE: &[u8] = include_bytes!("../lakefiles/proofwidgets.lean");
 
@@ -13014,6 +13022,7 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
     let programs = [
         ("resolver", "LakeOptions", LAKE_OPTIONS),
         ("lsp-server", "LeapServer", LEAP_SERVER),
+        ("exe-flat-loop", "LeapExeFlatLoop", LEAP_EXE_FLAT_LOOP),
     ];
     // Let the helper builds read the same snapshots a fresh installation will map.
     bundle_toolchain_startup_snapshots(&base, &out);
@@ -14014,6 +14023,101 @@ fn fetch_sources(
     });
     plan_cache::invalidate_query_cache();
     results
+}
+
+/// Run standalone `LeapExeFlatLoop` over `candidates` in `ws_set` (without modifying `ws_set` or
+/// `LeapMeta`) and return the temporary `.oleap` artifact containing `Leap.ExeFlatLoop.overlayExt`.
+pub(super) fn run_exe_flat_loop(
+    ws_set: &Path,
+    base: &Path,
+    candidates: &[&str],
+    out_dir: &Path,
+) -> Result<(PathBuf, crate::artifact::Hash), String> {
+    let on = ("LEAP_TOOLCHAIN", base.display().to_string());
+    let flat_set = program_set(base, "exe-flat-loop", "LeapExeFlatLoop", LEAP_EXE_FLAT_LOOP, &[on.clone()])
+        .map_err(|e| format!("preparing LeapExeFlatLoop: {}", e.message()))?;
+    let flat_manifest = crate::build::deps::SetManifest::load(&flat_set);
+    let flat_hash = flat_manifest
+        .modules
+        .iter()
+        .find_map(|(n, h)| (n == "LeapExeFlatLoop").then_some(*h))
+        .ok_or_else(|| "LeapExeFlatLoop missing from helper program set".to_owned())?;
+
+    let ws_dep = crate::build::deps::DependencySet::load(ws_set);
+    let temp = TempDir::try_new("leap-exe-flat")?;
+    let work = temp.path();
+    let overlay_set = work.join("set");
+    crate::build::deps::DependencySet::write_from_stores(
+        &overlay_set,
+        &ws_dep,
+        &[&flat_set.join("artifacts")],
+        &[(String::from("LeapExeFlatLoop"), flat_hash)],
+        &base.join("head.jsonl"),
+        Some(crate::build::deps::Layers::over(&ws_dep)),
+    )?;
+
+    let run_main = {
+        let overlay_manifest = load_manifest(&overlay_set);
+        free_module_name(&["Leap.ExeFlatRun"], |name| overlay_manifest.names().any(|n| n == name))
+    };
+    let quote_mod = |m: &str| {
+        m.split('.')
+            .map(|part| format!("«{part}»"))
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    let mut src = String::from("import LeapExeFlatLoop\n");
+    for &c in candidates {
+        src.push_str(&format!("import {}\n", quote_mod(c)));
+    }
+    src.push_str("run_meta Leap.ExeFlatLoop.recordModules #[");
+    for (i, &c) in candidates.iter().enumerate() {
+        if i > 0 {
+            src.push_str(", ");
+        }
+        src.push_str(&serde_json::to_string(c).unwrap());
+    }
+    src.push_str("]\n");
+    let file = work.join("RunMain.lean");
+    write_atomic(&file, src.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+
+    let import = |m: &str, all: bool, meta: bool| {
+        serde_json::json!({"module": m, "importAll": all, "isExported": true, "isMeta": meta})
+    };
+    let mut imports = vec![
+        import("Init", false, false),
+        import("Init", false, true),
+        import("LeapExeFlatLoop", false, false),
+    ];
+    for &c in candidates {
+        imports.push(import(c, true, false));
+    }
+    let plan = serde_json::json!({
+        "targets": [],
+        "env": [],
+        "natives": [],
+        "leanVersion": lean_rt::patches::active().version,
+        "modules": [{
+            "name": run_main,
+            "file": file,
+            "package": null,
+            "module": false,
+            "imports": imports,
+            "settings": [],
+            "precompile": false,
+        }]
+    });
+    let built = build_program(&overlay_set, work, &run_main, None, None, None, None, &[], &plan, &[on])
+        .map_err(|e| format!("running LeapExeFlatLoop: {}", e.message()))?;
+    let (_, hash) = built
+        .into_iter()
+        .find(|(n, _)| n == &run_main)
+        .ok_or_else(|| format!("LeapExeFlatLoop produced no artifact for {run_main}"))?;
+    let src_art = crate::artifact::path(&work.join("build/artifacts"), &hash);
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    let dst_art = out_dir.join(format!("exe-flat-{}.oleap", leap_sys::fs::unique_name()));
+    std::fs::copy(&src_art, &dst_art).map_err(|e| format!("{}: {e}", dst_art.display()))?;
+    Ok((dst_art, hash))
 }
 
 /// Run Leap's internal `LakeOptions` resolver in workspace `cwd`, isolating its Lake config cache under

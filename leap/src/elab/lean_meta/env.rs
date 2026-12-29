@@ -508,7 +508,6 @@ pub(crate) fn ignores_imported_entries(name: &str) -> bool {
             | "Lean.regularInitAttr"
             | "Lean.builtinInitAttr"
             | INIT_ORDER
-            | EXE_FLAT_IR
             | "Lean.Server.userRpcProcedures"
             | "Lean.Meta.completionBlackListExt"
             | "Lean.Meta.congrKindsExt"
@@ -13143,8 +13142,6 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     };
     let empty_entries = Obj::<lean_rt::view::Array<Any>>::array_of(std::iter::empty());
     let exporter = summary_exporter(rt);
-    let mut seen_mono_ext = false;
-    let mut has_self_call_mono = false;
     for p in pexts.borrow().iter() {
         let ext = p.to_env_extension().erase();
         let i = ext_idx(ext);
@@ -13154,9 +13151,6 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
             None => std::rc::Rc::from(name_text(ext_name)),
         };
         let name_str: &str = &name;
-        if name_str == "Lean.Compiler.LCNF.monoExt" {
-            seen_mono_ext = true;
-        }
         let carried = rt.host.exts.carried.contains(&i);
         // ScopedEnvExtension.exportEntriesFn visits only StateStack.newEntries. Importing
         // an extension and activating namespaces never populate this list.
@@ -13167,19 +13161,6 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
         let mut parts: [Obj; 3] = if name_str == EXPORTED_AXIOMS {
             let es = exported_axioms(rt, module, consts, is_module)?;
             [es.clone(), es.clone(), es]
-        } else if name_str == EXE_FLAT_IR {
-            if seen_mono_ext && !has_self_call_mono {
-                continue;
-            }
-            let flat = super::state::isolated(rt, |rt| {
-                let opts = lean_rt::calls::options_empty(rt)?;
-                let out = lean_rt::calls::compute_exe_flat_ir(rt, env.to_owned(), opts, Erased)?;
-                super::io_value(rt, out, "pre-boxing loop flattening")
-            })?;
-            if flat.borrow().erase().array_size() == 0 {
-                continue;
-            }
-            [empty_entries.clone().erase(), empty_entries.clone().erase(), flat.erase()]
         } else if extra_uses != name_str && decoded(rt, name_str)? {
             let Some(entries) = by_extension.get(name_str) else {
                 continue;
@@ -13268,9 +13249,6 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
                 [out.field(0).to_owned(), out.field(1).to_owned(), out.field(2).to_owned()]
             }
         };
-        if name_str == "Lean.Compiler.LCNF.monoExt" {
-            has_self_call_mono = has_self_call_in_mono_decls(parts[2].borrow());
-        }
         // ExtraModUses exports its private entries in insertion order.
         // Match the source order used for the native module records.
         if extra_uses == name_str && !use_order.is_empty() {
@@ -13323,108 +13301,6 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
 
 /// leap's extension of the order of a module's initializers (`Leap.initOrder`).
 const INIT_ORDER: &str = "Leap.initOrderExt";
-
-/// leap's private-only extension of alternate IR declarations for direct-LLVM flattened loops.
-const EXE_FLAT_IR: &str = "Leap.exeFlatIrExt";
-
-/// Fast pre-filter over local `Lean.Compiler.LCNF.monoExt` `Decl .pure` entries: returns `true`
-/// iff at least one declaration with parameters has a `.code` body containing a direct self-call
-/// (`LetValue.const decl.name`). Matches `ExeFlatLoop.analyzeLoop?`'s entry condition so modules
-/// without self-recursive functions skip `state::isolated` and `computeExeFlatIr` completely.
-fn has_self_call_in_mono_decls(decls: Ref<'_>) -> bool {
-    let n = decls.array_size();
-    let mut stack: Vec<Ref<'_>> = Vec::new();
-    for idx in 0..n {
-        let decl = decls.array_get(idx);
-        if decl.is_scalar() || decl.num_objs() < 2 {
-            return true;
-        }
-        let sig = decl.field(0);
-        if sig.is_scalar() || sig.num_objs() < 4 {
-            return true;
-        }
-        let params = sig.field(3);
-        if params.is_scalar() || params.array_size() == 0 {
-            continue;
-        }
-        let val = decl.field(1);
-        // `DeclValue.code` is tag 0 with 1 object field (`Code .pure`); `.extern` is tag 1.
-        if val.is_scalar() {
-            return true;
-        }
-        if val.tag() == 1 {
-            continue;
-        }
-        if val.tag() != 0 || val.num_objs() < 1 {
-            return true;
-        }
-        let target_name = sig.field(0);
-        stack.clear();
-        stack.push(val.field(0));
-        while let Some(code) = stack.pop() {
-            if code.is_scalar() {
-                return true;
-            }
-            match code.tag() {
-                // `Code.let (decl : LetDecl) (k : Code)`
-                0 if code.num_objs() >= 2 => {
-                    let let_decl = code.field(0);
-                    if let_decl.is_scalar() || let_decl.num_objs() < 4 {
-                        return true;
-                    }
-                    let lv = let_decl.field(3);
-                    // `LetValue.const (declName : Name) ...` is tag 3.
-                    if !lv.is_scalar()
-                        && lv.tag() == 3
-                        && lv.num_objs() >= 1
-                        && lean_rt::name::name_quick_cmp(lv.field(0), target_name)
-                            == std::cmp::Ordering::Equal
-                    {
-                        return true;
-                    }
-                    stack.push(code.field(1));
-                }
-                // `Code.fun (decl : FunDecl) (k : Code)` / `Code.jp (decl : FunDecl) (k : Code)`
-                1 | 2 if code.num_objs() >= 2 => {
-                    let fdecl = code.field(0);
-                    if fdecl.is_scalar() || fdecl.num_objs() < 5 {
-                        return true;
-                    }
-                    stack.push(fdecl.field(4));
-                    stack.push(code.field(1));
-                }
-                // `Code.cases (cases : Cases)`
-                4 if code.num_objs() >= 1 => {
-                    let cases = code.field(0);
-                    if cases.is_scalar() || cases.num_objs() < 4 {
-                        return true;
-                    }
-                    let alts = cases.field(3);
-                    if alts.is_scalar() {
-                        return true;
-                    }
-                    for j in 0..alts.array_size() {
-                        let alt = alts.array_get(j);
-                        if alt.is_scalar() {
-                            return true;
-                        }
-                        match alt.tag() {
-                            0 if alt.num_objs() >= 3 => stack.push(alt.field(2)),
-                            1 if alt.num_objs() >= 2 => stack.push(alt.field(1)),
-                            2 if alt.num_objs() >= 1 => stack.push(alt.field(0)),
-                            _ => return true,
-                        }
-                    }
-                }
-                // `Code.jmp` (3), `Code.return` (5), `Code.unreach` (6): terminal.
-                3 | 5 | 6 => {}
-                // Unknown tag: fall back conservatively to running `computeExeFlatIr`.
-                _ => return true,
-            }
-        }
-    }
-    false
-}
 
 /// Lean's (private) extension of the axioms each declaration depends on, which importers' `collectAxioms` reads for
 /// imported declarations instead of their bodies.

@@ -1776,6 +1776,7 @@ impl Programs {
         let mut mod_world_hash: FxHashMap<&str, Hash> = FxHashMap::default();
         let mut dirty_indices: Vec<usize> = Vec::new();
 
+        let flat_key = super::exe_flat_loop_key();
         for &idx in &topo_indices {
             let (delta, direct, delta_hash) = loaded_deltas[idx]
                 .take()
@@ -1797,9 +1798,10 @@ impl Programs {
 
             let t = &mut tasks[idx];
             let mut oh = blake3::Hasher::new();
-            oh.update(b"direct-llvm-obj-v1\0");
+            oh.update(b"direct-llvm-obj-v2\0");
             oh.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
             oh.update(&compiler_id);
+            oh.update(&flat_key);
             oh.update(&self.base_key);
             oh.update(self.abi_sha256.as_bytes()).update(b"\0");
             oh.update(&t.art_hash);
@@ -1834,7 +1836,8 @@ impl Programs {
             let mut uses_lean: FxHashMap<lean_native::exe_meta::ExeName, bool> = FxHashMap::default();
 
             let mut mod_uses_lean: Vec<bool> = vec![false; tasks.len()];
-            for &idx in &topo_indices {
+            let flat_key = super::exe_flat_loop_key();
+        for &idx in &topo_indices {
                 let delta = deltas[idx].take().expect("delta stored");
                 let mname = delta.module_name.clone();
                 let ul = direct_imports[idx].iter().any(|imp| {
@@ -1853,6 +1856,34 @@ impl Programs {
                 world.apply_delta(&delta, false);
             }
 
+            let flat_candidates: Vec<&str> = dirty_indices
+                .iter()
+                .filter_map(|&idx| {
+                    let t = &tasks[idx];
+                    llvm::artifact_has_self_call_mono(&t.art_path, &t.art_hash).then_some(t.name)
+                })
+                .collect();
+            let mut flat_overlay_file: Option<(PathBuf, Hash)> = None;
+            let mut flat_overlay_mods: rustc_hash::FxHashSet<lean_native::exe_meta::ExeName> =
+                rustc_hash::FxHashSet::default();
+            if !flat_candidates.is_empty() {
+                match super::run_exe_flat_loop(&ws.set(), &ws.base, &flat_candidates, &ir_dir) {
+                    Ok((ov_path, ov_hash)) => {
+                        match llvm::register_flat_overlays_in_world(&ov_path, &ov_hash, &mut world) {
+                            Ok(mods) => {
+                                flat_overlay_mods = mods;
+                                flat_overlay_file = Some((ov_path, ov_hash));
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&ov_path);
+                                fail(&format!("building {}: reading loop overlays: {e}", file.display()));
+                            }
+                        }
+                    }
+                    Err(e) => fail(&format!("building {}: {e}", file.display())),
+                }
+            }
+
             enum LlvmOutcome {
                 Ok,
                 Refused(String),
@@ -1862,6 +1893,8 @@ impl Programs {
             let next_dirty = AtomicUsize::new(0);
             let symbols = &self.symbols;
             let world_ref = &world;
+            let flat_overlay_ref = flat_overlay_file.as_ref().map(|(p, h)| (p.as_path(), h));
+            let flat_overlay_mods_ref = &flat_overlay_mods;
             let outcomes: Vec<Option<LlvmOutcome>> = std::thread::scope(|s| {
                 let worker_count = jobs.min(dirty_indices.len()).max(1);
                 let mut handles = Vec::with_capacity(worker_count);
@@ -1882,6 +1915,9 @@ impl Programs {
                                 continue;
                             }
                             let o_tmp = t.o_path.with_extension(format!("o.tmp.{}", leap_sys::fs::unique_name()));
+                            let mod_overlay = flat_overlay_ref.filter(|_| {
+                                flat_overlay_mods_ref.contains(&llvm::parse_module_name(t.name))
+                            });
                             let ir_refs = match llvm::compile_module_from_artifact(
                                 &t.art_path,
                                 &t.art_hash,
@@ -1890,6 +1926,7 @@ impl Programs {
                                 mod_uses_lean[idx],
                                 world_ref,
                                 &o_tmp,
+                                mod_overlay,
                             ) {
                                 Ok(llvm::CompileArtifact::Compiled(refs)) => refs,
                                 Ok(llvm::CompileArtifact::Refused(reason)) => {
@@ -1950,6 +1987,9 @@ impl Programs {
                 ordered
             });
 
+            if let Some((ov_path, _)) = flat_overlay_file {
+                let _ = std::fs::remove_file(&ov_path);
+            }
             for outcome in outcomes.into_iter().flatten() {
                 match outcome {
                     LlvmOutcome::Ok => {}

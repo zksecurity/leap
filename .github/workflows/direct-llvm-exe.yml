@@ -8,7 +8,7 @@ on:
     paths:
       - leap/lean-native/**
       - leap/lean-rt/**
-      - leap/lean-meta/LeapMeta/ExeFlatLoop.lean
+      - leap/lean-meta/LeapExeFlatLoop.lean
       - leap/lean-meta/ExeFlatLoopTests.lean
       - leap/rust-toolchain.toml
       - leap/lean-meta/lean-toolchain
@@ -34,7 +34,7 @@ jobs:
       - name: Pre-boxing loop-flattening tests
         run: |
           cd leap/lean-meta
-          lake build LeapMeta.ExeFlatLoop
+          lake build LeapExeFlatLoop
           lake env lean ExeFlatLoopTests.lean
       - name: Build and test lean-native
         run: |

@@ -1590,16 +1590,11 @@ private structure CompiledWorker where
     Returns `(origCallerName, replacementDecls)` pairs where `replacementDecls` places every
     new `_closed_*` and `L._leap_flat` worker directly before the rewritten `P_exe` decl.
     Leaves `env` completely unmodified (runs inside `withoutModifyingEnv`). -/
-def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
+def computeExeFlatIrDecls (localMono : Array (Decl .pure)) (stockIrMap : IR.DeclMap) :
+    CoreM (Array (Name × Array IR.Decl)) := do
   let env0 ← getEnv
-  let monoMap := monoExt.getState env0
-  if monoMap.isEmpty then return #[]
-
-  -- Collect local mono decls sorted deterministically by name.
-  let mut localMono : Array (Decl .pure) := #[]
-  for (_, d) in monoMap do
-    localMono := localMono.push d
-  localMono := localMono.qsort fun a b => Name.quickLt a.name b.name
+  if localMono.isEmpty then return #[]
+  let localMono := localMono.qsort fun a b => Name.quickLt a.name b.name
 
   -- Fast pre-filter: find candidate self-tail-recursive loops.
   let mut loopPlans : Array (Decl .pure × LoopPlan) := #[]
@@ -1633,7 +1628,6 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
           placed := placed.insert d.name
       break
 
-  let stockIrMap := IR.declMapExt.getState env0
   let stockAuxCache := auxDeclCacheExt.getState env0
   let stockClosedCache := closedTermCacheExt.getState env0
   let resetSideCaches : CoreM Unit := modifyEnv fun env =>
@@ -1777,7 +1771,50 @@ def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
   set origState
   return res
 
-/-- File-build entrypoint invoked from `env::module_export` (never in LSP). -/
+/-- Compute flattened-loop IR overlays for the current module's local declarations. -/
+def computeExeFlatIrCore : CoreM (Array (Name × Array IR.Decl)) := do
+  let env0 ← getEnv
+  let monoMap := monoExt.getState env0
+  if monoMap.isEmpty then return #[]
+  let mut localMono : Array (Decl .pure) := #[]
+  for (_, d) in monoMap do
+    localMono := localMono.push d
+  computeExeFlatIrDecls localMono (IR.declMapExt.getState env0)
+
+/-- Compute flattened-loop IR overlays for an imported module `modName` in the current environment. -/
+def computeExeFlatIrForModule (modName : Name) : CoreM (Array (Name × Array IR.Decl)) := do
+  let env0 ← getEnv
+  let some modIdx := env0.getModuleIdx? modName | return #[]
+  let localMono := monoExt.getModuleEntries env0 modIdx
+  if localMono.isEmpty then return #[]
+  let mut stockIrMap : IR.DeclMap := {}
+  for d in localMono do
+    if let some irDecl := IR.findEnvDecl env0 d.name then
+      stockIrMap := stockIrMap.insert irDecl.name irDecl
+  computeExeFlatIrDecls localMono stockIrMap
+
+/-- Private-only overlay extension populated by standalone `LeapExeFlatLoop` invocations during
+    direct-LLVM executable compilation: `(modName, #[(origCallerName, replacementDecls), ...])`. -/
+initialize overlayExt :
+    PersistentEnvExtension (Name × Array (Name × Array IR.Decl))
+      (Name × Array (Name × Array IR.Decl))
+      (Array (Name × Array (Name × Array IR.Decl))) ←
+  registerPersistentEnvExtension {
+    mkInitial := pure #[]
+    addImportedFn := fun _ => pure #[]
+    addEntryFn := fun s e => s.push e
+    exportEntriesFnEx := fun _ s => { exported := #[], server := #[], «private» := s }
+  }
+
+/-- Compute and record flattened-loop IR overlays for imported modules `modNames` into `overlayExt`. -/
+def recordModules (modNames : Array String) : CoreM Unit := do
+  for m in modNames do
+    let modName := m.toName
+    let overlays ← computeExeFlatIrForModule modName
+    if !overlays.isEmpty then
+      modifyEnv fun env => overlayExt.addEntry env (modName, overlays)
+
+/-- Entrypoint for testing `computeExeFlatIrCore` on a local module environment. -/
 def computeExeFlatIr (env : Environment) (opts : Options) : IO (Array (Name × Array IR.Decl)) := do
   let ctx : Core.Context := {
     fileName := "<exe-flat-loop>"

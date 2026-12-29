@@ -8,6 +8,9 @@ defaultTargets = ["LeapMeta"]
 [[lean_lib]]
 name = "RealizeTests"
 
+[[lean_lib]]
+name = "LeapExeFlatLoop"
+
 [[lean_exe]]
 name = "leap-lake-options"
 root = "LakeOptions"
