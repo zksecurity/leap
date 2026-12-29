@@ -1146,72 +1146,95 @@ private structure SideState where
   fresh : FreshStore := {}
 
 /-- Compute the intersection `FreshShape` guaranteed to be returned on every non-self-recursive
-    `.ret` path in `body` (e.g. a freshly allocated nested `Prod` tree). -/
+    `.ret` path in `body` (e.g. a freshly allocated nested `Prod` tree). Bounded by `maxFreshSteps`
+    steps (returning `.unknown` when exhausted) and memoizes join points entered with an empty
+    `FreshStore` so long sequential `if` chains run in linear time. -/
 private partial def computeReturnFreshShape (selfName : Name)
     (freshCalleeShapes : NameMap FreshShape) (body : IR.FnBody) : FreshShape :=
-  match go body {} {} with
+  let (res, _) := (go body {} {} 64).run (0, {})
+  match res with
   | some sh => sh
   | none => .unknown
 where
+  maxFreshSteps : Nat := 4096
+
   combine : Option FreshShape → Option FreshShape → Option FreshShape
     | none, x | x, none => x
     | some a, some b => some (a.intersect b)
 
   go (b : IR.FnBody) (jps : Std.HashMap IR.JoinPointId (Array IR.Param × IR.FnBody))
-      (fs : FreshStore) : Option FreshShape :=
+      (fs : FreshStore) (fuel : Nat) :
+      StateM (Nat × Std.HashMap IR.JoinPointId (Option FreshShape)) (Option FreshShape) := do
+    let (steps, memo) ← get
+    if steps >= maxFreshSteps then return some .unknown
+    set (steps + 1, memo)
     match b with
     | .vdecl x _ e k =>
       match e with
       | .fap c ys =>
-        if c == selfName then none
+        if c == selfName then return none
         else
           let fs := fs.invalidateArgs ys
           let fs := match freshCalleeShapes.find? c with
             | some sh => fs.insertShape x.idx sh
             | none => { fs with varNode := fs.varNode.erase x.idx }
-          go k jps fs
+          go k jps fs fuel
       | .ctor info ys =>
         let fs := if info.isRef then fs.allocCtor x.idx ys else fs.invalidateArgs ys
-        go k jps fs
+        go k jps fs fuel
       | .reuse rx info _ ys =>
         let fs := fs.invalidateVar rx.idx
         let fs := if info.isRef then fs.allocCtor x.idx ys else fs.invalidateArgs ys
-        go k jps fs
-      | .proj i y => go k jps (fs.bindProj x.idx y.idx i)
-      | .pap _ ys => go k jps { (fs.invalidateArgs ys) with varNode := (fs.invalidateArgs ys).varNode.erase x.idx }
+        go k jps fs fuel
+      | .proj i y => go k jps (fs.bindProj x.idx y.idx i) fuel
+      | .pap _ ys =>
+        let fs := fs.invalidateArgs ys
+        go k jps { fs with varNode := fs.varNode.erase x.idx } fuel
       | .ap fn ys =>
         let fs := (fs.invalidateArgs ys).invalidateVar fn.idx
-        go k jps { fs with varNode := fs.varNode.erase x.idx }
+        go k jps { fs with varNode := fs.varNode.erase x.idx } fuel
       | .uproj .. | .sproj .. | .unbox .. | .isShared .. | .reset .. | .lit .. | .box .. =>
-        go k jps { fs with varNode := fs.varNode.erase x.idx }
+        go k jps { fs with varNode := fs.varNode.erase x.idx } fuel
     | .jdecl j ps v k =>
-      go k (jps.insert j (ps, v)) fs
-    | .inc x n _ _ k => go k jps (fs.incVar x.idx n)
-    | .dec x n _ _ k => go k jps (fs.decVar x.idx n)
-    | .del x k => go k jps (fs.invalidateVar x.idx)
-    | .set x _ y k => go k jps ((fs.invalidateVar x.idx).invalidateArg y)
-    | .setTag x _ k | .uset x _ _ k | .sset x _ _ _ _ k => go k jps (fs.invalidateVar x.idx)
+      go k (jps.insert j (ps, v)) fs fuel
+    | .inc x n _ _ k => go k jps (fs.incVar x.idx n) fuel
+    | .dec x n _ _ k => go k jps (fs.decVar x.idx n) fuel
+    | .del x k => go k jps (fs.invalidateVar x.idx) fuel
+    | .set x _ y k => go k jps ((fs.invalidateVar x.idx).invalidateArg y) fuel
+    | .setTag x _ k | .uset x _ _ k | .sset x _ _ _ _ k => go k jps (fs.invalidateVar x.idx) fuel
     | .case _ _ _ alts =>
-      alts.foldl (init := none) fun acc a => combine acc (go a.body jps fs)
+      let mut acc : Option FreshShape := none
+      for a in alts do
+        let r ← go a.body jps fs fuel
+        acc := combine acc r
+        if let some .unknown := acc then
+          return some .unknown
+      return acc
     | .jmp j ys =>
+      if fuel == 0 then return some .unknown
       match jps[j]? with
-      | none => some .unknown
+      | none => return some .unknown
       | some (ps, v) =>
-        if ps.size != ys.size then some .unknown
-        else
-          let fs' := Id.run do
-            let mut cur := fs
-            for h : i in [:ps.size] do
-              let px := ps[i].x.idx
-              cur := { cur with varNode := cur.varNode.erase px }
-              if let .var y := ys[i]! then
-                if let some nid := fs.varNode[y.idx]? then
-                  cur := { cur with varNode := cur.varNode.insert px nid }
-            return cur
-          go v (jps.erase j) fs'
-    | .ret (.var r) => some (fs.extractShape r.idx)
-    | .ret .erased => some .unknown
-    | .unreachable => none
+        if ps.size != ys.size then return some .unknown
+        if fs.varNode.isEmpty then
+          if let some cached := (← get).2[j]? then
+            return cached
+          let r ← go v (jps.erase j) {} (fuel - 1)
+          modify fun (s, m) => (s, m.insert j r)
+          return r
+        let fs' := Id.run do
+          let mut cur := fs
+          for h : i in [:ps.size] do
+            let px := ps[i].x.idx
+            cur := { cur with varNode := cur.varNode.erase px }
+            if let .var y := ys[i]! then
+              if let some nid := fs.varNode[y.idx]? then
+                cur := { cur with varNode := cur.varNode.insert px nid }
+          return cur
+        go v (jps.erase j) fs' (fuel - 1)
+    | .ret (.var r) => return some (fs.extractShape r.idx)
+    | .ret .erased => return some .unknown
+    | .unreachable => return none
 
 private inductive AlignStop where
   | ret (acc : Nat)
@@ -1355,10 +1378,13 @@ private structure AlignAcc where
   verifiedJps : Std.HashMap (Nat × Nat × Array (Nat × Bool) × Array (Nat × Bool)) JpProof := {}
 
 /-- Branch-aligned per-path allocation verifier between stock IR `stockBody` and rewritten IR
-    `flatBody`. Because `rewriteCode` only folds single-constructor `cases` and never alters
-    multi-arm control flow, every user multi-arm `case` aligns 1-to-1 once `expandResetReuse`
-    `isShared` splits are explored conservatively (stock split requires flat to stay within both
-    the exclusive and shared stock arms; flat split requires both flat arms to stay within stock).
+    `flatBody`. The walk pairs the i-th multi-arm `case` on each side by type and arm tags: every
+    stop must pair with one of the same kind on all paths, and the flat body can lose a `case` to
+    `simpCase` but never gains a multi-arm `case` because `ctorVFields` is single-constructor only
+    and `rewriteCode` adds only one-arm `cases`. `expandResetReuse` `isShared` splits are explored
+    conservatively (stock split requires flat to stay within both the exclusive and shared stock
+    arms; flat split requires both flat arms to stay within stock, unless the tested value is
+    provably exclusive via `FreshStore`).
     - Worker mode (`selfNames? = some (stockSelf, flatSelf)`): proves `flat <= stock` on every
       back-edge path and returns `some maxExitExcess` where `maxExitExcess = max_π (flat(π) - stock(π))`
       over all aligned exit paths.

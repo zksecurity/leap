@@ -117,6 +117,45 @@ def zipArrays (a b : Array Nat) : Nat := Id.run do
     acc := acc + x + y
   return acc
 
+/-- Long chain of 30 sequential `if`s inside a loop (regression test for join-point memoization
+    and the step bound in `computeReturnFreshShape` and `verifyAligned`: must not blow up as 2^30). -/
+def longIfChain (n : Nat) (a0 b0 : UInt64) : UInt64 × UInt64 := Id.run do
+  let mut a : UInt64 := a0
+  let mut b : UInt64 := b0
+  for i in [0:n] do
+    let u := i.toUInt64
+    if (u &&& 1) != 0 then a := a + 1 else b := b + 1
+    if (u &&& 2) != 0 then a := a ^^^ b else b := b ^^^ a
+    if (u &&& 4) != 0 then a := a + 3 else b := b + 5
+    if (u &&& 8) != 0 then a := a ^^^ 7 else b := b ^^^ 9
+    if (u &&& 16) != 0 then a := a + b else b := b + a
+    if (u &&& 32) != 0 then a := a - 1 else b := b - 1
+    if (u &&& 64) != 0 then a := a + 11 else b := b + 13
+    if (u &&& 128) != 0 then a := a ^^^ b else b := b ^^^ a
+    if (u &&& 256) != 0 then a := a + 17 else b := b + 19
+    if (u &&& 512) != 0 then a := a ^^^ 23 else b := b ^^^ 29
+    if (u &&& 1024) != 0 then a := a + b else b := b + a
+    if (u &&& 2048) != 0 then a := a - 3 else b := b - 5
+    if (u &&& 4096) != 0 then a := a + 31 else b := b + 37
+    if (u &&& 8192) != 0 then a := a ^^^ b else b := b ^^^ a
+    if (u &&& 16384) != 0 then a := a + 41 else b := b + 43
+    if (u &&& 32768) != 0 then a := a ^^^ 47 else b := b ^^^ 53
+    if (u &&& 65536) != 0 then a := a + b else b := b + a
+    if (u &&& 131072) != 0 then a := a - 7 else b := b - 11
+    if (u &&& 262144) != 0 then a := a + 59 else b := b + 61
+    if (u &&& 524288) != 0 then a := a ^^^ b else b := b ^^^ a
+    if (u &&& 1048576) != 0 then a := a + 67 else b := b + 71
+    if (u &&& 2097152) != 0 then a := a ^^^ 73 else b := b ^^^ 79
+    if (u &&& 4194304) != 0 then a := a + b else b := b + a
+    if (u &&& 8388608) != 0 then a := a - 13 else b := b - 17
+    if (u &&& 16777216) != 0 then a := a + 83 else b := b + 89
+    if (u &&& 33554432) != 0 then a := a ^^^ b else b := b ^^^ a
+    if (u &&& 67108864) != 0 then a := a + 97 else b := b + 101
+    if (u &&& 134217728) != 0 then a := a ^^^ 103 else b := b ^^^ 107
+    if (u &&& 268435456) != 0 then a := a + b else b := b + a
+    if (u &&& 536870912) != 0 then a := a - 19 else b := b - 23
+  return (a, b)
+
 private partial def hasCtorNamed (substr : String) : IR.FnBody → Bool
   | .vdecl _ _ (.ctor info _) k => (info.name.toString.splitOn substr).length > 1 || hasCtorNamed substr k
   | .vdecl _ _ _ k | .set _ _ _ k | .setTag _ _ k | .uset _ _ _ k | .sset _ _ _ _ _ k
@@ -168,15 +207,15 @@ run_meta do
 
   for mustAccept in #[
       ``gcdFor, ``whileFour, ``breakFor, ``ifLoop, ``sumExt4,
-      ``iterTake, ``pairArrayFor, ``innerOuter, ``mutualA, ``zipArrays] do
+      ``iterTake, ``pairArrayFor, ``innerOuter, ``mutualA, ``zipArrays, ``longIfChain] do
     unless byCaller.contains mustAccept do
       throwError "expected flattened caller `{mustAccept}` to be accepted"
 
   if byCaller.contains ``ifLoopConst then
     throwError "expected `ifLoopConst` to be declined by final-IR 0-iteration bound"
 
-  -- Verify zero in-loop ctor/box allocations in gcdFor, whileFour, ifLoop, and sumExt4 workers.
-  for caller in #[``gcdFor, ``whileFour, ``ifLoop, ``sumExt4] do
+  -- Verify zero in-loop ctor/box allocations in gcdFor, whileFour, ifLoop, sumExt4, and longIfChain workers.
+  for caller in #[``gcdFor, ``whileFour, ``ifLoop, ``sumExt4, ``longIfChain] do
     let some ds := byCaller.find? caller | throwError "missing {caller}"
     let some worker := ds.find? (fun d => (d.name.toString.splitOn "_leap_flat").length > 1)
       | throwError "missing _leap_flat worker for {caller}"
