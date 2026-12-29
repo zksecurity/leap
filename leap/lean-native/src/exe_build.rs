@@ -39,6 +39,19 @@ const EXE_LLC: &[&str] = &[
     "-filetype=obj",
 ];
 
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const EXE_OPT: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const EXE_LLC: &[&str] = &[
+    "-O3",
+    "-mtriple=arm64-apple-macosx14.0",
+    "-mcpu=apple-m1",
+    "-relocation-model=pic",
+    "-function-sections",
+    "-data-sections",
+    "-filetype=obj",
+];
+
 pub fn exe_compiler_id() -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(include_bytes!("exe.rs"));

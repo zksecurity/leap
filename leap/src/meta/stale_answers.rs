@@ -277,7 +277,7 @@ impl World {
                 let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
                 let change = self.view_change(x / 18, z);
                 let saved = Core::enter_entries(&mut self.m, &empty_r, &empty_d, &empty_e, &records, change.as_ref(),
-                    (x / 2 % 3 == 0).then_some(&view), &statuses);
+                    None, (x / 2 % 3 == 0).then_some(&view), &statuses);
                 self.overlays += 1;
                 self.open.push((saved, self.overlays));
             }
@@ -492,7 +492,7 @@ fn answers_tell_registrations_with_other_keys_apart() {
         let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
         let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
         let records: Rc<[Record]> = Rc::from([record]);
-        let saved = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &records, None, None, &empty_red);
+        let saved = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &records, None, None, None, &empty_red);
         w.step((Kinds::NextDeclaration, [0; 3]));
         let found = w.search(goal);
         Core::exit_entries(&mut w.m, saved);
@@ -561,7 +561,7 @@ fn select_record_layers_replays_outer_journal_under_active_overlays() {
     // Depth 1 overlay registers `late : Late` (with `late_class` added inside depth 1 in `MODULE_LAYER`).
     let late = w.instance(4, 0, None).unwrap();
     let ov1_records: Rc<[Record]> = Rc::from([late]);
-    let saved1 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, &empty_red);
+    let saved1 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, None, &empty_red);
     w.m.add_held_entry(&Record::Class { name: w.late_class, out_params: vec![], out_level_params: vec![] });
     assert_eq!(w.search(goal_late), "late");
 
@@ -573,7 +573,7 @@ fn select_record_layers_replays_outer_journal_under_active_overlays() {
     assert_eq!(w.search(goal_class), "first");
 
     // Depth 2 overlay adds nothing to `Class`.
-    let saved2 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+    let saved2 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
 
     // Hide outer layer 1 while at depth 2: `first` leaves, `second` wins, and `late` + `late_class` stay.
     assert!(w.m.would_select_record_layers(&|l| (l == 1).then_some(false)));
@@ -588,7 +588,7 @@ fn select_record_layers_replays_outer_journal_under_active_overlays() {
     assert_eq!(w.search(goal_class), "none");
 
     // Re-enter an overlay while layer 1 is hidden, then restore layer 1 inside it: visible inside and after exit.
-    let saved3 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, &empty_red);
+    let saved3 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, None, &empty_red);
     assert_eq!(w.search(goal_class), "none");
     assert!(w.m.select_record_layers(&|l| (l == 1).then_some(true)));
     assert_eq!(w.search(goal_class), "first");
@@ -625,7 +625,7 @@ fn select_record_layers_preserves_red_scope_across_outer_replay() {
     assert_eq!(w.m.info.red(target), Red::Reducible);
 
     // Enter depth 1 overlay, then change RedScope inside depth 1 as well.
-    let saved1 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+    let saved1 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
     let scope1 = Arc::new(vec![
         RedScopeEvent { after: 0, change: RedScopeChange::Local(target, Red::Reducible) },
         RedScopeEvent { after: 0, change: RedScopeChange::Local(target, Red::Irreducible) },
@@ -652,7 +652,7 @@ fn promoted_simp_only_snapshot_rolls_back_with_checkpoint() {
     let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
 
     // Enter top-level `SimpOnly` overlay (no journals, empty `other`, no `instances`).
-    let saved_simp = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+    let saved_simp = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
     assert!(w.m.simp_only_overlay.is_some());
     assert!(w.m.open_overlays.is_empty());
 

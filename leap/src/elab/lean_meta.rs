@@ -423,6 +423,9 @@ pub struct MetaHost<C: Core> {
     /// image index: the first import that reaches the image (a module's header, an `importModules` with `loadExts`)
     /// runs them (`env::run_initializers`), as Lean's `runInitAttrs` does at import.
     pending_inits: FxHashMap<usize, Vec<u32>>,
+    /// The `[builtin_init]` initializers of those images, each its declaration and its initializing function: only a library's
+    /// plugin runs them.
+    builtin_inits: FxHashMap<usize, Vec<(u32, Option<u32>)>>,
     /// The static imports of a `--run-main` program outside [`STARTUP_ROOTS`] and `LeapMeta`, in stock
     /// `EmitC.emitInitFn` / `emitLegacyInitFn` order, with the phase-filtered initializers (`[builtin_init]` and
     /// `[init]`) that run for each image entry. They run inside the forked program process (`env::run_module_main`)
@@ -961,6 +964,7 @@ impl<C: Core> Host for MetaHost<C> {
                         Some(decl) => (decl, 0),
                         None => match env::visible_build_ir_decl(rt, raw)
                             .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
+                            .or_else(|| env::plugin_ir_decl(rt, raw))
                         {
                             Some(decl) => (decl, 0),
                             None => match env::enclosing_local_ir_decl(rt, raw) {
@@ -1269,10 +1273,16 @@ pub fn note_record(names: &crate::name::Names, r: &crate::record::Record) {
 }
 
 /// A record Lean code made, with its entries of the extensions whose module states take the module's records
-/// (`LeapMeta.newRecords`).
-struct LeanRecord {
-    record: String,
-    entries: Obj<lean_rt::view::Array<Any>>,
+/// (`LeapMeta.newRecords`), or a `defaultInstanceExtension` state view from a direct `setState`.
+enum LeanRecord {
+    Entry {
+        record: String,
+        entries: Obj<lean_rt::view::Array<Any>>,
+    },
+    DefaultInstances {
+        view: std::sync::Arc<crate::info::DefaultInstanceView>,
+        carry: Option<(usize, env::State)>,
+    },
 }
 
 /// Log a record the native elaborator made for module `module` of a file build (or stock's, for a module that
@@ -1406,6 +1416,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     // record will replay that change. Keep the state until the corresponding scope pops.
     let mut registered_hints = 0;
     let mut registered_instances = 0;
+    let mut registered_default_instances = 0;
     if let Some(out) = &out {
         for record in out.borrow().iter() {
             for entry in record.snd().iter() {
@@ -1413,7 +1424,36 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
                 replayed.retain(|(name, _)| *name != ext);
                 registered_hints += usize::from(ext == overlay::UNIFICATION_HINT_EXTENSION);
                 registered_instances += usize::from(ext == instances::EXTENSION);
+                registered_default_instances += usize::from(ext == env::DEFAULT_INSTANCE_EXT);
             }
+        }
+    }
+    let mut recs = out.as_ref().map_or_else(Vec::new, lean_records);
+    if let Some(&(_, _, di_idx)) = taken.iter().find(|(n, _, _)| n == env::DEFAULT_INSTANCE_EXT)
+        && let Some((mut expected, after)) = env::default_instance_views_diff(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?
+    {
+        if registered_default_instances > 0 {
+            let names = &mut rt.elab().m.st().names;
+            for r in &recs {
+                let LeanRecord::Entry { record, .. } = r else { continue };
+                if !record.contains("\"defaultInstance\"") { continue; }
+                if let Ok(crate::record::Record::DefaultInstance { name, class, priority }) =
+                    crate::record::Record::from_json(names, &crate::json::J::parse(record))
+                {
+                    expected.push(class, name, priority);
+                }
+            }
+        }
+        if expected != after {
+            let carry = if registered_default_instances == 0 {
+                if !replayed.iter().any(|(_, idx)| *idx == di_idx) && !carried.contains(&di_idx) {
+                    carried.push(di_idx);
+                }
+                None
+            } else {
+                env::snapshot_extension_state(rt, checked, di_idx).map_err(tr)?.map(|s| (di_idx, s))
+            };
+            recs.push(LeanRecord::DefaultInstances { view: std::sync::Arc::new(after), carry });
         }
     }
     if hints {
@@ -1487,7 +1527,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     overlay::take_up_local_simp(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
     carried.extend(replayed.into_iter().map(|(_, idx)| idx));
     env::carry(rt, checked, &carried).map_err(tr)?;
-    Ok(out.as_ref().map_or_else(Vec::new, lean_records))
+    Ok(recs)
 }
 
 fn extra_mod_uses_name<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<String> {
@@ -1577,7 +1617,7 @@ type NewRecords = lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Str, l
 /// The records of `newRecords`' array `arr`.
 fn lean_records(arr: &Obj<NewRecords>) -> Vec<LeanRecord> {
     arr.borrow().iter().map(|pair| {
-        LeanRecord { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
+        LeanRecord::Entry { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
     }).collect()
 }
 
@@ -2780,10 +2820,25 @@ fn visit_startup_pack_sections(
     mod_count
 }
 
+/// Whether a build may create a new shared region pack in `~/.cache/leap/region-packs/`.
+///
+/// On 4 KiB-page hosts, individual `.oleap` sections (`artifact::PAGE = 4096`) already fixed-map
+/// read-only without CoW relocation, so pack creation is limited to multi-module builds and explicit
+/// dependency warmup. On hosts with larger pages (e.g. Apple Silicon macOS at 16 KiB or 64 KiB
+/// aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would otherwise be displaced and
+/// CoW-relocated into ~1.2 GiB of private anonymous memory on every small-project build, so creating
+/// the pack once pays off immediately even for single-module builds.
+fn should_create_startup_pack(multi_module: bool, warmup: bool, page_size: usize) -> bool {
+    multi_module || warmup || page_size > crate::artifact::PAGE
+}
+
 fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     if region_packs_off() { return StartupPackMatch::None; }
-    // Outside warmup, only write a pack when enough modules need building to amortize it across forks.
-    let allow_create = is_multi_module_build() || ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get);
+    let allow_create = should_create_startup_pack(
+        is_multi_module_build(),
+        ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get),
+        leap_sys::mmap::page_size(),
+    );
     let partials = partial_record_hashes();
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();
     let mut total_bytes = 0usize;
@@ -3085,6 +3140,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         native_stale: Vec::new(),
         parser_collectors: None,
         pending_inits: FxHashMap::default(),
+        builtin_inits: FxHashMap::default(),
         program_inits: Vec::new(),
         initialized_images: std::sync::Arc::default(),
         initializer_failures: Vec::new(),
@@ -3432,14 +3488,14 @@ impl<C: Core> Meta<C> {
                 .filter_map(|d| d.parent().and_then(|p| p.parent()).map(|p| p.join("bin/lean")))
                 .find(|p| p.exists())
                 .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| std::env::current_exe().expect("the toolchain executable").display().to_string())
+                .unwrap_or_else(|| leap_sys::process::current_exe().expect("the toolchain executable").display().to_string())
         };
         {
             let runs = startup_runs;
             // The images of the startup roots' closure run their initializers now ([`STARTUP_ROOTS`]). The regular
             // ones of the others wait for an import that reaches them, their declarations uninitialized until then;
-            // their builtin ones never run, as an executable's unlinked modules' do not: such a declaration is its
-            // body's value, as in stock's interpreter.
+            // their builtin ones run for a library's plugin alone, as an executable's unlinked modules' do not: such a
+            // declaration is its body's value, as in stock's interpreter.
             let origins = std::mem::take(&mut rt.init_origins);
             if !origins.is_empty() {
                 assert_eq!(origins.len(), rt.init_order.len(), "an origin for each imported initializer");
@@ -3482,6 +3538,8 @@ impl<C: Core> Meta<C> {
                     } else if regular {
                         if let Some(init) = init { rt.uninitialized.insert(f, init); }
                         rt.host.pending_inits.entry(image).or_default().push(f);
+                    } else {
+                        rt.host.builtin_inits.entry(image).or_default().push((f, init));
                     }
                 }
                 if let Some(program_order) = &program_order {
@@ -5082,7 +5140,7 @@ pub fn prepare_program_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, 
     prepare_module_header(&mut meta.rt, module, file, text, settings).map_err(|Trap(t)| format!("meta layer: {t}"))
 }
 
-pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>) -> Result<(), String> {
+pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>, plugins: Option<crate::name::Name>) -> Result<(), String> {
     let module = e.module;
     e.deprecated_syntax = None;
     let settings = settings.unwrap_or(NO_LAKE_SETTINGS);
@@ -5095,13 +5153,13 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     let rt = &mut meta.rt;
     prepare_module_header(rt, module, file, text, settings)
         .and_then(|()| traces::begin_profile(rt))
-        .and_then(|()| match env::run_initializers(rt, module)? {
-            Ok(()) => {
-                rt.release_prepared_cache();
-                crate::elab::return_freed_memory();
-                Ok(())
-            }
-            Err(e) => env::io_error_trap(rt, e, "the imports' initializers"),
+        .and_then(|()| {
+            // `runFrontend` loads the plugins before it processes the header.
+            if let Err(e) = env::start_plugins(rt, plugins)? { return env::io_error_trap(rt, e, "the plugins' initializers"); }
+            if let Err(e) = env::run_initializers(rt, module, false)? { return env::io_error_trap(rt, e, "the imports' initializers"); }
+            rt.release_prepared_cache();
+            crate::elab::return_freed_memory();
+            Ok(())
         })
         .and_then(|()| env::environment(rt, module))
         .and_then(|env| {
@@ -5173,7 +5231,7 @@ pub fn begin_stand_in_module<C: Core>(
         .and_then(|()| {
             let need_inits = has_noindex || env::first_unregistered_stock_ext(rt, private_data)?.is_some();
             if need_inits {
-                match env::run_initializers(rt, module)? {
+                match env::run_initializers(rt, module, false)? {
                     Ok(()) => {}
                     Err(e) => env::io_error_trap(rt, e, "the imports' initializers")?,
                 }
@@ -5185,7 +5243,7 @@ pub fn begin_stand_in_module<C: Core>(
                 match options::apply_module(rt, &env) {
                     Ok(()) => Ok(env),
                     Err(_) => {
-                        match env::run_initializers(rt, module)? {
+                        match env::run_initializers(rt, module, false)? {
                             Ok(()) => {}
                             Err(e) => env::io_error_trap(rt, e, "the imports' initializers")?,
                         }
@@ -5800,6 +5858,18 @@ pub struct StockImages {
 }
 
 impl StockImages {
+    /// Whether the module has both `[builtin_init]` and `[init]` declarations, whose common order stock's files don't have. Their places
+    /// in the source don't tell it either: a macro can give its commands any.
+    pub fn mixes_initializers(&self) -> bool {
+        use lean_native::exe_meta::read_init_attr_from_entries;
+        let private = self.olean.root(self.parts - 1).downcast::<lean_rt::views::ModuleData>().expect("a part `stock::read` checked");
+        ["Lean.builtinInitAttr", "Lean.regularInitAttr"].iter().all(|attribute| {
+            let mut inits = Vec::new();
+            for data in [private, self.ir_view] { read_init_attr_from_entries(data.entries().erase(), attribute, false, &mut inits); }
+            !inits.is_empty()
+        })
+    }
+
     /// Populate `ir_uses`, `own_ir`, and `compiler_uses` on `stock` after `begin_stand_in_module` has prepared the
     /// module's `Environment`, avoiding a redundant `env::environment` build before `options::prepare_import`.
     pub fn populate_mixing<C: Core>(&self, e: &mut Elab<C>, stock: &mut stock::StockModule) -> Result<(), String> {
@@ -6616,6 +6686,7 @@ mod run_cache_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn flock_holder_checks_each_succeed_and_reject_spoofed_parent() {
         use super::{
             pid_holds_flock_via_proc_fdinfo, pid_holds_flock_via_proc_locks, proc_parent_and_start,
@@ -7040,7 +7111,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     }
     #[cfg(not(test))]
     {
-        let exe = std::env::current_exe().expect("this executable");
+        let exe = leap_sys::process::current_exe().expect("this executable");
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("native-env")
             .args(in_cache.then_some("--cache"))
@@ -7055,7 +7126,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
 }
 
 fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> String {
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     let binary = hashes.file(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
     let images = toolchain_images(path).into_iter().map(|(name, p)| {
         let hash = artifact_ir_hash(&name).unwrap_or_else(|| hashes.hash(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
@@ -7065,7 +7136,7 @@ fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, pr
 }
 
 fn bundled_toolchain_library_path(key: &str) -> std::path::PathBuf {
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     exe.parent().expect("the binary's directory").join("native").join(format!("{key}.so"))
 }
 
@@ -9696,15 +9767,29 @@ impl<C: Core> Elab<C> {
     /// The records a dependency's command or attribute made, taken up with the command's other records when it ends.
     fn take_records(&mut self, recs: Vec<LeanRecord>) -> R<()> {
         for r in recs {
-            let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&r.record))
-                .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {}: {e}", r.record)))?;
-            self.take_lean_structural_info(&rec, &r.entries)?;
-            if let Some(logged) = self.take_lean_record(rec, &r.entries) {
-                // Retaining the entries' terms reads this elaborator's store.
-                let mut meta = Meta::enter(self).expect("records come from the meta layer");
-                let cached = env::retain_record_entries(&mut meta.rt, &logged, r.entries);
-                drop(meta);
-                cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+            match r {
+                LeanRecord::Entry { record, entries } => {
+                    let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&record))
+                        .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {record}: {e}")))?;
+                    self.take_lean_structural_info(&rec, &entries)?;
+                    if let Some(logged) = self.take_lean_record(rec, &entries) {
+                        // Retaining the entries' terms reads this elaborator's store.
+                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                        let cached = env::retain_record_entries(&mut meta.rt, &logged, entries);
+                        drop(meta);
+                        cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+                    }
+                }
+                LeanRecord::DefaultInstances { view, carry } => {
+                    self.m.set_default_instance_view(view);
+                    if let Some((idx, state)) = carry {
+                        let rev = record_revision();
+                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                        let res = env::carry_extension_state_at_rev(&mut meta.rt, idx, state, rev);
+                        drop(meta);
+                        res.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+                    }
+                }
             }
         }
         Ok(())
@@ -12321,5 +12406,14 @@ mod region_header_cache_tests {
         elab.command.mod_uses.settle();
         assert!(elab.command.mod_uses.hidden(key, None));
         assert!(!elab.command.mod_uses.hidden(key, Some(proof)));
+    }
+
+    #[test]
+    fn startup_pack_creation_enabled_when_host_page_exceeds_artifact_page() {
+        assert!(!should_create_startup_pack(false, false, 4096));
+        assert!(should_create_startup_pack(true, false, 4096));
+        assert!(should_create_startup_pack(false, true, 4096));
+        assert!(should_create_startup_pack(false, false, 16384));
+        assert!(should_create_startup_pack(false, false, 65536));
     }
 }

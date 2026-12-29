@@ -39,6 +39,8 @@ pub(super) struct Artifacts {
     dep_artifacts: Vec<(Hash, bool)>,
     /// Each module's direct imports in source order, repeats included: `(index, packed DIRECT_* flags)`.
     direct: Vec<Vec<(usize, u8)>>,
+    /// The plugins of a module's library ([`Layout::plugins`]).
+    plugins: rustc_hash::FxHashMap<usize, Vec<usize>>,
     /// Lazily computed `(rank, by_rank)` in the canonical order of all modules (`by_rank[rank[k]] == k`).
     order: std::cell::RefCell<Option<(Vec<usize>, Vec<usize>)>>,
     /// Lazily memoized transitive import closures indexed by `rank[j]`, avoiding repeated `O(N log N)` DFS+sort.
@@ -110,7 +112,7 @@ impl Artifacts {
             }
         }
         Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
-            dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
+            dep_artifacts, direct, plugins: layout.plugins.clone(), order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
             baseline_override: vec![false; n], waiting: vec![false; n], dep_store: set.dir.join("artifacts"), partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             dep_vis: std::cell::RefCell::new(None),
@@ -148,6 +150,7 @@ impl Artifacts {
     pub(super) fn trim_for_template(&mut self) {
         self.names = Vec::new();
         self.direct = Vec::new();
+        self.plugins = Default::default();
         *self.order.borrow_mut() = None;
         *self.closure_bits.borrow_mut() = Vec::new();
         *self.dep_vis.borrow_mut() = None;
@@ -178,7 +181,7 @@ impl Artifacts {
     /// Module `k` is in the environment, from the artifact `hash` of origin `origin`.
     pub(super) fn set(&mut self, k: usize, hash: Hash, origin: Origin) {
         self.present[k] = Some((hash, origin == Origin::StandIn));
-        if self.direct[k].iter().any(|&(j, _)| self.baseline_override[j]) {
+        if self.on_baseline_override(k) {
             self.baseline_override[k] = true;
         }
     }
@@ -189,6 +192,7 @@ impl Artifacts {
 
     pub(super) fn on_baseline_override(&self, k: usize) -> bool {
         self.baseline_override[k] || self.direct[k].iter().any(|&(j, _)| self.baseline_override[j])
+            || self.plugins.get(&k).into_iter().flatten().any(|&j| self.baseline_override[j])
     }
 
     /// Record module `k`'s self interface digests and derive its transitive digests from its direct imports.
@@ -203,7 +207,7 @@ impl Artifacts {
                 meta: flags & DIRECT_META != 0,
             }, dep))
         }).collect::<Option<Vec<_>>>() else { return };
-        let (_, trans_d) = super::interface::compute_import_and_trans(is_module, edges);
+        let (_, trans_d) = super::interface::compute_import_and_trans(is_module, edges, []);
         let propagated_self = if k < self.dep_end {
             self.present[k].map_or(self_d, |(h, _)| super::interface::SelfDigests::opaque(h))
         } else {
@@ -227,7 +231,9 @@ impl Artifacts {
                 meta: flags & DIRECT_META != 0,
             }, dep))
         }).collect::<Option<_>>()?;
-        let (import_trace, _) = super::interface::compute_import_and_trans(is_module, edges);
+        let plugins = self.plugins.get(&k).into_iter().flatten()
+            .map(|&j| Some((self.names[j].as_str(), self.digests[j]?))).collect::<Option<Vec<_>>>()?;
+        let (import_trace, _) = super::interface::compute_import_and_trans(is_module, edges, plugins);
         Some(super::user_cache::UserCache::interface_key(module_key, is_module, &import_trace))
     }
 
@@ -611,10 +617,15 @@ impl Artifacts {
 }
 
 /// The artifact `hash`, from the first of `stores` that has it.
-pub(super) fn open_in(stores: &[PathBuf], hash: &Hash) -> Result<crate::artifact::Artifact, String> {
+pub(crate) fn open_in(stores: &[PathBuf], hash: &Hash) -> Result<crate::artifact::Artifact, String> {
     let store = stores.iter().find(|store| crate::artifact::path(store, hash).is_file())
         .ok_or_else(|| format!("no artifact {}", crate::artifact::hex(hash)))?;
     crate::artifact::Artifact::open(store, hash)
+}
+
+/// Whether the artifacts `a` and `b`, which `stores` have, are of the same elaboration ([`crate::artifact::Artifact::is_elaborated_as`]).
+pub(crate) fn is_same_elaboration(stores: &[PathBuf], a: &Hash, b: &Hash) -> bool {
+    a == b || matches!((open_in(stores, a), open_in(stores, b)), (Ok(a), Ok(b)) if a.is_elaborated_as(&b))
 }
 
 /// The constants prefix contains every name and declaration header, including in an artifact
@@ -903,6 +914,7 @@ mod tests {
             toolchain: 1,
             dep_artifacts: vec![([0; 32], false), ([1; 32], false), ([2; 32], true)],
             direct: packed_direct,
+            plugins: Default::default(),
             order: std::cell::RefCell::new(None),
             closure_bits: std::cell::RefCell::new(vec![None; names.len()]),
             present: vec![Some(([0; 32], false)), Some(([1; 32], false)), Some(([2; 32], true)), Some(([3; 32], false)), None],
@@ -956,6 +968,7 @@ mod tests {
             toolchain: 0,
             dep_artifacts: Vec::new(),
             direct: vec![Vec::new(); n],
+            plugins: Default::default(),
             order: std::cell::RefCell::new(None),
             closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n],
@@ -1110,6 +1123,7 @@ mod tests {
             toolchain: 0,
             dep_artifacts: Vec::new(),
             direct: vec![Vec::new(); n],
+            plugins: Default::default(),
             order: std::cell::RefCell::new(None),
             closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n],

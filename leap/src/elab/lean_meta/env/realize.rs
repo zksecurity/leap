@@ -838,7 +838,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
     rt.host.exts.realizations.import_roots.insert(key.clone(), (context.clone(), uses_workspace));
-    if load_exts && let Err(e) = with_scope(rt, context._slot.id, |rt| run_initializers(rt, root))? {
+    if load_exts && let Err(e) = with_scope(rt, context._slot.id, |rt| run_initializers(rt, root, false))? {
         rt.host.exts.realizations.import_roots.remove(&key);
         return Ok(Err(e));
     }
@@ -984,7 +984,7 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     Some(ctx)
 }
 
-fn capture_enclosing_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<super::EnclosingScope> {
+pub(super) fn capture_enclosing_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<super::EnclosingScope> {
     let module = rt.elab().module;
     if module == Name::ANON {
         return None;

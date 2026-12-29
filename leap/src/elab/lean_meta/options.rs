@@ -513,6 +513,30 @@ pub(super) fn prepare_import<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) 
     Ok(())
 }
 
+/// The options in Lake's settings that the plugins declare, whose module is the current one while they start, are the
+/// frontend's: `runFrontend` loads the plugins before it reads the options, so that no import has to declare them.
+pub(super) fn declare_plugin_options<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<()> {
+    let settings = rt.host.file_setup.as_ref().expect("prepared file options").0.clone();
+    let mut parsed: serde_json::Value = serde_json::from_str(&settings).map_err(|e| lean_rt::interp::Trap(format!("invalid module settings JSON: {e}")))?;
+    let registry = match lean_rt::calls::get_option_decls(rt, Erased)?.into_result() {
+        Ok(registry) => registry,
+        Err(_) => return Err(lean_rt::interp::Trap("the option declarations are not readable".to_owned())),
+    };
+    let mut declared = false;
+    for setting in parsed["settings"].as_array_mut().into_iter().flatten().filter(|s| s["frontend"] != true) {
+        let Some(name) = setting["name"].as_str() else { continue };
+        let name = lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(name))?;
+        let name = strip_weak_prefix(name.borrow());
+        let Some(declaration) = find(registry.borrow(), name.borrow()).map(|decl| decl.field(1).to_owned()) else { continue };
+        if env::lean_module_idx(rt, declaration.borrow())?.is_some() {
+            setting["frontend"] = true.into();
+            declared = true;
+        }
+    }
+    if declared { prepare_import(rt, &parsed.to_string())?; }
+    Ok(())
+}
+
 pub(super) fn cli_max_errors<C: Core>(rt: &Rt<MetaHost<C>>) -> usize {
     rt.host.file_setup.as_ref().map_or(crate::elab::log::DEFAULT_MAX_ERRORS, |(_, _, n)| *n)
 }

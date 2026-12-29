@@ -959,10 +959,25 @@ pub(crate) mod tests {
         let name = "build::partial::tests::a_limit_on_open_files_is_reported";
         let stderr = in_home(name, EXIT, &[(DIR, dir.to_str().unwrap())], || {
             let dir = of_child.clone().expect("the directory");
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("LEAP_TEST_NOFILE_LOWERED").is_none() {
+                let exe = std::env::current_exe().unwrap();
+                let status = std::process::Command::new("/bin/sh")
+                    .args(["-c", "ulimit -n 64 && exec \"$@\"", "sh"])
+                    .arg(&exe)
+                    .args([name, "--exact", "--nocapture", "--test-threads=1"])
+                    .env("LEAP_TEST_NOFILE_LOWERED", "1")
+                    .status()
+                    .unwrap();
+                std::process::exit(status.code().unwrap_or(1));
+            }
             leap_sys::mmap::end_at_limit(at_limit);
             report_failures_to(dir.join("message"), dir.join("failures"));
-            let lowered = std::process::Command::new("prlimit").args(["--pid", &std::process::id().to_string(), "--nofile=64:64"]).status().unwrap();
-            assert!(lowered.success());
+            #[cfg(not(target_os = "macos"))]
+            {
+                let lowered = std::process::Command::new("prlimit").args(["--pid", &std::process::id().to_string(), "--nofile=64:64"]).status().unwrap();
+                assert!(lowered.success());
+            }
             let mut open = Vec::new();
             let e = loop {
                 match std::fs::File::open("/dev/null") { Ok(f) => open.push(f), Err(e) => break e }

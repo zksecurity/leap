@@ -2016,6 +2016,9 @@ pub struct Info {
     /// Lean's `defaultInstanceExtension`: each class's default instances with their priorities and modules, in load
     /// order; `Meta::default_instances` orders them as the current module's import adds them.
     pub default_instances: SharedMap<Name, Vec<(Name, u32, u32)>>,
+    /// In-memory override of `defaultInstanceExtension`'s state (`DefaultInstances`), set when Lean code
+    /// mutates the extension directly via `setState` (without emitting persistent `entries`).
+    pub default_instances_override: Option<std::sync::Arc<DefaultInstanceView>>,
     pub classes: ClassMap,
     pub structures: StructMap,
     pub aux_parent_projections: AuxParentProjMap,
@@ -2133,10 +2136,28 @@ impl Info {
 
     /// Lean's `getDefaultInstances`: `class`'s default instances with their priorities, in the order the import added them.
     pub fn default_instances_of(&self, class: Name) -> Vec<(Name, u32)> {
+        if let Some(view) = &self.default_instances_override {
+            return view.by_class.get(&class).cloned().unwrap_or_default();
+        }
         let Some(defs) = self.default_instances.get(&class) else { return Vec::new() };
         let mut defs = defs.clone();
         self.entry_rank.sort(&mut defs, |&(_, _, m)| m);
         defs.into_iter().map(|(n, p, _)| (n, p)).collect()
+    }
+    /// Lean's `getDefaultInstancesPriorities`: distinct default-instance priorities, highest first.
+    pub fn default_instance_prios(&self) -> Vec<u32> {
+        if let Some(view) = &self.default_instances_override {
+            return view.priorities.clone();
+        }
+        let mut prios: Vec<u32> = self.default_instances.values().flatten().map(|&(_, p, _)| p).collect();
+        prios.sort_unstable();
+        prios.dedup();
+        prios.reverse();
+        prios
+    }
+    /// Install an in-memory `defaultInstanceExtension` state view (`DefaultInstances`).
+    pub fn set_default_instance_view(&mut self, view: std::sync::Arc<DefaultInstanceView>) {
+        self.default_instances_override = Some(view);
     }
     /// The targets of alias `n`, the latest the import added first (`addAliasEntry`).
     pub fn alias_targets(&self, n: Name) -> Vec<Name> {
@@ -2246,6 +2267,27 @@ impl Info {
         self.wf_rec.set_scope(scope.clone());
         self.partial_fixpoint.set_scope(scope.clone());
         self.method_specs.set_scope(scope);
+    }
+}
+
+/// Full in-memory state of Lean's `defaultInstanceExtension` (`DefaultInstances`), taken when Lean code
+/// mutates the extension's state directly (e.g. `defaultInstanceExtension.setState`, which does not add to
+/// `entries` and is not exported).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultInstanceView {
+    /// Each class's default instances `(inst, prio)` in oldest-first order (matching `Info::default_instances_of`).
+    pub by_class: FxHashMap<Name, Vec<(Name, u32)>>,
+    /// Distinct priorities in descending order (matching `DefaultInstances.priorities`).
+    pub priorities: Vec<u32>,
+}
+
+impl DefaultInstanceView {
+    /// Record an added default instance `(inst, prio)` for `class`, keeping `priorities` descending and deduplicated.
+    pub fn push(&mut self, class: Name, inst: Name, prio: u32) {
+        self.by_class.entry(class).or_default().push((inst, prio));
+        if let Err(pos) = self.priorities.binary_search_by(|p| prio.cmp(p)) {
+            self.priorities.insert(pos, prio);
+        }
     }
 }
 
@@ -2840,6 +2882,7 @@ impl Info {
         // Entries added for other sources are invisible through this prefix's source bits.
         if views.disk.is_some() { self.red.set_imported(views.red.clone()); }
         self.default_instances = view.default_instances.clone();
+        self.default_instances_override = None;
         self.custom_eliminators = view.custom_eliminators.clone();
         self.ext_theorems = view.ext_theorems.clone();
         self.congr_thms = view.congr_thms.clone();

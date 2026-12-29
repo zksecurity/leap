@@ -2003,8 +2003,24 @@ mod tests {
             let r = CompactedMapping::read(&path, &[], |_| unreachable!()).unwrap();
             assert_eq!(r.root().field(0).str(), long);
             let begin = r.0.map_begin;
-            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-            assert!(maps.lines().any(|l| l.starts_with(&format!("{begin:x}-")) && l.ends_with(path.to_str().unwrap())), "{maps}");
+            #[cfg(target_os = "linux")]
+            {
+                let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+                assert!(maps.lines().any(|l| l.starts_with(&format!("{begin:x}-")) && l.ends_with(path.to_str().unwrap())), "{maps}");
+            }
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(begin % page_size(), 0, "freed region must have its own page-aligned mapping");
+                let lsof = if std::path::Path::new("/usr/sbin/lsof").is_file() { "/usr/sbin/lsof" } else { "lsof" };
+                let out = std::process::Command::new(lsof)
+                    .args(["-Fn", "-p", &std::process::id().to_string()])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "lsof failed: {}", String::from_utf8_lossy(&out.stderr));
+                let files = String::from_utf8_lossy(&out.stdout);
+                let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                assert!(files.lines().any(|l| l.strip_prefix('n').is_some_and(|p| p == path.to_str().unwrap() || p == canon.to_str().unwrap())), "{files}");
+            }
             let (size, base, offset) = r.layout();
             let mut object = Obj::ctor(0, [Obj::string("file"), r.root().to_owned()], 25);
             object.set_scalar_field(2, 0, size);

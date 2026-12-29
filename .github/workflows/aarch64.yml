@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/lean
       - name: leap-sys tests
-        run: cd leap/leap-sys && cargo test --release --locked --lib
+        run: cd leap/leap-sys && cargo test --release --locked --lib -- --test-threads=1
       - name: lean-native's and lean-rt's tests
         run: |
           (cd leap && cargo test --release -p lean-native)

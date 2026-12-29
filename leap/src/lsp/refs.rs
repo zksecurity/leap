@@ -2301,7 +2301,7 @@ pub fn load_ileans_from_dirs(dirs: &[PathBuf]) -> Vec<IleanModule> {
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(paths.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
-    std::thread::scope(|s| {
+    leap_sys::process::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
                 let mut local = Vec::new();

@@ -116,10 +116,13 @@ fn feed_edge(h: &mut blake3::Hasher, name: &str, trans: &Hash, own: &Hash) {
 }
 
 /// Compute a module's `import_trace` (the interface-level cache key input for its direct imports) and its
-/// [`TransDigests`] for downstream importers, following `Lake/Build/Module.lean`'s `ModuleImportInfo.addImport`.
+/// [`TransDigests`] for downstream importers, following `Lake/Build/Module.lean`'s `ModuleImportInfo.addImport`. All of the
+/// `plugins` of its library, each root module's name with its digests, is in the trace: they run while it is elaborated. Its
+/// importers have none of them.
 pub(crate) fn compute_import_and_trans<'a>(
     is_module: bool,
     direct: impl IntoIterator<Item = (ImportEdge<'a>, ModuleDigests)>,
+    plugins: impl IntoIterator<Item = (&'a str, ModuleDigests)>,
 ) -> (Hash, TransDigests) {
     static H_TRACE: std::sync::LazyLock<blake3::Hasher> =
         std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap interface import trace v1"));
@@ -168,6 +171,10 @@ pub(crate) fn compute_import_and_trans<'a>(
                 feed_edge(&mut trans_pub, imp.module, &d.trans_d.pub_hash, &d.self_d.pub_hash);
             }
         }
+    }
+    for (module, d) in plugins {
+        import_trace.update(b"plugin");
+        feed_edge(&mut import_trace, module, &d.trans_d.legacy_hash, &d.self_d.all_hash);
     }
 
     (
@@ -326,6 +333,7 @@ fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_
                 });
                 (ImportEdge { module: &d.module, public: d.public, all: d.all, meta: d.meta }, dep)
             }),
+            [],
         );
         let md = ModuleDigests { self_d, trans_d };
         by_name.insert(&m.header.module, md);
@@ -2435,33 +2443,33 @@ mod tests {
         let edge_all = ImportEdge { module: "A", public: false, all: true, meta: false };
 
         // Plain `import A` in a `module` file ignores both private edits and meta/IR edits.
-        assert_eq!(compute_import_and_trans(true, [(edge_pub, a_v1)]).0, compute_import_and_trans(true, [(edge_pub, a_priv_edit)]).0);
-        assert_eq!(compute_import_and_trans(true, [(edge_pub, a_v1)]).0, compute_import_and_trans(true, [(edge_pub, a_meta_edit)]).0);
+        assert_eq!(compute_import_and_trans(true, [(edge_pub, a_v1)], []).0, compute_import_and_trans(true, [(edge_pub, a_priv_edit)], []).0);
+        assert_eq!(compute_import_and_trans(true, [(edge_pub, a_v1)], []).0, compute_import_and_trans(true, [(edge_pub, a_meta_edit)], []).0);
 
         // `meta import A` ignores pure private edits without IR change, but invalidates on meta/IR edits.
-        assert_eq!(compute_import_and_trans(true, [(edge_meta, a_v1)]).0, compute_import_and_trans(true, [(edge_meta, a_priv_edit)]).0);
-        assert_ne!(compute_import_and_trans(true, [(edge_meta, a_v1)]).0, compute_import_and_trans(true, [(edge_meta, a_meta_edit)]).0);
+        assert_eq!(compute_import_and_trans(true, [(edge_meta, a_v1)], []).0, compute_import_and_trans(true, [(edge_meta, a_priv_edit)], []).0);
+        assert_ne!(compute_import_and_trans(true, [(edge_meta, a_v1)], []).0, compute_import_and_trans(true, [(edge_meta, a_meta_edit)], []).0);
 
         // `import all A` and non-`module` files invalidate on private edits.
-        assert_ne!(compute_import_and_trans(true, [(edge_all, a_v1)]).0, compute_import_and_trans(true, [(edge_all, a_priv_edit)]).0);
-        assert_ne!(compute_import_and_trans(false, [(edge_pub, a_v1)]).0, compute_import_and_trans(false, [(edge_pub, a_priv_edit)]).0);
+        assert_ne!(compute_import_and_trans(true, [(edge_all, a_v1)], []).0, compute_import_and_trans(true, [(edge_all, a_priv_edit)], []).0);
+        assert_ne!(compute_import_and_trans(false, [(edge_pub, a_v1)], []).0, compute_import_and_trans(false, [(edge_pub, a_priv_edit)], []).0);
 
         // Transitive: B does `public import A`, C does `import B` vs `import all B` vs non-`module`.
         let b_v1 = ModuleDigests {
             self_d: SelfDigests { pub_hash: [5; 32], meta_hash: [6; 32], all_hash: [7; 32], kernel_pub_hash: [8; 32] },
-            trans_d: compute_import_and_trans(true, [(edge_pub, a_v1)]).1,
+            trans_d: compute_import_and_trans(true, [(edge_pub, a_v1)], []).1,
         };
         let b_after_priv = ModuleDigests {
             self_d: b_v1.self_d,
-            trans_d: compute_import_and_trans(true, [(edge_pub, a_priv_edit)]).1,
+            trans_d: compute_import_and_trans(true, [(edge_pub, a_priv_edit)], []).1,
         };
         let edge_b = ImportEdge { module: "B", public: true, all: false, meta: false };
         let edge_b_all = ImportEdge { module: "B", public: false, all: true, meta: false };
-        assert_eq!(compute_import_and_trans(true, [(edge_b, b_v1)]).0, compute_import_and_trans(true, [(edge_b, b_after_priv)]).0);
+        assert_eq!(compute_import_and_trans(true, [(edge_b, b_v1)], []).0, compute_import_and_trans(true, [(edge_b, b_after_priv)], []).0);
         // `import all B` does NOT see A's private part unless B also did `import all A`.
-        assert_eq!(compute_import_and_trans(true, [(edge_b_all, b_v1)]).0, compute_import_and_trans(true, [(edge_b_all, b_after_priv)]).0);
+        assert_eq!(compute_import_and_trans(true, [(edge_b_all, b_v1)], []).0, compute_import_and_trans(true, [(edge_b_all, b_after_priv)], []).0);
         // Non-`module` C importing B DOES see A's private part (legacyTransTrace).
-        assert_ne!(compute_import_and_trans(false, [(edge_b, b_v1)]).0, compute_import_and_trans(false, [(edge_b, b_after_priv)]).0);
+        assert_ne!(compute_import_and_trans(false, [(edge_b, b_v1)], []).0, compute_import_and_trans(false, [(edge_b, b_after_priv)], []).0);
     }
 
     #[test]

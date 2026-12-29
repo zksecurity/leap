@@ -1,7 +1,7 @@
 //! The native registrations a layer's environment contains, in application order. Selecting a saved Lean environment
 //! changes the visible layers, and the engine replays their registrations from the enclosing overlay's base.
 use super::Meta;
-use crate::info::{InstanceScope, InstanceScopeAction, InstanceViewChange, Red, UnificationHintView};
+use crate::info::{DefaultInstanceView, InstanceScope, InstanceScopeAction, InstanceViewChange, Red, UnificationHintView};
 use crate::name::Name;
 use crate::record::{MODULE_LAYER, Record, RecordLayer, RecordLayerMask};
 use smallvec::SmallVec;
@@ -17,6 +17,7 @@ pub(crate) struct OverlayPayload {
     pub(crate) simp_erased: Rc<[(Name, Name, bool)]>,
     pub(crate) other: Rc<[Record]>,
     pub(crate) instances: Option<Arc<InstanceViewChange>>,
+    pub(crate) default_instances: Option<Arc<DefaultInstanceView>>,
     pub(crate) hints: Option<Arc<UnificationHintView>>,
     pub(crate) reducibility: Rc<[(Name, Red)]>,
 }
@@ -66,7 +67,7 @@ impl Clone for EntryJournal {
 }
 
 fn take_affects_synth(t: &Take) -> bool {
-    matches!(t, Take::Entry(r) if affects_synth(r))
+    matches!(t, Take::Entry(r) if affects_synth(r)) || matches!(t, Take::DefaultInstanceView(_))
 }
 
 /// Whether instance answers can depend on record `r`.
@@ -86,6 +87,7 @@ pub(crate) fn affects_synth(r: &Record) -> bool {
 #[derive(Clone)]
 pub enum Take {
     Entry(Record),
+    DefaultInstanceView(Arc<DefaultInstanceView>),
     LocalSimp(Record, usize),
     EraseSimp { set: crate::name::Name, origins: std::rc::Rc<[(crate::name::Name, bool)]>, depth: usize },
     LeaveSimpScope(usize),
@@ -102,6 +104,7 @@ impl Meta {
         simp_erased: &[(Name, Name, bool)],
         other: &[Record],
         instances: Option<&Arc<InstanceViewChange>>,
+        default_instances: Option<&Arc<DefaultInstanceView>>,
         hints: Option<&UnificationHintView>,
         reducibility: &[(Name, Red)],
     ) -> usize {
@@ -109,6 +112,10 @@ impl Meta {
         let inst_count_before_view = self.info.instance_record_count();
         if let Some(instances) = instances {
             self.enter_instance_view_change(instances.clone());
+        }
+        if let Some(default_instances) = default_instances {
+            self.info.set_default_instance_view(default_instances.clone());
+            self.entries_changed();
         }
         if let Some(hints) = hints {
             self.enter_hint_overlay(hints);
@@ -135,6 +142,7 @@ impl Meta {
             &payload.simp_erased,
             &payload.other,
             payload.instances.as_ref(),
+            payload.default_instances.as_ref(),
             payload.hints.as_deref(),
             &payload.reducibility,
         )
@@ -222,6 +230,11 @@ impl Meta {
         match t {
             Take::Entry(r) => {
                 self.apply_entry(r);
+                true
+            }
+            Take::DefaultInstanceView(view) => {
+                self.info.set_default_instance_view(view.clone());
+                self.entries_changed();
                 true
             }
             &Take::LocalSimp(ref r, depth) => {

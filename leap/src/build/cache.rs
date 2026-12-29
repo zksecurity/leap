@@ -943,6 +943,12 @@ fn mapped_matches(mut line: &[u8], prefix: &[u8]) -> bool {
 
 /// Mappings and open files also protect consumers that do not acquire a lease (for directories or regular files).
 pub(crate) fn process_holds(path: &Path) -> std::io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        return leap_sys::process::process_holds_macos(path);
+    }
+    #[cfg(target_os = "linux")]
+    {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::ffi::OsStrExt;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -978,6 +984,7 @@ pub(crate) fn process_holds(path: &Path) -> std::io::Result<bool> {
         }
     }
     Ok(false)
+    }
 }
 
 /// An opened proc fd directory can outlive its process. Iterating it then reports that the process is gone.

@@ -34,6 +34,7 @@ pub(super) struct Additions {
     synth_records: Rc<[crate::record::Record]>,
     other_records: Rc<[crate::record::Record]>,
     instances: Option<std::sync::Arc<crate::info::InstanceViewChange>>,
+    default_instances: Option<std::sync::Arc<crate::info::DefaultInstanceView>>,
     hints: Option<std::sync::Arc<crate::info::UnificationHintView>>,
     reducibility: Rc<[(Name, Red)]>,
 }
@@ -51,7 +52,7 @@ impl Additions {
             Mode::Synth => self.synth_records.is_empty(),
             Mode::All => self.other_records.is_empty(),
         };
-        let inst_empty = mode == Mode::DefEq || self.instances.is_none();
+        let inst_empty = mode == Mode::DefEq || (self.instances.is_none() && self.default_instances.is_none());
         simp_empty && other_empty && inst_empty && self.hints.is_none() && self.reducibility.is_empty()
     }
 }
@@ -173,10 +174,11 @@ fn enter_mode<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, mode: Mode) -> R<Entered
         Mode::All => &additions.other_records,
     };
     let instances = if mode == Mode::DefEq { None } else { additions.instances.as_ref() };
+    let default_instances = if mode == Mode::DefEq { None } else { additions.default_instances.as_ref() };
     let e = rt.elab();
     let aux = e.aux_restore.len();
     let saved = e.m.enter_entries(simp, defeq_tags, simp_erased, other,
-        instances, additions.hints.as_ref(), &additions.reducibility);
+        instances, default_instances, additions.hints.as_ref(), &additions.reducibility);
     let stamp = e.m.overlay_stamp();
     rt.host.overlays.active_stack.push(ActiveOverlay { env0_addr, exts_addr, epoch, mode, stamp });
     Ok(Entered(Some((saved, aux))))
@@ -528,6 +530,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
     let mut changed_non_simp = Vec::new();
     let mut changed_states: Vec<(usize, Option<State>)> = Vec::new();
     let mut has_instances = false;
+    let mut has_default_instances = false;
     let mut has_hints = false;
     let mut has_reducibility = false;
     let mut has_namespaces = false;
@@ -545,11 +548,12 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
                 }
                 if is_sp { has_simproc = true; }
                 if name == super::instances::EXTENSION { has_instances = true; }
+                if name == super::env::DEFAULT_INSTANCE_EXT { has_default_instances = true; }
                 if name == UNIFICATION_HINT_EXTENSION { has_hints = true; }
                 if name == REDUCIBILITY_SCOPE_EXTENSION { has_reducibility = true; }
                 if name == super::env::NAMESPACES_EXT {
                     has_namespaces = true;
-                } else {
+                } else if name != super::env::DEFAULT_INSTANCE_EXT {
                     changed_non_simp.push(name_obj.clone());
                 }
                 changed_states.push((idx, state));
@@ -714,6 +718,11 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
     } else {
         None
     };
+    let default_instances = if has_default_instances {
+        super::env::default_instance_view_diff(rt, env0.ref_handle(), env.ref_handle())?.map(std::sync::Arc::new)
+    } else {
+        None
+    };
     let hints = if has_hints {
         hint_overlay(rt, env0.ref_handle(), env.ref_handle())?.map(std::sync::Arc::new)
     } else {
@@ -727,7 +736,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
     let defeq_records: Rc<[crate::record::Record]> = other_records.iter().filter(|r| is_defeq_overlay_record(r)).cloned().collect();
     let synth_records: Rc<[crate::record::Record]> = other_records.iter().filter(|r| is_synth_overlay_record(r)).cloned().collect();
     let other_records: Rc<[crate::record::Record]> = Rc::from(other_records);
-    let a = Rc::new(Additions { computed: mode, simp_records, simp_erased, defeq_tags, defeq_records, synth_records, other_records, instances, hints, reducibility });
+    let a = Rc::new(Additions { computed: mode, simp_records, simp_erased, defeq_tags, defeq_records, synth_records, other_records, instances, default_instances, hints, reducibility });
     let cache = &mut rt.host.overlays;
     if let Some(key) = state_key {
         if cache.by_states.len() >= 16 {

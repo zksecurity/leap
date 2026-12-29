@@ -8,6 +8,7 @@
 use crate::build::deps::{SetText, acquire_reader_lease};
 use crate::build::lsp_env::{BaseSpec, LspBase};
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::time::{Duration, Instant};
@@ -128,15 +129,95 @@ pub(crate) fn cache_failure(name: &str) -> Option<String> {
     cache_failure_in(&state_dir(), name)
 }
 
-pub(crate) fn address(name: &str) -> SocketAddr {
-    SocketAddr::from_abstract_name(name).expect("an abstract socket name")
+#[cfg(not(target_os = "linux"))]
+fn socket_tag(name: &str) -> String {
+    blake3::hash(name.as_bytes()).to_hex()[..16].to_owned()
 }
 
-/// Probe whether the template at abstract socket `name` is already bound and listening.
-fn probe(name: &str) -> bool {
-    let Ok(mut stream) = UnixStream::connect_addr(&address(name)) else { return false };
+#[cfg(not(target_os = "linux"))]
+fn socket_path_in(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{}.s", socket_tag(name)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn socket_lock_in(dir: &std::path::Path, name: &str) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let lock_path = dir.join(format!("{}.l", socket_tag(name)));
+    let file = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn address_in(dir: &std::path::Path, name: &str) -> Result<SocketAddr, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = dir;
+        SocketAddr::from_abstract_name(name).map_err(|e| format!("template socket {name}: {e}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = socket_path_in(dir, name);
+        SocketAddr::from_pathname(&path).map_err(|e| format!("template socket {}: {e}", path.display()))
+    }
+}
+
+pub(crate) fn address(name: &str) -> Result<SocketAddr, String> {
+    address_in(&state_dir(), name)
+}
+
+fn probe_addr(addr: &SocketAddr) -> bool {
+    let Ok(mut stream) = UnixStream::connect_addr(addr) else { return false };
     let _ = stream.write_all(&[CMD_PROBE]);
     true
+}
+
+/// Probe whether the template at socket `name` is already bound and listening.
+fn probe(name: &str) -> bool {
+    let Ok(addr) = address(name) else { return false };
+    probe_addr(&addr)
+}
+
+/// Bind the template listener for `name` inside `dir`. Returns `Ok(None)` when another template is
+/// already listening on the same socket. On non-Linux, takes a per-socket lock so a stale pathname
+/// socket left by an ended or killed template is removed without racing a concurrent starter.
+fn bind_socket_in(dir: &std::path::Path, name: &str) -> Result<Option<UnixListener>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let addr = address_in(dir, name)?;
+        match UnixListener::bind_addr(&addr) {
+            Ok(listener) => Ok(Some(listener)),
+            Err(_) => Ok(None),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _lock = socket_lock_in(dir, name).map_err(|e| format!("lock template socket: {e}"))?;
+        let addr = address_in(dir, name)?;
+        if probe_addr(&addr) {
+            return Ok(None);
+        }
+        let path = socket_path_in(dir, name);
+        if let Err(e) = std::fs::remove_file(&path) && e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("remove stale template socket {}: {e}", path.display()));
+        }
+        UnixListener::bind_addr(&addr)
+            .map(Some)
+            .map_err(|e| format!("bind template socket {}: {e}", path.display()))
+    }
+}
+
+fn cleanup_socket_in(dir: &std::path::Path, name: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = (dir, name);
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Ok(_lock) = socket_lock_in(dir, name)
+            && let Ok(addr) = address_in(dir, name)
+            && !probe_addr(&addr)
+        {
+            let _ = std::fs::remove_file(socket_path_in(dir, name));
+        }
+    }
 }
 
 /// Ensure the template of the base `spec` of the set `set` with the given toolchain and source search path overrides is bound and
@@ -160,11 +241,14 @@ pub(crate) fn ensure(
         lean_version: lean_rt::patches::active().version.to_owned(),
     };
     let name = template.socket();
+    // Validate the socket address up front so an overlong TMPDIR fails with a clear error rather than
+    // spawning a template that immediately exits.
+    let _ = address_in(&state_dir, &name)?;
     if probe(&name) {
         return Ok(name);
     }
     on_start();
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = leap_sys::process::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     let fail_path = failure_file_in(&state_dir, &name);
     let evict_path = evict_file_in(&state_dir, &name);
@@ -246,13 +330,27 @@ pub fn serve() -> i32 {
             return 1;
         }
     };
+    let state_dir = match try_state_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("leap-lsp-template: {e}");
+            return 1;
+        }
+    };
     // Before it listens: the `lsp-worker` that waits for it holds a lease on the set until then.
     let lease = acquire_reader_lease(&template.spec.set_dir);
-    let Ok(listener) = UnixListener::bind_addr(&address(&name)) else { return 0 };
+    let listener = match bind_socket_in(&state_dir, &name) {
+        Ok(Some(listener)) => listener,
+        Ok(None) => return 0,
+        Err(e) => {
+            eprintln!("leap-lsp-template: {e}");
+            return 1;
+        }
+    };
     let mut base = match LspBase::load(template.spec, set, &mut |_| {}) {
         Ok(base) => base,
         Err((_, error)) => {
-            fail_connections(listener, &error, evict_path.is_file());
+            fail_connections(listener, &state_dir, &name, &error, evict_path.is_file());
             return 1;
         }
     };
@@ -261,7 +359,7 @@ pub fn serve() -> i32 {
     base.prepare_forks();
     listener.set_nonblocking(true).expect("a nonblocking listener");
     let watchdog = leap_sys::process::pidfd_open(template.watchdog as libc::pid_t);
-    let mut workers: Vec<std::os::fd::OwnedFd> = Vec::new();
+    let mut workers: Vec<leap_sys::process::PidFd> = Vec::new();
     let mut idle_since = Instant::now();
     let mut forks = 0usize;
     loop {
@@ -315,6 +413,8 @@ pub fn serve() -> i32 {
             idle_since = Instant::now();
         }
         if watchdog.as_ref().map_or(true, leap_sys::process::pidfd_ended) || idle_since.elapsed() > IDLE {
+            drop(listener);
+            cleanup_socket_in(&state_dir, &name);
             base.absorb_learned();
             crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
             return 0;
@@ -325,12 +425,13 @@ pub fn serve() -> i32 {
 
 /// Fail the waiting connections. When the watchdog can evict a failed artifact it will immediately
 /// start a fresh template, so release the name before notifying it. Otherwise keep serving the error.
-fn fail_connections(listener: UnixListener, error: &str, retry: bool) {
+fn fail_connections(listener: UnixListener, state_dir: &std::path::Path, name: &str, error: &str, retry: bool) {
     listener.set_nonblocking(true).expect("a nonblocking listener");
     if retry {
         let mut waiting = Vec::new();
         while let Ok((stream, _)) = listener.accept() { waiting.push(stream); }
         drop(listener);
+        cleanup_socket_in(state_dir, name);
         for stream in waiting { fail_waiting(stream, error); }
         return;
     }
@@ -341,6 +442,8 @@ fn fail_connections(listener: UnixListener, error: &str, retry: bool) {
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
+    drop(listener);
+    cleanup_socket_in(state_dir, name);
 }
 
 /// Tell the watchdog its session cannot open: `error`, as the first message of its stream.
@@ -400,5 +503,55 @@ mod tests {
         );
         assert!(resolve_state_dir(None, None).is_err());
         assert!(resolve_state_dir(None, Some(std::ffi::OsString::new())).is_err());
+    }
+
+    #[test]
+    fn template_socket_rebinds_after_stale_listener_ends() {
+        let dir = crate::cli::TempDir::new("leap-lsp");
+        let name = format!("leap-lsp-template-{}-0123456789abcdef0123456789abcdef", std::process::id());
+        let first = bind_socket_in(dir.path(), &name).unwrap().expect("first template binds");
+        // While the first listener is live, a concurrent second starter sees it and yields.
+        assert!(bind_socket_in(dir.path(), &name).unwrap().is_none(), "concurrent starter must yield to live listener");
+        let addr = address_in(dir.path(), &name).unwrap();
+        assert!(probe_addr(&addr));
+        // Simulate an ended or SIGKILL'd template: drop the listener without cleaning up the file.
+        drop(first);
+        assert!(!probe_addr(&addr));
+        // A second template for the same watchdog and base must remove the stale socket and rebind.
+        let second = bind_socket_in(dir.path(), &name).unwrap().expect("second template must rebind over stale socket");
+        assert!(probe_addr(&addr));
+        drop(second);
+        cleanup_socket_in(dir.path(), &name);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn template_socket_fits_normal_macos_tmpdir_and_rejects_overlong() {
+        // Mirror a normal logged-in macOS TMPDIR: `/var/folders/xx/<30 chars>/T/` (49 bytes).
+        let base = std::path::PathBuf::from(format!("/tmp/l-{}", std::process::id()));
+        let pad_len = 49usize.saturating_sub(base.to_str().unwrap().len() + 3);
+        let parent = base.join("a".repeat(pad_len)).join("T");
+        std::fs::create_dir_all(&parent).unwrap();
+        assert_eq!(parent.to_str().unwrap().len(), 49);
+        let prefix = format!("leap-lsp-{}", std::process::id());
+        let state = leap_sys::fs::create_private_dir(&parent, &prefix).unwrap();
+        let name = format!("leap-lsp-template-{}-0123456789abcdef0123456789abcdef", std::process::id());
+        let sock = socket_path_in(&state, &name);
+        assert!(sock.to_str().unwrap().len() < 104, "socket path too long ({}): {}", sock.to_str().unwrap().len(), sock.display());
+        let listener = bind_socket_in(&state, &name).unwrap().expect("bind under 49-byte TMPDIR");
+        let addr = address_in(&state, &name).unwrap();
+        assert!(probe_addr(&addr));
+        drop(listener);
+        cleanup_socket_in(&state, &name);
+        // Also verify the host's own std::env::temp_dir() works directly.
+        let host_state = crate::cli::TempDir::new("leap-lsp");
+        let host_listener = bind_socket_in(host_state.path(), &name).unwrap().expect("bind under host temp_dir");
+        assert!(probe_addr(&address_in(host_state.path(), &name).unwrap()));
+        drop(host_listener);
+        cleanup_socket_in(host_state.path(), &name);
+        // An absurdly long parent directory must return Err rather than panicking.
+        let too_long = parent.join("x".repeat(80));
+        assert!(address_in(&too_long, &name).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

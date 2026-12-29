@@ -1064,7 +1064,7 @@ impl<'a> ConstSection<'a> {
         sink.rename_decl(n)
     }
 
-    fn decode_level(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Level {
+    pub(crate) fn decode_level(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Level {
         if id == 0 { return LevelStore::ZERO; }
         if let Some(&l) = memo.levels.get(&id) { return l; }
         let mut stack = vec![(id, false)];
@@ -1094,7 +1094,7 @@ impl<'a> ConstSection<'a> {
         memo.levels[&id]
     }
 
-    fn decode_level_list(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Levels {
+    pub(crate) fn decode_level_list(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Levels {
         if id == 0 { return Levels(0); }
         if let Some(&us) = memo.level_lists.get(&id) { return us; }
         let p = self.off_level_lists + (id as usize) * 8;
@@ -1110,7 +1110,7 @@ impl<'a> ConstSection<'a> {
         self.off_pools + self.u32_at(self.off_pools, slot) as usize
     }
 
-    fn decode_bignat(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
+    pub(crate) fn decode_bignat(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
         if let Some(&i) = memo.bignats.get(&id) { return i; }
         let off = self.u32_at(self.pool_base(0), id as usize) as usize;
         let mut c = Cursor(self.bytes, self.pool_base(1) + off);
@@ -1121,7 +1121,7 @@ impl<'a> ConstSection<'a> {
         i
     }
 
-    fn decode_str_lit(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
+    pub(crate) fn decode_str_lit(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
         if let Some(&i) = memo.strs.get(&id) { return i; }
         let off = self.u32_at(self.pool_base(2), id as usize) as usize;
         let mut c = Cursor(self.bytes, self.pool_base(3) + off);
@@ -1289,6 +1289,23 @@ impl<'a> ConstSection<'a> {
         // nparams, nindices, nmotives, nminors
         for _ in 0..4 { c.u32(); }
         c.u32s().into_iter().map(|id| self.decode_decl_name(id, sink, memo)).collect()
+    }
+
+    /// The nodes of constant `idx`'s own terms besides its type: a definition's, theorem's or opaque constant's value, or
+    /// the right-hand sides of a recursor's rules, in their order.
+    pub(crate) fn value_nodes(&self, idx: usize) -> Vec<u32> {
+        let RecordHead { flags, rest: mut c, .. } = self.record_head(idx);
+        match flags & 0xff {
+            1..=3 => vec![c.u32()],
+            7 => {
+                // nparams, nindices, nmotives, nminors
+                for _ in 0..4 { c.u32(); }
+                c.u32s();
+                // Each rule: its constructor, number of fields and right-hand side.
+                (0..c.u32()).map(|_| { c.u32(); c.u32(); c.u32() }).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Constant `idx`'s undecoded type node id and flags word, without decoding its names or terms.

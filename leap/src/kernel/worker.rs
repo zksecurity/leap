@@ -819,7 +819,7 @@ impl BuildKernel {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            std::env::current_exe().expect("current executable")
+            leap_sys::process::current_exe().expect("current executable")
         }
     }
 
@@ -6951,6 +6951,7 @@ fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let map = leap_sys::mmap::try_map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
     map.advise(advice).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(target_os = "linux")]
     if leap_sys::mmap::reads_ahead() && leap_sys::mmap::page_size() == 4096 {
         // An image loaded in large pages takes fewer faults, each mapping more of it. A build writes its images in
         // pieces large enough for them; this asks for them when an image comes from the disk. Around a fault, Linux then
@@ -8852,8 +8853,19 @@ mod tests {
         let mut kernel = BuildKernel::start_bin(&bin).unwrap();
         let pid = kernel.worker_pid().unwrap();
         assert!(std::process::Command::new("kill").args(["-STOP", &pid.to_string()]).status().unwrap().success());
-        let number = leap_sys::procfs::number(pid).unwrap();
-        let state = || std::fs::read_to_string(format!("/proc/{number}/stat")).unwrap().rsplit_once(") ").unwrap().1.chars().next().unwrap();
+        let state = || {
+            #[cfg(target_os = "linux")]
+            {
+                let number = leap_sys::procfs::number(pid).unwrap();
+                std::fs::read_to_string(format!("/proc/{number}/stat")).unwrap().rsplit_once(") ").unwrap().1.chars().next().unwrap()
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let out = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output().unwrap();
+                assert!(out.status.success(), "ps failed for pid {pid}");
+                String::from_utf8_lossy(&out.stdout).trim().chars().next().unwrap()
+            }
+        };
         while state() != 'T' { assert_ne!(state(), 'Z', "the kernel process ended before it was stopped"); pause(); }
         let BuildKernel::Background(worker) = &mut kernel else { unreachable!() };
         worker.request(&Request::PublishFrozen);
@@ -10219,6 +10231,7 @@ mod tests {
         assert!(matches!(receive_next(&mut peer).unwrap(), Some(Request::Check(..))));
         // Also where a process that another test forks has a copy of it.
         peer.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(peer);
         let env = Env::new(axioms.to_vec());
         w.submit(&st, &env, &[&axioms[1]]).unwrap();
         assert_eq!(w.pending.len(), 2);
@@ -12377,10 +12390,23 @@ mod tests {
         base.register_modules(&[(0, "M1".into()), (1, "M2".into()), (2, "M3".into())]).unwrap();
         let worker_pid = leap_sys::procfs::number(base.worker_pid().expect("background kernel worker pid")).unwrap();
         let threads_of = || -> usize {
-            std::fs::read_to_string(format!("/proc/{worker_pid}/status"))
-                .ok()
-                .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Threads:")?.trim().parse::<usize>().ok()))
-                .unwrap_or(0)
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::read_to_string(format!("/proc/{worker_pid}/status"))
+                    .ok()
+                    .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Threads:")?.trim().parse::<usize>().ok()))
+                    .unwrap_or(0)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("ps")
+                    .args(["-M", "-p", &worker_pid.to_string()])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).lines().count().saturating_sub(1))
+                    .unwrap_or(0)
+            }
         };
         let baseline_threads = threads_of();
         let mut st = Store::empty();

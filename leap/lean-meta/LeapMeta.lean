@@ -4747,13 +4747,49 @@ unsafe def registerPersistentExtension {α β σ : Type} (descr : PersistentEnvE
 /-- The `[init]` declarations the build's process has run. -/
 initialize ranInits : IO.Ref NameSet ← IO.mkRef {}
 
+/-- The initialized declarations of the module that `env` elaborated, in the order in which its native code initializes them
+(`LCNF.emitC`, by `getImpureDeclIndices`), when it has both `[builtin_init]` and `[init]` ones: each kind's attribute has the
+order of its own. -/
+def initOrder (env : Environment) : Array Name :=
+  let (_, builtin) := builtinInitAttr.ext.getState env
+  let (_, regular) := regularInitAttr.ext.getState env
+  if builtin.isEmpty || regular.isEmpty then #[] else
+    (Compiler.LCNF.declOrderExt.getState env).1.toArray.reverse.filter fun decl => builtin.contains decl || regular.contains decl
+
+/-- What a module exports for `nativeInitOrder`: its `initOrder`. -/
+initialize initOrderExt : PersistentEnvExtension Name Name Unit ← registerPersistentEnvExtension {
+  mkInitial := pure ()
+  addImportedFn := fun _ => pure ()
+  addEntryFn := fun s _ => s
+  exportEntriesFnEx := fun env _ => .uniform (initOrder env)
+}
+
+/-- The `[init]` declarations `regular` and the `[builtin_init]` ones `builtin` of module `modIdx`, each in their attribute's
+order, in the order in which the module's native code initializes them (`initOrder`): in a file with a `module` header those
+marked `meta` after the rest (`EmitC.emitLegacyInitFn`). A module with both kinds is one that leap has built itself, which has
+that order (`StockImages::mixes_initializers`). -/
+def nativeInitOrder (env : Environment) (modIdx : Nat) (regular builtin : Array Name) : Array Name :=
+  let isModule := env.header.moduleData[modIdx]?.any (·.isModule)
+  let marked := if isModule then metaExt.getModuleEntries env modIdx else #[]
+  let decls := builtin ++ regular
+  let order := initOrderExt.getModuleEntries env modIdx
+  let decls := if order.isEmpty then decls else order.filter decls.contains
+  let (last, first) := decls.partition fun decl => marked.binSearchContains decl Name.quickLt
+  first ++ last
+
 /-- Lean's `runInitAttrForMod` for a module of the build that `env` imports as `mod` (at `modIdx`), in the build's one
 process: each `[init]` declaration at most once (`interpretedModInits`, per declaration since each module's importers
-reach it with their own phases), when the import's IR phases run it. -/
-unsafe def runModuleInits (env : Environment) (opts : Options) (mod : EffectiveImport) (modIdx : Nat) : IO Unit := do
+reach it with their own phases), when the import's IR phases run it. A `plugin`'s module runs its `[builtin_init]`
+declarations too, as its native code does (`nativeInitOrder`). -/
+unsafe def runModuleInits (env : Environment) (opts : Options) (mod : EffectiveImport) (modIdx : Nat) (plugin : Bool) : IO Unit := do
   let initRuntime := Elab.inServer.get opts || mod.irPhases != .runtime
   let modEntries := regularInitAttr.ext.getModuleEntries env modIdx
   let modEntries := modEntries ++ (regularInitAttr.ext.getModuleIREntries env modIdx).filter (!modEntries.contains ·)
+  let modEntries := if !plugin then modEntries else
+    let builtinEntries := builtinInitAttr.ext.getModuleEntries env modIdx
+    let order := nativeInitOrder env modIdx (modEntries.map (·.1)) (builtinEntries.map (·.1))
+    let modEntries := modEntries ++ builtinEntries
+    order.filterMap fun decl => modEntries.find? (·.1 == decl)
   for (decl, initDecl) in modEntries do
     if !initRuntime && getIRPhases env decl == .runtime then continue
     if (← ranInits.get).contains decl then continue

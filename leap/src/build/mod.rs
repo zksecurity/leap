@@ -10,6 +10,7 @@ mod checkpoint;
 mod closure_names;
 pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};
 pub(crate) use checkpoint::covers_workspace_hits;
+pub(crate) use driver::{ONLY_CACHED, ONLY_CACHED_STAGE};
 pub(crate) mod changes;
 pub(crate) mod compare_artifacts;
 pub(crate) mod const_section;
@@ -155,6 +156,8 @@ pub struct Targets<'a> {
     pub emit_c_path: Option<&'a Path>,
     /// `--emit-ilean FILE`: emit `.ilean` v6 JSON (`lean -i FILE`) for the target module upon clean elaboration.
     pub emit_ilean_path: Option<&'a Path>,
+    /// `--lean-env JSON`: the changes of the environment that the target module's commands see, each a name with its value or none.
+    pub lean_env: Vec<(String, Option<String>)>,
     /// `--no-user-cache`: disable reading and writing `~/.cache/leap` (used by `lean --setup`).
     pub no_user_cache: bool,
     /// `--load-dynlib FILE`: extra dynamic libraries loaded globally before elaboration (`lean --setup`).
@@ -164,7 +167,7 @@ pub struct Targets<'a> {
 }
 
 pub fn targets(rest: &[String]) -> Targets<'_> {
-    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, no_user_cache: false, dynlibs: Vec::new(), check_only: false };
+    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -179,6 +182,7 @@ pub fn targets(rest: &[String]) -> Targets<'_> {
             "--json-messages" => { t.json_messages = Some(rest[i + 1].as_str()); i += 2; }
             "--emit-c" => { t.emit_c_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--emit-ilean" => { t.emit_ilean_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--lean-env" => { t.lean_env = serde_json::from_str(&rest[i + 1]).expect("the changes of the environment"); i += 2; }
             "--no-user-cache" => { t.no_user_cache = true; i += 1; }
             "--load-dynlib" => { t.dynlibs.push(std::path::PathBuf::from(&rest[i + 1])); i += 2; }
             "--check-only" => { t.check_only = true; i += 1; }

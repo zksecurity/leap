@@ -1214,6 +1214,7 @@ pub fn run(_args: &[String]) -> i32 {
         settings: setup.module_settings,
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
+        plugins: setup.plugins,
         olean_search_path: setup.olean_search_path,
         workspace_roots: setup.workspace_roots,
         silent_diagnostic_support: init.silent_diagnostic_support,

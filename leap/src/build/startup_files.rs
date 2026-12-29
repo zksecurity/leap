@@ -154,7 +154,7 @@ fn identity(meta: &std::fs::Metadata) -> [u64; 3] {
 /// Hasher seeded with this executable as it is on disk and `LEAP_TOOLCHAIN`.
 fn exe_toolchain_hasher() -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     h.update(exe.as_os_str().as_encoded_bytes());
     if let Ok(meta) = std::fs::metadata(&exe) {
         for x in identity(&meta) {
@@ -777,7 +777,7 @@ pub(super) fn record(inputs: &super::Inputs, started: &mut Started) {
     }
     write_list(&file, &files);
 
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     let tc_env = std::env::var_os("LEAP_TOOLCHAIN").map(PathBuf::from);
     let tc_added: Vec<Listed> = files
         .into_iter()

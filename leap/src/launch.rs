@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// Write the program executable `file`: the `leap-launch` beside this binary, followed by `payload`.
 pub fn write_executable(file: &Path, payload: &Payload) {
     use std::os::unix::fs::PermissionsExt;
-    let launcher = std::env::current_exe().expect("this executable").with_file_name("leap-launch");
+    let launcher = leap_sys::process::current_exe().expect("this executable").with_file_name("leap-launch");
     let mut bytes = std::fs::read(&launcher).unwrap_or_else(|e| fail(&format!("{}: {e}", launcher.display())));
     format::append(&mut bytes, payload);
     std::fs::create_dir_all(file.parent().expect("the executable's directory")).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));

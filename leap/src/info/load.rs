@@ -69,6 +69,7 @@ impl Info {
         self.clear_module_scope();
         self.red.clear();
         self.default_instances.clear();
+        self.default_instances_override = None;
         self.custom_eliminators.clear();
         self.ext_theorems.clear();
         self.congr_thms.clear();
@@ -136,7 +137,12 @@ impl Info {
                 self.red.insert(n, r);
             }
             Added::ScopedRed { name, status, scope } => self.red.add_extra(Some(scope), name, status),
-            Added::DefaultInstance { class, inst, prio } => self.default_instances.entry(class).or_default().push((inst, prio, m)),
+            Added::DefaultInstance { class, inst, prio } => {
+                self.default_instances.entry(class).or_default().push((inst, prio, m));
+                if let Some(view) = &mut self.default_instances_override {
+                    std::sync::Arc::make_mut(view).push(class, inst, prio);
+                }
+            }
             Added::CustomEliminator(b) => {
                 let (induction, types, elim) = *b;
                 self.custom_eliminators.entry((induction, types)).or_default().push((m, elim));
@@ -1253,6 +1259,7 @@ impl Clone for Info {
             inst_private: self.inst_private.clone(),
             scoped_instances: self.scoped_instances.clone(),
             default_instances: self.default_instances.clone(),
+            default_instances_override: self.default_instances_override.clone(),
             classes: self.classes.clone(),
             structures: self.structures.clone(),
             aux_parent_projections: self.aux_parent_projections.clone(),

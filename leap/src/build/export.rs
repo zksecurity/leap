@@ -12,9 +12,10 @@ use crate::env::{Block, Const, Hints, Kind, Store};
 use crate::expr::{E, Expr, ProjIndex};
 use crate::level::{LNode, Level, LevelStore};
 use crate::name::{Name, Part};
-use num_bigint::BigUint;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
+use std::hash::BuildHasher;
 use std::io::Write;
 
 /// lean4export's options (`--export-mdata` is refused: comparator never passes it).
@@ -63,15 +64,8 @@ pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[Stri
     // A closure can hold more modules than a process may keep files open.
     let maps = order.iter().map(|&k| set.modules[k].open().into_section(Section::Constants)).collect::<Result<Vec<_>, _>>()?;
     let names: Vec<String> = order.iter().map(|&k| set.modules[k].header.module.clone()).collect();
-    let mut sources = Vec::with_capacity(maps.len());
-    for (map, range) in &maps {
-        let bytes = &map[range.clone()];
-        sources.push(if super::const_section::is_const_section(bytes) {
-            Source::Lazy(ConstSection::parse(bytes)?, DecodeMemo::default())
-        } else {
-            Source::Eager(Vec::new(), bytes)
-        });
-    }
+    let sections = maps.iter().map(|(map, range)| section(&map[range.clone()])).collect::<Vec<_>>();
+    let sources = sections.iter().map(|bytes| ConstSection::parse(bytes).map(Source::new)).collect::<Result<Vec<_>, _>>()?;
     export(Env::new(sources, &names)?, targets, opts, out)
 }
 
@@ -83,7 +77,17 @@ pub fn run_stock(dir: &std::path::Path, targets: Option<&[String]>, opts: Option
     let names: Vec<String> = modules.lines().map(str::to_owned).collect();
     let files = (0..names.len()).map(|i| std::fs::read(dir.join(format!("{i}.bin"))).map_err(|e| format!("{i}.bin: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
-    export(Env::new(files.iter().map(|b| Source::Eager(Vec::new(), b)).collect(), &names)?, targets, opts, out)
+    let sections = files.iter().map(|b| section(b)).collect::<Vec<_>>();
+    let sources = sections.iter().map(|bytes| ConstSection::parse(bytes).map(Source::new)).collect::<Result<Vec<_>, _>>()?;
+    export(Env::new(sources, &names)?, targets, opts, out)
+}
+
+/// A module's constants as a section: `bytes`, or what they say in the older binary export form (also `leapexport
+/// --modules`').
+fn section(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if super::const_section::is_const_section(bytes) { return bytes.into(); }
+    let (st, consts) = crate::ingest::read_module(Store::empty(), bytes);
+    super::const_section::write(&st, &consts.iter().collect::<Vec<_>>(), &crate::env::Env::new(Vec::new())).into()
 }
 
 fn export(mut env: Env<'_>, targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), String> {
@@ -108,7 +112,7 @@ fn export(mut env: Env<'_>, targets: Option<&[String]>, opts: Options, out: &mut
     };
     let mut x = Exporter::new(env, opts, out);
     let patch = lean_rt::patches::active();
-    x.line(&format!(
+    x.line(format_args!(
         "{{\"meta\":{{\"exporter\":{{\"name\":\"leap\",\"version\":\"3.1.0\"}},\"format\":{{\"version\":\"3.1.0\"}},\"lean\":{{\"githash\":\"{}\",\"version\":\"{}\"}}}}}}",
         patch.githash, patch.version))?;
     for t in targets {
@@ -131,22 +135,37 @@ fn decode_name_lit(names: &mut crate::name::Names, s: &str) -> Result<Option<Nam
     }).ok_or_else(|| format!("invalid name '{s}'"))
 }
 
-#[allow(clippy::large_enum_variant)]
-enum Source<'a> {
-    Lazy(ConstSection<'a>, DecodeMemo),
-    /// A constants section in the older binary export form (also `leapexport --modules`'), decoded whole up front.
-    Eager(Vec<Const>, &'a [u8]),
+/// A module's constants. Their terms stay in the section: a term here is a module and a node of its section.
+struct Source<'a> {
+    sec: ConstSection<'a>,
+    memo: DecodeMemo,
+    /// The class of each node plus one, or zero before it has one ([`Exporter::class`]). Empty until a term of the module is read.
+    classes: Vec<u32>,
+}
+
+impl<'a> Source<'a> {
+    fn new(sec: ConstSection<'a>) -> Self { Source { sec, memo: DecodeMemo::default(), classes: Vec::new() } }
+}
+
+/// A constant without its terms, and where they are: nodes of the section of module `module`.
+struct Decl {
+    c: Const,
+    module: u32,
+    ty: u32,
+    /// The value, or the right-hand sides of a recursor's rules.
+    values: Vec<u32>,
 }
 
 /// The environment of the closure: constants by name, decoded on first use.
 struct Env<'a> {
+    /// Names, levels and literals. Its terms are few: the types that [`Env::subsumes`] compares, for constants that two modules define, and the
+    /// right-hand sides of recursors' rules, which decoding a recursor gives.
     st: Store,
     sources: Vec<Source<'a>>,
     /// Each constant's module and index in it.
     at: FxHashMap<Name, (u32, u32)>,
     /// Every constant, in module order and each module's order.
     order: Vec<Name>,
-    decoded: FxHashMap<Name, std::rc::Rc<Const>>,
     /// Each module's recursors by the inductives their `all` names, in `NameSet` order, made when one of its inductives
     /// is exported.
     recursors: FxHashMap<u32, FxHashMap<Name, Vec<Name>>>,
@@ -162,38 +181,23 @@ impl<'a> Env<'a> {
         let mut at: FxHashMap<Name, (u32, u32)> = FxHashMap::default();
         let mut order = Vec::new();
         let mut twice = Vec::new();
-        for (m, src) in sources.iter_mut().enumerate() {
-            match src {
-                Source::Lazy(sec, memo) => {
-                    let mut sink = MutStoreSink { st: &mut st, persist: false, renamed: &no_renames };
-                    for i in 0..sec.const_count() {
-                        let n = sec.decode_name(sec.const_name_and_lparams(i).0, &mut sink, memo);
-                        match at.entry(n) {
-                            Entry::Occupied(first) => twice.push((n, first.get().0, (m as u32, i as u32))),
-                            Entry::Vacant(slot) => { slot.insert((m as u32, i as u32)); order.push(n); }
-                        }
-                    }
-                }
-                Source::Eager(consts, bytes) => {
-                    let (s, cs) = crate::ingest::read_module(std::mem::replace(&mut st, Store::empty()), bytes);
-                    st = s;
-                    for (i, c) in cs.iter().enumerate() {
-                        match at.entry(c.name) {
-                            Entry::Occupied(first) => twice.push((c.name, first.get().0, (m as u32, i as u32))),
-                            Entry::Vacant(slot) => { slot.insert((m as u32, i as u32)); order.push(c.name); }
-                        }
-                    }
-                    *consts = cs;
+        for (m, Source { sec, memo, .. }) in sources.iter_mut().enumerate() {
+            let mut sink = MutStoreSink { st: &mut st, persist: false, renamed: &no_renames };
+            for i in 0..sec.const_count() {
+                let n = sec.decode_name(sec.const_name_and_lparams(i).0, &mut sink, memo);
+                match at.entry(n) {
+                    Entry::Occupied(first) => twice.push((n, first.get().0, (m as u32, i as u32))),
+                    Entry::Vacant(slot) => { slot.insert((m as u32, i as u32)); order.push(n); }
                 }
             }
         }
-        let mut env = Env { st, sources, at, order, decoded: FxHashMap::default(), recursors: FxHashMap::default(), no_renames };
+        let mut env = Env { st, sources, at, order, recursors: FxHashMap::default(), no_renames };
         // `finalizeImport`, in import order: a later copy that subsumes the kept one replaces it, one the kept copy
         // subsumes is dropped, and any other stops the import, naming the module that declared the name first.
         twice.sort_by_key(|&(_, _, (m, i))| (m, i));
         for (n, first, then) in twice {
             let kept_at = env.at[&n];
-            let (kept, later) = (env.decode_at(kept_at), env.decode_at(then));
+            let (kept, later) = (env.statement(kept_at), env.statement(then));
             if env.subsumes(&later, &kept) {
                 env.at.insert(n, then);
             } else if !env.subsumes(&kept, &later) {
@@ -201,20 +205,23 @@ impl<'a> Env<'a> {
                     modules[then.0 as usize], env.st.names.display(n), modules[first as usize]));
             }
         }
-        // `subsumes` decodes through `find`; a copy decoded before the import settled may not be the one it kept.
-        env.decoded.clear();
         Ok(env)
     }
 
-    fn decode_at(&mut self, (m, i): (u32, u32)) -> Const {
-        match &mut self.sources[m as usize] {
-            Source::Lazy(sec, memo) => {
-                let mut sink = MutStoreSink { st: &mut self.st, persist: false, renamed: &self.no_renames };
-                sec.decode_const(i as usize, None, &mut sink, memo)
-            }
-            Source::Eager(consts, _) => consts[i as usize].clone(),
-        }
+    /// `f` with the section of module `m` and what decoding from it takes.
+    fn read<T>(&mut self, m: u32, f: impl FnOnce(&ConstSection<'a>, &mut MutStoreSink<'_>, &mut DecodeMemo) -> T) -> T {
+        let Source { sec, memo, .. } = &mut self.sources[m as usize];
+        f(sec, &mut MutStoreSink { st: &mut self.st, persist: false, renamed: &self.no_renames }, memo)
     }
+
+    /// The constant with its type as a term of the store, for [`Env::subsumes`]. Its value is not decoded.
+    fn statement(&mut self, (m, i): (u32, u32)) -> Const {
+        self.read(m, |sec, sink, memo| sec.decode_const_shell(i as usize, Some(m), true, sink, memo).0)
+    }
+
+    fn term(&self, m: u32, node: u32) -> E { self.sources[m as usize].sec.expr_view(node) }
+
+    fn name(&mut self, m: u32, id: Name) -> Name { self.read(m, |sec, sink, memo| sec.decode_name(id.0, sink, memo)) }
 
     /// Lean's `subsumesInfo` (as `meta::visible` has it): whether importing `a` over `b`, of one name, keeps `a`
     /// without a conflict.
@@ -236,8 +243,8 @@ impl<'a> Env<'a> {
         let mut args = 0;
         while let E::App(f, _) = self.st.get(ty) { ty = f; args += 1; }
         let E::Const(n, _) = self.st.get(ty) else { return false };
-        let Some(decl) = self.find(n) else { return false };
-        let mut p = decl.ty;
+        let Some(&at) = self.at.get(&n) else { return false };
+        let mut p = self.statement(at).ty;
         for _ in 0..args {
             let E::Pi(_, _, _, body) = self.st.get(p) else { return false };
             p = body;
@@ -245,12 +252,16 @@ impl<'a> Env<'a> {
         matches!(self.st.get(p), E::Sort(l) if self.st.lv.is_zero(l))
     }
 
-    fn find(&mut self, n: Name) -> Option<std::rc::Rc<Const>> {
-        if let Some(c) = self.decoded.get(&n) { return Some(c.clone()); }
-        let &at = self.at.get(&n)?;
-        let c = std::rc::Rc::new(self.decode_at(at));
-        self.decoded.insert(n, c.clone());
-        Some(c)
+    fn find(&mut self, n: Name) -> Option<Decl> {
+        let &(module, i) = self.at.get(&n)?;
+        Some(self.read(module, |sec, sink, memo| {
+            let (c, ty, _) = sec.decode_lazy_shell(i as usize, Some(module), sink, memo);
+            Decl { c, module, ty, values: sec.value_nodes(i as usize) }
+        }))
+    }
+
+    fn used_constants(&mut self, m: u32, node: u32) -> Vec<Name> {
+        self.read(m, |sec, sink, memo| sec.used_constants(node, sink, memo))
     }
 
     /// The recursors whose `all` names `ind` (lean4export's `recursorMap`), sorted as a `NameSet`. The kernel adds an
@@ -259,23 +270,13 @@ impl<'a> Env<'a> {
         let Some(&(m, _)) = self.at.get(&ind) else { return Vec::new() };
         if !self.recursors.contains_key(&m) {
             let mut by_ind: FxHashMap<Name, Vec<Name>> = FxHashMap::default();
-            match &mut self.sources[m as usize] {
-                Source::Lazy(sec, memo) => {
-                    let mut sink = MutStoreSink { st: &mut self.st, persist: false, renamed: &self.no_renames };
-                    for i in 0..sec.const_count() {
-                        if sec.kind_tag(i) != Kind::RECURSOR { continue; }
-                        let name = sec.decode_name(sec.const_name_and_lparams(i).0, &mut sink, memo);
-                        for ind in sec.recursor_all(i, &mut sink, memo) { by_ind.entry(ind).or_default().push(name); }
-                    }
+            self.read(m, |sec, sink, memo| {
+                for i in 0..sec.const_count() {
+                    if sec.kind_tag(i) != Kind::RECURSOR { continue; }
+                    let name = sec.decode_name(sec.const_name_and_lparams(i).0, sink, memo);
+                    for ind in sec.recursor_all(i, sink, memo) { by_ind.entry(ind).or_default().push(name); }
                 }
-                Source::Eager(consts, _) => {
-                    for c in consts.iter() {
-                        if let Kind::Rec { all, .. } = &c.kind {
-                            for &ind in all { by_ind.entry(ind).or_default().push(c.name); }
-                        }
-                    }
-                }
-            }
+            });
             let names = &self.st.names;
             for recs in by_ind.values_mut() {
                 recs.sort_by(|&a, &b| quick_cmp(names, a, b));
@@ -307,20 +308,25 @@ fn quick_cmp_aux(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Orde
     last.then_with(|| quick_cmp_aux(names, names.prefix(a), names.prefix(b)))
 }
 
-/// A term's class under Lean's `Expr` equality with metadata removed and `nondep` cleared, as lean4export's
-/// `removeMData` leaves it: binder names and binder infos do not count.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Class {
-    BVar(u32),
-    Sort(Level),
-    Const(Name, crate::level::Levels),
-    App(u32, u32),
-    Lam(u32, u32),
-    Pi(u32, u32),
-    Let(u32, u32, u32),
-    Nat(u32),
-    Str(u32),
-    Proj(Name, ProjIndex, u32),
+/// The terms up to Lean's `Expr` equality with metadata removed and `nondep` cleared, as lean4export's `removeMData`
+/// leaves them: binder names and binder infos do not count. A class is numbered when a term of it is first met.
+#[derive(Default)]
+struct Classes {
+    /// What each class is: a tag, and the classes, names, levels and literals it has.
+    keys: Vec<[u32; 4]>,
+    by_key: hashbrown::HashTable<u32>,
+}
+
+impl Classes {
+    fn of(&mut self, key: [u32; 4]) -> u32 {
+        let hash = |key: &[u32; 4]| FxBuildHasher.hash_one(key);
+        let Classes { keys, by_key } = self;
+        *by_key.entry(hash(&key), |&c| keys[c as usize] == key, |&c| hash(&keys[c as usize])).or_insert_with(|| {
+            let c = u32::try_from(keys.len()).ok().filter(|&c| c < u32::MAX - 1).expect("fewer than 2^32 - 2 terms");
+            keys.push(key);
+            c
+        }).get()
+    }
 }
 
 struct Exporter<'a, 'w> {
@@ -329,11 +335,10 @@ struct Exporter<'a, 'w> {
     out: std::io::BufWriter<&'w mut dyn Write>,
     names: FxHashMap<Name, u64>,
     levels: FxHashMap<Level, u64>,
-    exprs: FxHashMap<u32, u64>,
-    class_of: FxHashMap<Expr, u32>,
-    classes: FxHashMap<Class, u32>,
-    nats: FxHashMap<BigUint, u32>,
-    strs: FxHashMap<Box<str>, u32>,
+    classes: Classes,
+    /// The number each class was written with plus one, or zero.
+    written: Vec<u32>,
+    terms: u32,
     visited: FxHashSet<Name>,
 }
 
@@ -344,25 +349,24 @@ impl<'a, 'w> Exporter<'a, 'w> {
         let mut levels = FxHashMap::default();
         levels.insert(LevelStore::ZERO, 0);
         Exporter {
-            env, opts, out: std::io::BufWriter::with_capacity(1 << 20, out), names, levels, exprs: FxHashMap::default(),
-            class_of: FxHashMap::default(), classes: FxHashMap::default(), nats: FxHashMap::default(), strs: FxHashMap::default(),
-            visited: FxHashSet::default(),
+            env, opts, out: std::io::BufWriter::with_capacity(1 << 20, out), names, levels, classes: Classes::default(),
+            written: Vec::new(), terms: 0, visited: FxHashSet::default(),
         }
     }
 
-    fn line(&mut self, s: &str) -> Result<(), String> {
-        self.out.write_all(s.as_bytes()).and_then(|_| self.out.write_all(b"\n")).map_err(|e| e.to_string())
-    }
+    fn line(&mut self, s: std::fmt::Arguments<'_>) -> Result<(), String> { put(&mut self.out, s) }
 
     fn name(&mut self, n: Name) -> Result<u64, String> {
         if let Some(&i) = self.names.get(&n) { return Ok(i); }
         let pre = self.name(self.env.st.names.prefix(n))?;
         let i = self.names.len() as u64;
-        let s = match self.env.st.names.part(n) {
-            Part::Str(s) => format!("{{\"in\":{i},\"str\":{{\"pre\":{pre},\"str\":{}}}}}", json_str(self.env.st.names.sym_str(s))),
-            Part::Num(k) => format!("{{\"in\":{i},\"num\":{{\"i\":{k},\"pre\":{pre}}}}}"),
-        };
-        self.line(&s)?;
+        match self.env.st.names.part(n) {
+            Part::Str(s) => {
+                let s = json_str(self.env.st.names.sym_str(s));
+                self.line(format_args!("{{\"in\":{i},\"str\":{{\"pre\":{pre},\"str\":{s}}}}}"))?;
+            }
+            Part::Num(k) => self.line(format_args!("{{\"in\":{i},\"num\":{{\"i\":{k},\"pre\":{pre}}}}}"))?,
+        }
         self.names.insert(n, i);
         Ok(i)
     }
@@ -378,7 +382,7 @@ impl<'a, 'w> Exporter<'a, 'w> {
         };
         // `Json.compress` sorts keys, and "il" precedes "imax", "max", "param" and "succ".
         let i = self.levels.len() as u64;
-        self.line(&format!("{{\"il\":{i},{body}}}"))?;
+        self.line(format_args!("{{\"il\":{i},{body}}}"))?;
         self.levels.insert(l, i);
         Ok(i)
     }
@@ -400,118 +404,127 @@ impl<'a, 'w> Exporter<'a, 'w> {
         Ok(json_ids(&ids))
     }
 
-    /// `e`'s class, metadata looked through.
-    fn class(&mut self, e: Expr) -> u32 {
-        if let Some(&c) = self.class_of.get(&e) { return c; }
-        let key = match self.env.st.ex.get(e) {
-            E::MData(_, b) => { let c = self.class(b); self.class_of.insert(e, c); return c; }
-            E::BVar(i) => Class::BVar(i),
-            E::FVar(_) | E::MVar(_) => Class::BVar(u32::MAX),
-            E::Sort(l) => Class::Sort(l),
-            E::Const(n, ls) => Class::Const(n, ls),
-            E::App(f, a) => Class::App(self.class(f), self.class(a)),
-            E::Lam(_, _, d, b) => Class::Lam(self.class(d), self.class(b)),
-            E::Pi(_, _, d, b) => Class::Pi(self.class(d), self.class(b)),
-            E::Let(_, t, v, b, _) => Class::Let(self.class(t), self.class(v), self.class(b)),
-            E::Nat(_) | E::BigNat(_) => {
-                let v = self.nat_value(e);
-                let next = self.nats.len() as u32;
-                Class::Nat(*self.nats.entry(v).or_insert(next))
+    /// The class of a node of module `m`, metadata looked through.
+    fn class(&mut self, m: u32, node: u32) -> u32 {
+        let source = &mut self.env.sources[m as usize];
+        if source.classes.is_empty() { source.classes = vec![0; source.sec.total_node_count()]; }
+        if let Some(c) = source.classes[node as usize].checked_sub(1) { return c; }
+        let key = match self.env.term(m, node) {
+            E::MData(_, b) => {
+                let c = self.class(m, b.0);
+                self.env.sources[m as usize].classes[node as usize] = c + 1;
+                return c;
             }
-            E::Str(s) => {
-                let s: Box<str> = self.env.st.ex.strs[s as usize].clone();
-                let next = self.strs.len() as u32;
-                Class::Str(*self.strs.entry(s).or_insert(next))
+            E::BVar(i) => [0, i, 0, 0],
+            E::Sort(l) => [1, self.env.read(m, |sec, sink, memo| sec.decode_level(l.0, sink, memo)).0, 0, 0],
+            E::Const(n, us) => [2, self.env.name(m, n).0, self.env.read(m, |sec, sink, memo| sec.decode_level_list(us.0, sink, memo)).0, 0],
+            E::App(f, a) => [3, self.class(m, f.0), self.class(m, a.0), 0],
+            E::Lam(_, _, d, b) => [4, self.class(m, d.0), self.class(m, b.0), 0],
+            E::Pi(_, _, d, b) => [5, self.class(m, d.0), self.class(m, b.0), 0],
+            E::Let(_, t, v, b, _) => [6, self.class(m, t.0), self.class(m, v.0), self.class(m, b.0)],
+            E::Nat(v) => [7, v as u32, (v >> 32) as u32, 0],
+            E::BigNat(i) => {
+                let i = self.bignat(m, i);
+                match u64::try_from(&self.env.st.ex.bignats[i as usize]) {
+                    Ok(v) => [7, v as u32, (v >> 32) as u32, 0],
+                    Err(_) => [8, i, 0, 0],
+                }
             }
-            E::Proj(n, i, b) => Class::Proj(n, i, self.class(b)),
+            E::Str(s) => [9, self.str_lit(m, s), 0, 0],
+            E::Proj(s, ProjIndex::Small(i), b) => [10, self.env.name(m, s).0, i, self.class(m, b.0)],
+            E::Proj(s, ProjIndex::Big(i), b) => [11, self.env.name(m, s).0, self.bignat(m, i), self.class(m, b.0)],
+            E::FVar(_) | E::MVar(_) => unreachable!("no variable in a module's constants"),
         };
-        let next = self.classes.len() as u32;
-        let c = *self.classes.entry(key).or_insert(next);
-        self.class_of.insert(e, c);
+        let c = self.classes.of(key);
+        self.env.sources[m as usize].classes[node as usize] = c + 1;
         c
     }
 
-    fn nat_value(&self, e: Expr) -> BigUint {
-        match self.env.st.ex.get(e) {
-            E::Nat(v) => BigUint::from(v),
-            E::BigNat(i) => self.env.st.ex.bignats[i as usize].clone(),
-            _ => unreachable!(),
-        }
-    }
+    /// Literal `id` of module `m`'s section, as the store has it.
+    fn bignat(&mut self, m: u32, id: u32) -> u32 { self.env.read(m, |sec, sink, memo| sec.decode_bignat(id, sink, memo)) }
+
+    fn str_lit(&mut self, m: u32, id: u32) -> u32 { self.env.read(m, |sec, sink, memo| sec.decode_str_lit(id, sink, memo)) }
 
     /// lean4export's `dumpExprAux` over `removeMData`'s result: each class written once, at its first occurrence.
-    fn expr(&mut self, e: Expr) -> Result<u64, String> {
-        let e = self.strip(e);
-        let c = self.class(e);
-        if let Some(&i) = self.exprs.get(&c) { return Ok(i); }
+    fn expr(&mut self, m: u32, mut node: u32) -> Result<u32, String> {
+        while let E::MData(_, b) = self.env.term(m, node) { node = b.0; }
+        let c = self.class(m, node) as usize;
+        if let Some(i) = self.written.get(c).and_then(|i| i.checked_sub(1)) { return Ok(i); }
         // Children are written first and the index is the count after them, as `getIdx` numbers.
-        let (before, after) = match self.env.st.ex.get(e) {
-            E::MData(..) => unreachable!(),
-            E::FVar(_) | E::MVar(_) => return Err("cannot export free variables or metavariables".into()),
-            E::BVar(i) => (format!("\"bvar\":{i},"), String::new()),
-            E::Nat(_) | E::BigNat(_) => {
+        match self.env.term(m, node) {
+            E::MData(..) | E::FVar(_) | E::MVar(_) => unreachable!("no variable in a module's constants, and no metadata here"),
+            E::BVar(i) => put(&mut self.out, format_args!("{{\"bvar\":{i},\"ie\":{}}}", self.terms)),
+            E::Nat(v) => {
                 self.nat_deps()?;
-                (String::new(), format!(",\"natVal\":\"{}\"", self.nat_value(e)))
+                put(&mut self.out, format_args!("{{\"ie\":{},\"natVal\":\"{v}\"}}", self.terms))
+            }
+            E::BigNat(i) => {
+                self.nat_deps()?;
+                let i = self.bignat(m, i);
+                let v = self.env.st.ex.bignats[i as usize].to_string();
+                put(&mut self.out, format_args!("{{\"ie\":{},\"natVal\":\"{v}\"}}", self.terms))
             }
             E::Str(s) => {
                 self.str_deps()?;
-                (String::new(), format!(",\"strVal\":{}", json_str(&self.env.st.ex.strs[s as usize])))
+                let s = self.str_lit(m, s);
+                let s = json_str(&self.env.st.ex.strs[s as usize]);
+                put(&mut self.out, format_args!("{{\"ie\":{},\"strVal\":{s}}}", self.terms))
             }
-            E::Sort(l) => (String::new(), format!(",\"sort\":{}", self.level(l)?)),
-            E::Const(n, ls) => {
+            E::Sort(l) => {
+                let l = self.env.read(m, |sec, sink, memo| sec.decode_level(l.0, sink, memo));
+                let l = self.level(l)?;
+                put(&mut self.out, format_args!("{{\"ie\":{},\"sort\":{l}}}", self.terms))
+            }
+            E::Const(n, us) => {
+                let n = self.env.name(m, n);
                 let n = self.name(n)?;
-                let ls: Vec<Level> = self.env.st.lv.list_get(ls).to_vec();
-                let mut us = Vec::with_capacity(ls.len());
-                for l in ls { us.push(self.level(l)?); }
-                (format!("\"const\":{{\"name\":{n},\"us\":{}}},", json_ids(&us)), String::new())
+                let us = self.env.read(m, |sec, sink, memo| sec.decode_level_list(us.0, sink, memo));
+                let us = self.env.st.lv.list_get(us).to_vec().into_iter().map(|l| self.level(l)).collect::<Result<Vec<_>, _>>()?;
+                put(&mut self.out, format_args!("{{\"const\":{{\"name\":{n},\"us\":{}}},\"ie\":{}}}", json_ids(&us), self.terms))
             }
             E::App(f, a) => {
-                let f = self.expr(f)?;
-                let a = self.expr(a)?;
-                (format!("\"app\":{{\"arg\":{a},\"fn\":{f}}},"), String::new())
+                let f = self.expr(m, f.0)?;
+                let a = self.expr(m, a.0)?;
+                put(&mut self.out, format_args!("{{\"app\":{{\"arg\":{a},\"fn\":{f}}},\"ie\":{}}}", self.terms))
             }
             E::Lam(n, bi, d, b) => {
-                let inner = self.binder(n, bi, d, b)?;
-                (String::new(), format!(",\"lam\":{inner}"))
+                let (n, d, b) = self.binder(m, n, d, b)?;
+                put(&mut self.out, format_args!("{{\"ie\":{},\"lam\":{{\"binderInfo\":\"{}\",\"body\":{b},\"name\":{n},\"type\":{d}}}}}", self.terms, binder_info(bi)))
             }
             E::Pi(n, bi, d, b) => {
-                let inner = self.binder(n, bi, d, b)?;
-                (format!("\"forallE\":{inner},"), String::new())
+                let (n, d, b) = self.binder(m, n, d, b)?;
+                put(&mut self.out, format_args!("{{\"forallE\":{{\"binderInfo\":\"{}\",\"body\":{b},\"name\":{n},\"type\":{d}}},\"ie\":{}}}", binder_info(bi), self.terms))
             }
             E::Let(n, t, v, b, _) => {
+                let n = self.env.name(m, n);
                 let n = self.name(n)?;
-                let t = self.expr(t)?;
-                let v = self.expr(v)?;
-                let b = self.expr(b)?;
-                (String::new(), format!(",\"letE\":{{\"body\":{b},\"name\":{n},\"nondep\":false,\"type\":{t},\"value\":{v}}}"))
+                let t = self.expr(m, t.0)?;
+                let v = self.expr(m, v.0)?;
+                let b = self.expr(m, b.0)?;
+                put(&mut self.out, format_args!("{{\"ie\":{},\"letE\":{{\"body\":{b},\"name\":{n},\"nondep\":false,\"type\":{t},\"value\":{v}}}}}", self.terms))
             }
             E::Proj(s, i, b) => {
+                let s = self.env.name(m, s);
                 let s = self.name(s)?;
                 let i = match i {
                     ProjIndex::Small(i) => i.to_string(),
-                    ProjIndex::Big(k) => self.env.st.ex.bignats[k as usize].to_string(),
+                    ProjIndex::Big(k) => { let k = self.bignat(m, k); self.env.st.ex.bignats[k as usize].to_string() }
                 };
-                let b = self.expr(b)?;
-                (String::new(), format!(",\"proj\":{{\"idx\":{i},\"struct\":{b},\"typeName\":{s}}}"))
+                let b = self.expr(m, b.0)?;
+                put(&mut self.out, format_args!("{{\"ie\":{},\"proj\":{{\"idx\":{i},\"struct\":{b},\"typeName\":{s}}}}}", self.terms))
             }
-        };
-        let i = self.exprs.len() as u64;
-        self.line(&format!("{{{before}\"ie\":{i}{after}}}"))?;
-        self.exprs.insert(c, i);
+        }?;
+        let i = self.terms;
+        if self.written.len() < self.classes.keys.len() { self.written.resize(self.classes.keys.len(), 0); }
+        self.terms += 1;
+        self.written[c] = self.terms;
         Ok(i)
     }
 
-    fn binder(&mut self, n: Name, bi: crate::expr::BI, d: Expr, b: Expr) -> Result<String, String> {
-        let n = self.name(n)?;
-        let d = self.expr(d)?;
-        let b = self.expr(b)?;
-        Ok(format!("{{\"binderInfo\":\"{}\",\"body\":{b},\"name\":{n},\"type\":{d}}}", binder_info(bi)))
-    }
-
-    /// The first non-metadata node of `e`.
-    fn strip(&self, mut e: Expr) -> Expr {
-        while let E::MData(_, b) = self.env.st.ex.get(e) { e = b; }
-        e
+    /// The numbers of a binder's name, type and body.
+    fn binder(&mut self, m: u32, n: Name, d: Expr, b: Expr) -> Result<(u64, u32, u32), String> {
+        let n = self.env.name(m, n);
+        Ok((self.name(n)?, self.expr(m, d.0)?, self.expr(m, b.0)?))
     }
 
     fn nat_deps(&mut self) -> Result<(), String> {
@@ -528,84 +541,60 @@ impl<'a, 'w> Exporter<'a, 'w> {
         Ok(())
     }
 
-    /// `Expr.getUsedConstants`: constants in the order a left-to-right traversal first meets them.
-    fn used_constants(&self, e: Expr) -> Vec<Name> {
-        let mut seen_nodes = FxHashSet::default();
-        let mut seen = FxHashSet::default();
-        let mut out = Vec::new();
-        let mut stack = vec![e];
-        while let Some(e) = stack.pop() {
-            if !seen_nodes.insert(e) { continue; }
-            match self.env.st.ex.get(e) {
-                E::Pi(_, _, d, b) | E::Lam(_, _, d, b) => { stack.push(b); stack.push(d); }
-                E::MData(_, b) => stack.push(b),
-                // `foldConsts` visits a projection's structure before its operand.
-                E::Proj(s, _, b) => {
-                    stack.push(b);
-                    if seen.insert(s) { out.push(s); }
-                }
-                E::Let(_, t, v, b, _) => { stack.push(b); stack.push(v); stack.push(t); }
-                E::App(f, a) => { stack.push(a); stack.push(f); }
-                E::Const(n, _) if seen.insert(n) => out.push(n),
-                _ => {}
-            }
-        }
-        out
-    }
-
-    fn deps(&mut self, e: Expr) -> Result<(), String> {
-        for c in self.used_constants(e) { self.constant(c)?; }
+    /// The constants of a term (`Expr.getUsedConstants`), in the order a left-to-right traversal first meets them.
+    fn deps(&mut self, m: u32, node: u32) -> Result<(), String> {
+        for c in self.env.used_constants(m, node) { self.constant(c)?; }
         Ok(())
     }
 
     /// lean4export's `dumpConstant`.
     fn constant(&mut self, n: Name) -> Result<(), String> {
-        let Some(c) = self.env.find(n) else {
+        if self.visited.contains(&n) { return Ok(()); }
+        let Some(Decl { c, module: m, ty, values }) = self.env.find(n) else {
             return if self.opts.ignore_missing { Ok(()) } else { Err(format!("Constant {} not found in environment.", self.env.st.names.display(n))) };
         };
         let is_partial = matches!(c.kind, Kind::Def { partial: true, .. });
-        if ((c.unsafe_ || is_partial) && !self.opts.export_unsafe) || self.visited.contains(&n) { return Ok(()); }
+        if (c.unsafe_ || is_partial) && !self.opts.export_unsafe { return Ok(()); }
         self.visited.insert(n);
         match &c.kind {
             Kind::Axiom => {
-                self.deps(c.ty)?;
+                self.deps(m, ty)?;
                 let name = self.name(c.name)?;
                 let lps = self.uparams(&c.lparams)?;
-                let ty = self.expr(c.ty)?;
-                self.line(&format!("{{\"axiom\":{{\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"type\":{ty}}}}}", c.unsafe_))
+                let ty = self.expr(m, ty)?;
+                self.line(format_args!("{{\"axiom\":{{\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"type\":{ty}}}}}", c.unsafe_))
             }
-            Kind::Def { value, hints, all, partial } => {
-                self.deps(c.ty)?;
-                self.deps(*value)?;
+            Kind::Def { hints, all, partial, .. } => {
+                self.deps(m, ty)?;
+                self.deps(m, values[0])?;
                 let name = self.name(c.name)?;
                 let lps = self.uparams(&c.lparams)?;
-                let ty = self.expr(c.ty)?;
-                let v = self.expr(*value)?;
+                let ty = self.expr(m, ty)?;
+                let v = self.expr(m, values[0])?;
                 let hints = match hints { Hints::Opaque => "\"opaque\"".into(), Hints::Abbrev => "\"abbrev\"".into(), Hints::Regular(h) => format!("{{\"regular\":{h}}}") };
                 let safety = if c.unsafe_ { "unsafe" } else if *partial { "partial" } else { "safe" };
                 let all = self.name_list(block(c.name, all).as_slice())?;
-                self.line(&format!("{{\"def\":{{\"all\":{all},\"hints\":{hints},\"levelParams\":{lps},\"name\":{name},\"safety\":\"{safety}\",\"type\":{ty},\"value\":{v}}}}}"))
+                self.line(format_args!("{{\"def\":{{\"all\":{all},\"hints\":{hints},\"levelParams\":{lps},\"name\":{name},\"safety\":\"{safety}\",\"type\":{ty},\"value\":{v}}}}}"))
             }
-            Kind::Opaque { value, all } => {
-                self.deps(c.ty)?;
-                self.deps(*value)?;
+            Kind::Opaque { all, .. } => {
+                self.deps(m, ty)?;
+                self.deps(m, values[0])?;
                 let name = self.name(c.name)?;
                 let lps = self.uparams(&c.lparams)?;
-                let ty = self.expr(c.ty)?;
-                let v = self.expr(*value)?;
+                let ty = self.expr(m, ty)?;
+                let v = self.expr(m, values[0])?;
                 let all = self.name_list(block(c.name, all).as_slice())?;
-                self.line(&format!("{{\"opaque\":{{\"all\":{all},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"type\":{ty},\"value\":{v}}}}}", c.unsafe_))
+                self.line(format_args!("{{\"opaque\":{{\"all\":{all},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"type\":{ty},\"value\":{v}}}}}", c.unsafe_))
             }
-            Kind::Thm { value, all } => {
-                let value = value.expect_ready();
-                self.deps(c.ty)?;
-                self.deps(value)?;
+            Kind::Thm { all, .. } => {
+                self.deps(m, ty)?;
+                self.deps(m, values[0])?;
                 let name = self.name(c.name)?;
                 let lps = self.uparams(&c.lparams)?;
-                let ty = self.expr(c.ty)?;
-                let v = self.expr(value)?;
+                let ty = self.expr(m, ty)?;
+                let v = self.expr(m, values[0])?;
                 let all = self.name_list(block(c.name, all).as_slice())?;
-                self.line(&format!("{{\"thm\":{{\"all\":{all},\"levelParams\":{lps},\"name\":{name},\"type\":{ty},\"value\":{v}}}}}"))
+                self.line(format_args!("{{\"thm\":{{\"all\":{all},\"levelParams\":{lps},\"name\":{name},\"type\":{ty},\"value\":{v}}}}}"))
             }
             Kind::Quot(_) => {
                 // The whole package, in `Declaration.quotDecl.getNames`' order, after `Eq`.
@@ -616,13 +605,13 @@ impl<'a, 'w> Exporter<'a, 'w> {
                     let Some(qc) = self.env.find(qn) else {
                         return if self.opts.ignore_missing { Ok(()) } else { Err(format!("Constant {q} not found in environment.")) };
                     };
-                    let Kind::Quot(k) = qc.kind else { return Err(format!("{q} is not a quotient constant")) };
+                    let Kind::Quot(k) = qc.c.kind else { return Err(format!("{q} is not a quotient constant")) };
                     self.visited.insert(qn);
-                    let name = self.name(qc.name)?;
-                    let lps = self.uparams(&qc.lparams)?;
-                    let ty = self.expr(qc.ty)?;
+                    let name = self.name(qc.c.name)?;
+                    let lps = self.uparams(&qc.c.lparams)?;
+                    let ty = self.expr(qc.module, qc.ty)?;
                     let kind = ["type", "ctor", "lift", "ind"][k as usize];
-                    self.line(&format!("{{\"quot\":{{\"kind\":\"{kind}\",\"levelParams\":{lps},\"name\":{name},\"type\":{ty}}}}}"))?;
+                    self.line(format_args!("{{\"quot\":{{\"kind\":\"{kind}\",\"levelParams\":{lps},\"name\":{name},\"type\":{ty}}}}}"))?;
                 }
                 Ok(())
             }
@@ -640,21 +629,21 @@ impl<'a, 'w> Exporter<'a, 'w> {
         let mut ctors = Vec::new();
         for &ind in &all {
             let t = self.env.find(ind).ok_or_else(|| format!("inductive {} not found", self.env.st.names.display(ind)))?;
-            let Kind::Induct { ctors: cs, .. } = &t.kind else { return Err(format!("{} is not an inductive", self.env.st.names.display(ind))) };
+            let Kind::Induct { ctors: cs, .. } = &t.c.kind else { return Err(format!("{} is not an inductive", self.env.st.names.display(ind))) };
             for &cn in cs {
                 let ctor = self.env.find(cn).ok_or_else(|| format!("constructor {} not found", self.env.st.names.display(cn)))?;
-                if !matches!(ctor.kind, Kind::Ctor { .. }) { return Err("Expected a `ConstantInfo.ctorInfo`.".into()); }
+                if !matches!(ctor.c.kind, Kind::Ctor { .. }) { return Err("Expected a `ConstantInfo.ctorInfo`.".into()); }
                 ctors.push(ctor);
             }
             self.visited.insert(ind);
-            self.deps(t.ty)?;
+            self.deps(t.module, t.ty)?;
             types.push(t);
         }
         // lean4export takes the recursors of the block's first type for each of its types: one set, in `NameSet` order.
         let recursors = self.env.recursors_of(base);
         for ctor in &ctors {
-            self.visited.insert(ctor.name);
-            self.deps(ctor.ty)?;
+            self.visited.insert(ctor.c.name);
+            self.deps(ctor.module, ctor.ty)?;
         }
         let mut recs = Vec::new();
         for &r in &recursors {
@@ -662,49 +651,52 @@ impl<'a, 'w> Exporter<'a, 'w> {
             recs.push(rc);
         }
         for r in &recs {
-            self.visited.insert(r.name);
-            self.deps(r.ty)?;
+            self.visited.insert(r.c.name);
+            self.deps(r.module, r.ty)?;
         }
         for r in &recs {
-            let Kind::Rec { rules, .. } = &r.kind else { unreachable!() };
-            for rule in rules { self.deps(rule.rhs)?; }
+            for &rhs in &r.values { self.deps(r.module, rhs)?; }
         }
         let mut tj = Vec::new();
         for t in &types {
-            let Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } = &t.kind else { unreachable!() };
-            let name = self.name(t.name)?;
-            let lps = self.uparams(&t.lparams)?;
-            let ty = self.expr(t.ty)?;
+            let Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } = &t.c.kind else { unreachable!() };
+            let name = self.name(t.c.name)?;
+            let lps = self.uparams(&t.c.lparams)?;
+            let ty = self.expr(t.module, t.ty)?;
             let all = self.name_list(all)?;
             let cs = self.name_list(ctors)?;
-            tj.push(format!("{{\"all\":{all},\"ctors\":{cs},\"isRec\":{is_rec},\"isReflexive\":{reflexive},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"numIndices\":{nindices},\"numNested\":{nnested},\"numParams\":{nparams},\"type\":{ty}}}", t.unsafe_));
+            tj.push(format!("{{\"all\":{all},\"ctors\":{cs},\"isRec\":{is_rec},\"isReflexive\":{reflexive},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"numIndices\":{nindices},\"numNested\":{nnested},\"numParams\":{nparams},\"type\":{ty}}}", t.c.unsafe_));
         }
         let mut cj = Vec::new();
         for c in &ctors {
-            let Kind::Ctor { induct, cidx, nparams, nfields } = &c.kind else { unreachable!() };
-            let name = self.name(c.name)?;
-            let lps = self.uparams(&c.lparams)?;
-            let ty = self.expr(c.ty)?;
+            let Kind::Ctor { induct, cidx, nparams, nfields } = &c.c.kind else { unreachable!() };
+            let name = self.name(c.c.name)?;
+            let lps = self.uparams(&c.c.lparams)?;
+            let ty = self.expr(c.module, c.ty)?;
             let induct = self.name(*induct)?;
-            cj.push(format!("{{\"cidx\":{cidx},\"induct\":{induct},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"numFields\":{nfields},\"numParams\":{nparams},\"type\":{ty}}}", c.unsafe_));
+            cj.push(format!("{{\"cidx\":{cidx},\"induct\":{induct},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"numFields\":{nfields},\"numParams\":{nparams},\"type\":{ty}}}", c.c.unsafe_));
         }
         let mut rj = Vec::new();
         for r in &recs {
-            let Kind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } = &r.kind else { unreachable!() };
-            let name = self.name(r.name)?;
-            let lps = self.uparams(&r.lparams)?;
-            let ty = self.expr(r.ty)?;
+            let Kind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } = &r.c.kind else { unreachable!() };
+            let name = self.name(r.c.name)?;
+            let lps = self.uparams(&r.c.lparams)?;
+            let ty = self.expr(r.module, r.ty)?;
             let all = self.name_list(all)?;
             let mut rules_j = Vec::with_capacity(rules.len());
-            for rule in rules {
+            for (rule, &rhs) in rules.iter().zip(&r.values) {
                 let ctor = self.name(rule.ctor)?;
-                let rhs = self.expr(rule.rhs)?;
+                let rhs = self.expr(r.module, rhs)?;
                 rules_j.push(format!("{{\"ctor\":{ctor},\"nfields\":{},\"rhs\":{rhs}}}", rule.nfields));
             }
-            rj.push(format!("{{\"all\":{all},\"isUnsafe\":{},\"k\":{k},\"levelParams\":{lps},\"name\":{name},\"numIndices\":{nindices},\"numMinors\":{nminors},\"numMotives\":{nmotives},\"numParams\":{nparams},\"rules\":[{}],\"type\":{ty}}}", r.unsafe_, rules_j.join(",")));
+            rj.push(format!("{{\"all\":{all},\"isUnsafe\":{},\"k\":{k},\"levelParams\":{lps},\"name\":{name},\"numIndices\":{nindices},\"numMinors\":{nminors},\"numMotives\":{nmotives},\"numParams\":{nparams},\"rules\":[{}],\"type\":{ty}}}", r.c.unsafe_, rules_j.join(",")));
         }
-        self.line(&format!("{{\"inductive\":{{\"ctors\":[{}],\"recs\":[{}],\"types\":[{}]}}}}", cj.join(","), rj.join(","), tj.join(",")))
+        self.line(format_args!("{{\"inductive\":{{\"ctors\":[{}],\"recs\":[{}],\"types\":[{}]}}}}", cj.join(","), rj.join(","), tj.join(",")))
     }
+}
+
+fn put(out: &mut impl Write, line: std::fmt::Arguments<'_>) -> Result<(), String> {
+    out.write_fmt(line).and_then(|()| out.write_all(b"\n")).map_err(|e| e.to_string())
 }
 
 /// Lean's `all` of a definition, theorem or opaque constant.
@@ -762,7 +754,7 @@ mod tests {
     /// Export `consts` (one module) for `targets`, without the header line.
     fn export(st: &Store, consts: &[&Const], targets: &[&str]) -> Vec<String> {
         let bytes = super::super::const_section::write(st, consts, &KernelEnv::new(Vec::new()));
-        let env = Env::new(vec![Source::Lazy(ConstSection::parse(&bytes).unwrap(), DecodeMemo::default())], &["M".to_owned()]).unwrap();
+        let env = Env::new(vec![Source::new(ConstSection::parse(&bytes).unwrap())], &["M".to_owned()]).unwrap();
         let mut out = Vec::new();
         let mut x = Exporter::new(env, Options::default(), &mut out);
         for t in targets {
@@ -796,6 +788,32 @@ mod tests {
         let ty = |l: &str| l.rsplit("\"type\":").next().unwrap().trim_end_matches('}').to_owned();
         assert_eq!(ty(axioms[0]), ty(axioms[1]));
         assert!(!lines.iter().any(|l| l.contains("\"str\":\"b\"")), "the second binder name is never written");
+    }
+
+    /// A term of one module is that of another, and so is a number whichever way its module keeps it.
+    #[test]
+    fn terms_and_numbers_are_shared_between_modules() {
+        let axiom = |st: &mut Store, n: &str, ty| Const { name: st.names.of(n), lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
+        let section = |n: &str, binder: &str, big: bool| {
+            let mut st = Store::empty();
+            let (prop, b0, binder) = (st.prop(), st.bvar(0), st.names.of(binder));
+            let all = st.pi(binder, BI::Default, prop, b0);
+            let seven = if big { E::BigNat(st.ex.bignats.intern(7u32.into())) } else { E::Nat(7) };
+            let seven = st.ex.intern(&st.lv, crate::expr::Node::of(seven));
+            // Not well typed, which the export doesn't look at.
+            let ty = st.app(all, seven);
+            let c = axiom(&mut st, n, ty);
+            super::super::const_section::write(&st, &[&c], &KernelEnv::new(Vec::new()))
+        };
+        let (a, b) = (section("X", "a", false), section("Y", "b", true));
+        let sources = [&a, &b].map(|bytes| Source::new(ConstSection::parse(bytes).unwrap())).into();
+        let env = Env::new(sources, &["A".to_owned(), "B".to_owned()]).unwrap();
+        let mut out = Vec::new();
+        super::export(env, Some(&["X".to_owned(), "Y".to_owned()]), Options::default(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for part in ["\"forallE\"", "\"natVal\":\"7\"", "\"app\""] { assert_eq!(text.matches(part).count(), 1, "{part}: {text}"); }
+        assert_eq!(text.matches("\"axiom\"").count(), 2);
+        assert!(!text.contains("\"str\":\"b\""), "the second binder name is never written");
     }
 
     #[test]
@@ -851,22 +869,6 @@ mod tests {
         assert_eq!(quick_cmp_aux(&names, x1, ax), std::cmp::Ordering::Less);
     }
 
-    /// `Expr.getUsedConstants` meets a projection's structure before its operand.
-    #[test]
-    fn a_projections_structure_comes_before_its_operand() {
-        let mut st = Store::empty();
-        let (s, f, t) = (st.names.of("S"), st.names.of("f"), st.names.of("t"));
-        let (fe, te) = (st.cnst(f, &[]), st.cnst(t, &[]));
-        let ft = st.app(fe, te);
-        let e = st.proj(s, 0, ft);
-        let bytes = super::super::const_section::write(&st, &[], &KernelEnv::new(Vec::new()));
-        let mut env = Env::new(vec![Source::Lazy(ConstSection::parse(&bytes).unwrap(), DecodeMemo::default())], &["M".to_owned()]).unwrap();
-        std::mem::swap(&mut env.st, &mut st);
-        let mut out = Vec::new();
-        let x = Exporter::new(env, Options::default(), &mut out);
-        assert_eq!(x.used_constants(e), [s, f, t]);
-    }
-
     /// Two modules of one closure that define one name: Lean's import keeps the later when it subsumes the earlier (a
     /// theorem of the same statement, whatever its proof) and refuses anything else, naming both modules.
     #[test]
@@ -885,15 +887,15 @@ mod tests {
         // The same statement with another proof: subsumed, and the later module's constant is the one exported.
         let b = section(&[&thm(pe, h2e)]);
         let env = Env::new(vec![
-            Source::Lazy(ConstSection::parse(&a).unwrap(), DecodeMemo::default()),
-            Source::Lazy(ConstSection::parse(&b).unwrap(), DecodeMemo::default()),
+            Source::new(ConstSection::parse(&a).unwrap()),
+            Source::new(ConstSection::parse(&b).unwrap()),
         ], &modules).unwrap();
         assert_eq!(env.at[&t].0, 1);
         // Another statement: refused.
         let b = section(&[&thm(qe, h2e)]);
         let refused = Env::new(vec![
-            Source::Lazy(ConstSection::parse(&a).unwrap(), DecodeMemo::default()),
-            Source::Lazy(ConstSection::parse(&b).unwrap(), DecodeMemo::default()),
+            Source::new(ConstSection::parse(&a).unwrap()),
+            Source::new(ConstSection::parse(&b).unwrap()),
         ], &modules).err().expect("a conflict");
         assert_eq!(refused, "import B failed, environment already contains 'T' from A");
         // A later axiom of the statement the earlier theorem proves: the theorem subsumes it and stays. A third module's
@@ -901,16 +903,16 @@ mod tests {
         let modules = ["A".to_owned(), "B".to_owned(), "C".to_owned()];
         let b = section(&[&ax(t, pe)]);
         let three = |c: &[u8]| Env::new(vec![
-            Source::Lazy(ConstSection::parse(&a).unwrap(), DecodeMemo::default()),
-            Source::Lazy(ConstSection::parse(&b).unwrap(), DecodeMemo::default()),
-            Source::Lazy(ConstSection::parse(c).unwrap(), DecodeMemo::default()),
+            Source::new(ConstSection::parse(&a).unwrap()),
+            Source::new(ConstSection::parse(&b).unwrap()),
+            Source::new(ConstSection::parse(c).unwrap()),
         ], &modules).map(|env| env.at[&t].0);
         assert_eq!(three(&section(&[&thm(pe, h2e)])), Ok(2));
         let refused = three(&section(&[&thm(qe, h2e)])).err().expect("a conflict");
         assert_eq!(refused, "import C failed, environment already contains 'T' from A");
         let kept = Env::new(vec![
-            Source::Lazy(ConstSection::parse(&a).unwrap(), DecodeMemo::default()),
-            Source::Lazy(ConstSection::parse(&b).unwrap(), DecodeMemo::default()),
+            Source::new(ConstSection::parse(&a).unwrap()),
+            Source::new(ConstSection::parse(&b).unwrap()),
         ], &modules[..2]).unwrap();
         assert_eq!(kept.at[&t].0, 0, "the theorem, not the axiom it subsumes");
     }

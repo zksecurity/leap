@@ -502,25 +502,64 @@ its package's), the libraries Lean loads for its modules (`dynlibs`) or what its
 def hasNatives (lib : LeanLib) : Bool :=
   hasModuleInputs lib || !lib.moreLinkObjs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.pkg.externLibs.isEmpty
 
-/-- Whether a target of a library of `pkg` is a shared library of the workspace's Lean code: a library's `shared` facet or a
-module's `dynlib` facet. -/
-def isLeanDynlib (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Bool :=
+/-- The library (its `shared` facet) or module (its `dynlib` facet) of the workspace of whose Lean code the target `key` of a
+library of `pkg` is the shared library. -/
+def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanLib ⊕ Lake.Module) :=
   let owner? (name : Name) := if name.isAnonymous then some pkg else
     ws.packages.find? fun p => p.keyName == name || p.baseName == name
   match (key : BuildKey) with
-  | .facet (.packageTarget owner lib) `shared => (owner? owner).any fun p => p.leanLibs.any (·.name == lib)
-  | .facet (.packageModule owner mod) `dynlib => (owner? owner).any (·.findTargetModule? mod |>.isSome)
-  | .facet (.module mod) `dynlib => (ws.findModule? mod).isSome
-  | _ => false
+  | .facet (.packageTarget owner lib) `shared => do .inl <$> (← owner? owner).leanLibs.find? (·.name == lib)
+  | .facet (.packageModule owner mod) `dynlib => do .inr <$> (← owner? owner).findTargetModule? mod
+  | .facet (.module mod) `dynlib => .inr <$> ws.findModule? mod
+  | _ => none
+
+/-- Whether the shared library of `lib` has its module `name`: one of its globs' modules, or one that those import
+(`LeanLib.recCollectLocalModules`). -/
+def isLinked (ws : Workspace) (lib : LeanLib) (name : Name) : IO Bool := do
+  let mut todo ← lib.getModuleArray
+  let mut seen : NameSet := {}
+  while let some mod := todo.back? do
+    todo := todo.pop
+    if seen.contains mod.name then continue
+    if mod.name == name then return true
+    seen := seen.insert mod.name
+    -- A module that can't be read is an error of its own build.
+    let some header ← (some <$> do parseImports' (← IO.FS.readFile mod.leanFile) mod.leanFile.toString) <|> pure none | continue
+    todo := todo ++ (header.imports.filterMap (ws.findModule? ·.module)).filter (·.lib.name == lib.name)
+  return false
+
+/-- The module whose initializer Lean runs for the plugin `dynlib` (`Lean.loadPlugin`): the one that the name of the file
+stands for, which is a library's `libName`. None when a library has no such module: the plugin doesn't load. -/
+def pluginModule? (ws : Workspace) : LeanLib ⊕ Lake.Module → IO (Option Lake.Module)
+  | .inr mod => return some mod
+  | .inl lib => do
+    let stem := (lib.libName.dropSuffix "_shared").toString
+    -- The name that `stem` stands for, without the package's part, which any other stem of the package has too.
+    let package := (mkModuleInitializationStem `a lib.pkg.id?).dropSuffix (Name.mangle `a "")
+    let name := Name.demangle (stem.dropPrefix package).toString
+    if mkModuleInitializationStem name lib.pkg.id? != stem then return none
+    return if ← isLinked ws lib name then some {lib, name} else none
+
+/-- The plugins of library `lib`, in the order in which Lean loads them: each with its name, whether it is Lean code of the
+workspace and, when Lean loads that, the module whose initializer runs, with its file. -/
+def pluginsJ (ws : Workspace) (lib : LeanLib) : IO Json :=
+  Json.arr <$> lib.plugins.mapM fun target => do
+    let dynlib := leanDynlib? ws lib.pkg target.key
+    let module ← dynlib.bindM (pluginModule? ws)
+    return Json.mkObj [
+      ("name", toJson (toString target.key)),
+      ("lean", toJson dynlib.isSome),
+      ("module", toJson <| module.map fun mod =>
+        Json.mkObj [("name", toJson mod.name.toString), ("file", toJson mod.leanFile.toString)])]
 
 /-- What library `lib` takes that Lake hashes into the trace of each of its modules, built (`Module.recFetchPreSetup`): the
-hashes of the traces of its `extraDep` facet and its `dynlibs`. leap loads no plugins, and no shared libraries of the workspace's
-Lean code: it doesn't build them. -/
+hashes of the traces of its `extraDep` facet and its `dynlibs`. leap builds no shared libraries of the workspace's Lean code:
+it runs a plugin's modules itself (`pluginsJ`), and has no use for one among the `dynlibs`. -/
 def fetchModuleInputs (lib : LeanLib) : FetchM (Job String) := do
   let hash {α : Type} (job : Job α) : FetchM (Job String) :=
     job.mapM (sync := true) fun _ => return (← getTrace).hash.toString
   let ws ← getWorkspace
-  let dynlibs : TargetArray Lake.Dynlib := lib.dynlibs.filter fun target => !isLeanDynlib ws lib.pkg target.key
+  let dynlibs : TargetArray Lake.Dynlib := lib.dynlibs.filter fun target => (leanDynlib? ws lib.pkg target.key).isNone
   let hashes := #[← hash (← lib.extraDep.fetch), ← hash (← dynlibs.fetchIn lib.pkg "module dynlibs")]
   return (Job.collectArray hashes "module inputs").map (sync := true) (" ".intercalate ·.toList)
 
@@ -687,8 +726,8 @@ unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := d
   IO.FS.writeFile tmp (pkgConfigJ pkg lakeOpts).compress
   IO.FS.rename tmp (System.FilePath.mk out)
 
-def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
-  Json.mkObj [
+def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO Json := do
+  return Json.mkObj [
     ("name", toJson mod.name),
     ("file", toJson mod.leanFile.toString),
     ("relFile", toJson mod.relLeanFile.toString),
@@ -706,6 +745,7 @@ def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
     ("allowNonModules", toJson mod.allowNonModules),
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib)),
+    ("plugins", ← pluginsJ ws mod.lib),
     -- An executable's root is of a library of the executable's name.
     ("exeInputs", toJson (mod.pkg.leanExes.any (·.name == mod.lib.name) && hasModuleInputs mod.lib)),
     ("native", libNativeSpecJ mod.lib)
@@ -1193,11 +1233,11 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     for mod in mods do
       unless seenSeeds.contains mod.name do
         seenSeeds := seenSeeds.insert mod.name
-        seeds := seeds.push (seedModJ frontend mod)
+        seeds := seeds.push (← seedModJ ws frontend mod)
   for mod in rootMods do
     unless seenSeeds.contains mod.name do
       seenSeeds := seenSeeds.insert mod.name
-      seeds := seeds.push (seedModJ frontend mod)
+      seeds := seeds.push (← seedModJ ws frontend mod)
   -- Emit libraries and executables in exact `Workspace.findModule?`/`findTargetModule?` search order:
   -- packages forward, each package's libs/exes reversed.
   let mut optsByPkg : NameMap (NameMap String) := NameMap.empty.insert ws.root.baseName {}
@@ -1243,6 +1283,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
+        ("plugins", ← pluginsJ ws lib),
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
         ("native", libNativeSpecJ lib)
       ]
@@ -1253,7 +1294,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("name", toJson exe.name),
         ("file", toJson exe.file.toString),
         ("rootSrcStem", toJson (exe.root.srcPath "").toString),
-        ("root", seedModJ frontend exe.root),
+        ("root", ← seedModJ ws frontend exe.root),
         ("link", exeLinkSpecJ exe)
       ]
   let env := ws.augmentedEnvVars.map fun (name, value) => Json.arr #[toJson name, toJson value]

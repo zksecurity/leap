@@ -1679,14 +1679,30 @@ pub fn read_extern_attr(root: Ref<'_>, out: &mut FxHashMap<ExeName, ExternEntryK
     read_extern_attr_from_entries(root.field(module_data::ENTRIES), out);
 }
 
-/// Merge `preserveOrder := true` `builtinInitAttr` and `regularInitAttr` lists into source order
+/// The order in which a module's native code initializes its declarations (`Leap.initOrderExt`), which a module of leap's has when it
+/// has both `[builtin_init]` and `[init]` ones.
+pub fn read_init_order_from_entries(entries: Ref<'_>, out: &mut Vec<ExeName>) {
+    let Some(es) = lookup_entries_in_array(entries, "Leap.initOrderExt") else { return };
+    if out.is_empty() {
+        out.extend((0..es.array_size()).filter_map(|i| es.array_get(i).downcast::<Name>().ok()).map(ExeName::from_lean));
+    }
+}
+
+/// Merge `preserveOrder := true` `builtinInitAttr` and `regularInitAttr` lists by the module's own `order`, or else into source order
 /// using `Lean.declRangeExt` start positions (builtin first when positions are equal or absent).
 pub fn merge_init_entries(
     builtin_inits: Vec<InitEntry>,
     regular_inits: Vec<InitEntry>,
+    order: &[ExeName],
     decl_positions: &FxHashMap<ExeName, (usize, usize)>,
 ) -> Vec<InitEntry> {
     let mut inits = Vec::with_capacity(builtin_inits.len() + regular_inits.len());
+    if !order.is_empty() {
+        let at: FxHashMap<&ExeName, usize> = order.iter().enumerate().map(|(i, decl)| (decl, i)).collect();
+        inits.extend(builtin_inits.into_iter().chain(regular_inits));
+        inits.sort_by_key(|init| at.get(&init.decl).copied());
+        return inits;
+    }
     let (mut bi, mut ri) = (0usize, 0usize);
     while bi < builtin_inits.len() && ri < regular_inits.len() {
         let bpos = decl_positions.get(&builtin_inits[bi].decl);
@@ -1950,6 +1966,7 @@ pub fn extract_exe_program<'a>(
         let mut builtin_inits = Vec::new();
         let mut regular_inits = Vec::new();
         let mut seen_inits = FxHashSet::default();
+        let mut init_order = Vec::new();
         let mut decl_positions: FxHashMap<ExeName, (usize, usize)> = FxHashMap::default();
         let mut exports = Vec::new();
         let mut seen_exports = FxHashSet::default();
@@ -1969,6 +1986,7 @@ pub fn extract_exe_program<'a>(
                     regular_inits.push(item);
                 }
             }
+            read_init_order_from_entries(root.field(module_data::ENTRIES), &mut init_order);
             read_decl_positions(root, &mut decl_positions);
             for item in read_export_attr(root) {
                 if seen_exports.insert(item.clone()) {
@@ -1983,7 +2001,7 @@ pub fn extract_exe_program<'a>(
                 collect(part.root());
             }
         }
-        let inits = merge_init_entries(builtin_inits, regular_inits, &decl_positions);
+        let inits = merge_init_entries(builtin_inits, regular_inits, &init_order, &decl_positions);
 
         let mut closed_terms = FxHashSet::default();
         for &d in &decls {

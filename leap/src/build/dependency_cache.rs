@@ -234,6 +234,28 @@ pub(crate) fn toolchain_image(root: &Path, toolchain: &Hash) -> Option<(PathBuf,
         .or_else(|| super::cache::try_lease_existing(root, &name).map(|(dir, lease)| (dir.join("kernel.image"), Some(lease))))
 }
 
+/// What a downloaded kernel image is slim over: the image of this binary's toolchain set.
+pub(crate) struct ToolchainImage {
+    /// The key of the toolchain set's artifacts ([`VerifiedSet::toolchain_artifacts`]).
+    pub artifacts: Hash,
+    /// Makes the image in the user's cache, which has none.
+    pub make: Box<dyn FnOnce() -> Result<(), String> + Send>,
+}
+
+/// The kernel image staged in `dir` (a pack of [`PACKED_IMAGE_FILES`]) made from its slim form over `toolchain`, in this binary's
+/// files or the user's snapshot cache `root` ([`toolchain_image`]), which the slim form names and refuses another for.
+fn rebuild_image(dir: &Path, root: &Path, toolchain: ToolchainImage) -> Result<(), String> {
+    let (base, _lease) = match toolchain_image(root, &toolchain.artifacts) {
+        Some(found) => found,
+        None => {
+            (toolchain.make)()?;
+            toolchain_image(root, &toolchain.artifacts).ok_or("this binary's toolchain image is not here")?
+        }
+    };
+    super::slim_image::rebuild_file(&dir.join(SLIM_IMAGE), &base, &dir.join("kernel.image"))?;
+    std::fs::remove_file(dir.join(SLIM_IMAGE)).map_err(|e| format!("{SLIM_IMAGE}: {e}"))
+}
+
 /// The artifacts the server's manifest of `key` brought into the user's cache `cache`, which a `get` unpacked
 /// (`downloads/VERSION/KEY`): none when it did not.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
@@ -259,12 +281,12 @@ pub(crate) enum Got {
 /// The server's manifest of `key` and its packs, each checked against its SHA-256, staged beside the user's cache `cache`
 /// (`~/.cache/leap`) for its admission ([`Staged`]), which writes each file beside its place and renames it into it, a
 /// file the cache already has kept. With `derived`, the workspace's dependency modules, also what the build derived from
-/// the dependency set ([`Manifest::derived`]): its kernel image, and its snapshot when the set's modules are those, which
-/// still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/VERSION/KEY` in the cache records it, and a later `get` of the key
+/// the dependency set ([`Manifest::derived`]): its kernel image, made whole over the toolchain image with them, and its snapshot when the set's
+/// modules are those, which still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/VERSION/KEY` in the cache records it, and a later `get` of the key
 /// downloads nothing. A server without the manifest is asked again only after [`MISSING_FOR`] (`downloads/KEY.missing`).
 /// With `progress`, curl's progress bar on standard error when it is a terminal: for one of the downloads that run at
 /// once, whose bars would overwrite each other.
-pub(crate) fn download(key: &Hash, cache: &Path, derived: Option<&DependencyGraph>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
+pub(crate) fn download(key: &Hash, cache: &Path, derived: Option<(&DependencyGraph, ToolchainImage)>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
     download_from(&url(), key, cache, derived, progress, downloading)
 }
 
@@ -321,8 +343,8 @@ enum DerivedDownload {
 }
 
 /// The packs of what the build derived from the dependency set, the image's and then the snapshot's, each staged under
-/// `staging/image` and `staging/snapshot` on a thread of their own while the package's artifacts are admitted: each one's
-/// size, or why it did not come, once it ends; none when it is not needed (the cache has it, or the snapshot is of
+/// `staging/image` and `staging/snapshot` on a thread of their own while the package's artifacts are admitted, and the image made whole
+/// there on another ([`rebuild_image`]) while the snapshot downloads: each one's size, or why it did not come, once it ends; none when it is not needed (the cache has it, or the snapshot is of
 /// another set than the workspace's). Dropping it waits for the thread, which writes under the staging directory.
 struct DerivedFetch {
     image: Option<std::sync::mpsc::Receiver<Result<u64, String>>>,
@@ -332,8 +354,9 @@ struct DerivedFetch {
 
 impl DerivedFetch {
     /// The packs `image` and `snapshot` (their ids) of the manifest at `url`, on the server directory `server`, downloading
-    /// into `staging`, one after the other: one connection carries each whole. Refused when the thread cannot start.
-    fn start(server: &str, url: &str, staging: &Path, image: Option<String>, snapshot: Option<String>, progress: bool) -> Result<Self, String> {
+    /// into `staging`, one after the other: one connection carries each whole. The image comes with the user's snapshot cache and the
+    /// toolchain image it is slim over. Refused when the thread cannot start.
+    fn start(server: &str, url: &str, staging: &Path, image: Option<(String, PathBuf, ToolchainImage)>, snapshot: Option<String>, progress: bool) -> Result<Self, String> {
         let (image_sent, image_received) = image.as_ref().map(|_| std::sync::mpsc::channel()).unzip();
         let (snapshot_sent, snapshot_received) = snapshot.as_ref().map(|_| std::sync::mpsc::channel()).unzip();
         let refused = |e: std::io::Error| format!("{url}: the download of what the build derived: {e}");
@@ -344,14 +367,22 @@ impl DerivedFetch {
                 if !is_sha256(id) { return Err(format!("{url}: a pack not named by a SHA-256: {id}")); }
                 stream_pack(&format!("{server}/{}", pack_path(id)), id, &staging, &staging.join(dir), role, progress).map(|(_, b)| b)
             };
-            for (id, sent, dir, role) in [(image, image_sent, "image", Role::Image), (snapshot, snapshot_sent, "snapshot", Role::Snapshot)] {
-                if let (Some(id), Some(sent)) = (id, sent) { let _ = sent.send(fetch(&id, dir, role)); }
-            }
+            std::thread::scope(|threads| {
+                if let (Some((id, root, toolchain)), Some(sent)) = (image, image_sent) {
+                    let fetched = fetch(&id, "image", Role::Image);
+                    let dir = staging.join("image");
+                    // Without a thread, `sent` goes, which is why the image did not come.
+                    let _ = std::thread::Builder::new().spawn_scoped(threads, move || {
+                        let _ = sent.send(fetched.and_then(|bytes| rebuild_image(&dir, &root, toolchain).map(|()| bytes).map_err(|e| format!("the kernel image: {e}"))));
+                    });
+                }
+                if let (Some(id), Some(sent)) = (snapshot, snapshot_sent) { let _ = sent.send(fetch(&id, "snapshot", Role::Snapshot)); }
+            });
         })).transpose().map_err(refused)?;
         Ok(DerivedFetch { image: image_received, snapshot: snapshot_received, thread })
     }
 
-    /// The image pack, once its download ended: none when it is not needed.
+    /// The image pack, once its download ended and its image is whole: none when it is not needed.
     fn image(&mut self) -> Option<Result<u64, String>> {
         self.image.take().map(|r| r.recv().unwrap_or_else(|_| Err("the kernel image: its download ended without it".into())))
     }
@@ -434,9 +465,7 @@ impl Staged {
     /// this binary computes for that set and loaded once against the set's modules, its snapshot only under that set's
     /// name and when it loads over the set, the set recorded first as the top package's ([`DownloadedSet`]). The size of what came, or why it did not, which leaves the package's admission as it is; none when it was not
     /// asked for or the manifest names none. Once each part is in the cache, `downloads/VERSION/KEY.derived` names them.
-    pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>,
-        make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Option<Result<u64, String>>
-    {
+    pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>) -> Option<Result<u64, String>> {
         let (refs, mut fetch, marker) = match std::mem::replace(&mut self.derived, DerivedDownload::NotAsked) {
             DerivedDownload::NotAsked => return None,
             DerivedDownload::Absent(marker) => return write_marker(&self.staging, &marker, "null").err().map(Err),
@@ -455,7 +484,7 @@ impl Staged {
         let mut bytes = 0;
         let mut failed = Vec::new();
         if let Some(image) = fetch.image() {
-            match image.and_then(|b| install_image(&self.staging.join("image"), &set, &root, make_toolchain_image).map(|()| b)) {
+            match image.and_then(|b| install_image(&self.staging.join("image"), &set, &root).map(|()| b)) {
                 Ok(b) => bytes += b,
                 Err(e) => failed.push(e),
             }
@@ -491,12 +520,10 @@ fn snapshot_present(root: &Path, set: &Hash) -> bool {
     super::cache::snapshot_complete(&root.join(&name), &name)
 }
 
-/// The kernel image staged in `dir` (a pack of [`PACKED_IMAGE_FILES`]) into the user's snapshot cache `root` as the
+/// The kernel image staged in `dir` and made whole there ([`rebuild_image`]) into the user's snapshot cache `root` as the
 /// image of the set `set`, sealed here under the name this binary computes for it: when its section order replays each
-/// of the set's modules once, by its kernel section, it is made from its slim form over this binary's toolchain image
-/// ([`toolchain_image`], which `make_toolchain_image` makes in the cache when it has none), loads as a replay of those
-/// sections over this binary's toolchain, and its manifest, when it has one, is of the set's toolchain and modules.
-fn install_image(dir: &Path, set: &VerifiedSet, root: &Path, make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+/// of the set's modules once, by its kernel section, it loads as a replay of those sections over this binary's toolchain, and its manifest, when it has one, is of the set's toolchain and modules.
+fn install_image(dir: &Path, set: &VerifiedSet, root: &Path) -> Result<(), String> {
     let what = |e: String| format!("the kernel image: {e}");
     let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| what(format!("{name}: {e}")));
     let sections = super::driver::decode_kernel_sections(&read(super::driver::KERNEL_SECTIONS_FILE)?)
@@ -507,15 +534,6 @@ fn install_image(dir: &Path, set: &VerifiedSet, root: &Path, make_toolchain_imag
         slot < seen.len() && !std::mem::replace(&mut seen[slot], true) && set.modules[slot].kernel == hash
     });
     if !replays { return Err(what("its sections are not the set's modules', each once".into())); }
-    let (base, _lease) = match toolchain_image(root, &set.toolchain_artifacts) {
-        Some(found) => found,
-        None => {
-            make_toolchain_image().map_err(what)?;
-            toolchain_image(root, &set.toolchain_artifacts).ok_or_else(|| what("this binary's toolchain image is not here".into()))?
-        }
-    };
-    super::slim_image::rebuild_file(&dir.join(SLIM_IMAGE), &base, &dir.join("kernel.image")).map_err(what)?;
-    std::fs::remove_file(dir.join(SLIM_IMAGE)).map_err(|e| what(format!("{SLIM_IMAGE}: {e}")))?;
     if dir.join(super::checkpoint::WS_MANIFEST_FILE).exists() {
         let manifest: super::checkpoint::WsKernelManifest = bincode::deserialize(&read(super::checkpoint::WS_MANIFEST_FILE)?)
             .map_err(|e| what(format!("its manifest: {e}")))?;
@@ -662,11 +680,11 @@ fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
 }
 
 /// [`download`] from the server directory `server`.
-fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&DependencyGraph>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
+fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<(&DependencyGraph, ToolchainImage)>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
     let url = format!("{server}/{}", manifest_path(key));
     let marker = download_marker(cache, key);
     // What the build derived, asked for, is had apart: a get that took the package for another workspace took none.
-    let derived_marker = derived.filter(|graph| !derived_had(key, cache, graph)).map(|graph| (marker.with_extension("derived"), graph));
+    let derived_marker = derived.filter(|(graph, _)| !derived_had(key, cache, graph)).map(|(graph, toolchain)| (marker.with_extension("derived"), graph, toolchain));
     let had = had(key, cache);
     if had && derived_marker.is_none() { return Ok(Fetched::Had); }
     let missing = marker.with_extension("missing");
@@ -696,12 +714,12 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
         // cannot be had leaves the package as it is.
         let derived = match (derived_marker, &manifest.derived) {
             (None, _) => DerivedDownload::NotAsked,
-            (Some((marker, _)), None) => DerivedDownload::Absent(marker),
-            (Some((marker, graph)), Some(refs)) => match crate::artifact::of_hex(&refs.set).ok().filter(|k| crate::artifact::hex(k) == refs.set) {
+            (Some((marker, ..)), None) => DerivedDownload::Absent(marker),
+            (Some((marker, graph, toolchain)), Some(refs)) => match crate::artifact::of_hex(&refs.set).ok().filter(|k| crate::artifact::hex(k) == refs.set) {
                 None => DerivedDownload::Failed(format!("{url}: a dependency set not named by its key: {}", refs.set)),
                 Some(set) => {
                     let root = cache.join("snapshots");
-                    let image = refs.image.clone().filter(|_| !image_present(&root, &set));
+                    let image = refs.image.clone().filter(|_| !image_present(&root, &set)).map(|id| (id, root.clone(), toolchain));
                     // The snapshot is of one set alone.
                     let applies = graph.takes_set_of(&refs.roots);
                     let snapshot = refs.snapshot.clone().filter(|_| applies && !snapshot_present(&root, &set));
@@ -718,17 +736,16 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
             // The index entries, which the manifest holds, each of an entry's form, under its key.
             let index = staging.join("files/index");
             std::fs::create_dir_all(&index).map_err(|e| format!("{}: {e}", index.display()))?;
-            for (name, entry) in &manifest.index {
-                let key = crate::artifact::of_hex(name).ok().filter(|key| crate::artifact::hex(key) == *name)
+            entries = super::par::map_paths(&manifest.index.iter().collect::<Vec<_>>(), |(name, entry)| {
+                let key = crate::artifact::of_hex(name).ok().filter(|key| crate::artifact::hex(key) == **name)
                     .ok_or_else(|| format!("{url}: an index entry not named by its key: {name}"))?;
                 let artifact = entry["artifact"].as_str().and_then(|h| crate::artifact::of_hex(h).ok())
                     .filter(|_| entry["reads"].is_array() && entry["messages"].is_string())
                     .ok_or_else(|| format!("{url}: {name}: not an index entry"))?;
-                let rel = Path::new("index").join(crate::artifact::hex(&key));
-                let to = staging.join("files").join(&rel);
+                let to = index.join(crate::artifact::hex(&key));
                 std::fs::write(&to, serde_json::to_vec(entry).expect("an index entry")).map_err(|e| format!("{}: {e}", to.display()))?;
-                entries.push((key, artifact));
-            }
+                Ok((key, artifact))
+            }).into_iter().collect::<Result<_, String>>()?;
         }
         Ok(Some((entries, artifacts, bytes, derived)))
     })();
@@ -1174,32 +1191,29 @@ fn stage_pack(files: Vec<PathBuf>, what: &str, root: &Path, server: &str) -> Res
 /// The checked artifacts `artifacts` of a manifest's packs (named `what` in errors) into the user's cache `cache`, which
 /// content-addresses them, unless it has them: each prefix with its record, which admits it, first.
 fn move_artifacts(artifacts: &[StagedArtifact], what: &str, cache: &Path) -> Result<(), String> {
-    for a in artifacts {
+    let (partial, whole): (Vec<_>, Vec<_>) = artifacts.iter().partition(|a| a.record.is_some());
+    super::par::try_paths(&partial, |a| {
         super::partial::step(false)?;
-        let Some(record) = &a.record else { continue };
-        super::partial::admit(cache, &a.hash, record, &a.root.join(&a.rel)).map_err(|e| format!("{what}: {e}"))?;
-    }
-    for a in artifacts.iter().filter(|a| a.record.is_none()) {
-        let to = cache.join(&a.rel);
-        if to.exists() { continue; }
-        std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::rename(a.root.join(&a.rel), &to).map_err(|e| format!("{}: {e}", to.display()))?;
-    }
-    Ok(())
+        super::partial::admit(cache, &a.hash, a.record.as_ref().expect("a prefix's record"), &a.root.join(&a.rel)).map_err(|e| format!("{what}: {e}"))
+    })?;
+    super::par::try_paths(&whole, |a| move_in(&a.root.join(&a.rel), &cache.join(&a.rel)))
+}
+
+/// The staged file `from` to its place `to` in the user's cache, unless it has it.
+fn move_in(from: &Path, to: &Path) -> Result<(), String> {
+    if to.exists() { return Ok(()); }
+    std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
+    std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// The index entries `entries` of a staged manifest, whose files are in `staging` and whose artifacts are in the user's
 /// cache `cache` ([`move_artifacts`]), into it.
 fn admit_entries(entries: &[(Hash, Hash)], staging: &Path, cache: &Path) -> Result<(), String> {
-    for (key, _) in entries {
+    super::par::try_paths(entries, |(key, _)| {
         super::partial::step(false)?;
         let rel = Path::new("index").join(crate::artifact::hex(key));
-        let to = cache.join(&rel);
-        if to.exists() { continue; }
-        std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::rename(staging.join(&rel), &to).map_err(|e| format!("{}: {e}", to.display()))?;
-    }
-    Ok(())
+        move_in(&staging.join(&rel), &cache.join(&rel))
+    })
 }
 
 /// What a build derived from the dependency set `set` (its key) that the user's cache `cache` has complete, for a pack
@@ -1485,20 +1499,25 @@ pub(super) mod tests {
     fn get_with(server: &str, key: &Hash, cache: &Path, graph: Option<&DependencyGraph>,
         reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>, downloading: impl FnOnce()) -> Result<Got, String>
     {
-        get_making(server, key, cache, graph, reconstruct, || panic!("a toolchain image made"), downloading)
+        get_making(server, key, cache, graph, reconstruct, || Err("a toolchain image made".into()), downloading)
+    }
+
+    /// The toolchain image of [`fixture_set`]'s toolchain, which `make` makes.
+    fn toolchain_made_by(make: impl FnOnce() -> Result<(), String> + Send + 'static) -> ToolchainImage {
+        ToolchainImage { artifacts: fixture_set().toolchain_artifacts, make: Box::new(make) }
     }
 
     /// [`get_with`], making the toolchain image with `make_toolchain_image` when an image to install needs it.
     fn get_making(server: &str, key: &Hash, cache: &Path, graph: Option<&DependencyGraph>,
-        reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>, make_toolchain_image: impl FnOnce() -> Result<(), String>,
+        reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>, make_toolchain_image: impl FnOnce() -> Result<(), String> + Send + 'static,
         downloading: impl FnOnce()) -> Result<Got, String>
     {
-        match download_from(server, key, cache, graph, false, downloading)? {
+        match download_from(server, key, cache, graph.map(|graph| (graph, toolchain_made_by(make_toolchain_image))), false, downloading)? {
             Fetched::Staged(mut staged) => {
                 staged.admit_artifacts(cache, |_| true)?;
                 let keys = all_keys(&staged);
                 let got = staged.admit(cache, &keys)?;
-                if let Some(derived) = staged.admit_derived(cache, reconstruct, make_toolchain_image) { derived?; }
+                if let Some(derived) = staged.admit_derived(cache, reconstruct) { derived?; }
                 Ok(got)
             }
             Fetched::Had => Ok(Got::Had),
@@ -1692,7 +1711,7 @@ pub(super) mod tests {
         // A manifest once written stays: another under its key is refused.
         assert!(write_manifest(&key, &Manifest::default(), &out).is_err());
         let server = serve(out.clone());
-        let admitted = |cache: &Path, module: &str, keys: &[([u8; 32], &str)]| match download_from(&server, &key, cache, Some(&other_graph()), false, || {}).unwrap() {
+        let admitted = |cache: &Path, module: &str, keys: &[([u8; 32], &str)]| match download_from(&server, &key, cache, Some((&other_graph(), toolchain_made_by(|| Err("a toolchain image made".into())))), false, || {}).unwrap() {
             Fetched::Staged(mut staged) => {
                 assert_eq!(staged.modules().collect::<Vec<_>>(), ["P"]);
                 staged.admit_artifacts(cache, |m| m == module)?;
@@ -1723,7 +1742,7 @@ pub(super) mod tests {
             std::fs::create_dir_all(out.join(pack_path(&id)).parent().unwrap()).unwrap();
             std::fs::copy(root.join("out").join(pack_path(&id)), out.join(pack_path(&id))).unwrap();
             let into = root.join("into");
-            assert!(download_from(&serve(out), &[8; 32], &into, Some(&other_graph()), false, || {}).is_err(), "{name}");
+            assert!(download_from(&serve(out), &[8; 32], &into, Some((&other_graph(), toolchain_made_by(|| Err("a toolchain image made".into())))), false, || {}).is_err(), "{name}");
             assert!(!into.join("index").join(&name).exists(), "{name}");
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -1917,7 +1936,7 @@ pub(super) mod tests {
         };
         let key = publish(7, &dir, &files);
         let server = serve(out.clone());
-        let made = std::cell::Cell::new(0);
+        let made = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         // A get into the cache `cache` with its toolchain image, of a workspace of `graph` that makes `set`, refused.
         let refused = |cache: &str, key: &Hash, graph: &DependencyGraph, set: VerifiedSet| -> String {
             let cache = root.join(cache);
@@ -1939,20 +1958,17 @@ pub(super) mod tests {
         // A cache without this binary's toolchain image, over which the image is slim: it makes it for the image alone,
         // and a failure to make it refuses the image, while the package and the snapshot's own admission stand.
         let bare = root.join("bare");
-        let make = || { made.set(made.get() + 1); Err("no toolchain here".to_string()) };
-        let e = get_making(&server, &key, &bare, Some(&set_graph()), |_| Ok(fixture_set()), make, || {}).map(|_| ()).unwrap_err();
+        let makes = |made_it: Result<(), String>| { let made = made.clone(); move || { made.fetch_add(1, std::sync::atomic::Ordering::Relaxed); made_it } };
+        let times_made = || made.load(std::sync::atomic::Ordering::Relaxed);
+        let e = get_making(&server, &key, &bare, Some(&set_graph()), |_| Ok(fixture_set()), makes(Err("no toolchain here".into())), || {}).map(|_| ()).unwrap_err();
         assert!(e.contains("the kernel image: no toolchain here") && e.contains("the snapshot: not the files a build writes"), "{e}");
-        assert_eq!(made.get(), 1);
+        assert_eq!(times_made(), 1);
         assert!(had(&key, &bare) && derived_missing(&key, &bare, &set_graph()), "{e}");
         let unmade = root.join("unmade");
-        let e = get_making(&server, &key, &unmade, Some(&other_graph()), |_| Ok(fixture_set()), || { made.set(made.get() + 1); Ok(()) }, || {})
+        let e = get_making(&server, &key, &unmade, Some(&other_graph()), |_| Ok(fixture_set()), makes(Ok(())), || {})
             .map(|_| ()).unwrap_err();
         assert!(e.contains("toolchain image is not here"), "{e}");
-        assert_eq!(made.get(), 2);
-        // A set other than the one named makes no toolchain image.
-        let e = get_making(&server, &key, &root.join("bare-other"), Some(&set_graph()), |_| Ok(other_set()), make, || {}).map(|_| ()).unwrap_err();
-        assert!(e.contains("not the one"), "{e}");
-        assert_eq!(made.get(), 2);
+        assert_eq!(times_made(), 2);
         // An image whose sections replay a module's other section.
         let mut wrong = fixture_set();
         wrong.modules[1].kernel = [0x33; 32];
@@ -2099,7 +2115,7 @@ pub(super) mod tests {
         let gate = PathBuf::from(format!("{}.gate", out.join(pack_path(&snapshot_id)).display()));
         let server = serve(out.clone());
         let cache = root.join("cache");
-        let staged = || match download_from(&server, &key, &cache, Some(&set_graph()), false, || {}).unwrap() {
+        let staged = || match download_from(&server, &key, &cache, Some((&set_graph(), toolchain_made_by(|| Err("a toolchain image made".into())))), false, || {}).unwrap() {
             Fetched::Staged(staged) => staged,
             _ => panic!("a staged download"),
         };
@@ -2125,7 +2141,7 @@ pub(super) mod tests {
         let admitting = std::thread::spawn(move || {
             admitted.admit_artifacts(&into, |_| true).unwrap();
             assert!(matches!(admitted.admit(&into, &all_keys(&admitted)), Ok(Got::Unpacked { .. })));
-            let derived = admitted.admit_derived(&into, |_| Err("no set".into()), || panic!("a toolchain image made"));
+            let derived = admitted.admit_derived(&into, |_| Err("no set".into()));
             assert!(matches!(derived, Some(Err(e)) if e.contains("no set")));
             assert!(admitted.staging.is_dir());
         });

@@ -4840,6 +4840,7 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
         inst_private: Default::default(),
         scoped_instances: tail.scoped_instances,
         default_instances: tail.default_instances,
+        default_instances_override: None,
         classes: ClassMap::from_mapped(flat.clone()),
         structures: StructMap::from_mapped(flat.clone()),
         aux_parent_projections: AuxParentProjMap::from_mapped(flat.clone()),

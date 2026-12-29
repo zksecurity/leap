@@ -15,7 +15,7 @@ use lean_native::exe_build::compile_ll_str_to_obj;
 use lean_native::exe_meta::{
     ExeImport, ExeModuleInfo, ExeName, ExeWorld, FlatBaseWorld, InitEntry, ModuleWorldDelta,
     extract_ir_decls_from_entries, extract_world_delta, has_postponed_compile_entries,
-    merge_init_entries, read_decl_positions_from_entries, read_export_attr_from_entries,
+    merge_init_entries, read_decl_positions_from_entries, read_export_attr_from_entries, read_init_order_from_entries,
     read_init_attr_from_entries, read_meta_ext_from_entries,
 };
 use lean_rt::ir::decode_head;
@@ -311,6 +311,7 @@ pub(super) fn compile_module_from_artifact(
     let mut builtin_inits: Vec<InitEntry> = Vec::new();
     let mut regular_inits: Vec<InitEntry> = Vec::new();
     let mut seen_inits: FxHashSet<(ExeName, Option<ExeName>, bool)> = FxHashSet::default();
+    let mut init_order: Vec<ExeName> = Vec::new();
     let mut decl_positions: FxHashMap<ExeName, (usize, usize)> = FxHashMap::default();
     let mut exports: Vec<(ExeName, String)> = Vec::new();
     let mut seen_exports: FxHashSet<(ExeName, String)> = FxHashSet::default();
@@ -331,6 +332,7 @@ pub(super) fn compile_module_from_artifact(
                 regular_inits.push(item);
             }
         }
+        read_init_order_from_entries(tbl, &mut init_order);
         read_decl_positions_from_entries(tbl, &mut decl_positions);
         for item in read_export_attr_from_entries(tbl) {
             if seen_exports.insert(item.clone()) {
@@ -341,8 +343,9 @@ pub(super) fn compile_module_from_artifact(
     }
 
     // Only touch `Section::ColdEntries` (for `Lean.declRangeExt`) when a module mixes both
-    // `builtin_initialize` and `initialize`, and the section is present in the artifact file.
-    if !builtin_inits.is_empty()
+    // `builtin_initialize` and `initialize` without their order, and the section is present in the artifact file.
+    if init_order.is_empty()
+        && !builtin_inits.is_empty()
         && !regular_inits.is_empty()
         && artifact.has_section(Section::ColdEntries)
         && let Ok(meta) = artifact.file.metadata()
@@ -362,7 +365,7 @@ pub(super) fn compile_module_from_artifact(
         }
     }
 
-    let inits = merge_init_entries(builtin_inits, regular_inits, &decl_positions);
+    let inits = merge_init_entries(builtin_inits, regular_inits, &init_order, &decl_positions);
 
     let mut closed_terms: FxHashSet<ExeName> = FxHashSet::default();
     for &d in &decls {

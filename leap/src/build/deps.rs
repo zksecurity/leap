@@ -1070,6 +1070,22 @@ impl DependencySet {
         Self::write_from(dir, base, &Artifacts::Of(self), modules, &[], &base.dir.join("head.jsonl"), Some(Layers::over(base)))
     }
 
+    /// The interface digests of those of `modules` that are the workspace's own in this set, as their artifacts have them, for a part of the set
+    /// ([`DependencySet::write_part`]), which is no cached set of a workspace: its key names nothing.
+    pub(crate) fn own_digests(&self, modules: &[(String, Hash)]) -> Result<WsSetMeta, String> {
+        #[derive(serde::Deserialize)]
+        struct Digests { self_digests: Option<super::interface::SelfDigests> }
+        let taken: rustc_hash::FxHashSet<&str> = modules.iter().map(|(m, _)| m.as_str()).collect();
+        let base = self.layers.as_ref().map_or(0, |layers| layers.base);
+        let own: Vec<&Module> = self.modules[base..].iter().filter(|m| taken.contains(m.header.module.as_str())).collect();
+        let modules = super::par::map(&own, |m| {
+            let artifact = m.open();
+            let data: Digests = crate::json::from_slice_deep(artifact.section(crate::artifact::Section::Module)?).map_err(|e| format!("{}: {e}", m.path.display()))?;
+            Ok(WsSetModule { name: m.header.module.clone(), artifact: m.hash, is_stand_in: m.header.origin == crate::artifact::Origin::StandIn, self_digests: data.self_digests })
+        }).into_iter().collect::<Result<_, String>>()?;
+        Ok(WsSetMeta { base_key: [0; 32], workspace: [0; 32], modules })
+    }
+
     fn write_from(
         dir: &Path,
         base: &DependencySet,

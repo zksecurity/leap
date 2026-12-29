@@ -200,7 +200,7 @@ fn search_path() -> Vec<PathBuf> {
             dirs.push(lib);
         }
     }
-    if let Ok(exe) = std::env::current_exe()
+    if let Ok(exe) = leap_sys::process::current_exe()
         && let Some(root) = exe.parent().and_then(Path::parent)
     {
         let lib = root.join("lib/lean");

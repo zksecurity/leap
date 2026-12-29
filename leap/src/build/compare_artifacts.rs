@@ -501,7 +501,7 @@ fn importer_records(set_dir: &Path, set: &DependencySet, indices: &[usize], dir:
         return FxHashMap::default();
     }
 
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     // Materialize `Leap.TermElab` and warm its dependency snapshot once before spawning parallel `meta-export` workers.
     let prep = std::process::Command::new(&exe)
         .arg("meta-export").arg("--prepare").arg(set_dir)

@@ -400,6 +400,8 @@ pub trait Core: 'static {
     /// erased instances.
     fn set_instance_scope(&mut self, scope: &crate::info::InstanceScope);
     fn set_unification_hint_scope(&mut self, hints: &crate::info::UnificationHintScopes);
+    /// Install an in-memory `defaultInstanceExtension` state view (`DefaultInstances`).
+    fn set_default_instance_view(&mut self, view: std::sync::Arc<crate::info::DefaultInstanceView>);
     fn set_reducibility_scope(&mut self, scope: &crate::info::RedScope);
     fn note_aux_reducibility(&mut self, name: Name, red_before: u64);
     fn reconcile_aux_reducibility(&mut self, red_before: u64, changed: &[Name]);
@@ -412,6 +414,7 @@ pub trait Core: 'static {
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         simp_erased: &std::rc::Rc<[(Name, Name, bool)]>, other: &std::rc::Rc<[crate::record::Record]>,
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
+        default_instances: Option<&std::sync::Arc<crate::info::DefaultInstanceView>>,
         hints: Option<&std::sync::Arc<crate::info::UnificationHintView>>, reducibility: &std::rc::Rc<[(Name, crate::info::Red)]>,
     ) -> EntriesSaved;
     /// Bring the engine's entries back, with the records the native run added since `enter_entries`.
@@ -1630,6 +1633,10 @@ impl Core for Meta {
             }
         }
     }
+    fn set_default_instance_view(&mut self, view: std::sync::Arc<crate::info::DefaultInstanceView>) {
+        let layer = self.record_layer;
+        self.take(layer, crate::meta::layers::Take::DefaultInstanceView(view));
+    }
     fn set_reducibility_scope(&mut self, scope: &crate::info::RedScope) {
         if self.info.red.set_scope(scope) {
             self.promote_simp_only();
@@ -1663,10 +1670,11 @@ impl Core for Meta {
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         simp_erased: &std::rc::Rc<[(Name, Name, bool)]>, other: &std::rc::Rc<[crate::record::Record]>,
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
+        default_instances: Option<&std::sync::Arc<crate::info::DefaultInstanceView>>,
         hints: Option<&std::sync::Arc<crate::info::UnificationHintView>>, reducibility: &std::rc::Rc<[(Name, crate::info::Red)]>,
     ) -> EntriesSaved {
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()
-            && other.is_empty() && instances.is_none()
+            && other.is_empty() && instances.is_none() && default_instances.is_none()
         {
             let has_simp = !simp.is_empty() || !defeq_tags.is_empty() || !simp_erased.is_empty();
             let saved_simp = has_simp.then(|| self.info.save_simp_state());
@@ -1713,6 +1721,7 @@ impl Core for Meta {
             simp_erased: simp_erased.clone(),
             other: other.clone(),
             instances: instances.cloned(),
+            default_instances: default_instances.cloned(),
             hints: hints.cloned(),
             reducibility: reducibility.clone(),
         });
@@ -1720,7 +1729,7 @@ impl Core for Meta {
         self.open_overlays.push(crate::meta::layers::OpenOverlay { saved, payload });
         self.overlay_touched.push(false);
         // The caller's records are its environment's, in force for the native run only.
-        self.apply_overlay_parts(simp, defeq_tags, simp_erased, other, instances, hints.map(std::sync::Arc::as_ref), reducibility);
+        self.apply_overlay_parts(simp, defeq_tags, simp_erased, other, instances, default_instances, hints.map(std::sync::Arc::as_ref), reducibility);
         EntriesSaved::Full
     }
     fn overlay_stamp(&self) -> (u64, u64, u64, usize, usize) {

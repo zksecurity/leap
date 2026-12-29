@@ -25,7 +25,10 @@ const LEAN: &[u8; 32] = &{
     a
 };
 const ALIGN: usize = 64;
-const PAGE: usize = 4096;
+/// Page alignment of mapped `.oleap` sections (`4096` bytes). Hosts with a larger OS page size
+/// (such as Apple Silicon macOS at 16 KiB) cannot fixed-map individual sections at 4 KiB boundaries
+/// without CoW relocation, and instead use a shared region pack (`lean_meta::prepare_startup_pack`).
+pub const PAGE: usize = 4096;
 
 pub type Hash = [u8; 32];
 
@@ -757,6 +760,13 @@ impl Artifact {
     /// The artifact's directory, for [`Artifact::remap`].
     pub fn directory(&self) -> &Directory {
         &self.directory
+    }
+
+    /// Whether `other` is of the same elaboration as this one: both have the same imports and the same in every section but the kernel's, which a
+    /// module gets anew when it is checked again over other builds of its imports.
+    pub fn is_elaborated_as(&self, other: &Artifact) -> bool {
+        let sections = |a: &Artifact| -> Vec<(u32, Hash)> { a.directory.entries.iter().filter(|e| e.section != Section::Kernel).map(|e| (e.section as u32, e.hash)).collect() };
+        self.header.module == other.header.module && self.header.direct == other.header.direct && sections(self) == sections(other)
     }
 
     /// Whether the file is a partial artifact's prefix, which lacks the sections past its cut.

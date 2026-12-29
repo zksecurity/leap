@@ -87,7 +87,7 @@ fn link<H: Host>(
             let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 8);
             if workers > 1 {
                 let next = std::sync::atomic::AtomicUsize::new(0);
-                std::thread::scope(|scope| {
+                leap_sys::process::scope(|scope| {
                     for _ in 0..workers {
                         scope.spawn(|| loop {
                             let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

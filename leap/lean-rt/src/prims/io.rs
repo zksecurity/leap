@@ -2236,7 +2236,7 @@ crate::prim! {
             return Ok(Obj::scalar(0));
         }
         observe(rt, |o| { o.env.insert(name.str().to_owned()); });
-        let val = std::env::var_os(name.str());
+        let val = variable(name.str());
         if rt.io.is_capturing_values() {
             let key = name.str().to_owned();
             match &val {
@@ -2363,11 +2363,33 @@ fn merge_child_env_vars(
     }).collect()
 }
 
-/// The environment a child starts with: the process's when `inherit` (plus any active post-freeze overrides),
+/// The changes of the process's environment that Lean code sees: a variable's value, or none for one that is not there.
+pub type EnvironmentChanges = Vec<(String, Option<String>)>;
+
+static ENVIRONMENT: std::sync::RwLock<EnvironmentChanges> = std::sync::RwLock::new(Vec::new());
+
+/// From here on Lean code, in all of the process's runtimes, sees the environment with `changes` in place of any earlier ones.
+pub fn change_environment(changes: EnvironmentChanges) {
+    *ENVIRONMENT.write().expect("no reader panics") = changes;
+}
+
+/// The environment variable `name` as Lean code sees it.
+fn variable(name: &str) -> Option<std::ffi::OsString> {
+    let changes = ENVIRONMENT.read().expect("no writer panics");
+    match changes.iter().rev().find(|(changed, _)| changed == name) {
+        Some((_, value)) => value.as_ref().map(Into::into),
+        None => std::env::var_os(name),
+    }
+}
+
+/// The environment a child starts with: the one that Lean code sees when `inherit` (plus any active post-freeze overrides),
 /// then `env`'s entries set (`some v`) or removed (`none`).
 fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec<CString> {
     use std::os::unix::ffi::OsStrExt;
+    let mut explicit = Vec::with_capacity(env.array_size());
     let base: Vec<(Vec<u8>, Vec<u8>)> = if inherit {
+        let bytes = |text: &String| text.as_bytes().to_vec();
+        explicit.extend(ENVIRONMENT.read().expect("no writer panics").iter().map(|(name, value)| (bytes(name), value.as_ref().map(bytes))));
         std::env::vars_os()
             .filter(|(k, _)| !INTERNAL_CHILD_ENV_STRIP.iter().any(|s| k == s))
             .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
@@ -2375,7 +2397,6 @@ fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec
     } else {
         Vec::new()
     };
-    let mut explicit = Vec::with_capacity(env.array_size());
     for i in 0..env.array_size() {
         let entry = env.array_get(i);
         let key = entry.field(0).str().as_bytes().to_vec();
