@@ -15,8 +15,9 @@ use lean_native::exe_build::compile_ll_str_to_obj;
 use lean_native::exe_meta::{
     ExeImport, ExeModuleInfo, ExeName, ExeWorld, FlatBaseWorld, InitEntry, ModuleWorldDelta,
     extract_ir_decls_from_entries, extract_world_delta, has_postponed_compile_entries,
-    merge_init_entries, read_decl_positions_from_entries, read_export_attr_from_entries, read_init_order_from_entries,
-    read_init_attr_from_entries, read_meta_ext_from_entries,
+    merge_init_entries, read_decl_positions_from_entries, read_exe_flat_ir_from_entries,
+    read_export_attr_from_entries, read_init_order_from_entries, read_init_attr_from_entries,
+    read_meta_ext_from_entries,
 };
 use lean_rt::ir::decode_head;
 use lean_rt::obj::Ref;
@@ -113,10 +114,40 @@ impl MappedSections {
     }
 
     fn ir_decls(&self) -> Vec<Ref<'_, lean_rt::views::IrDecl>> {
-        match &self.ir_reg {
-            Some(r) => extract_ir_decls_from_entries(r.root()),
-            None => Vec::new(),
+        let Some(r) = &self.ir_reg else {
+            return Vec::new();
+        };
+        let stock = extract_ir_decls_from_entries(r.root());
+        let Some(entries_reg) = &self.entries_reg else {
+            return stock;
+        };
+        let overlays = read_exe_flat_ir_from_entries(entries_reg.root().field(2));
+        if overlays.is_empty() {
+            return stock;
         }
+        let mut by_caller: FxHashMap<ExeName, Vec<Ref<'_, lean_rt::views::IrDecl>>> =
+            FxHashMap::default();
+        for (caller, decls) in overlays {
+            by_caller.insert(caller, decls);
+        }
+        let mut out = Vec::with_capacity(stock.len() + by_caller.len() * 2);
+        let mut emitted_extras: FxHashSet<ExeName> = FxHashSet::default();
+        for d in stock {
+            let head = decode_head(d);
+            let name = ExeName::from_lean(head.name());
+            if let Some(repls) = by_caller.get(&name) {
+                for &rd in repls {
+                    let rhead = decode_head(rd);
+                    let rname = ExeName::from_lean(rhead.name());
+                    if rname == name || emitted_extras.insert(rname) {
+                        out.push(rd);
+                    }
+                }
+            } else {
+                out.push(d);
+            }
+        }
+        out
     }
 }
 

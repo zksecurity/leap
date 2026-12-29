@@ -1688,6 +1688,35 @@ pub fn read_init_order_from_entries(entries: Ref<'_>, out: &mut Vec<ExeName>) {
     }
 }
 
+/// Alternate IR declarations produced by pre-boxing loop flattening (`Leap.exeFlatIrExt`) for
+/// direct-LLVM executable compilation: `(origCallerName, replacementDecls)` where
+/// `replacementDecls` places any new `_closed_*` terms and flattened workers directly before the
+/// rewritten caller declaration.
+pub fn read_exe_flat_ir_from_entries<'a>(entries: Ref<'a>) -> Vec<(ExeName, Vec<Ref<'a, IrDecl>>)> {
+    let Some(es) = lookup_entries_in_array(entries, "Leap.exeFlatIrExt") else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(es.array_size());
+    for i in 0..es.array_size() {
+        let pair = es.array_get(i);
+        if pair.is_scalar() || pair.num_objs() < 2 {
+            continue;
+        }
+        let Ok(name) = pair.field(0).downcast::<Name>() else { continue };
+        let decls_arr = pair.field(1);
+        let mut decls = Vec::with_capacity(decls_arr.array_size());
+        for j in 0..decls_arr.array_size() {
+            if let Ok(d) = decls_arr.array_get(j).downcast::<IrDecl>() {
+                decls.push(d);
+            }
+        }
+        if !decls.is_empty() {
+            out.push((ExeName::from_lean(name), decls));
+        }
+    }
+    out
+}
+
 /// Merge `preserveOrder := true` `builtinInitAttr` and `regularInitAttr` lists by the module's own `order`, or else into source order
 /// using `Lean.declRangeExt` start positions (builtin first when positions are equal or absent).
 pub fn merge_init_entries(

@@ -3573,6 +3573,12 @@ pub fn native_init_order<H: Host>(rt: &mut Rt<H>, env: Ref<'_, Any>, mod_idx: Re
     rt.call_stub(593, (env, mod_idx, regular, builtin, ))
 }
 
+/// `Leap.computeExeFlatIr : Lean.Environment → Lean.Options → IO (Array (Prod Lean.Name (Array Lean.IR.Decl)))`
+#[inline(always)]
+pub fn compute_exe_flat_ir<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, opts: Obj<Options>, field2: Erased) -> R<Obj<EstOut<Any, Any, Array<Prod<Name, Array<IrDecl>>>>>> {
+    rt.call_stub(594, (env, opts, field2, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4169,4 +4175,5 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("IO.FS.readBinFile", Sig { params: &[<Ref<'static, Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, crate::containers::ByteArray>> as Param>::PASS }),
     ("Leap.addBuiltinParser", Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<List<Str>> as Param>::PASS, <Ref<'static, Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Leap.nativeInitOrder", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS], result: <Obj<Array<Name>> as Param>::PASS }),
+    ("Leap.computeExeFlatIr", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Options> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Array<Prod<Name, Array<IrDecl>>>>> as Param>::PASS }),
 ];

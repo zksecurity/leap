@@ -508,6 +508,7 @@ pub(crate) fn ignores_imported_entries(name: &str) -> bool {
             | "Lean.regularInitAttr"
             | "Lean.builtinInitAttr"
             | INIT_ORDER
+            | EXE_FLAT_IR
             | "Lean.Server.userRpcProcedures"
             | "Lean.Meta.completionBlackListExt"
             | "Lean.Meta.congrKindsExt"
@@ -13161,6 +13162,14 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
         let mut parts: [Obj; 3] = if name_str == EXPORTED_AXIOMS {
             let es = exported_axioms(rt, module, consts, is_module)?;
             [es.clone(), es.clone(), es]
+        } else if name_str == EXE_FLAT_IR {
+            let opts = lean_rt::calls::options_empty(rt)?;
+            let out = lean_rt::calls::compute_exe_flat_ir(rt, env.to_owned(), opts, Erased)?;
+            let flat = super::io_value(rt, out, "pre-boxing loop flattening")?;
+            if flat.borrow().erase().array_size() == 0 {
+                continue;
+            }
+            [empty_entries.clone().erase(), empty_entries.clone().erase(), flat.erase()]
         } else if extra_uses != name_str && decoded(rt, name_str)? {
             let Some(entries) = by_extension.get(name_str) else {
                 continue;
@@ -13301,6 +13310,9 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
 
 /// leap's extension of the order of a module's initializers (`Leap.initOrder`).
 const INIT_ORDER: &str = "Leap.initOrderExt";
+
+/// leap's private-only extension of alternate IR declarations for direct-LLVM flattened loops.
+const EXE_FLAT_IR: &str = "Leap.exeFlatIrExt";
 
 /// Lean's (private) extension of the axioms each declaration depends on, which importers' `collectAxioms` reads for
 /// imported declarations instead of their bodies.

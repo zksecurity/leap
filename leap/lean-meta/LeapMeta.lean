@@ -2,6 +2,7 @@ module
 
 public import Lean
 import LeapMeta.CompilerWorklists
+import LeapMeta.ExeFlatLoop
 import all Lean.Elab.MutualInductive
 import all Lean.Elab.App
 import all Lean.Meta.Tactic.Apply
@@ -4763,6 +4764,21 @@ initialize initOrderExt : PersistentEnvExtension Name Name Unit ← registerPers
   addEntryFn := fun s _ => s
   exportEntriesFnEx := fun env _ => .uniform (initOrder env)
 }
+
+/-- Private-only alternate IR declarations for direct-LLVM executable compilation of flattened
+    loops, populated during file-build `module_export` (never in LSP or stock `.olean`s). -/
+initialize exeFlatIrExt : PersistentEnvExtension (Name × Array Lean.IR.Decl) (Name × Array Lean.IR.Decl) Unit ←
+  registerPersistentEnvExtension {
+    mkInitial := pure ()
+    addImportedFn := fun _ => pure ()
+    addEntryFn := fun s _ => s
+    exportEntriesFnEx := fun _ _ => { exported := #[], server := #[], «private» := #[] }
+  }
+
+/-- Entrypoint for `env::module_export` to compute flattened-loop IR overlays for direct-LLVM
+    executables without modifying the module environment. -/
+def computeExeFlatIr (env : Environment) (opts : Options) : IO (Array (Name × Array Lean.IR.Decl)) :=
+  ExeFlatLoop.computeExeFlatIr env opts
 
 /-- The `[init]` declarations `regular` and the `[builtin_init]` ones `builtin` of module `modIdx`, each in their attribute's
 order, in the order in which the module's native code initializes them (`initOrder`): in a file with a `module` header those
