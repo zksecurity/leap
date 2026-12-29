@@ -2551,7 +2551,9 @@ fn workspace_subpack_loaded(
         let score = (matched_bytes, std::cmp::Reverse(entries.len()));
         if best.as_ref().is_some_and(|(b_bytes, b_len, _)| score <= (*b_bytes, *b_len)) { continue; }
         let pack = path.with_extension("pack");
-        if pack.is_file() && key == startup_pack_key(entries.iter().map(|(hash, e)| (hash, e.size))) {
+        // A pack cut short can't be mapped, and must not stand before one that can.
+        let whole = pack.metadata().is_ok_and(|m| m.is_file() && m.len() == pack_len as u64);
+        if whole && key == startup_pack_key(entries.iter().map(|(hash, e)| (hash, e.size))) {
             best = Some((matched_bytes, std::cmp::Reverse(entries.len()), LoadedSubpack {
                 key,
                 pack_len,
@@ -6974,6 +6976,15 @@ mod startup_cache_tests {
         assert!(workspace_subpack_loaded(&dir, &large, 1500, false).is_none());
         large.remove(&h1);
         assert!(workspace_subpack_loaded(&dir, &large, 1400, false).is_none());
+
+        // A pack cut short doesn't stand before a whole one that serves less.
+        let small = entries[..1].to_vec();
+        let small_key = startup_pack_key(small.iter().map(|(h, e)| (h, e.size)));
+        std::fs::write(dir.join("small.pack"), vec![0u8; 100]).unwrap();
+        std::fs::write(dir.join("small.idx"), bincode::serialize(&(small_key, 100usize, small)).unwrap()).unwrap();
+        assert_eq!(workspace_subpack_loaded(&dir, &wanted, 400, false).unwrap().key, key);
+        std::fs::write(&pack_path, vec![0u8; 199]).unwrap();
+        assert_eq!(workspace_subpack_loaded(&dir, &wanted, 400, false).unwrap().key, small_key);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
