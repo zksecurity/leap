@@ -13163,9 +13163,11 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
             let es = exported_axioms(rt, module, consts, is_module)?;
             [es.clone(), es.clone(), es]
         } else if name_str == EXE_FLAT_IR {
-            let opts = lean_rt::calls::options_empty(rt)?;
-            let out = lean_rt::calls::compute_exe_flat_ir(rt, env.to_owned(), opts, Erased)?;
-            let flat = super::io_value(rt, out, "pre-boxing loop flattening")?;
+            let flat = super::state::isolated(rt, |rt| {
+                let opts = lean_rt::calls::options_empty(rt)?;
+                let out = lean_rt::calls::compute_exe_flat_ir(rt, env.to_owned(), opts, Erased)?;
+                super::io_value(rt, out, "pre-boxing loop flattening")
+            })?;
             if flat.borrow().erase().array_size() == 0 {
                 continue;
             }
