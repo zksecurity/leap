@@ -124,7 +124,7 @@ class Publish(unittest.TestCase):
         (self.repo / "release/kit-sources").mkdir()
         self.write("release/kit-sources/README.md", "Sources.\n")
         self.write("release/kit-sources/sources.tsv", "# columns\n" + "".join(rows))
-        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\n" for p in COMPONENTS))
+        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\t4.37\n" for p in COMPONENTS))
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True, env=self.env).stdout.strip()

@@ -41,7 +41,7 @@ pub(super) struct Contexts {
     /// Those in the set of a Lean command state, when one had them.
     names: Option<Obj<ContextNames>>,
     /// The indices of the others.
-    since: Rc<rustc_hash::FxHashSet<u64>>,
+    since: im::HashSet<u64, rustc_hash::FxBuildHasher>,
 }
 
 impl Contexts {
@@ -93,6 +93,18 @@ struct Quot {
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
     handlers: Option<Rc<Cell<u64>>>,
+}
+
+/// The quotation state between two commands, for `Elab::restore_command_snapshot`: a command elaborated again takes the
+/// context it took before.
+pub(super) struct SavedQuotation(Quot);
+
+pub(super) fn save_quotation() -> SavedQuotation {
+    SavedQuotation(QUOT.with(|q| q.borrow().clone()))
+}
+
+pub(super) fn restore_quotation(saved: &SavedQuotation) {
+    QUOT.with(|q| q.borrow_mut().clone_from(&saved.0));
 }
 
 impl Default for Quot {
@@ -291,9 +303,9 @@ impl<C: Core> Elab<C> {
 
     /// A speculative command restores its quotation context and fresh scope supply with its state.
     pub(super) fn without_modifying_quot<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = QUOT.with(|q| q.borrow().clone());
+        let saved = save_quotation();
         let result = f(self);
-        QUOT.with(|q| *q.borrow_mut() = saved);
+        restore_quotation(&saved);
         result
     }
 
@@ -315,7 +327,7 @@ impl<C: Core> Elab<C> {
                 if !q.used.contains(idx, name_hash(names, context)) { break context; }
                 idx += 1;
             };
-            Rc::make_mut(&mut q.used.since).insert(idx);
+            q.used.since.insert(idx);
             let outer = (q.context.replace(context), q.next, q.handlers.take(), scope);
             q.next = FIRST_SCOPE;
             outer

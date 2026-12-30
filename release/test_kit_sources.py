@@ -35,20 +35,25 @@ class KitSources(unittest.TestCase):
 
     def test_only_a_kit_with_the_libraries_of_the_table_has_its_source(self) -> None:
         gnu = {"lib/crt1.o": b"crt1", "lib/glibc/libc.so": b"libc", "lib/libgmp.a": b"gmp", "lib/libgcc_s.so.1": b"gcc"}
-        self.tables(libraries="# columns\n" + "".join(f"{digest(data)}\tlinux-x86_64\t{f}\n" for f, data in gnu.items())
-                    + f"-> libgcc_s.so.1\tlinux-x86_64\tlib/libgcc_s.so\n{digest(b'arm')}\tlinux-aarch64\tlib/libgmp.a\n")
+        self.tables(libraries="# columns\n"
+                    + "".join(f"{digest(data)}\tlinux-x86_64\t{f}\t{'4.37' if f == 'lib/libgmp.a' else '-'}\n" for f, data in gnu.items())
+                    + f"-> libgcc_s.so.1\tlinux-x86_64\tlib/libgcc_s.so\t-\n{digest(b'arm')}\tlinux-aarch64\tlib/libgmp.a\t4.37\n"
+                    + f"{digest(b'mac')}\tdarwin-aarch64\tlib/libgmp.a\t4.37\n")
         kit, packed = self.t / "kit", self.t / "kit.tar.zst"
 
-        def wrong() -> list[str]:
+        def wrong(platform: str = "linux-x86_64", patch: str = "4.37.1") -> list[str]:
             pack_kit(kit, packed)
-            return kit_sources.wrong(packed, "linux-x86_64")
+            return kit_sources.wrong(packed, platform, patch)
         for f, data in {**gnu, "lib/libLLVM.so": b"any", "lib/clang/19/lib/clang_rt.crtbegin.o": b"LLVM's"}.items():
             (kit / f).parent.mkdir(parents=True, exist_ok=True)
             (kit / f).write_bytes(data)
         alias = kit / "lib/libgcc_s.so"
         alias.symlink_to("libgcc_s.so.1")
         self.assertEqual(wrong(), [])
-        self.assertEqual(kit_sources.wrong(packed, "linux-aarch64"), sorted([*gnu, "lib/libgcc_s.so"]))
+        self.assertEqual(kit_sources.wrong(packed, "linux-aarch64", "4.37.1"), sorted([*gnu, "lib/libgcc_s.so"]))
+        # 4.38+ kits must not carry libgmp.a; 4.37 kits must carry it.
+        for patch in ("4.38.0-rc2", "4.38.0"):
+            self.assertEqual(kit_sources.wrong(packed, "linux-x86_64", patch), ["lib/libgmp.a"])
         for f in ("lib/libatomic.so.1", "lib/libgcc.a", "lib/glibc/libnew.so", "lib/crtbeginS.o"):  # one more
             (kit / f).write_bytes(b"new")
             self.assertEqual(wrong(), [f])
@@ -69,9 +74,23 @@ class KitSources(unittest.TestCase):
         self.assertEqual(wrong(), ["lib/libgmp.a"])
         (kit / "lib/libgmp.a").unlink()
         self.assertEqual(wrong(), ["lib/libgmp.a"])
+        for patch in ("4.38.0-rc2", "4.38.0"):
+            self.assertEqual(kit_sources.wrong(packed, "linux-x86_64", patch), [])
+
+        # darwin-aarch64 has only libgmp.a up to 4.37 and no GNU libraries from 4.38 on.
+        mac_kit, mac_packed = self.t / "mac/kit", self.t / "mac/kit.tar.zst"
+        (mac_kit / "lib").mkdir(parents=True)
+        (mac_kit / "lib/libLLVM.dylib").write_bytes(b"any")
+        pack_kit(mac_kit, mac_packed)
+        self.assertEqual(kit_sources.wrong(mac_packed, "darwin-aarch64", "4.37.1"), ["lib/libgmp.a"])
+        self.assertEqual(kit_sources.wrong(mac_packed, "darwin-aarch64", "4.38.0-rc2"), [])
+        (mac_kit / "lib/libgmp.a").write_bytes(b"mac")
+        pack_kit(mac_kit, mac_packed)
+        self.assertEqual(kit_sources.wrong(mac_packed, "darwin-aarch64", "4.37.1"), [])
+        self.assertEqual(kit_sources.wrong(mac_packed, "darwin-aarch64", "4.38.0-rc2"), ["lib/libgmp.a"])
 
     def test_the_libraries_are_where_extracting_puts_them(self) -> None:
-        self.tables(libraries=f"{digest(b'gmp')}\tlinux-x86_64\tlib/libgmp.a\n{digest(b'libc')}\tlinux-x86_64\tlib/glibc/libc.so\n")
+        self.tables(libraries=f"{digest(b'gmp')}\tlinux-x86_64\tlib/libgmp.a\t4.37\n{digest(b'libc')}\tlinux-x86_64\tlib/glibc/libc.so\t-\n")
 
         def wrong(*entries: tuple[str, bytes, bytes | str]) -> list[str]:
             """Of a kit with ENTRIES: name, tar's type, and the content or what it links to."""
@@ -87,7 +106,7 @@ class KitSources(unittest.TestCase):
                     archive.addfile(member, io.BytesIO(what) if isinstance(what, bytes) else None)
             packed = self.t / "kit.tar.zst"
             packed.write_bytes(subprocess.run(["zstd", "-qc"], input=plain.getvalue(), stdout=subprocess.PIPE, check=True).stdout)
-            return kit_sources.wrong(packed, "linux-x86_64")
+            return kit_sources.wrong(packed, "linux-x86_64", "4.37.1")
         gmp, libc = ("kit/lib/libgmp.a", tarfile.REGTYPE, b"gmp"), ("kit/lib/glibc/libc.so", tarfile.REGTYPE, b"libc")
         dirs = [("kit", tarfile.DIRTYPE, b""), ("kit/lib", tarfile.DIRTYPE, b""), ("kit/lib/glibc", tarfile.DIRTYPE, b"")]
         self.assertEqual(wrong(*dirs, gmp, libc), [])
@@ -135,12 +154,16 @@ class KitSources(unittest.TestCase):
 
     def test_a_release_has_every_component(self) -> None:
         whole = (kit_sources.TABLES / "sources.tsv").read_text()
-        self.tables(sources=whole)
+        libs = (kit_sources.TABLES / "libraries.tsv").read_text()
+        self.tables(sources=whole, libraries=libs)
         table = kit_sources.TABLES / "sources.tsv"
         for platform, places in kit_sources.COMPONENTS.items():
-            recipes = [f"lean-4.37.1/{f}" for f in kit_sources.recipes_for(platform)]
-            self.assertEqual([s.place for s in kit_sources.rows(platform, ["4.37.1"])], [*places, *recipes])
-            for place in (*places, *recipes):
+            recipes37 = [f"lean-4.37.1/{f}" for f in kit_sources.recipes_for(platform)]
+            self.assertEqual([s.place for s in kit_sources.rows(platform, ["4.37.1"])], [*places, *recipes37])
+            places38 = [p for p in places if p not in kit_sources.GMP_COMPONENTS]
+            recipes38 = [f"lean-4.38.0-rc2/{f}" for f in kit_sources.recipes_for(platform)]
+            self.assertEqual([s.place for s in kit_sources.rows(platform, ["4.38.0-rc2"])], [*places38, *recipes38])
+            for place in (*places, *recipes37):
                 with self.subTest(platform, place=place):
                     table.write_text("".join(row for row in whole.splitlines(True) if f"\t{place}\t" not in row))
                     with self.assertRaisesRegex(kit_sources.Refused, f"lacks {place}"):
@@ -150,16 +173,56 @@ class KitSources(unittest.TestCase):
                 kit_sources.rows(platform, ["4.37.1"])
             table.write_text(whole)
 
+    def test_archive_content_drops_gmp_from_lean_4_38(self) -> None:
+        there, store = self.t / "there", self.t / "store"
+        there.mkdir()
+        src_rows: list[str] = []
+        all_recipes = {f for p in kit_sources.COMPONENTS for f in kit_sources.recipes_for(p)}
+        for place in sorted({p for ps in kit_sources.COMPONENTS.values() for p in ps}
+                            | {f"lean-{v}/{f}" for v in ("4.37.1", "4.38.0-rc2") for f in all_recipes}):
+            f = there / str(len(src_rows))
+            f.write_bytes(f"original {place}\n".encode())
+            src_rows.append(f"{digest(f.read_bytes())}\t{place}\t{f.as_uri()}\n")
+        libs = (kit_sources.TABLES / "libraries.tsv").read_text()
+        self.tables(sources="# columns\n" + "".join(src_rows), libraries=libs)
+        for platform, all_components in kit_sources.COMPONENTS.items():
+            for patch, has_gmp in (("4.37.1", True), ("4.38.0-rc2", False)):
+                with self.subTest(platform=platform, patch=patch):
+                    to = self.t / f"sources-{platform}-{patch}.tar"
+                    kit_sources.pack(kit_sources.rows(platform, [patch]), store, to, 1797989055)
+                    prefix = to.name.removesuffix(".tar") + "/"
+                    with tarfile.open(to) as archive:
+                        names = {n.removeprefix(prefix) for n in archive.getnames()}
+                    expected_components = [c for c in all_components if has_gmp or c not in kit_sources.GMP_COMPONENTS]
+                    expected_recipes = [f"lean-{patch}/{f}" for f in kit_sources.recipes_for(platform)]
+                    self.assertEqual(names, {"README.md", "libraries.tsv", "sources.tsv", *expected_components, *expected_recipes})
+                    if has_gmp:
+                        self.assertIn("gmp-6.3.0.tar.bz2", names)
+                    else:
+                        self.assertTrue(names.isdisjoint(kit_sources.GMP_COMPONENTS))
+
     def test_the_checkout_has_the_sources_of_each_lean_version_it_builds(self) -> None:
-        patches = [row.split("\t")[0] for row in (kit_sources.TABLES.parents[1] / "leap/lean-meta/lean-patches.tsv").read_text().splitlines() if not row.startswith("#")]
+        root = kit_sources.TABLES.parents[1]
+        patches = [row.split("\t")[0] for row in (root / "leap/lean-meta/lean-patches.tsv").read_text().splitlines() if not row.startswith("#")]
+        source_patches = sorted({place.split("/", 1)[0].removeprefix("lean-") for _, place, _ in kit_sources.table("sources.tsv") if place.startswith("lean-")})
+        old_minors = [b.removeprefix("lean-") for b in (root / "release/old-branches.txt").read_text().split()]
+        for minor in old_minors:
+            self.assertTrue(any(kit_sources.minor_version(p) == kit_sources.minor_version(minor) for p in source_patches),
+                            f"release/kit-sources/sources.tsv lacks any recipe for maintained line {minor}")
         for platform in kit_sources.COMPONENTS:
             kit_sources.rows(platform, patches)
-            libraries = [(what, place) for what, of, place in kit_sources.table("libraries.tsv") if of == platform]
-            expected = 1 if platform.startswith("darwin-") else 22
-            self.assertEqual((len(libraries), len({place for _, place in libraries})), (expected, expected))
-            self.assertTrue(all(kit_sources.GNU.fullmatch(place) for _, place in libraries))
+            for patch in source_patches:
+                kit_sources.rows(platform, [patch])
+            all_libs = [(what, place, until) for what, of, place, until in kit_sources.table("libraries.tsv") if of == platform]
+            expected_all = 1 if platform.startswith("darwin-") else 22
+            self.assertEqual((len(all_libs), len({place for _, place, _ in all_libs})), (expected_all, expected_all))
+            self.assertTrue(all(kit_sources.GNU.fullmatch(place) for _, place, _ in all_libs))
+            for patch in source_patches:
+                active = kit_sources.libraries(platform, patch)
+                expected = expected_all if kit_sources.minor_version(patch) <= (4, 37) else expected_all - 1
+                self.assertEqual(len(active), expected, f"{platform} {patch}")
         for row in kit_sources.table("libraries.tsv"):
-            self.assertRegex("\t".join(row), r"^([0-9a-f]{64}|-> [^\t/]+)\t(linux|darwin)-\w+\tlib/[^\t]+$")
+            self.assertRegex("\t".join(row), r"^([0-9a-f]{64}|-> [^\t/]+)\t(linux|darwin)-\w+\tlib/[^\t]+\t(-|\d+\.\d+)$")
         for row in kit_sources.table("sources.tsv"):
             self.assertRegex("\t".join(row), r"^[0-9a-f]{64}\t[^/\t][^\t]*\thttps://[^\t]+$")
 

@@ -61,6 +61,7 @@ pub(crate) struct CommandElabSnapshot {
     command_aux_name_idx: usize,
     module_records_len: usize,
     refused_consts: Vec<Name>,
+    quotation: super::hygiene::SavedQuotation,
 }
 
 /// The elaboration state saved for overloaded alternatives.
@@ -593,6 +594,7 @@ impl<C: Core> Elab<C> {
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
             refused_consts: self.refused_consts.clone(),
+            quotation: super::hygiene::save_quotation(),
         }
     }
 
@@ -603,6 +605,7 @@ impl<C: Core> Elab<C> {
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();
         self.refused_consts = s.refused_consts.clone();
+        super::hygiene::restore_quotation(&s.quotation);
 
         self.restore_environment_storage(&s.env);
         self.realized_undo.clear();

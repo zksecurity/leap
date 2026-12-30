@@ -1,46 +1,46 @@
-# SHA-256, or what it links to	platform	place in the kit
-ec1d706fdd345846611a80d5c564474cc1385dfae590bd80cdc59faacc3642c3	linux-x86_64	lib/Mcrt1.o
-dc52654dd0ea0ae811a976a904ae61a02b1741fed2499fbe5d524c602d1b430c	linux-x86_64	lib/Scrt1.o
-1f890fce9e8bbb1f51aef778abbd19e97142ba29f89e6dba0fe0bab785efef61	linux-x86_64	lib/crt1.o
-26304f6644783815c972f04aa4bb86540c6a21b488d2358beb2132f4e248bc79	linux-x86_64	lib/crti.o
-2266e8762e7030de4377d1b530c9fc455a8582b473ed55b928ddf045881fe0e3	linux-x86_64	lib/crtn.o
-619afc7fa1483d96e20d4be8bd3582aaff85c3a915524ba48d7899515345b471	linux-x86_64	lib/gcrt1.o
-cf102aa2866d69b6b1b6f5195da0031deb7fbae374a0c2f677a1fffc9e01f3f2	linux-x86_64	lib/glibc/ld-linux-x86.so
-cf102aa2866d69b6b1b6f5195da0031deb7fbae374a0c2f677a1fffc9e01f3f2	linux-x86_64	lib/glibc/ld.so
-e256592ceadd9c7c4256e92e845b0899d297d5bd4a6ad932048db5cd5e799e0d	linux-x86_64	lib/glibc/libc.so
-f6a232d070f03e3a6d6adb7d15ffb36fd3aa6d534cf36c23cedf8c303591b363	linux-x86_64	lib/glibc/libc_nonshared.a
-fc529305501bfce8aa9f614c041c936827cefed5c2c533abbb1867d5ebf84a55	linux-x86_64	lib/glibc/libdl.so
-dd9e596df3c48d1805c235fc5b89161c4942dc6641200a813fa75914152d04e9	linux-x86_64	lib/glibc/libm.so
-27ba14f60ea7a4d46579879c87e206de33eaac0ccd130d87e6ef4cb3fa28cf86	linux-x86_64	lib/glibc/libpthread.so
-af44a8974f451cf11d20a1e2acb070dc223d611703354e9c17c58cff33e4c04c	linux-x86_64	lib/glibc/libpthread_nonshared.a
-542ef722b42111dbeaa9f1f6579b933e7bbf1c95466f4dc3604d7905d657e924	linux-x86_64	lib/glibc/librt.so
-e659053ca496683d5da0e9d571c7c12cb990239a04f60ff94a8e32e6bc1f46c3	linux-x86_64	lib/glibc/libutil.so
--> libatomic.so.1.2.0	linux-x86_64	lib/libatomic.so
--> libatomic.so.1.2.0	linux-x86_64	lib/libatomic.so.1
-b2d3f7d9ebf9a0d5dc9caedcb33a43f6ac1b33221ada1f029147d8a66db43c09	linux-x86_64	lib/libatomic.so.1.2.0
--> libgcc_s.so.1	linux-x86_64	lib/libgcc_s.so
-3f499bb3b14f33c5c321f52015d385c145c7bd4551a66c5fcff4262c833f2d2a	linux-x86_64	lib/libgcc_s.so.1
-e104f4f49980de8dc81f407ea0a28719ddedeb1da62f27fc6404a31c4587cf8b	linux-x86_64	lib/libgmp.a
-bfeeefdadea24a8d7ac79f56872cad5ed67c8cf44754970074881a6943bee22d	linux-aarch64	lib/Mcrt1.o
-7f3c87fa9766c9b624417955a1d32958d1636846e8aef5a36a4e5ab536039905	linux-aarch64	lib/Scrt1.o
-848f9c9593ca832690401d6ae9cb2a3c2634ccdacc8ecac5d1b677d03249441f	linux-aarch64	lib/crt1.o
-90b327b5869be5d1b8b09559a23db43ec6d8f0a533872c4d426bfbf4b10103bf	linux-aarch64	lib/crti.o
-65ba9284d309920a347de3650034a9a60fb68168de235d1eeb1a368e009f3c5e	linux-aarch64	lib/crtn.o
-affb757bced608aad328cdabc8a757a0535b0d9804548188f40e7c8f89613cb7	linux-aarch64	lib/gcrt1.o
-38de11f9f824a2e4b28a05709d77128c3c71f6e625ec7838dde9f8c9203407e6	linux-aarch64	lib/glibc/ld-linux.so
-38de11f9f824a2e4b28a05709d77128c3c71f6e625ec7838dde9f8c9203407e6	linux-aarch64	lib/glibc/ld.so
-5e605530556b66f5f95aa1cec951e34f4ff415fa417930320a72bdf21ace0beb	linux-aarch64	lib/glibc/libc.so
-3e21048f8521231d0c2965b7b764adca7cd028d6a6d68f4ceb94a6a23e9d1a1a	linux-aarch64	lib/glibc/libc_nonshared.a
-2cb2b25c9edef394a13cad814910f5a820eb4103420aed073245cb857eb1e099	linux-aarch64	lib/glibc/libdl.so
-2fbc417dbfbd497863b54660e0c32880087b467fbd897e1b60afaeb7cf86a95a	linux-aarch64	lib/glibc/libm.so
-895dff07c815a9cd5107087e009510466c52a798547cbd6e24776a1ed88d9759	linux-aarch64	lib/glibc/libpthread.so
-2c49db6fead1bb44e313b8572f9b6fc3521521c612b8b25e86a2c54364dcb8b7	linux-aarch64	lib/glibc/libpthread_nonshared.a
-a992bc6b7a365bba04851abacc78d764aa9b9b05922da1e7e8ae568f1185d4a4	linux-aarch64	lib/glibc/librt.so
-7b28d1c339ecafa959e3e777351ceb99d964b451f27f6307b626c55c14b628e8	linux-aarch64	lib/glibc/libutil.so
--> libatomic.so.1.2.0	linux-aarch64	lib/libatomic.so
--> libatomic.so.1.2.0	linux-aarch64	lib/libatomic.so.1
-129877c8c9cd6ba0d039ba238b510ac3ce2e134fd7829fa831b58929262c053c	linux-aarch64	lib/libatomic.so.1.2.0
--> libgcc_s.so.1	linux-aarch64	lib/libgcc_s.so
-a8a1f52f29c686142b28d2d25654dfe5d2312a061da14e5361c1964261afa926	linux-aarch64	lib/libgcc_s.so.1
-7a32f40cb08cb1b00d71482acdc294f94cb6c4dc624592f9329a9fc4ac334cf0	linux-aarch64	lib/libgmp.a
-47fa73d0802763b2ffd902cad91e5e79ba666eb1263e6dc2740b9f4a3e67a535	darwin-aarch64	lib/libgmp.a
+# SHA-256, or what it links to	platform	place in the kit	last Lean version
+ec1d706fdd345846611a80d5c564474cc1385dfae590bd80cdc59faacc3642c3	linux-x86_64	lib/Mcrt1.o	-
+dc52654dd0ea0ae811a976a904ae61a02b1741fed2499fbe5d524c602d1b430c	linux-x86_64	lib/Scrt1.o	-
+1f890fce9e8bbb1f51aef778abbd19e97142ba29f89e6dba0fe0bab785efef61	linux-x86_64	lib/crt1.o	-
+26304f6644783815c972f04aa4bb86540c6a21b488d2358beb2132f4e248bc79	linux-x86_64	lib/crti.o	-
+2266e8762e7030de4377d1b530c9fc455a8582b473ed55b928ddf045881fe0e3	linux-x86_64	lib/crtn.o	-
+619afc7fa1483d96e20d4be8bd3582aaff85c3a915524ba48d7899515345b471	linux-x86_64	lib/gcrt1.o	-
+cf102aa2866d69b6b1b6f5195da0031deb7fbae374a0c2f677a1fffc9e01f3f2	linux-x86_64	lib/glibc/ld-linux-x86.so	-
+cf102aa2866d69b6b1b6f5195da0031deb7fbae374a0c2f677a1fffc9e01f3f2	linux-x86_64	lib/glibc/ld.so	-
+e256592ceadd9c7c4256e92e845b0899d297d5bd4a6ad932048db5cd5e799e0d	linux-x86_64	lib/glibc/libc.so	-
+f6a232d070f03e3a6d6adb7d15ffb36fd3aa6d534cf36c23cedf8c303591b363	linux-x86_64	lib/glibc/libc_nonshared.a	-
+fc529305501bfce8aa9f614c041c936827cefed5c2c533abbb1867d5ebf84a55	linux-x86_64	lib/glibc/libdl.so	-
+dd9e596df3c48d1805c235fc5b89161c4942dc6641200a813fa75914152d04e9	linux-x86_64	lib/glibc/libm.so	-
+27ba14f60ea7a4d46579879c87e206de33eaac0ccd130d87e6ef4cb3fa28cf86	linux-x86_64	lib/glibc/libpthread.so	-
+af44a8974f451cf11d20a1e2acb070dc223d611703354e9c17c58cff33e4c04c	linux-x86_64	lib/glibc/libpthread_nonshared.a	-
+542ef722b42111dbeaa9f1f6579b933e7bbf1c95466f4dc3604d7905d657e924	linux-x86_64	lib/glibc/librt.so	-
+e659053ca496683d5da0e9d571c7c12cb990239a04f60ff94a8e32e6bc1f46c3	linux-x86_64	lib/glibc/libutil.so	-
+-> libatomic.so.1.2.0	linux-x86_64	lib/libatomic.so	-
+-> libatomic.so.1.2.0	linux-x86_64	lib/libatomic.so.1	-
+b2d3f7d9ebf9a0d5dc9caedcb33a43f6ac1b33221ada1f029147d8a66db43c09	linux-x86_64	lib/libatomic.so.1.2.0	-
+-> libgcc_s.so.1	linux-x86_64	lib/libgcc_s.so	-
+3f499bb3b14f33c5c321f52015d385c145c7bd4551a66c5fcff4262c833f2d2a	linux-x86_64	lib/libgcc_s.so.1	-
+e104f4f49980de8dc81f407ea0a28719ddedeb1da62f27fc6404a31c4587cf8b	linux-x86_64	lib/libgmp.a	4.37
+bfeeefdadea24a8d7ac79f56872cad5ed67c8cf44754970074881a6943bee22d	linux-aarch64	lib/Mcrt1.o	-
+7f3c87fa9766c9b624417955a1d32958d1636846e8aef5a36a4e5ab536039905	linux-aarch64	lib/Scrt1.o	-
+848f9c9593ca832690401d6ae9cb2a3c2634ccdacc8ecac5d1b677d03249441f	linux-aarch64	lib/crt1.o	-
+90b327b5869be5d1b8b09559a23db43ec6d8f0a533872c4d426bfbf4b10103bf	linux-aarch64	lib/crti.o	-
+65ba9284d309920a347de3650034a9a60fb68168de235d1eeb1a368e009f3c5e	linux-aarch64	lib/crtn.o	-
+affb757bced608aad328cdabc8a757a0535b0d9804548188f40e7c8f89613cb7	linux-aarch64	lib/gcrt1.o	-
+38de11f9f824a2e4b28a05709d77128c3c71f6e625ec7838dde9f8c9203407e6	linux-aarch64	lib/glibc/ld-linux.so	-
+38de11f9f824a2e4b28a05709d77128c3c71f6e625ec7838dde9f8c9203407e6	linux-aarch64	lib/glibc/ld.so	-
+5e605530556b66f5f95aa1cec951e34f4ff415fa417930320a72bdf21ace0beb	linux-aarch64	lib/glibc/libc.so	-
+3e21048f8521231d0c2965b7b764adca7cd028d6a6d68f4ceb94a6a23e9d1a1a	linux-aarch64	lib/glibc/libc_nonshared.a	-
+2cb2b25c9edef394a13cad814910f5a820eb4103420aed073245cb857eb1e099	linux-aarch64	lib/glibc/libdl.so	-
+2fbc417dbfbd497863b54660e0c32880087b467fbd897e1b60afaeb7cf86a95a	linux-aarch64	lib/glibc/libm.so	-
+895dff07c815a9cd5107087e009510466c52a798547cbd6e24776a1ed88d9759	linux-aarch64	lib/glibc/libpthread.so	-
+2c49db6fead1bb44e313b8572f9b6fc3521521c612b8b25e86a2c54364dcb8b7	linux-aarch64	lib/glibc/libpthread_nonshared.a	-
+a992bc6b7a365bba04851abacc78d764aa9b9b05922da1e7e8ae568f1185d4a4	linux-aarch64	lib/glibc/librt.so	-
+7b28d1c339ecafa959e3e777351ceb99d964b451f27f6307b626c55c14b628e8	linux-aarch64	lib/glibc/libutil.so	-
+-> libatomic.so.1.2.0	linux-aarch64	lib/libatomic.so	-
+-> libatomic.so.1.2.0	linux-aarch64	lib/libatomic.so.1	-
+129877c8c9cd6ba0d039ba238b510ac3ce2e134fd7829fa831b58929262c053c	linux-aarch64	lib/libatomic.so.1.2.0	-
+-> libgcc_s.so.1	linux-aarch64	lib/libgcc_s.so	-
+a8a1f52f29c686142b28d2d25654dfe5d2312a061da14e5361c1964261afa926	linux-aarch64	lib/libgcc_s.so.1	-
+7a32f40cb08cb1b00d71482acdc294f94cb6c4dc624592f9329a9fc4ac334cf0	linux-aarch64	lib/libgmp.a	4.37
+47fa73d0802763b2ffd902cad91e5e79ba666eb1263e6dc2740b9f4a3e67a535	darwin-aarch64	lib/libgmp.a	4.37

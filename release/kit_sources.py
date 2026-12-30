@@ -25,6 +25,7 @@ COMPONENTS = {
                       "nixpkgs-19.03/config.guess", "nixpkgs-19.03/config.sub"),
     "darwin-aarch64": ("gmp-6.3.0.tar.bz2", "homebrew/gmp.rb"),
 }
+GMP_COMPONENTS = frozenset({"gmp-6.3.0.tar.bz2", "homebrew/gmp.rb"})
 RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-linux.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
 DARWIN_RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-macos.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
 
@@ -47,22 +48,42 @@ def table(name: str) -> list[list[str]]:
     return [line.split("\t") for line in (TABLES / name).read_text().splitlines() if not line.startswith("#")]
 
 
+def minor_version(version: str) -> tuple[int, int]:
+    """The (major, minor) Lean version of VERSION (so '4.38.0-rc2' counts as (4, 38))."""
+    m = re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+(?:-rc\d+)?)?", version)
+    if not m:
+        raise Refused(f"not a Lean version: {version!r}")
+    return int(m[1]), int(m[2])
+
+
+def libraries(platform: str, patch: str) -> dict[str, str]:
+    """The expected GNU files and links of PLATFORM's kit for Lean version PATCH, by place."""
+    version = minor_version(patch)
+    return {
+        place: what
+        for what, of, place, until in table("libraries.tsv")
+        if of == platform and (until == "-" or version <= minor_version(until))
+    }
+
+
 def rows(platform: str, patches: list[str]) -> list[Source]:
     """The originals of the archive for the kits of PLATFORM and of the Lean versions PATCHES."""
     listed = [Source(*row) for row in table("sources.tsv")]
     known = {s.place: s for s in listed}
     if len(known) != len(listed):
         raise Refused("release/kit-sources/sources.tsv has a place twice")
-    places = [*COMPONENTS[platform], *(f"lean-{patch}/{f}" for patch in patches for f in recipes_for(platform))]
+    has_gmp = any("lib/libgmp.a" in libraries(platform, patch) for patch in patches)
+    components = [c for c in COMPONENTS[platform] if has_gmp or c not in GMP_COMPONENTS]
+    places = [*components, *(f"lean-{patch}/{f}" for patch in patches for f in recipes_for(platform))]
     if lacks := [place for place in places if place not in known]:
         raise Refused(f"release/kit-sources/sources.tsv lacks {', '.join(lacks)}")
     return [known[place] for place in places]
 
 
-def wrong(kit: Path, platform: str) -> list[str]:
-    """The GNU files and links of the archive KIT that are not those whose source we have, those it has twice, and those it lacks, by the
-    places that extracting gives them."""
-    known = {place: what for what, of, place in table("libraries.tsv") if of == platform}
+def wrong(kit: Path, platform: str, patch: str) -> list[str]:
+    """The GNU files and links of the archive KIT for Lean version PATCH that are not those whose source we have, those it has twice, and those
+    it lacks, by the places that extracting gives them."""
+    known = libraries(platform, patch)
     above = {posixpath.dirname(place) for place in known}
     found: dict[str, str] = {}
     with subprocess.Popen(["zstd", "-dcq", str(kit)], stdout=subprocess.PIPE) as unpacked:

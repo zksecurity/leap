@@ -1,0 +1,54 @@
+# leap on macOS Apple silicon (darwin-aarch64), on GitHub's hosted macos-15 runners: the non-required check
+# `Actions / macos` of each pull request that changes Rust/Lean runtime, system layer, CLI, build, or installer code,
+# with no secrets and a read-only token. It tests kernel, leap-sys, lean-native, lean-rt, and leap, builds leap-elab
+# and the toolchain's native library, and exercises install.sh + leap-launch + leap-unpack + `leap update`.
+name: macos
+on:
+  pull_request:
+    branches: [main, next]
+    paths:
+      - leap/**
+      - kernel/**
+      - install.sh
+      - release/test-front.sh
+      - release/test-install-commit.sh
+      - release/test-unpack.py
+      - bench/ci/elan.sh
+      - .github/actions/lean/**
+      - .github/workflows/macos.yml
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  macos:
+    name: Actions / macos
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lean
+      - name: kernel and leap-sys tests
+        run: |
+          (cd kernel && cargo test --release --locked)
+          (cd leap/leap-sys && cargo test --release --locked --lib -- --test-threads=1)
+      - name: lean-native's and lean-rt's tests
+        run: |
+          (cd leap && cargo test --release -p lean-native)
+          (cd leap/lean-rt && cargo test --release --lib --bins --tests)
+      - name: leap binaries, native library, and unit tests
+        run: |
+          (cd leap && cargo build --release --bin leap-elab --bin leap-launch --bin leap-unpack)
+          (cd leap/lean-meta && lake build)
+          (cd leap && ./native.sh target/release/leap-elab)
+          (cd leap && cargo test --release --lib --bins)
+      - name: Installer and front tests
+        run: |
+          command -v zstd > /dev/null || brew install zstd
+          bash release/test-front.sh leap/target/release/leap-elab

@@ -3810,6 +3810,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A command that an edit elaborates again takes the quotation context it had in the first pass, also among commands of
+    /// the same source, whose contexts have the same hint: after an edit, its undoing, a deletion to the end of the file,
+    /// and a pass that was cancelled anywhere.
+    #[test]
+    fn a_command_keeps_its_quotation_context() {
+        const CHILD: &str = "LEAP_TEST_QUOTATION_CONTEXT_CHILD";
+        const MARKER: &str = "QUOTATION_CONTEXT_DONE=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("a_command_keeps_its_quotation_context", CHILD, MARKER) else { return };
+            run_child("run");
+            return;
+        }
+        let head = "import Lean\nopen Lean Elab Command\n";
+        let show = "run_cmd logInfo m!\"{(← read).quotContext?}\"\n";
+        let text = |n: u32| format!("{head}{show}{show}def middle : Nat := {n}\n{show}{show}");
+        let dir = std::env::temp_dir().join(format!("leap-quotation-context-{}", std::process::id()));
+        let mut sess = open_session(&dir, &text(0));
+        let mut version = 0;
+        let mut pass = |text: &str, polls: usize| {
+            version += 1;
+            let mut diags = Diags::new();
+            let left = std::cell::Cell::new(polls);
+            let is_cancelled = || {
+                left.set(left.get().saturating_sub(1));
+                left.get() == 0
+            };
+            let outcome = sess.elaborate(
+                &super::FileMap::new(text), version, version == 1, &is_cancelled, |ev| collect_diags(ev, &mut diags),
+                |_, _, _| {}, |_| None, |_, _| {},
+            );
+            (matches!(outcome, super::ElaborateOutcome::Done { .. }), diags)
+        };
+        let (done, first) = pass(&text(0), usize::MAX);
+        assert!(done);
+        let contexts: std::collections::BTreeSet<&String> = first.iter().map(|d| &d.3).collect();
+        assert!(first.len() == 4 && contexts.len() == 4 && contexts.iter().all(|c| c.contains("_hygCtx")), "{first:?}");
+        for n in [1, 0] {
+            assert_eq!(pass(&text(n), usize::MAX), (true, first.clone()));
+        }
+        let (kept, _) = first.split_at(2);
+        assert_eq!(pass(&format!("{head}{show}{show}"), usize::MAX), (true, kept.to_vec()));
+        assert_eq!(pass(&text(0), usize::MAX), (true, first.clone()));
+        let mut cancelled = 0;
+        while !pass(&text(1 + cancelled), 1 + cancelled as usize).0 {
+            assert_eq!(pass(&text(0), usize::MAX), (true, first.clone()), "after a pass cancelled at poll {cancelled}");
+            cancelled += 1;
+        }
+        assert!(cancelled > 4, "only {cancelled} passes were cancelled");
+        println!("{MARKER}{cancelled}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Cancelling while `service_coop!` drains deferred linters (`finish_pending_entry!`) must roll
     /// back the unlinted snapshot and return the taken request instead of marking an interrupted
     /// lint snapshot `kernel_checked`; the next document version must then produce the exact same

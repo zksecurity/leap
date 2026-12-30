@@ -31,3 +31,10 @@ c4d013454820ba91bdac3fb3e7a109390e56f11342a856bbd3f51914e77af17b	lean-4.37.1/scr
 0827266392ac4a33551205e6da6359edb78c0e4fa8b6f78d6c30dcab41f8a2cc	lean-4.37.1/src/CMakeLists.txt	https://raw.githubusercontent.com/leanprover/lean4/v4.37.1/src/CMakeLists.txt
 8e1b359ea81c35b8fc3db034567a18ac8e81fc9cd9b1caaf48a64df8c552d8d4	lean-4.37.1/.github/workflows/ci.yml	https://raw.githubusercontent.com/leanprover/lean4/v4.37.1/.github/workflows/ci.yml
 aa2496faf310d261a2b96271a8e8b75b066cff5e672e5dc92a959be5e00b0577	lean-4.37.1/.github/workflows/build-template.yml	https://raw.githubusercontent.com/leanprover/lean4/v4.37.1/.github/workflows/build-template.yml
+5ba2f121712fd0bee0c1603f4b94b2fe838c8f2255a21f86beaeb2bf9015366f	lean-4.38.0-rc2/flake.nix	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/flake.nix
+feff26e51b6e95db45e322b6715d1db4726706856dd037eb068bed1a7cc792bf	lean-4.38.0-rc2/flake.lock	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/flake.lock
+9295afdaa72fb34c9901b3e54689365b6792c649e392c864f1b698fa1e324239	lean-4.38.0-rc2/script/prepare-llvm-linux.sh	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/script/prepare-llvm-linux.sh
+2faba2beece19195658d019d53fe9db9796bb089377a34b7ec163d7336182078	lean-4.38.0-rc2/script/prepare-llvm-macos.sh	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/script/prepare-llvm-macos.sh
+e6a6a43677dfcf68af428dd69abee80164670daa423e6e5e6294cf689dc22b21	lean-4.38.0-rc2/src/CMakeLists.txt	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/src/CMakeLists.txt
+78575431b45463ea2a5cb81ef348035f7b5fd0c9e2a33296c9236a069f496766	lean-4.38.0-rc2/.github/workflows/ci.yml	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/.github/workflows/ci.yml
+0f1e2b63827b0baab5c32952c4243ca362228642d7c832ca1dcfd018415c6616	lean-4.38.0-rc2/.github/workflows/build-template.yml	https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc2/.github/workflows/build-template.yml
